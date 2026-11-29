@@ -1,6 +1,6 @@
 {
   "name": "@rushstack/package-extractor",
-  "version": "0.13.20",
+  "version": "0.14.0",
   "description": "A library for bundling selected files and dependencies into a deployable package.",
   "main": "./lib-commonjs/index.js",
   "module": "./lib-esm/index.js",
@@ -55,6 +55,7 @@
     "semver": "~7.7.4"
   },
   "devDependencies": {
+    "tar": "~7.5.6",
     "local-node-rig": "workspace:*",
     "@rushstack/heft-webpack5-plugin": "workspace:*",
     "@rushstack/heft": "workspace:*",
@@ -62,7 +63,7 @@
     "@types/glob": "7.1.1",
     "@types/npm-packlist": "~1.1.1",
     "eslint": "~9.37.0",
-    "webpack": "~5.105.2",
+    "webpack": "~5.113.0",
     "@types/semver": "7.7.1"
   },
   "sideEffects": false
