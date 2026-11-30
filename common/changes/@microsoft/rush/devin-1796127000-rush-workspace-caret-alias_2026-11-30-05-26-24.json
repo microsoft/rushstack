@@ -2,7 +2,7 @@
   "changes": [
     {
       "comment": "Fix workspace package aliases using caret shorthand, such as \"workspace:@scope/pkg@^\".",
-      "type": "none",
+      "type": "patch",
       "packageName": "@microsoft/rush"
     }
   ],
