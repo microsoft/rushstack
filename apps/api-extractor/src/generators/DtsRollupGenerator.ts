@@ -103,19 +103,41 @@ function _generateTypingsFileContent(
   }
   writer.ensureSkippedLine();
 
+  const referencedImports: Set<CollectorEntity> = new Set();
+  const declarationsWriter: IndentedWriter = new IndentedWriter();
+  declarationsWriter.trimLeadingSpaces = true;
+  _generateDeclarations(collector, declarationsWriter, dtsKind, referencedImports);
+
   // Emit the imports
   for (const entity of collector.entities) {
-    if (entity.astEntity instanceof AstImport) {
-      // Note: it isn't valid to trim imports based on their release tags.
-      // E.g. class Foo (`@public`) extends interface Bar (`@beta`) from some external library.
-      // API-Extractor cannot trim `import { Bar } from "external-library"` when generating its public rollup,
-      // or the export of `Foo` would include a broken reference to `Bar`.
+    if (
+      entity.astEntity instanceof AstImport &&
+      (dtsKind === DtsRollupKind.InternalRelease || referencedImports.has(entity))
+    ) {
+      // Retain imports used by emitted declarations, even when the imported symbol has a less public release tag.
       const astImport: AstImport = entity.astEntity;
       DtsEmitHelpers.emitImport(writer, entity, astImport);
     }
   }
   writer.ensureSkippedLine();
 
+  writer.trimLeadingSpaces = false;
+  writer.write(declarationsWriter.toString());
+
+  DtsEmitHelpers.emitStarExports(writer, collector);
+
+  // Emit "export { }" which is a special directive that prevents consumers from importing declarations
+  // that don't have an explicit "export" modifier.
+  writer.ensureSkippedLine();
+  writer.writeLine('export { }');
+}
+
+function _generateDeclarations(
+  collector: Collector,
+  writer: IndentedWriter,
+  dtsKind: DtsRollupKind,
+  referencedImports: Set<CollectorEntity>
+): void {
   // Emit the regular declarations
   for (const entity of collector.entities) {
     const astEntity: AstEntity = entity.astEntity;
@@ -145,7 +167,7 @@ function _generateTypingsFileContent(
           continue;
         } else {
           const span: Span = new Span(astDeclaration.declaration);
-          _modifySpan(collector, span, entity, astDeclaration, dtsKind);
+          _modifySpan(collector, span, entity, astDeclaration, dtsKind, referencedImports);
           writer.ensureSkippedLine();
           span.writeModifiedText(writer);
           writer.ensureNewLine();
@@ -214,6 +236,10 @@ function _generateTypingsFileContent(
           continue;
         }
 
+        if (exportedEntity instanceof AstImport) {
+          referencedImports.add(collectorEntity);
+        }
+
         if (collectorEntity.nameForEmit === exportedName) {
           exportClauses.push(collectorEntity.nameForEmit);
         } else {
@@ -233,19 +259,16 @@ function _generateTypingsFileContent(
 
     if (!entity.shouldInlineExport) {
       for (const exportName of entity.exportNames) {
+        if (astEntity instanceof AstImport) {
+          referencedImports.add(entity);
+        }
+
         DtsEmitHelpers.emitNamedExport(writer, exportName, entity);
       }
     }
 
     writer.ensureSkippedLine();
   }
-
-  DtsEmitHelpers.emitStarExports(writer, collector);
-
-  // Emit "export { }" which is a special directive that prevents consumers from importing declarations
-  // that don't have an explicit "export" modifier.
-  writer.ensureSkippedLine();
-  writer.writeLine('export { }');
 }
 
 /**
@@ -256,7 +279,8 @@ function _modifySpan(
   span: Span,
   entity: CollectorEntity,
   astDeclaration: AstDeclaration,
-  dtsKind: DtsRollupKind
+  dtsKind: DtsRollupKind,
+  referencedImports: Set<CollectorEntity>
 ): void {
   const previousSpan: Span | undefined = span.previousSibling;
 
@@ -369,6 +393,10 @@ function _modifySpan(
         );
 
         if (referencedEntity) {
+          if (referencedEntity.astEntity instanceof AstImport) {
+            referencedImports.add(referencedEntity);
+          }
+
           if (!referencedEntity.nameForEmit) {
             // This should never happen
             throw new InternalError('referencedEntry.nameForEmit is undefined');
@@ -384,16 +412,24 @@ function _modifySpan(
       }
       break;
 
-    case ts.SyntaxKind.ImportType:
+    case ts.SyntaxKind.ImportType: {
+      const referencedEntity: CollectorEntity | undefined = collector.tryGetEntityForNode(
+        span.node as ts.ImportTypeNode
+      );
+      if (referencedEntity?.astEntity instanceof AstImport) {
+        referencedImports.add(referencedEntity);
+      }
+
       DtsEmitHelpers.modifyImportTypeSpan(
         collector,
         span,
         astDeclaration,
         (childSpan, childAstDeclaration) => {
-          _modifySpan(collector, childSpan, entity, childAstDeclaration, dtsKind);
+          _modifySpan(collector, childSpan, entity, childAstDeclaration, dtsKind, referencedImports);
         }
       );
       break;
+    }
   }
 
   if (recurseChildren) {
@@ -464,7 +500,7 @@ function _modifySpan(
       }
 
       if (!trimmed) {
-        _modifySpan(collector, child, entity, childAstDeclaration, dtsKind);
+        _modifySpan(collector, child, entity, childAstDeclaration, dtsKind, referencedImports);
       }
     }
   }

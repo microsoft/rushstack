@@ -41,6 +41,9 @@ Best of all, **API Extractor** is free and open source.  Join the community and 
 
 For more details and support resources, please visit: https://api-extractor.com/
 
+Trimmed declaration rollups omit imports used only by removed declarations. Imports needed by retained declarations
+or re-exports remain, even when the imported symbol has a less-public release tag.
+
 ## Links
 
 - [CHANGELOG.md](
