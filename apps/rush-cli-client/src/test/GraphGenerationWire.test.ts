@@ -305,11 +305,12 @@ describe('generation-aware graph reference client', () => {
                     return;
                   }
                   try {
-                    if (
-                      request.argv[2] === 'status' &&
-                      (mode === 'remaining-budget' || mode === 'expired-preflight')
-                    ) {
+                    if (request.argv[2] === 'status' && mode === 'remaining-budget') {
                       await delayAsync(200);
+                    } else if (request.argv[2] === 'status' && mode === 'expired-preflight') {
+                      // Answer only once the client's admission deadline has passed, however long it took to
+                      // send this preflight.
+                      await delayAsync(request.admission!.waitTimeoutMs! + 100);
                     }
                     await connection.sendFrameAsync({
                       kind: DaemonFrameType.event,
@@ -367,7 +368,7 @@ describe('generation-aware graph reference client', () => {
           mode === 'no-wait'
             ? ['--no-wait']
             : mode === 'expired-preflight'
-              ? ['--wait-timeout', '0.1']
+              ? ['--wait-timeout', '2']
               : ['timeout', 'remaining-budget', 'explicit'].includes(mode)
                 ? ['--wait-timeout', '0.5']
                 : [];
@@ -426,7 +427,7 @@ describe('generation-aware graph reference client', () => {
               : mode === 'default' || mode === 'cancel-preflight'
                 ? 30000
                 : mode === 'expired-preflight'
-                  ? 100
+                  ? 2000
                   : 500;
           expect(requests[0].admission!.waitTimeoutMs).toBeGreaterThan(0);
           expect(requests[0].admission!.waitTimeoutMs).toBeLessThanOrEqual(maximum);

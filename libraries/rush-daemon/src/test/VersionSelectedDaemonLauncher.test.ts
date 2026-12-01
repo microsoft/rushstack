@@ -90,6 +90,7 @@ describe('version-selected daemon launcher', () => {
   }
 
   it('attests the actual bundled engine and protocol without changing the caller environment', async () => {
+    // Attestation loads the engine in a fresh Node.js process, which can take seconds on a busy machine.
     const originalRushLibPath: string | undefined = process.env._RUSH_LIB_PATH;
     const selected = await selectDaemonLauncherAsync(context, { allowInstall: false });
     expect(selected.rushVersion).toBe(Rush.version);
@@ -99,7 +100,7 @@ describe('version-selected daemon launcher', () => {
     );
     expect(selected.startCommand.command).toBe(process.execPath);
     expect(process.env._RUSH_LIB_PATH).toBe(originalRushLibPath);
-  });
+  }, 15000);
 
   it("starts the daemon without the starting client's request-scoped variables", () => {
     const command = getSelectedDaemonStartCommand(path.join(repoRoot, 'package.json'), {
@@ -174,7 +175,7 @@ describe('version-selected daemon launcher', () => {
     );
     expect(selected.rushVersion).toBe(Rush.version);
     expect(fs.readFileSync(path.join(repoRoot, 'rush.json'), 'utf8')).toBe(rushJson);
-  });
+  }, 15000);
 
   it.each([false, true])(
     'starts the attested engine through its real default APIs (preview: %s)',

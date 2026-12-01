@@ -207,24 +207,33 @@ describe('detached daemon startup while the startup helper runs', () => {
     // and exits.
     const { timeline, restore } = recordStartupTimeline();
     try {
+      // A slow machine can take seconds to start the helper and daemon, so leave room for later attempts.
       await expect(
         connectOrStartDaemonAsync({
           ...options,
-          startupTimeoutMs: 3000,
+          startupTimeoutMs: 8000,
           startCommand: { ...options.startCommand!, args: [...options.startCommand!.args, 'other'] }
         })
       ).rejects.toThrow('Daemon startup timed out awaiting hello/ping readiness.');
+      const timedOutAt: number = performance.now();
       const { attempts, helperClosedAt } = timeline;
       expect(helperClosedAt).toBeDefined();
       const afterExit: number[] = attempts.filter((attempt) => attempt >= helperClosedAt!);
-      // Only the first attempt after the exit comes early. Each later one waits a whole step, so fewer
-      // than 10 fit in the rest of the deadline.
+      // At most two attempts after the exit come early: one that checked the helper just before it exited,
+      // and the next. Each later one waits a whole step of at least 50, 100, 200, 400, then 500 ms, and the
+      // deadline may cut only the last step short.
+      let maximumAttempts: number = 3;
+      for (let step: number = 50, elapsed: number = step; elapsed <= timedOutAt - helperClosedAt!; ) {
+        maximumAttempts++;
+        step = Math.min(500, step * 2);
+        elapsed += step;
+      }
       expect(afterExit.length).toBeGreaterThan(1);
-      expect(afterExit.length).toBeLessThan(10);
+      expect(afterExit.length).toBeLessThanOrEqual(maximumAttempts);
     } finally {
       restore();
     }
-  }, 15000);
+  }, 30000);
 
   it('stops at once when aborted while it waits for its startup helper', async () => {
     // The daemon waits before it listens, so this client sleeps between refused connection attempts.
