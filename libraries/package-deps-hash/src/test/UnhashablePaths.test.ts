@@ -13,6 +13,9 @@ import { RepoStateCache } from '../RepoStateCache';
 const TEST_FOLDER_PATH: string = path.resolve(__dirname, '../../temp/test/UnhashablePaths');
 const PIPE_OPEN_INTERVAL_MS: number = 1000;
 
+// These integration tests launch real Git processes, which can take hundreds of milliseconds each on Windows.
+jest.setTimeout(30000);
+
 const itUnlessWindows: jest.It = process.platform === 'win32' ? it.skip : it;
 const itOnLinux: jest.It = process.platform === 'linux' ? it : it.skip;
 
