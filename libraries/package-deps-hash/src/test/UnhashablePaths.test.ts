@@ -145,6 +145,39 @@ describe('paths that "git hash-object" cannot hash', () => {
     fs.rmSync(testFolderPath, { recursive: true, force: true });
   });
 
+  it('ignores a removed submodule left on disk after checkout', async () => {
+    const submodulePath: string = 'server/removed-submodule';
+    runGit('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', repoPath, submodulePath);
+    commit();
+    const withSubmodule: string = runGit('rev-parse', 'HEAD').trim();
+    runGit('rm', '--quiet', '--', submodulePath, '.gitmodules');
+    commit();
+    const withoutSubmodule: string = runGit('rev-parse', 'HEAD').trim();
+
+    runGit('checkout', '--quiet', withSubmodule);
+    runGit('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--quiet');
+    runGit('checkout', '--quiet', withoutSubmodule);
+    expect(runGit('status', '--porcelain', '-u')).toBe(`?? ${submodulePath}/\n`);
+
+    const { files, hasSubmodules, hasUncommittedChanges } = await getStateAsync();
+    expect(Array.from(files)).toEqual([['a.txt', getStagedObject('a.txt')]]);
+    expect(hasSubmodules).toBe(false);
+    expect(hasUncommittedChanges).toBe(true);
+  });
+
+  it('ignores untracked nested repositories without ignoring ordinary untracked files', async () => {
+    runGit('clone', '--quiet', '--', repoPath, path.join(repoPath, 'nested'));
+    writeFile('untracked/b.txt', 'b\n');
+
+    const { files, hasSubmodules, hasUncommittedChanges } = await getStateAsync();
+    expect(Array.from(files)).toEqual([
+      ['a.txt', getStagedObject('a.txt')],
+      ['untracked/b.txt', runGit('hash-object', '--', 'untracked/b.txt').trim()]
+    ]);
+    expect(hasSubmodules).toBe(false);
+    expect(hasUncommittedChanges).toBe(true);
+  });
+
   it('uses the staged object of a file that a sparse checkout leaves out of the working tree', async () => {
     writeFile('docs/readme.md', 'committed\n');
     commit();
@@ -254,7 +287,10 @@ describe('paths that "git hash-object" cannot hash', () => {
   });
 
   itOnLinux('hashes the bytes of a symbolic link whose text is not UTF-8', async () => {
-    createSymbolicLink(Buffer.concat([Buffer.from('missing-'), Buffer.from([0xff]), Buffer.from('.txt')]), 'link');
+    createSymbolicLink(
+      Buffer.concat([Buffer.from('missing-'), Buffer.from([0xff]), Buffer.from('.txt')]),
+      'link'
+    );
 
     await expectLinkTextObjectAsync('link');
   });
