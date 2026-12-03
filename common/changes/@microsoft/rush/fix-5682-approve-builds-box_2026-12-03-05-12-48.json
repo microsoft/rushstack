@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix the right border of PNPM's \"Ignored build scripts\" warning box sticking out when Rush rewrites \"pnpm approve-builds\" in it.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
