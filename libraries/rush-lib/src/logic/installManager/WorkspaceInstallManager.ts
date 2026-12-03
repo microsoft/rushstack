@@ -43,6 +43,7 @@ import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
 import { Stopwatch } from '../../utilities/Stopwatch';
+import { replaceTextInPnpmOutput } from '../../utilities/pnpmOutputUtilities';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -584,8 +585,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
         // Replace `pnpm approve-builds` with `rush-pnpm approve-builds` when running
         // `rush install` or `rush update` to instruct users to use the correct command
-        const modifiedChunk: string = chunk.replace(
-          /pnpm approve-builds/g,
+        const modifiedChunk: string = replaceTextInPnpmOutput(
+          chunk,
+          'pnpm approve-builds',
           `rush-pnpm --subspace ${subspace.subspaceName} approve-builds`
         );
 
