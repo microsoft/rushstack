@@ -4,6 +4,9 @@
 import { replaceTextInPnpmOutput } from '../pnpmOutputUtilities';
 
 describe(replaceTextInPnpmOutput.name, () => {
+  const searchValue: string = 'pnpm approve-builds';
+  const replaceValue: string = 'rush-pnpm --subspace default approve-builds';
+
   // The warning box as PNPM prints it.
   const pnpmBox: string =
     '╭ Warning ─────────────────────────────────────────────────────────────────────╮\n' +
@@ -26,51 +29,42 @@ describe(replaceTextInPnpmOutput.name, () => {
 
   it('leaves output without the search text unchanged', () => {
     const chunk: string = 'Done in 735ms\n';
-    expect(replaceTextInPnpmOutput(chunk, 'pnpm approve-builds', 'rush-pnpm approve-builds')).toEqual(chunk);
+    expect(replaceTextInPnpmOutput(chunk, searchValue, replaceValue)).toEqual(chunk);
   });
 
   it('replaces text outside a box', () => {
     const chunk: string = 'Run "pnpm approve-builds" now\n';
-    expect(replaceTextInPnpmOutput(chunk, 'pnpm approve-builds', 'rush-pnpm approve-builds')).toEqual(
-      'Run "rush-pnpm approve-builds" now\n'
+    expect(replaceTextInPnpmOutput(chunk, searchValue, replaceValue)).toEqual(
+      'Run "rush-pnpm --subspace default approve-builds" now\n'
     );
   });
 
   it('keeps the width of a box row when the new text fits', () => {
     const chunk: string =
       '│   Run "pnpm approve-builds" to pick which dependencies should be allowed     │\n';
-    expect(replaceTextInPnpmOutput(chunk, 'pnpm approve-builds', 'rush-pnpm approve-builds')).toEqual(
+    expect(replaceTextInPnpmOutput(chunk, searchValue, 'rush-pnpm approve-builds')).toEqual(
       '│   Run "rush-pnpm approve-builds" to pick which dependencies should be allowed│\n'
     );
   });
 
   it('wraps a box row when the new text does not fit', () => {
-    expect(
-      replaceTextInPnpmOutput(pnpmBox, 'pnpm approve-builds', 'rush-pnpm --subspace default approve-builds')
-    ).toEqual(expectedBox);
+    expect(replaceTextInPnpmOutput(pnpmBox, searchValue, replaceValue)).toEqual(expectedBox);
   });
 
   it('keeps the color codes around the borders of a box', () => {
     const colorBorders = (box: string): string => box.replaceAll('│', '\u001b[33m│\u001b[39m');
 
-    expect(
-      replaceTextInPnpmOutput(
-        colorBorders(pnpmBox),
-        'pnpm approve-builds',
-        'rush-pnpm --subspace default approve-builds'
-      )
-    ).toEqual(colorBorders(expectedBox));
+    expect(replaceTextInPnpmOutput(colorBorders(pnpmBox), searchValue, replaceValue)).toEqual(
+      colorBorders(expectedBox)
+    );
   });
 
   it('keeps Windows line endings', () => {
     const useWindowsLineEndings = (box: string): string => box.replaceAll('\n', '\r\n');
-    expect(
-      replaceTextInPnpmOutput(
-        useWindowsLineEndings(pnpmBox),
-        'pnpm approve-builds',
-        'rush-pnpm --subspace default approve-builds'
-      )
-    ).toEqual(useWindowsLineEndings(expectedBox));
+
+    expect(replaceTextInPnpmOutput(useWindowsLineEndings(pnpmBox), searchValue, replaceValue)).toEqual(
+      useWindowsLineEndings(expectedBox)
+    );
   });
 
   it('does a plain replacement in a box row that is cut off at the end of the chunk', () => {
@@ -78,9 +72,7 @@ describe(replaceTextInPnpmOutput.name, () => {
       '│   Ignored build scripts: rs-module-lexer@2.8.0.                              │\n' +
       '│   Run "pnpm approve-builds" to pick which depen';
 
-    expect(
-      replaceTextInPnpmOutput(chunk, 'pnpm approve-builds', 'rush-pnpm --subspace default approve-builds')
-    ).toEqual(
+    expect(replaceTextInPnpmOutput(chunk, searchValue, replaceValue)).toEqual(
       '│   Ignored build scripts: rs-module-lexer@2.8.0.                              │\n' +
         '│   Run "rush-pnpm --subspace default approve-builds" to pick which depen'
     );
