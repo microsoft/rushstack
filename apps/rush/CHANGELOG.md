@@ -1,6 +1,22 @@
 # Change Log - @microsoft/rush
 
-This log was last generated on Fri, 30 Oct 2026 21:34:23 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 01:22:01 GMT and should not be manually modified.
+
+## 5.182.2
+Fri, 04 Dec 2026 01:22:01 GMT
+
+### Minor changes
+
+- Make "rush add" and "rush upgrade-interactive" aware of PNPM catalogs: they write or keep "catalog:" references and update catalog entries in pnpm-config.json instead of writing versions.
+- Add support for `.tar`, `.tar.gz`, and `.tgz` archives to `rush deploy --create-archive`.
+
+### Patches
+
+- Fix a "TypeError: Invalid comparator" crash in "rush install" when a package in "preferredVersions" is referenced through a PNPM catalog or a non-SemVer specifier.
+- Make version consistency checks compare PNPM catalog references (such as "catalog:") by the version they resolve to, and stop "--make-consistent" from replacing them with literal versions.
+- Fix repo-state.json, change detection, and "rush-pnpm update" ignoring the PNPM catalogs of subspaces that use common/config/rush/pnpm-config.json.
+- Fix "rush install" failing with ERR_PNPM_OUTDATED_LOCKFILE on PNPM 12 for subspaces with injected workspace dependencies, which now install with "--prefer-frozen-lockfile".
+- Update the Azure build-cache plugin to @azure/identity ~4.14.1 so that fresh Rush installs use @azure/msal-node 7.1.0 or newer.
 
 ## 5.182.1
 Fri, 30 Oct 2026 21:34:23 GMT

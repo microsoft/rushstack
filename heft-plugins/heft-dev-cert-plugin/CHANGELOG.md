@@ -1,6 +1,11 @@
 # Change Log - @rushstack/heft-dev-cert-plugin
 
-This log was last generated on Fri, 27 Nov 2026 02:53:51 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 01:21:56 GMT and should not be manually modified.
+
+## 1.1.35
+Fri, 04 Dec 2026 01:21:56 GMT
+
+_Version update only_
 
 ## 1.1.34
 Fri, 27 Nov 2026 02:53:51 GMT
