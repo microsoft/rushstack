@@ -1,6 +1,11 @@
 # Change Log - @rushstack/localization-utilities
 
-This log was last generated on Fri, 27 Nov 2026 02:53:51 GMT and should not be manually modified.
+This log was last generated on Sat, 05 Dec 2026 01:22:10 GMT and should not be manually modified.
+
+## 0.16.12
+Sat, 05 Dec 2026 01:22:10 GMT
+
+_Version update only_
 
 ## 0.16.11
 Fri, 27 Nov 2026 02:53:51 GMT
