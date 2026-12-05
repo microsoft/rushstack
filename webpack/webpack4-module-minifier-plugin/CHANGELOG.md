@@ -1,6 +1,11 @@
 # Change Log - @rushstack/webpack4-module-minifier-plugin
 
-This log was last generated on Fri, 27 Nov 2026 02:53:51 GMT and should not be manually modified.
+This log was last generated on Sat, 05 Dec 2026 01:22:10 GMT and should not be manually modified.
+
+## 0.15.37
+Sat, 05 Dec 2026 01:22:10 GMT
+
+_Version update only_
 
 ## 0.15.36
 Fri, 27 Nov 2026 02:53:51 GMT
