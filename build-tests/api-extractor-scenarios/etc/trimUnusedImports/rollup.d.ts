@@ -7,6 +7,7 @@ import type { Lib1Interface } from 'api-extractor-lib1-test';
 import { Lib2Class } from 'api-extractor-lib2-test';
 import { Lib2Interface } from 'api-extractor-lib2-test';
 import { Lib3Class } from 'api-extractor-lib3-test';
+import type { Lib4Enum } from 'api-extractor-lib4-test';
 
 export { DirectExternalExport }
 
@@ -43,6 +44,12 @@ export declare interface PublicApi {
     publicLessVisible: Lib1Interface;
     /** @public */
     importType: Lib2Class;
+    options: UnexportedOptions;
+}
+
+/** @public */
+declare interface UnexportedOptions {
+    mode: Lib4Enum;
 }
 
 export { }

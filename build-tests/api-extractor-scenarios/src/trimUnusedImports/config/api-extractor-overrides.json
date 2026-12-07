@@ -1,4 +1,9 @@
 {
+  "apiReport": {
+    "enabled": true,
+    "reportFolder": "<projectFolder>/temp/etc/trimUnusedImports",
+    "reportVariants": ["complete", "alpha", "beta", "public"]
+  },
   "dtsRollup": {
     "enabled": true,
     "untrimmedFilePath": "<projectFolder>/temp/etc/trimUnusedImports/rollup.d.ts",

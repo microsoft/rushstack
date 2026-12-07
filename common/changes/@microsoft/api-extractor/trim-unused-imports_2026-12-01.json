@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/api-extractor",
-      "comment": "Remove imports used only by declarations trimmed from alpha, beta, or public declaration rollups.",
+      "comment": "Omit unused imports from alpha, beta, and public declaration rollups and API reports.",
       "type": "patch"
     }
   ],

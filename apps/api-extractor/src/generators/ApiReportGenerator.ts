@@ -12,7 +12,6 @@ import { Span } from '../analyzer/Span';
 import type { CollectorEntity } from '../collector/CollectorEntity';
 import { AstDeclaration } from '../analyzer/AstDeclaration';
 import type { ApiItemMetadata } from '../collector/ApiItemMetadata';
-import { AstImport } from '../analyzer/AstImport';
 import { AstSymbol } from '../analyzer/AstSymbol';
 import type { ExtractorMessage } from '../api/ExtractorMessage';
 import { IndentedWriter } from './IndentedWriter';
@@ -21,7 +20,6 @@ import { AstNamespaceImport } from '../analyzer/AstNamespaceImport';
 import type { AstEntity } from '../analyzer/AstEntity';
 import type { IAstModuleExportInfo } from '../analyzer/AstModule';
 import { SourceFileLocationFormatter } from '../analyzer/SourceFileLocationFormatter';
-import { SyntaxHelpers } from '../analyzer/SyntaxHelpers';
 import { ExtractorMessageId } from '../api/ExtractorMessageId';
 import type { ApiReportVariant } from '../api/IConfigFile';
 import type { SymbolMetadata } from '../collector/SymbolMetadata';
@@ -30,6 +28,7 @@ interface IContext {
   collector: Collector;
   reportVariant: ApiReportVariant;
   alreadyProcessedSignatures: Set<Span>;
+  referencedImports: Set<CollectorEntity> | undefined;
 }
 
 const _trimSpacesRegExp: RegExp = / +$/gm;
@@ -59,8 +58,8 @@ export class ApiReportGenerator {
    * Can also be viewed as the minimal release level of items that should be included in the report.
    */
   public static generateReviewFileContent(collector: Collector, reportVariant: ApiReportVariant): string {
-    const writer: IndentedWriter = new IndentedWriter();
-    writer.trimLeadingSpaces = true;
+    const header: IndentedWriter = new IndentedWriter();
+    header.trimLeadingSpaces = true;
 
     function capitalizeFirstLetter(input: string): string {
       return input === '' ? '' : `${input[0].toLocaleUpperCase()}${input.slice(1)}`;
@@ -69,7 +68,7 @@ export class ApiReportGenerator {
     // For backwards compatibility, don't emit "complete" in report text for untrimmed reports.
     const releaseLevelPrefix: string =
       reportVariant === 'complete' ? '' : `${capitalizeFirstLetter(reportVariant)} `;
-    writer.writeLine(
+    header.writeLine(
       [
         `## ${releaseLevelPrefix}API Report File for "${collector.workingPackage.name}"`,
         ``,
@@ -79,30 +78,28 @@ export class ApiReportGenerator {
     );
 
     // Write the opening delimiter for the Markdown code fence
-    writer.writeLine('```ts\n');
+    header.writeLine('```ts\n');
 
     // Emit the triple slash directives
     for (const typeDirectiveReference of Array.from(collector.dtsTypeReferenceDirectives).sort()) {
       // https://github.com/microsoft/TypeScript/blob/611ebc7aadd7a44a4c0447698bfda9222a78cb66/src/compiler/declarationEmitter.ts#L162
-      writer.writeLine(`/// <reference types="${typeDirectiveReference}" />`);
+      header.writeLine(`/// <reference types="${typeDirectiveReference}" />`);
     }
     for (const libDirectiveReference of Array.from(collector.dtsLibReferenceDirectives).sort()) {
-      writer.writeLine(`/// <reference lib="${libDirectiveReference}" />`);
+      header.writeLine(`/// <reference lib="${libDirectiveReference}" />`);
     }
-    writer.ensureSkippedLine();
+    header.ensureSkippedLine();
 
-    // Emit the imports
-    for (const entity of collector.entities) {
-      if (entity.astEntity instanceof AstImport) {
-        DtsEmitHelpers.emitImport(writer, entity, entity.astEntity);
-      }
-    }
-    writer.ensureSkippedLine();
-
+    // Emit the report body once, then fill in its imports. A rollup may include declarations the report omits.
+    const writer: IndentedWriter = new IndentedWriter();
+    writer.trimLeadingSpaces = true;
+    const referencedImports: Set<CollectorEntity> | undefined =
+      reportVariant === 'complete' ? undefined : new Set();
     const context: IContext = {
       collector,
       reportVariant,
-      alreadyProcessedSignatures: new Set()
+      alreadyProcessedSignatures: new Set(),
+      referencedImports
     };
 
     // Emit the regular declarations
@@ -222,14 +219,9 @@ export class ApiReportGenerator {
               );
             }
 
-            if (collectorEntity.nameForEmit === exportedName) {
-              exportClauses.push(collectorEntity.nameForEmit);
-            } else {
-              const safeExportedName: string = SyntaxHelpers.isSafeUnquotedMemberIdentifier(exportedName)
-                ? exportedName
-                : JSON.stringify(exportedName);
-              exportClauses.push(`${collectorEntity.nameForEmit} as ${safeExportedName}`);
-            }
+            exportClauses.push(
+              DtsEmitHelpers.getNamespaceExportClause(exportedName, collectorEntity, referencedImports)
+            );
           }
           writer.writeLine(exportClauses.join(',\n'));
 
@@ -249,7 +241,7 @@ export class ApiReportGenerator {
             }
           }
 
-          DtsEmitHelpers.emitNamedExport(writer, exportToEmit.exportName, entity);
+          DtsEmitHelpers.emitNamedExport(writer, exportToEmit.exportName, entity, referencedImports);
         }
         writer.ensureSkippedLine();
       }
@@ -281,8 +273,11 @@ export class ApiReportGenerator {
     writer.ensureSkippedLine();
     writer.writeLine('```');
 
+    DtsEmitHelpers.emitImports(header, collector, referencedImports);
+    header.ensureSkippedLine();
+
     // Remove any trailing spaces
-    return writer.toString().replace(_trimSpacesRegExp, '');
+    return (header.toString() + writer.toString()).replace(_trimSpacesRegExp, '');
   }
 }
 
@@ -296,7 +291,7 @@ function _modifySpan(
   insideTypeLiteral: boolean,
   context: IContext
 ): void {
-  const { collector, reportVariant } = context;
+  const { collector, reportVariant, referencedImports } = context;
 
   // Should we process this declaration at all?
   if (!_shouldIncludeDeclaration(collector, astDeclaration, reportVariant)) {
@@ -306,14 +301,11 @@ function _modifySpan(
 
   const previousSpan: Span | undefined = span.previousSibling;
 
-  let recurseChildren: boolean = true;
   let sortChildren: boolean = false;
 
   switch (span.kind) {
     case ts.SyntaxKind.JSDocComment:
       span.modification.skipAll();
-      // For now, we don't transform JSDoc comment nodes at all
-      recurseChildren = false;
       break;
 
     case ts.SyntaxKind.ExportKeyword:
@@ -411,24 +403,7 @@ function _modifySpan(
       break;
 
     case ts.SyntaxKind.Identifier:
-      const referencedEntity: CollectorEntity | undefined = collector.tryGetEntityForNode(
-        span.node as ts.Identifier
-      );
-
-      if (referencedEntity) {
-        if (!referencedEntity.nameForEmit) {
-          // This should never happen
-          throw new InternalError('referencedEntry.nameForEmit is undefined');
-        }
-
-        span.modification.prefix = referencedEntity.nameForEmit;
-        // For debugging:
-        // span.modification.prefix += '/*R=FIX*/';
-      } else {
-        // For debugging:
-        // span.modification.prefix += '/*R=KEEP*/';
-      }
-
+      DtsEmitHelpers.modifyIdentifierSpan(collector, span, referencedImports);
       break;
 
     case ts.SyntaxKind.TypeLiteral:
@@ -440,6 +415,7 @@ function _modifySpan(
         collector,
         span,
         astDeclaration,
+        referencedImports,
         (childSpan, childAstDeclaration) => {
           _modifySpan(childSpan, entity, childAstDeclaration, insideTypeLiteral, context);
         }
@@ -447,7 +423,7 @@ function _modifySpan(
       break;
   }
 
-  if (recurseChildren) {
+  if (!span.modification.omitChildren) {
     for (const child of span.children) {
       let childAstDeclaration: AstDeclaration = astDeclaration;
 

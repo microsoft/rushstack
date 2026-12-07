@@ -9,7 +9,6 @@ import { FileSystem, type NewlineKind, InternalError } from '@rushstack/node-cor
 import type { Collector } from '../collector/Collector';
 import { TypeScriptHelpers } from '../analyzer/TypeScriptHelpers';
 import { IndentDocCommentScope, Span, type SpanModification } from '../analyzer/Span';
-import { AstImport } from '../analyzer/AstImport';
 import type { CollectorEntity } from '../collector/CollectorEntity';
 import { AstDeclaration } from '../analyzer/AstDeclaration';
 import type { ApiItemMetadata } from '../collector/ApiItemMetadata';
@@ -21,7 +20,6 @@ import type { DeclarationMetadata } from '../collector/DeclarationMetadata';
 import { AstNamespaceImport } from '../analyzer/AstNamespaceImport';
 import type { IAstModuleExportInfo } from '../analyzer/AstModule';
 import { SourceFileLocationFormatter } from '../analyzer/SourceFileLocationFormatter';
-import { SyntaxHelpers } from '../analyzer/SyntaxHelpers';
 import type { AstEntity } from '../analyzer/AstEntity';
 
 /**
@@ -103,22 +101,13 @@ function _generateTypingsFileContent(
   }
   writer.ensureSkippedLine();
 
-  const referencedImports: Set<CollectorEntity> = new Set();
+  const referencedImports: Set<CollectorEntity> | undefined =
+    dtsKind === DtsRollupKind.InternalRelease ? undefined : new Set();
   const declarationsWriter: IndentedWriter = new IndentedWriter();
   declarationsWriter.trimLeadingSpaces = true;
   _generateDeclarations(collector, declarationsWriter, dtsKind, referencedImports);
 
-  // Emit the imports
-  for (const entity of collector.entities) {
-    if (
-      entity.astEntity instanceof AstImport &&
-      (dtsKind === DtsRollupKind.InternalRelease || referencedImports.has(entity))
-    ) {
-      // Retain imports used by emitted declarations, even when the imported symbol has a less public release tag.
-      const astImport: AstImport = entity.astEntity;
-      DtsEmitHelpers.emitImport(writer, entity, astImport);
-    }
-  }
+  DtsEmitHelpers.emitImports(writer, collector, referencedImports);
   writer.ensureSkippedLine();
 
   writer.trimLeadingSpaces = false;
@@ -136,7 +125,7 @@ function _generateDeclarations(
   collector: Collector,
   writer: IndentedWriter,
   dtsKind: DtsRollupKind,
-  referencedImports: Set<CollectorEntity>
+  referencedImports: Set<CollectorEntity> | undefined
 ): void {
   // Emit the regular declarations
   for (const entity of collector.entities) {
@@ -236,18 +225,9 @@ function _generateDeclarations(
           continue;
         }
 
-        if (exportedEntity instanceof AstImport) {
-          referencedImports.add(collectorEntity);
-        }
-
-        if (collectorEntity.nameForEmit === exportedName) {
-          exportClauses.push(collectorEntity.nameForEmit);
-        } else {
-          const safeExportedName: string = SyntaxHelpers.isSafeUnquotedMemberIdentifier(exportedName)
-            ? exportedName
-            : JSON.stringify(exportedName);
-          exportClauses.push(`${collectorEntity.nameForEmit} as ${safeExportedName}`);
-        }
+        exportClauses.push(
+          DtsEmitHelpers.getNamespaceExportClause(exportedName, collectorEntity, referencedImports)
+        );
       }
       writer.writeLine(exportClauses.join(',\n'));
 
@@ -259,11 +239,7 @@ function _generateDeclarations(
 
     if (!entity.shouldInlineExport) {
       for (const exportName of entity.exportNames) {
-        if (astEntity instanceof AstImport) {
-          referencedImports.add(entity);
-        }
-
-        DtsEmitHelpers.emitNamedExport(writer, exportName, entity);
+        DtsEmitHelpers.emitNamedExport(writer, exportName, entity, referencedImports);
       }
     }
 
@@ -280,7 +256,7 @@ function _modifySpan(
   entity: CollectorEntity,
   astDeclaration: AstDeclaration,
   dtsKind: DtsRollupKind,
-  referencedImports: Set<CollectorEntity>
+  referencedImports: Set<CollectorEntity> | undefined
 ): void {
   const previousSpan: Span | undefined = span.previousSibling;
 
@@ -387,49 +363,20 @@ function _modifySpan(
       break;
 
     case ts.SyntaxKind.Identifier:
-      {
-        const referencedEntity: CollectorEntity | undefined = collector.tryGetEntityForNode(
-          span.node as ts.Identifier
-        );
-
-        if (referencedEntity) {
-          if (referencedEntity.astEntity instanceof AstImport) {
-            referencedImports.add(referencedEntity);
-          }
-
-          if (!referencedEntity.nameForEmit) {
-            // This should never happen
-            throw new InternalError('referencedEntry.nameForEmit is undefined');
-          }
-
-          span.modification.prefix = referencedEntity.nameForEmit;
-          // For debugging:
-          // span.modification.prefix += '/*R=FIX*/';
-        } else {
-          // For debugging:
-          // span.modification.prefix += '/*R=KEEP*/';
-        }
-      }
+      DtsEmitHelpers.modifyIdentifierSpan(collector, span, referencedImports);
       break;
 
-    case ts.SyntaxKind.ImportType: {
-      const referencedEntity: CollectorEntity | undefined = collector.tryGetEntityForNode(
-        span.node as ts.ImportTypeNode
-      );
-      if (referencedEntity?.astEntity instanceof AstImport) {
-        referencedImports.add(referencedEntity);
-      }
-
+    case ts.SyntaxKind.ImportType:
       DtsEmitHelpers.modifyImportTypeSpan(
         collector,
         span,
         astDeclaration,
+        referencedImports,
         (childSpan, childAstDeclaration) => {
           _modifySpan(collector, childSpan, entity, childAstDeclaration, dtsKind, referencedImports);
         }
       );
       break;
-    }
   }
 
   if (recurseChildren) {

@@ -13,12 +13,42 @@ import type { Span } from '../analyzer/Span';
 import type { IndentedWriter } from './IndentedWriter';
 import { SourceFileLocationFormatter } from '../analyzer/SourceFileLocationFormatter';
 import { TypeScriptHelpers } from '../analyzer/TypeScriptHelpers';
+import { SyntaxHelpers } from '../analyzer/SyntaxHelpers';
 import { ExtractorMessageId } from '../api/ExtractorMessageId';
+
+function getReferencedName(
+  entity: CollectorEntity,
+  referencedImports: Set<CollectorEntity> | undefined
+): string {
+  const { nameForEmit } = entity;
+  if (!nameForEmit) {
+    throw new InternalError('referencedEntry.nameForEmit is undefined');
+  }
+
+  if (referencedImports && entity.astEntity instanceof AstImport) {
+    referencedImports.add(entity);
+  }
+
+  return nameForEmit;
+}
 
 /**
  * Some common code shared between DtsRollupGenerator and ApiReportGenerator.
  */
 export class DtsEmitHelpers {
+  public static emitImports(
+    writer: IndentedWriter,
+    collector: Collector,
+    referencedImports: ReadonlySet<CollectorEntity> | undefined
+  ): void {
+    // Keep collector order. A retained signature may reference an external symbol with a less public release tag.
+    for (const entity of collector.entities) {
+      if (entity.astEntity instanceof AstImport && (!referencedImports || referencedImports.has(entity))) {
+        DtsEmitHelpers.emitImport(writer, entity, entity.astEntity);
+      }
+    }
+  }
+
   public static emitImport(
     writer: IndentedWriter,
     collectorEntity: CollectorEntity,
@@ -76,15 +106,33 @@ export class DtsEmitHelpers {
   public static emitNamedExport(
     writer: IndentedWriter,
     exportName: string,
-    collectorEntity: CollectorEntity
+    collectorEntity: CollectorEntity,
+    referencedImports: Set<CollectorEntity> | undefined
   ): void {
+    const localName: string = getReferencedName(collectorEntity, referencedImports);
     if (exportName === ts.InternalSymbolName.Default) {
-      writer.writeLine(`export default ${collectorEntity.nameForEmit};`);
-    } else if (collectorEntity.nameForEmit !== exportName) {
-      writer.writeLine(`export { ${collectorEntity.nameForEmit} as ${exportName} }`);
+      writer.writeLine(`export default ${localName};`);
+    } else if (localName !== exportName) {
+      writer.writeLine(`export { ${localName} as ${exportName} }`);
     } else {
       writer.writeLine(`export { ${exportName} }`);
     }
+  }
+
+  public static getNamespaceExportClause(
+    exportName: string,
+    entity: CollectorEntity,
+    referencedImports: Set<CollectorEntity> | undefined
+  ): string {
+    const localName: string = getReferencedName(entity, referencedImports);
+    if (localName === exportName) {
+      return localName;
+    }
+
+    const safeExportName: string = SyntaxHelpers.isSafeUnquotedMemberIdentifier(exportName)
+      ? exportName
+      : JSON.stringify(exportName);
+    return `${localName} as ${safeExportName}`;
   }
 
   public static emitStarExports(writer: IndentedWriter, collector: Collector): void {
@@ -96,21 +144,29 @@ export class DtsEmitHelpers {
     }
   }
 
+  public static modifyIdentifierSpan(
+    collector: Collector,
+    span: Span,
+    referencedImports: Set<CollectorEntity> | undefined
+  ): void {
+    const entity: CollectorEntity | undefined = collector.tryGetEntityForNode(span.node as ts.Identifier);
+    if (entity) {
+      span.modification.prefix = getReferencedName(entity, referencedImports);
+    }
+  }
+
   public static modifyImportTypeSpan(
     collector: Collector,
     span: Span,
     astDeclaration: AstDeclaration,
+    referencedImports: Set<CollectorEntity> | undefined,
     modifyNestedSpan: (childSpan: Span, childAstDeclaration: AstDeclaration) => void
   ): void {
     const node: ts.ImportTypeNode = span.node as ts.ImportTypeNode;
     const referencedEntity: CollectorEntity | undefined = collector.tryGetEntityForNode(node);
 
     if (referencedEntity) {
-      if (!referencedEntity.nameForEmit) {
-        // This should never happen
-
-        throw new InternalError('referencedEntry.nameForEmit is undefined');
-      }
+      const localName: string = getReferencedName(referencedEntity, referencedImports);
 
       let typeArgumentsText: string = '';
 
@@ -162,14 +218,14 @@ export class DtsEmitHelpers {
         const nestedQualifiersText: string =
           nestedQualifiersStart >= 0 ? qualifiersText.substring(nestedQualifiersStart) : '';
 
-        const replacement: string = `${referencedEntity.nameForEmit}${nestedQualifiersText}${typeArgumentsText}${separatorAfter}`;
+        const replacement: string = `${localName}${nestedQualifiersText}${typeArgumentsText}${separatorAfter}`;
 
         span.modification.skipAll();
         span.modification.prefix = replacement;
       } else {
         // Replace with internal symbol or AstImport
         span.modification.skipAll();
-        span.modification.prefix = `${referencedEntity.nameForEmit}${typeArgumentsText}${separatorAfter}`;
+        span.modification.prefix = `${localName}${typeArgumentsText}${separatorAfter}`;
       }
     } else if (ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
       // The import was not resolved to a rolled up entity, so its span gets emitted verbatim. A relative

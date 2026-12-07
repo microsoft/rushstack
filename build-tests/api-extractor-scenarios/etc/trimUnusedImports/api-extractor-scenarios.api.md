@@ -13,6 +13,7 @@ import type { Lib1Interface } from 'api-extractor-lib1-test';
 import { Lib2Class } from 'api-extractor-lib2-test';
 import { Lib2Interface } from 'api-extractor-lib2-test';
 import { Lib3Class } from 'api-extractor-lib3-test';
+import type { Lib4Enum } from 'api-extractor-lib4-test';
 
 export { DirectExternalExport }
 
@@ -44,6 +45,10 @@ export interface PublicApi {
     _internalDefault: DefaultClass;
     // @internal (undocumented)
     _internalNamed: Lib1Class;
+    // Warning: (ae-forgotten-export) The symbol "UnexportedOptions" needs to be exported by the entry point index.d.ts
+    //
+    // (undocumented)
+    options: UnexportedOptions;
     // (undocumented)
     publicLessVisible: Lib1Interface;
 }

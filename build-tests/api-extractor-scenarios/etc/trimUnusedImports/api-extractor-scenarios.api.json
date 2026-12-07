@@ -400,6 +400,34 @@
             },
             {
               "kind": "PropertySignature",
+              "canonicalReference": "api-extractor-scenarios!PublicApi#options:member",
+              "docComment": "",
+              "excerptTokens": [
+                {
+                  "kind": "Content",
+                  "text": "options: "
+                },
+                {
+                  "kind": "Reference",
+                  "text": "UnexportedOptions",
+                  "canonicalReference": "api-extractor-scenarios!~UnexportedOptions:interface"
+                },
+                {
+                  "kind": "Content",
+                  "text": ";"
+                }
+              ],
+              "isReadonly": false,
+              "isOptional": false,
+              "releaseTag": "Public",
+              "name": "options",
+              "propertyTypeTokenRange": {
+                "startIndex": 1,
+                "endIndex": 2
+              }
+            },
+            {
+              "kind": "PropertySignature",
               "canonicalReference": "api-extractor-scenarios!PublicApi#publicLessVisible:member",
               "docComment": "/**\n * @public\n */\n",
               "excerptTokens": [

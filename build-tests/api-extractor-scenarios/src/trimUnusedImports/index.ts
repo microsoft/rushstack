@@ -4,9 +4,15 @@
 import type { Lib1Class, Lib1GenericType, Lib1Interface } from 'api-extractor-lib1-test';
 import type DefaultClass from 'api-extractor-lib2-test';
 import type * as ExternalNamespace from 'api-extractor-lib3-test';
+import type { Lib4Enum } from 'api-extractor-lib4-test';
 
 export { Lib1Namespace as DirectExternalExport } from 'api-extractor-lib1-test';
 export * as exportedNamespace from './reexports';
+
+/** @public */
+interface UnexportedOptions {
+  mode: Lib4Enum;
+}
 
 /**
  * Imports must be retained for emitted references, not according to the imported symbol's release tag.
@@ -30,6 +36,9 @@ export interface PublicApi {
 
   /** @public */
   importType: import('api-extractor-lib2-test').Lib2Class;
+
+  // The rollup includes UnexportedOptions; the API report omits its declaration.
+  options: UnexportedOptions;
 }
 
 /** @internal */
