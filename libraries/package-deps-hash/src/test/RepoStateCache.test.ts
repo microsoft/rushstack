@@ -530,6 +530,32 @@ describe(RepoStateCache.name, () => {
     expect(state.files.get('a.txt')).toBe(runGit('hash-object', 'a.txt').trim());
   });
 
+  it('detects a change that the recorded times and size of a file cannot reveal, after the copy of the index has recorded the file', async () => {
+    // Git then compares only the whole seconds of the modification time, and the size
+    runGit('config', 'core.trustctime', 'false');
+    runGit('config', 'core.checkStat', 'minimal');
+    const time: number = Math.floor(originalDateNow() / 1000) - 100;
+    const filePath: string = path.join(repoPath, 'a.txt');
+    FileSystem.updateTimes(filePath, { accessedTime: time, modifiedTime: time });
+    runGit('update-index', '--refresh');
+    // The first "git status" records the settled file in the copy of the index
+    const initialState: IDetailedRepoState = await getStateAsync();
+    expect(initialState.files.get('a.txt')).toBe(runGit('hash-object', 'a.txt').trim());
+
+    // Git compares only the whole seconds of the change time, unless it was built with USE_NSEC
+    const recordedChangeTime: number = Math.floor(fs.statSync(filePath).ctimeMs / 1000);
+    while (Math.floor(originalDateNow() / 1000) <= recordedChangeTime) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    // Only the change time of the file reveals this change
+    FileSystem.writeFile(filePath, 'A\n');
+    FileSystem.updateTimes(filePath, { accessedTime: time, modifiedTime: time });
+
+    const state: IDetailedRepoState = await getStateAsync();
+    expect(state.files.get('a.txt')).toBe(runGit('hash-object', 'a.txt').trim());
+  });
+
   it('copies the index again when the recorded size of a file changes', async () => {
     settleFiles();
     runGit('config', 'core.autocrlf', 'true');

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/package-deps-hash",
+      "comment": "Fix `RepoStateCache` missing an edit that keeps the size and modification time of a tracked file when the repository sets `core.checkStat=minimal` or `core.trustctime=false`.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/package-deps-hash",
+  "email": "25899506+jaideeppyne@users.noreply.github.com"
+}
