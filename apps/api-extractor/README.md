@@ -41,10 +41,6 @@ Best of all, **API Extractor** is free and open source.  Join the community and 
 
 For more details and support resources, please visit: https://api-extractor.com/
 
-Trimmed declaration rollups and the `alpha`, `beta`, and `public` API reports omit imports unused by that output.
-Imports needed by a retained signature or re-export remain, even when the imported symbol has a less-public release
-tag. The untrimmed rollup and the `complete` API report retain their full import lists.
-
 ## Links
 
 - [CHANGELOG.md](
