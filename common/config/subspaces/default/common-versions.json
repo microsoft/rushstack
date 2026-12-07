@@ -34,8 +34,8 @@
     // This should be the ESLint version that's used to build most of the projects in the repo.
     "eslint": "~9.37.0",
 
-    // Updated minimatch and its types to latest major version to resolve ReDoS vulnerability
-    "minimatch": "10.2.3"
+    // Use a tilde range for minimatch so that installs pick up security fixes in patch releases
+    "minimatch": "~11.0.9"
   },
 
   /**
@@ -78,9 +78,6 @@
    * This design avoids unnecessary churn in this file.
    */
   "allowedAlternativeVersions": {
-    "minimatch": [
-      "~11.0.9" // Allowed while projects move from minimatch 10.2.3 to ~11.0.9
-    ],
     // Allow Lockfile Explorer to support PNPM 9.x
     // TODO: Remove this after Rush adds support for PNPM 9.x
     "@pnpm/lockfile.types": ["1002.0.1"],
