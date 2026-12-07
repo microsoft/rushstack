@@ -43,7 +43,8 @@ describe(TempProjectHelper.name, () => {
     fs.mkdirSync(projectFolder, { recursive: true });
     const packageJsonPath: string = path.join(projectFolder, 'package.json');
     fs.writeFileSync(packageJsonPath, '{"name":"@rush-temp/example","version":"0.0.0"}');
-    fs.chmodSync(packageJsonPath, 0o600);
+    // Windows does not support every POSIX mode, but tar reports 0o644 on every platform
+    fs.chmodSync(packageJsonPath, 0o644);
 
     helper.createTempProjectTarball(project);
 
@@ -71,7 +72,7 @@ describe(TempProjectHelper.name, () => {
     expect(createTarball(true)).toEqual([
       {
         path: 'package/package.json',
-        mode: 0o600,
+        mode: 0o644,
         content: '{"name":"@rush-temp/example","version":"0.0.0"}'
       }
     ]);
