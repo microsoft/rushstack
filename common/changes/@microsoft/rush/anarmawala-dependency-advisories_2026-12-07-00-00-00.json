@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Upgrade tar to ~8.0.2 and replace the deprecated read-package-tree package, so that fresh Rush installs no longer include versions of tar and glob that are affected by security advisories.",
+      "type": "patch",
+      "packageName": "@microsoft/rush"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

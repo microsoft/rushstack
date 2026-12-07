@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Port the lockfile reader from @pnpm/lockfile-file@8, so that the package no longer depends on a version of glob that is affected by a security advisory.",
+      "type": "patch",
+      "packageName": "@rushstack/rush-pnpm-kit-v8"
+    }
+  ],
+  "packageName": "@rushstack/rush-pnpm-kit-v8"
+}
