@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Upgrade minimatch to 11.0.9 and npm-packlist to ~11.3.2, so that the package no longer depends on versions of minimatch and glob that are affected by security advisories.",
+      "comment": "Upgrade minimatch to ~11.0.9 and npm-packlist to ~11.3.2, so that the package no longer depends on versions of minimatch and glob that are affected by security advisories.",
       "type": "patch",
       "packageName": "@rushstack/package-extractor"
     }

@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Upgrade minimatch to 11.0.9, which fixes GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4.",
+      "comment": "Upgrade minimatch to ~11.0.9, which fixes GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4.",
       "type": "patch",
       "packageName": "@microsoft/api-extractor"
     }
