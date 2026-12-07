@@ -6,9 +6,9 @@
 
 import { depPathToFilename } from '@pnpm/dependency-path-pnpm-v8';
 import { indexOfPeersSuffix } from '@pnpm/dependency-path-pnpm-v8';
+import type { Lockfile } from '@pnpm/lockfile-types-pnpm-lock-v6';
 import type { LogBase } from '@pnpm/logger';
 import { parse } from '@pnpm/dependency-path-pnpm-v8';
-import { readWantedLockfile } from '@pnpm/lockfile-file-pnpm-lock-v6';
 
 declare namespace dependencyPath {
     export {
@@ -29,6 +29,14 @@ declare namespace logger {
         LogBase
     }
 }
+
+// @public
+function readWantedLockfile(pkgPath: string, opts: {
+    wantedVersions?: string[];
+    ignoreIncompatible: boolean;
+    useGitBranchLockfile?: boolean;
+    mergeGitBranchLockfiles?: boolean;
+}): Promise<Lockfile | null>;
 
 // (No @packageDocumentation comment for this package)
 

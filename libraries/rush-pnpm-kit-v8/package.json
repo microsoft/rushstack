@@ -40,11 +40,19 @@
   },
   "dependencies": {
     "@pnpm/dependency-path-pnpm-v8": "npm:@pnpm/dependency-path@~2.1.8",
-    "@pnpm/lockfile-file-pnpm-lock-v6": "npm:@pnpm/lockfile-file@~8.1.8",
-    "@pnpm/logger": "~5.0.0"
+    "@pnpm/error-pnpm-v8": "npm:@pnpm/error@~5.0.3",
+    "@pnpm/git-utils-pnpm-v8": "npm:@pnpm/git-utils@~1.0.0",
+    "@pnpm/lockfile-types-pnpm-lock-v6": "npm:@pnpm/lockfile-types@~5.1.5",
+    "@pnpm/logger": "~5.0.0",
+    "@pnpm/merge-lockfile-changes-pnpm-v8": "npm:@pnpm/merge-lockfile-changes@~5.0.7",
+    "comver-to-semver": "~1.0.0",
+    "js-yaml": "~4.3.2",
+    "semver": "~7.7.4"
   },
   "devDependencies": {
     "@rushstack/heft": "workspace:*",
+    "@types/js-yaml": "4.0.9",
+    "@types/semver": "7.7.1",
     "local-node-rig": "workspace:*"
   },
   "sideEffects": false
