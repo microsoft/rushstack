@@ -16,20 +16,21 @@ import { TypeScriptHelpers } from '../analyzer/TypeScriptHelpers';
 import { SyntaxHelpers } from '../analyzer/SyntaxHelpers';
 import { ExtractorMessageId } from '../api/ExtractorMessageId';
 
-function getReferencedName(
-  entity: CollectorEntity,
-  referencedImports: Set<CollectorEntity> | undefined
-): string {
+function getReferencedName(entity: CollectorEntity): string {
   const { nameForEmit } = entity;
   if (!nameForEmit) {
     throw new InternalError('referencedEntry.nameForEmit is undefined');
   }
+  return nameForEmit;
+}
 
+function trackImportReference(
+  entity: CollectorEntity,
+  referencedImports: Set<CollectorEntity> | undefined
+): void {
   if (referencedImports && entity.astEntity instanceof AstImport) {
     referencedImports.add(entity);
   }
-
-  return nameForEmit;
 }
 
 /**
@@ -109,7 +110,8 @@ export class DtsEmitHelpers {
     collectorEntity: CollectorEntity,
     referencedImports: Set<CollectorEntity> | undefined
   ): void {
-    const localName: string = getReferencedName(collectorEntity, referencedImports);
+    const localName: string = getReferencedName(collectorEntity);
+    trackImportReference(collectorEntity, referencedImports);
     if (exportName === ts.InternalSymbolName.Default) {
       writer.writeLine(`export default ${localName};`);
     } else if (localName !== exportName) {
@@ -124,7 +126,8 @@ export class DtsEmitHelpers {
     entity: CollectorEntity,
     referencedImports: Set<CollectorEntity> | undefined
   ): string {
-    const localName: string = getReferencedName(entity, referencedImports);
+    const localName: string = getReferencedName(entity);
+    trackImportReference(entity, referencedImports);
     if (localName === exportName) {
       return localName;
     }
@@ -151,7 +154,8 @@ export class DtsEmitHelpers {
   ): void {
     const entity: CollectorEntity | undefined = collector.tryGetEntityForNode(span.node as ts.Identifier);
     if (entity) {
-      span.modification.prefix = getReferencedName(entity, referencedImports);
+      span.modification.prefix = getReferencedName(entity);
+      trackImportReference(entity, referencedImports);
     }
   }
 
@@ -166,7 +170,8 @@ export class DtsEmitHelpers {
     const referencedEntity: CollectorEntity | undefined = collector.tryGetEntityForNode(node);
 
     if (referencedEntity) {
-      const localName: string = getReferencedName(referencedEntity, referencedImports);
+      const localName: string = getReferencedName(referencedEntity);
+      trackImportReference(referencedEntity, referencedImports);
 
       let typeArgumentsText: string = '';
 
