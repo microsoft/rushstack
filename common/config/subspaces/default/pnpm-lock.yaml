@@ -86,7 +86,7 @@ importers:
         specifier: ~8.0.2
         version: 8.0.4
       minimatch:
-        specifier: 11.0.9
+        specifier: ~11.0.9
         version: 11.0.9
       resolve:
         specifier: ~1.22.1
@@ -4061,7 +4061,7 @@ importers:
         specifier: ~3.8.0
         version: 3.8.0
       minimatch:
-        specifier: 11.0.9
+        specifier: ~11.0.9
         version: 11.0.9
       npm-packlist:
         specifier: ~11.3.2
@@ -5920,7 +5920,7 @@ importers:
         specifier: 1.4.2
         version: 1.4.2
       minimatch:
-        specifier: 11.0.9
+        specifier: ~11.0.9
         version: 11.0.9
     devDependencies:
       '@rushstack/heft':
@@ -11874,14 +11874,10 @@ packages:
     engines: {node: '>=10'}
 
   brace-expansion@1.1.13:
-    resolution: {integrity: sha512-9ZLprWS6EENmhEOpjCYW2c8VkmOvckIJZfkr7rBW6dObmfgJ/L1GpSYW5Hpo9lDz4D1+n0Ckz8rU7FwHDQiG/w==}
+    resolution: {integrity: sha1-03h1wB3J7/mI3UnREqV8tntU7+Y=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/brace-expansion/-/brace-expansion-1.1.13.tgz}
 
   brace-expansion@2.0.3:
     resolution: {integrity: sha1-BJMzi91Y4xmxA5xnz37kOYksAdk=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/brace-expansion/-/brace-expansion-2.0.3.tgz}
-
-  brace-expansion@5.0.5:
-    resolution: {integrity: sha1-3MOjcRa3nz4bRtuZTO1dVw6TD9s=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/brace-expansion/-/brace-expansion-5.0.5.tgz}
-    engines: {node: 18 || 20 || >=22}
 
   brace-expansion@5.1.0:
     resolution: {integrity: sha512-aa11Dv491GKnYqxaul3aRJ0szew7yMJMfZPnqD44NjGrZXoj62l41OEDDpdpC4eE2P88vBFfLuSyRhpG91NUvg==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/brace-expansion/-/brace-expansion-5.1.0.tgz}
@@ -15764,7 +15760,7 @@ packages:
     engines: {node: '>=6'}
 
   mimic-fn@3.1.0:
-    resolution: {integrity: sha512-Ysbi9uYW9hFyfrThdDEQuykN4Ey6BuwPD2kpI5ES/nFTDn/98yxYNLZJcgUAKPT/mcrLLKaGzJR9YVxJrIdASQ==}
+    resolution: {integrity: sha1-ZXVRRbvz42lUuUnBZFBCdFHVynQ=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/mimic-fn/-/mimic-fn-3.1.0.tgz}
     engines: {node: '>=8'}
 
   mimic-response@1.0.1:
@@ -15803,7 +15799,7 @@ packages:
     engines: {node: 20 || >=22}
 
   minimatch@3.1.5:
-    resolution: {integrity: sha512-VgjWUsnnT6n+NUk6eZq77zeFdpW2LWDzP6zFGrCbHXiYNul5Dzqk2HHQ5uFH2DNW5Xbp8+jVzaeNt94ssEEl4w==}
+    resolution: {integrity: sha1-WAyI+NVEXyvWqo88re+g3nn71p4=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/minimatch/-/minimatch-3.1.5.tgz}
 
   minimatch@5.1.9:
     resolution: {integrity: sha1-EpPvFdsAmLOUVA6Pn3RPn9qN7ks=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/minimatch/-/minimatch-5.1.9.tgz}
@@ -16448,7 +16444,7 @@ packages:
     engines: {node: '>=4'}
 
   path-key@3.1.1:
-    resolution: {integrity: sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==}
+    resolution: {integrity: sha1-WB9q3mWMu6ZaDTOA3ndTKVBU83U=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/path-key/-/path-key-3.1.1.tgz}
     engines: {node: '>=8'}
 
   path-name@1.0.0:
@@ -29113,10 +29109,6 @@ snapshots:
     dependencies:
       balanced-match: 1.0.2
 
-  brace-expansion@5.0.5:
-    dependencies:
-      balanced-match: 4.0.4
-
   brace-expansion@5.1.0:
     dependencies:
       balanced-match: 4.0.4
@@ -34571,7 +34563,7 @@ snapshots:
 
   minimatch@10.2.3:
     dependencies:
-      brace-expansion: 5.0.5
+      brace-expansion: 5.1.0
 
   minimatch@11.0.9:
     dependencies:

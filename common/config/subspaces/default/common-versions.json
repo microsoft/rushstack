@@ -34,8 +34,8 @@
     // This should be the ESLint version that's used to build most of the projects in the repo.
     "eslint": "~9.37.0",
 
-    // Updated minimatch and its types to latest major version to resolve ReDoS vulnerability
-    "minimatch": "11.0.9"
+    // Use a tilde range for minimatch so that fresh installs pick up security fixes in patch releases
+    "minimatch": "~11.0.9"
   },
 
   /**
