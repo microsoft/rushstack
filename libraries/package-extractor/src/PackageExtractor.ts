@@ -12,6 +12,7 @@ import {
   Async,
   AsyncQueue,
   Path,
+  FileConstants,
   FileSystem,
   Import,
   JsonFile,
@@ -33,17 +34,6 @@ import {
   SCRIPTS_FOLDER_PATH
 } from './PathConstants';
 import { MAX_CONCURRENCY } from './scripts/createLinks/utilities/constants';
-
-// (@types/npm-packlist is missing this API)
-declare module 'npm-packlist' {
-  export class Walker {
-    public readonly result: string[];
-    public constructor(opts: { path: string });
-    public on(event: 'done', callback: (result: string[]) => void): Walker;
-    public on(event: 'error', callback: (error: Error) => void): Walker;
-    public start(): void;
-  }
-}
 
 export const TARGET_ROOT_SCRIPT_RELATIVE_PATH_TEMPLATE_STRING: '{TARGET_ROOT_SCRIPT_RELATIVE_PATH}' =
   '{TARGET_ROOT_SCRIPT_RELATIVE_PATH}';
@@ -336,27 +326,21 @@ export class PackageExtractor {
    * @beta
    */
   public static async getPackageIncludedFilesAsync(packageRootPath: string): Promise<string[]> {
-    // Use npm-packlist to filter the files.  Using the Walker class (instead of the default API) ensures
-    // that "bundledDependencies" are not included.
-    const walkerPromise: Promise<string[]> = new Promise<string[]>(
-      (resolve: (result: string[]) => void, reject: (error: Error) => void) => {
-        const walker: npmPacklist.Walker = new npmPacklist.Walker({
-          path: packageRootPath
-        });
-        walker.on('done', resolve).on('error', reject).start();
-      }
-    );
-    const npmPackFiles: string[] = await walkerPromise;
+    const packageJson: Record<string, unknown> = await _readPackageJsonForPacklistAsync(packageRootPath);
 
-    // npm-packlist@v5 (uses glob@v8) returns "./dist/index.js" for pattern: "./dist/index.js",
-    // whereas npm-packlist@v2 (uses glob@v7) returns an empty array.
-    // This may cause duplicate files in the result list, leading to copying conflicts
-    // in the AssetHandler.ts includeAssetAsync method.
-    //
-    // Temporary fix: normalize the file paths to be relative to the package root, and remove duplicates.
-    //
-    // TODO: A better long-term fix is to replace "npm-packlist" with "@pnpm/fs.packlist", notes here:
-    //       https://github.com/microsoft/rushstack/pull/5720/changes#r2984873283
+    // npm-packlist expects an Arborist tree node.  A root node without any outgoing edges is enough:
+    // npm-packlist reads the package rules from "package", and the empty "edgesOut" map ensures that
+    // "bundledDependencies" are not included.
+    const npmPackFiles: string[] = await npmPacklist({
+      path: packageRootPath,
+      package: packageJson,
+      isProjectRoot: true,
+      edgesOut: new Map()
+    });
+
+    // npm-packlist can return the same file in different forms (for example "./dist/index.js" and
+    // "dist/index.js"), which may cause copying conflicts in the AssetHandler.ts includeAssetAsync method.
+    // Normalize the file paths to be relative to the package root, and remove duplicates.
     const normalizedFiles: string[] = Array.from(
       new Set(npmPackFiles.map((file) => path.posix.normalize(file)))
     );
@@ -1022,4 +1006,49 @@ function _normalizeOptions(options: IExtractorOptions): IExtractorOptions {
   ];
 
   return normalizedOptions;
+}
+
+/**
+ * Reads the package.json file in the form that npm-packlist expects: Arborist normalizes "main" and "browser"
+ * without a leading "./", and "bin" as an object.
+ */
+async function _readPackageJsonForPacklistAsync(packageRootPath: string): Promise<Record<string, unknown>> {
+  let packageJson: Record<string, unknown>;
+  try {
+    packageJson = await JsonFile.loadAsync(`${packageRootPath}/${FileConstants.PackageJson}`);
+  } catch (error) {
+    if (FileSystem.isNotExistError(error as Error)) {
+      return {};
+    }
+    throw error;
+  }
+
+  const normalized: Record<string, unknown> = { ...packageJson };
+  for (const fieldName of ['main', 'browser']) {
+    const value: unknown = normalized[fieldName];
+    if (typeof value === 'string') {
+      normalized[fieldName] = _stripLeadingDotSlash(value);
+    }
+  }
+
+  const bin: unknown = normalized.bin;
+  if (typeof bin === 'string') {
+    const binName: string =
+      typeof normalized.name === 'string' && normalized.name ? normalized.name.replace(/^@[^/]+\//, '') : 'bin';
+    normalized.bin = { [binName]: _stripLeadingDotSlash(bin) };
+  } else if (bin && typeof bin === 'object') {
+    const normalizedBin: Record<string, string> = {};
+    for (const [binName, binPath] of Object.entries(bin as Record<string, unknown>)) {
+      if (typeof binPath === 'string') {
+        normalizedBin[binName] = _stripLeadingDotSlash(binPath);
+      }
+    }
+    normalized.bin = normalizedBin;
+  }
+
+  return normalized;
+}
+
+function _stripLeadingDotSlash(filePath: string): string {
+  return filePath.replace(/^\.[/\\]/, '');
 }

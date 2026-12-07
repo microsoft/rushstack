@@ -667,4 +667,41 @@ describe(PackageExtractor.name, () => {
     // To make the test work on both Windows and *nix, need to normalize the paths to posix style
     expect(result.map(path.posix.normalize)).toEqual(['dist/index.js', 'package.json']);
   });
+
+  it('applies the package.json rules when listing the package files', async () => {
+    const packageFolder: string = path.join(extractorTargetFolder, 'package-included-files');
+    await FileSystem.ensureEmptyFolderAsync(packageFolder);
+    await FileSystem.writeFileAsync(
+      `${packageFolder}/package.json`,
+      JSON.stringify({
+        name: '@scope/package-included-files',
+        version: '1.0.0',
+        main: './main.js',
+        bin: './bin/cli.js',
+        files: ['lib/'],
+        bundledDependencies: ['bundled']
+      })
+    );
+    for (const filePath of [
+      'main.js',
+      'bin/cli.js',
+      'lib/index.js',
+      'lib/index.test.js',
+      'src/index.ts',
+      'README.md',
+      'node_modules/bundled/package.json'
+    ]) {
+      await FileSystem.writeFileAsync(`${packageFolder}/${filePath}`, '', { ensureFolderExists: true });
+    }
+    await FileSystem.writeFileAsync(`${packageFolder}/lib/.npmignore`, '*.test.js');
+
+    const result: string[] = await PackageExtractor.getPackageIncludedFilesAsync(packageFolder);
+    expect(result.map(path.posix.normalize).sort()).toEqual([
+      'README.md',
+      'bin/cli.js',
+      'lib/index.js',
+      'main.js',
+      'package.json'
+    ]);
+  });
 });
