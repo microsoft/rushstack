@@ -2,7 +2,6 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
-import type { Stats } from 'node:fs';
 
 import * as tar from 'tar';
 
@@ -38,27 +37,27 @@ export class TempProjectHelper {
     // NPM expects the root of the tarball to have a directory called 'package'
     const npmPackageFolder: string = 'package';
 
-    const tarOptions: tar.CreateOptions = {
+    const tarOptions: tar.CreateOptionsSync = {
       gzip: true,
       file: tarballFile,
       cwd: tempProjectFolder,
       portable: true,
       noMtime: true,
       noPax: true,
-      sync: true,
       prefix: npmPackageFolder,
-      filter: (tarPath: string, stat: Stats): boolean => {
+      filter: (tarPath: string, stat: tar.CreateStats | tar.ReadEntrySync): boolean => {
         if (
-          !this.#rushConfiguration.experimentsConfiguration.configuration.noChmodFieldInTarHeaderNormalization
+          !this.#rushConfiguration.experimentsConfiguration.configuration.noChmodFieldInTarHeaderNormalization &&
+          stat.mode !== undefined
         ) {
           stat.mode =
             (stat.mode & ~0x1ff) | PosixModeBits.AllRead | PosixModeBits.UserWrite | PosixModeBits.AllExecute;
         }
         return true;
       }
-    } as tar.CreateOptions;
+    };
     // create the new tarball
-    tar.create(tarOptions, [FileConstants.PackageJson]);
+    tar.createSync(tarOptions, [FileConstants.PackageJson]);
   }
 
   /**
