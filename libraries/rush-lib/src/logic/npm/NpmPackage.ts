@@ -3,11 +3,10 @@
 
 import * as path from 'node:path';
 
-import type readPackageTree from 'read-package-tree';
-
 import { JsonFile, type IPackageJson } from '@rushstack/node-core-library';
 
 import { BasePackage, type IRushTempPackageJson } from '../base/BasePackage';
+import type { INpmPackageTreeNode } from './readNpmPackageTreeAsync';
 
 /**
  * Used by the linking algorithm when doing NPM package resolution.
@@ -96,13 +95,11 @@ export class NpmPackage extends BasePackage {
     installFolderName: string
   ): NpmPackage {
     const packageJson: IPackageJson = JsonFile.load(packageJsonFilename);
-    const npmPackage: readPackageTree.Node = {
+    const npmPackage: INpmPackageTreeNode = {
       children: [],
-      error: null,
-      id: 0,
+      error: undefined,
       isLink: false,
-      package: packageJson,
-      parent: null,
+      package: packageJson as IRushTempPackageJson,
       path: installFolderName,
       realpath: installFolderName
     };
@@ -111,9 +108,9 @@ export class NpmPackage extends BasePackage {
 
   /**
    * Recursive constructs a tree of NpmPackage objects using information returned
-   * by the "read-package-tree" library.
+   * by readNpmPackageTreeAsync().
    */
-  public static createFromNpm(npmPackage: readPackageTree.Node): NpmPackage {
+  public static createFromNpm(npmPackage: INpmPackageTreeNode): NpmPackage {
     if (npmPackage.error) {
       throw new Error(
         `Failed to parse package.json for ${path.basename(npmPackage.path)}: ${npmPackage.error.message}`

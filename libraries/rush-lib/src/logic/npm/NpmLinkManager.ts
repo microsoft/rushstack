@@ -5,15 +5,15 @@ import * as path from 'node:path';
 
 import * as semver from 'semver';
 import * as tar from 'tar';
-import readPackageTree from 'read-package-tree';
 
-import { FileSystem, FileConstants, LegacyAdapters } from '@rushstack/node-core-library';
+import { FileSystem, FileConstants } from '@rushstack/node-core-library';
 import { Colorize } from '@rushstack/terminal';
 
 import { RushConstants } from '../RushConstants';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { Utilities } from '../../utilities/Utilities';
 import { NpmPackage, type IResolveOrCreateResult, PackageDependencyKind } from './NpmPackage';
+import { type INpmPackageTreeNode, readNpmPackageTreeAsync } from './readNpmPackageTreeAsync';
 import { PackageLookup } from '../PackageLookup';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 
@@ -31,11 +31,9 @@ interface IQueueItem {
 
 export class NpmLinkManager extends BaseLinkManager {
   protected async _linkProjectsAsync(): Promise<void> {
-    const npmPackage: readPackageTree.Node = await LegacyAdapters.convertCallbackToPromise<
-      readPackageTree.Node,
-      Error,
-      string
-    >(readPackageTree, this._rushConfiguration.commonTempFolder);
+    const npmPackage: INpmPackageTreeNode = await readNpmPackageTreeAsync(
+      this._rushConfiguration.commonTempFolder
+    );
 
     const commonRootPackage: NpmPackage = NpmPackage.createFromNpm(npmPackage);
 
