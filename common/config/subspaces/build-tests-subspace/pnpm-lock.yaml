@@ -751,12 +751,6 @@ packages:
     resolution: {integrity: sha512-9Xq8lLNRHFDqvYPXPgaiKkZ4rtdsm7izwM/cUsFDc5IMnG0QYIVBXQbgwhz2UvjUotbJrvfKLJaCfA3NGBnLDg==}
     engines: {node: '>=10.16'}
 
-  '@pnpm/lockfile-file@8.1.8':
-    resolution: {integrity: sha1-XNY28vDj/ZipBcI7chdQHGb3aDs=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/lockfile-file/-/lockfile-file-8.1.8.tgz}
-    engines: {node: '>=16.14'}
-    peerDependencies:
-      '@pnpm/logger': ^5.0.0
-
   '@pnpm/lockfile-types@5.1.5':
     resolution: {integrity: sha1-FLhcl23c90dPWmopNRy1eZWdDsg=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/lockfile-types/-/lockfile-types-5.1.5.tgz}
     engines: {node: '>=16.14'}
@@ -870,10 +864,6 @@ packages:
     resolution: {integrity: sha1-og6LnKAgZjsCLATRKM0Ve492oFo=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/types/-/types-900.0.0.tgz}
     engines: {node: '>=18.12'}
 
-  '@pnpm/util.lex-comparator@1.0.0':
-    resolution: {integrity: sha1-bRfa0vGiPhN/04QCs6FBmWnk0JA=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/util.lex-comparator/-/util.lex-comparator-1.0.0.tgz}
-    engines: {node: '>=12.22.0'}
-
   '@pnpm/util.lex-comparator@3.0.2':
     resolution: {integrity: sha1-UmhowKypnOlGZkWM+MKLlyBx0Nw=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/util.lex-comparator/-/util.lex-comparator-3.0.2.tgz}
     engines: {node: '>=18.12'}
@@ -922,7 +912,7 @@ packages:
     resolution: {directory: ../../../heft-plugins/heft-api-extractor-plugin, type: directory}
     engines: {node: '>=20.9.0'}
     peerDependencies:
-      '@rushstack/heft': 1.4.0
+      '@rushstack/heft': 1.4.1
 
   '@rushstack/heft-config-file@file:../../../libraries/heft-config-file':
     resolution: {directory: ../../../libraries/heft-config-file, type: directory}
@@ -932,7 +922,7 @@ packages:
     resolution: {directory: ../../../heft-plugins/heft-jest-plugin, type: directory}
     engines: {node: '>=20.9.0'}
     peerDependencies:
-      '@rushstack/heft': ^1.4.0
+      '@rushstack/heft': ^1.4.1
       '@types/jest': ^30.0.0
       jest-environment-jsdom: ^30.3.0
       jest-environment-node: ^30.3.0
@@ -948,18 +938,18 @@ packages:
     resolution: {directory: ../../../heft-plugins/heft-lint-plugin, type: directory}
     engines: {node: '>=20.9.0'}
     peerDependencies:
-      '@rushstack/heft': 1.4.0
+      '@rushstack/heft': 1.4.1
 
   '@rushstack/heft-node-rig@file:../../../rigs/heft-node-rig':
     resolution: {directory: ../../../rigs/heft-node-rig, type: directory}
     peerDependencies:
-      '@rushstack/heft': ^1.4.0
+      '@rushstack/heft': ^1.4.1
 
   '@rushstack/heft-typescript-plugin@file:../../../heft-plugins/heft-typescript-plugin':
     resolution: {directory: ../../../heft-plugins/heft-typescript-plugin, type: directory}
     engines: {node: '>=20.9.0'}
     peerDependencies:
-      '@rushstack/heft': 1.4.0
+      '@rushstack/heft': 1.4.1
 
   '@rushstack/heft@file:../../../apps/heft':
     resolution: {directory: ../../../apps/heft, type: directory}
@@ -1363,14 +1353,6 @@ packages:
   '@zkochan/js-yaml@0.0.11':
     resolution: {integrity: sha1-T2aH2CGxW1MG1Z391Mu32K5wHI0=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@zkochan/js-yaml/-/js-yaml-0.0.11.tgz}
     hasBin: true
-
-  '@zkochan/js-yaml@0.0.6':
-    resolution: {integrity: sha1-l18LMG5wXii4BooHc3+kbT/ASCY=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@zkochan/js-yaml/-/js-yaml-0.0.6.tgz}
-    hasBin: true
-
-  '@zkochan/rimraf@2.1.3':
-    resolution: {integrity: sha1-EHTLctbkmXJ1KFsEKWo0O2rHBGs=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@zkochan/rimraf/-/rimraf-2.1.3.tgz}
-    engines: {node: '>=12.10'}
 
   '@zkochan/rimraf@3.0.2':
     resolution: {integrity: sha1-3ym2W/PS/D4ON3Q/G8/jhVn40bo=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@zkochan/rimraf/-/rimraf-3.0.2.tgz}
@@ -2031,7 +2013,7 @@ packages:
     engines: {node: '>=0.8.x'}
 
   execa@5.1.1:
-    resolution: {integrity: sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg==}
+    resolution: {integrity: sha1-+ArZy/Qpj3vR1MlVXCHpN0HEEd0=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/execa/-/execa-5.1.1.tgz}
     engines: {node: '>=10'}
 
   exit-x@0.2.2:
@@ -2163,7 +2145,7 @@ packages:
     engines: {node: '>= 0.4'}
 
   get-stream@6.0.1:
-    resolution: {integrity: sha512-ts6Wi+2j3jQjqi70w5AlN8DFnkSwC+MqmxEzdEALB2qXZYV3X/b1CTfgPLGJNMeAWxdPfU8FO1ms3NUfaHCPYg==}
+    resolution: {integrity: sha1-omLY7vZ6ztV8KFKtYWdSakPL97c=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/get-stream/-/get-stream-6.0.1.tgz}
     engines: {node: '>=10'}
 
   get-symbol-description@1.1.0:
@@ -2281,7 +2263,7 @@ packages:
     engines: {node: '>= 6'}
 
   human-signals@2.1.0:
-    resolution: {integrity: sha512-B4FFZ6q/T2jhhksgkbEW3HBvWIfDW85snkQgawt07S7J5QXTk6BkNV+0yAeZrM5QpMAdYlocGoljn0sJ/WQkFw==}
+    resolution: {integrity: sha1-3JH8ukLk0G5Kuu0zs+ejwC9RTqA=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/human-signals/-/human-signals-2.1.0.tgz}
     engines: {node: '>=10.17.0'}
 
   ignore-walk@5.0.1:
@@ -2421,7 +2403,7 @@ packages:
     engines: {node: '>= 0.4'}
 
   is-stream@2.0.1:
-    resolution: {integrity: sha512-hFoiJiTl63nn+kstHGBtewWSKnQLpyb155KHheA1l39uvtO9nWIop1p3udqPcUd/xbF1VLMO4n7OI6p7RbngDg==}
+    resolution: {integrity: sha1-+sHj1TuXrVqdCunO8jifWBClwHc=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/is-stream/-/is-stream-2.0.1.tgz}
     engines: {node: '>=8'}
 
   is-string@1.1.1:
@@ -2765,7 +2747,7 @@ packages:
     engines: {node: '>=10'}
 
   merge-stream@2.0.0:
-    resolution: {integrity: sha512-abv/qOcuPfk3URPfDzmZU1LKmuw8kT+0nIHvKrKgFrwifol/doWcdA4ZqsWQ8ENrFKkd67Mfpo/LovbIUsbt3w==}
+    resolution: {integrity: sha1-UoI2KaFN0AyXcPtq1H3GMQ8sH2A=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/merge-stream/-/merge-stream-2.0.0.tgz}
 
   merge2@1.4.1:
     resolution: {integrity: sha512-8q7VEgMJW4J8tcfVPy8g09NcQwZdbwFEqhe/WZkoIzjn/3TGDwtOCYtXGxA3O8tPzpczCCDgv+P2P5y00ZJOOg==}
@@ -2780,7 +2762,7 @@ packages:
     engines: {node: '>= 0.6'}
 
   mimic-fn@2.1.0:
-    resolution: {integrity: sha512-OqbOk5oEQeAZ8WXWydlu9HJjz9WVdEIvamMCcXmuqUYjTknH/sqsWvhQ3vgwKFRR1HpjvNBKQ37nbJgYzGqGcg==}
+    resolution: {integrity: sha1-ftLCzMyvhNP/y3pptXcR/CCDQBs=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/mimic-fn/-/mimic-fn-2.1.0.tgz}
     engines: {node: '>=6'}
 
   mimic-fn@3.1.0:
@@ -2956,7 +2938,7 @@ packages:
     hasBin: true
 
   npm-run-path@4.0.1:
-    resolution: {integrity: sha512-S48WzZW777zhNIrn7gxOlISNAqi9ZC/uQFnRdbeIHhZhCA6UqpkOT8T1G7BvfdgP4Er8gF4sUbaS0i7QvIfCWw==}
+    resolution: {integrity: sha1-t+zR5e1T2o43pV4cImnguX7XSOo=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/npm-run-path/-/npm-run-path-4.0.1.tgz}
     engines: {node: '>=8'}
 
   nth-check@2.1.1:
@@ -3002,7 +2984,7 @@ packages:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
 
   onetime@5.1.2:
-    resolution: {integrity: sha512-kbpaSSGJTWdAY5KPVeMOKXSrPtr8C8C7wodJbcsd51jRnmD+GZu8Y0VoU6Dm5Z4vWr0Ig/1NKuWRKf7j5aaYSg==}
+    resolution: {integrity: sha1-0Oluu1awdHbfHdnEgG5SN5hcpF4=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/onetime/-/onetime-5.1.2.tgz}
     engines: {node: '>=6'}
 
   optionator@0.9.4:
@@ -3230,11 +3212,6 @@ packages:
   rfc4648@1.5.4:
     resolution: {integrity: sha1-EXTAr7pyQjoLcMOG7P64CqYbBco=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/rfc4648/-/rfc4648-1.5.4.tgz}
 
-  rimraf@3.0.2:
-    resolution: {integrity: sha1-8aVAK6YiCtUswSgrrBrjqkn9Bho=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/rimraf/-/rimraf-3.0.2.tgz}
-    deprecated: Rimraf versions prior to v4 are no longer supported
-    hasBin: true
-
   run-parallel@1.2.0:
     resolution: {integrity: sha512-5l4VyZR86LZ/lDxZTR6jqL8AFE2S0IFLMP26AbjsLVADxHdhB/c0GUsH+y39UfCi3dzz8OlQuPmnaJOMoDHQBA==}
 
@@ -3328,7 +3305,7 @@ packages:
     engines: {node: '>= 0.4'}
 
   signal-exit@3.0.7:
-    resolution: {integrity: sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==}
+    resolution: {integrity: sha1-qaF2f4r4QVURTqq9c/mSc8j1mtk=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/signal-exit/-/signal-exit-3.0.7.tgz}
 
   signal-exit@4.1.0:
     resolution: {integrity: sha512-bzyZ1e88w9O1iNJbKnOlvYTrWPDl46O1bG0D3XInv+9tkPrxrN8jUUTiFlDkkmKWgn1M6CfIA13SuGqOa9Korw==}
@@ -3459,7 +3436,7 @@ packages:
     engines: {node: '>=8'}
 
   strip-final-newline@2.0.0:
-    resolution: {integrity: sha512-BrpvfNAE3dcvq7ll3xVumzjKjZQ5tI1sEUIKr3Uoks0XUl45St3FlatVqef9prk4jRDzhW6WZg+3bk93y6pLjA==}
+    resolution: {integrity: sha1-ibhS+y/L6Tb29LMYevsKEsGrWK0=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/strip-final-newline/-/strip-final-newline-2.0.0.tgz}
     engines: {node: '>=6'}
 
   strip-json-comments@3.1.1:
@@ -4564,27 +4541,6 @@ snapshots:
       p-settle: 4.1.1
       ramda: 0.27.2
 
-  '@pnpm/lockfile-file@8.1.8(@pnpm/logger@5.0.0)':
-    dependencies:
-      '@pnpm/constants': 7.1.1
-      '@pnpm/dependency-path': 2.1.8
-      '@pnpm/error': 5.0.3
-      '@pnpm/git-utils': 1.0.0
-      '@pnpm/lockfile-types': 5.1.5
-      '@pnpm/logger': 5.0.0
-      '@pnpm/merge-lockfile-changes': 5.0.7
-      '@pnpm/types': 9.4.2
-      '@pnpm/util.lex-comparator': 1.0.0
-      '@zkochan/rimraf': 2.1.3
-      comver-to-semver: 1.0.0
-      js-yaml: '@zkochan/js-yaml@0.0.6'
-      normalize-path: 3.0.0
-      ramda: '@pnpm/ramda@0.28.1'
-      semver: 7.7.4
-      sort-keys: 4.2.0
-      strip-bom: 4.0.0
-      write-file-atomic: 5.0.1
-
   '@pnpm/lockfile-types@5.1.5':
     dependencies:
       '@pnpm/types': 9.4.2
@@ -4725,8 +4681,6 @@ snapshots:
   '@pnpm/types@9.4.2': {}
 
   '@pnpm/types@900.0.0': {}
-
-  '@pnpm/util.lex-comparator@1.0.0': {}
 
   '@pnpm/util.lex-comparator@3.0.2': {}
 
@@ -5007,8 +4961,14 @@ snapshots:
   '@rushstack/rush-pnpm-kit-v8@file:../../../libraries/rush-pnpm-kit-v8':
     dependencies:
       '@pnpm/dependency-path-pnpm-v8': '@pnpm/dependency-path@2.1.8'
-      '@pnpm/lockfile-file-pnpm-lock-v6': '@pnpm/lockfile-file@8.1.8(@pnpm/logger@5.0.0)'
+      '@pnpm/error-pnpm-v8': '@pnpm/error@5.0.3'
+      '@pnpm/git-utils-pnpm-v8': '@pnpm/git-utils@1.0.0'
+      '@pnpm/lockfile-types-pnpm-lock-v6': '@pnpm/lockfile-types@5.1.5'
       '@pnpm/logger': 5.0.0
+      '@pnpm/merge-lockfile-changes-pnpm-v8': '@pnpm/merge-lockfile-changes@5.0.7'
+      comver-to-semver: 1.0.0
+      js-yaml: 4.3.2
+      semver: 7.7.4
 
   '@rushstack/rush-pnpm-kit-v9@file:../../../libraries/rush-pnpm-kit-v9':
     dependencies:
@@ -5486,14 +5446,6 @@ snapshots:
   '@zkochan/js-yaml@0.0.11':
     dependencies:
       argparse: 2.0.1
-
-  '@zkochan/js-yaml@0.0.6':
-    dependencies:
-      argparse: 2.0.1
-
-  '@zkochan/rimraf@2.1.3':
-    dependencies:
-      rimraf: 3.0.2
 
   '@zkochan/rimraf@3.0.2': {}
 
@@ -7772,10 +7724,6 @@ snapshots:
   reusify@1.1.0: {}
 
   rfc4648@1.5.4: {}
-
-  rimraf@3.0.2:
-    dependencies:
-      glob: 7.2.3
 
   run-parallel@1.2.0:
     dependencies:

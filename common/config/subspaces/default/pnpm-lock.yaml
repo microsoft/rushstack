@@ -4455,16 +4455,40 @@ importers:
       '@pnpm/dependency-path-pnpm-v8':
         specifier: npm:@pnpm/dependency-path@~2.1.8
         version: '@pnpm/dependency-path@2.1.8'
-      '@pnpm/lockfile-file-pnpm-lock-v6':
-        specifier: npm:@pnpm/lockfile-file@~8.1.8
-        version: '@pnpm/lockfile-file@8.1.8(@pnpm/logger@5.0.0)'
+      '@pnpm/error-pnpm-v8':
+        specifier: npm:@pnpm/error@~5.0.3
+        version: '@pnpm/error@5.0.3'
+      '@pnpm/git-utils-pnpm-v8':
+        specifier: npm:@pnpm/git-utils@~1.0.0
+        version: '@pnpm/git-utils@1.0.0'
+      '@pnpm/lockfile-types-pnpm-lock-v6':
+        specifier: npm:@pnpm/lockfile-types@~5.1.5
+        version: '@pnpm/lockfile-types@5.1.5'
       '@pnpm/logger':
         specifier: ~5.0.0
         version: 5.0.0
+      '@pnpm/merge-lockfile-changes-pnpm-v8':
+        specifier: npm:@pnpm/merge-lockfile-changes@~5.0.7
+        version: '@pnpm/merge-lockfile-changes@5.0.7'
+      comver-to-semver:
+        specifier: ~1.0.0
+        version: 1.0.0
+      js-yaml:
+        specifier: ~4.3.2
+        version: 4.3.2
+      semver:
+        specifier: ~7.7.4
+        version: 7.7.4
     devDependencies:
       '@rushstack/heft':
         specifier: workspace:*
         version: link:../../apps/heft
+      '@types/js-yaml':
+        specifier: 4.0.9
+        version: 4.0.9
+      '@types/semver':
+        specifier: 7.7.1
+        version: 7.7.1
       local-node-rig:
         specifier: workspace:*
         version: link:../../rigs/local-node-rig
@@ -8904,7 +8928,7 @@ packages:
     engines: {node: '>=18.12'}
 
   '@pnpm/constants@7.1.1':
-    resolution: {integrity: sha512-31pZqMtjwV+Vaq7MaPrT1EoDFSYwye3dp6BiHIGRJmVThCQwySRKM7hCvqqI94epNkqFAAYoWrNynWoRYosGdw==}
+    resolution: {integrity: sha1-PbJhQl/hVCWqITorAD9PYMk3i0M=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/constants/-/constants-7.1.1.tgz}
     engines: {node: '>=16.14'}
 
   '@pnpm/crypto.base32-hash@1.0.1':
@@ -8960,11 +8984,11 @@ packages:
     engines: {node: '>=18.12'}
 
   '@pnpm/error@5.0.3':
-    resolution: {integrity: sha512-ONJU5cUeoeJSy50qOYsMZQHTA/9QKmGgh1ATfEpCLgtbdwqUiwD9MxHNeXUYYI/pocBCz6r1ZCFqiQvO+8SUKA==}
+    resolution: {integrity: sha1-TbufSssLMMNzs8pQJM30lfA/Q4A=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/error/-/error-5.0.3.tgz}
     engines: {node: '>=16.14'}
 
   '@pnpm/git-utils@1.0.0':
-    resolution: {integrity: sha512-lUI+XrzOJN4zdPGOGnFUrmtXAXpXi8wD8OI0nWOZmlh+raqbLzC3VkXu1zgaduOK6YonOcnQW88O+ojav1rAdA==}
+    resolution: {integrity: sha1-hHFKdppjcWCRYk/+juQi146jl6k=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/git-utils/-/git-utils-1.0.0.tgz}
     engines: {node: '>=16.14'}
 
   '@pnpm/git-utils@1000.0.0':
@@ -8982,12 +9006,6 @@ packages:
   '@pnpm/link-bins@5.3.25':
     resolution: {integrity: sha512-9Xq8lLNRHFDqvYPXPgaiKkZ4rtdsm7izwM/cUsFDc5IMnG0QYIVBXQbgwhz2UvjUotbJrvfKLJaCfA3NGBnLDg==}
     engines: {node: '>=10.16'}
-
-  '@pnpm/lockfile-file@8.1.8':
-    resolution: {integrity: sha512-bRadYzGFyFtwiynwp4Mkn7NDNHkgKvJ9xtjsCT5XiE6S8wpzS3W8yx2WzHGk9Mm1J/2wM0F52+NzCWhlz5eIqA==}
-    engines: {node: '>=16.14'}
-    peerDependencies:
-      '@pnpm/logger': ^5.0.0
 
   '@pnpm/lockfile-types@5.1.5':
     resolution: {integrity: sha1-FLhcl23c90dPWmopNRy1eZWdDsg=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/lockfile-types/-/lockfile-types-5.1.5.tgz}
@@ -9032,7 +9050,7 @@ packages:
     engines: {node: '>=12.17'}
 
   '@pnpm/merge-lockfile-changes@5.0.7':
-    resolution: {integrity: sha512-fYmX1+EHv3wg7l4A9FCEkjgEBIHaY6JosknkLk3pL8dbB9k6unjIrF9f2onNtpj3XUlWxZ3aBw9THk/Bf6hKow==}
+    resolution: {integrity: sha1-uWZNtLSWrwCxoBAeGQUyMw4eGxI=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/merge-lockfile-changes/-/merge-lockfile-changes-5.0.7.tgz}
     engines: {node: '>=16.14'}
 
   '@pnpm/object.key-sorting@1000.0.1':
@@ -9107,16 +9125,12 @@ packages:
     engines: {node: '>=14.6'}
 
   '@pnpm/types@9.4.2':
-    resolution: {integrity: sha512-g1hcF8Nv4gd76POilz9gD4LITAPXOe5nX4ijgr8ixCbLQZfcpYiMfJ+C1RlMNRUDo8vhlNB4O3bUlxmT6EAQXA==}
+    resolution: {integrity: sha1-CjTDxB1UUkYdjYlYN0pyf5xGz7I=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@pnpm/types/-/types-9.4.2.tgz}
     engines: {node: '>=16.14'}
 
   '@pnpm/types@900.0.0':
     resolution: {integrity: sha512-GucC9h/EVbU03Kl7M/FqVes1s5RCQaGCW2f41lFA7VqqHWQElR6k1q33iF6f6fXDUSCdzB1IUxSq9ghP2J+8Pw==}
     engines: {node: '>=18.12'}
-
-  '@pnpm/util.lex-comparator@1.0.0':
-    resolution: {integrity: sha512-3aBQPHntVgk5AweBWZn+1I/fqZ9krK/w01197aYVkAJQGftb+BVWgEepxY5GChjSW12j52XX+CmfynYZ/p0DFQ==}
-    engines: {node: '>=12.22.0'}
 
   '@pnpm/util.lex-comparator@3.0.2':
     resolution: {integrity: sha512-blFO4Ws97tWv/SNE6N39ZdGmZBrocXnBOfVp0ln4kELmns4pGPZizqyRtR8EjfOLMLstbmNCTReBoDvLz1isVg==}
@@ -11200,14 +11214,6 @@ packages:
     resolution: {integrity: sha1-T2aH2CGxW1MG1Z391Mu32K5wHI0=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@zkochan/js-yaml/-/js-yaml-0.0.11.tgz}
     hasBin: true
 
-  '@zkochan/js-yaml@0.0.6':
-    resolution: {integrity: sha1-l18LMG5wXii4BooHc3+kbT/ASCY=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@zkochan/js-yaml/-/js-yaml-0.0.6.tgz}
-    hasBin: true
-
-  '@zkochan/rimraf@2.1.3':
-    resolution: {integrity: sha512-mCfR3gylCzPC+iqdxEA6z5SxJeOgzgbwmyxanKriIne5qZLswDe/M43aD3p5MNzwzXRhbZg/OX+MpES6Zk1a6A==}
-    engines: {node: '>=12.10'}
-
   '@zkochan/rimraf@3.0.2':
     resolution: {integrity: sha512-GBf4ua7ogWTr7fATnzk/JLowZDBnBJMm8RkMaC/KcvxZ9gxbMWix0/jImd815LmqKyIHZ7h7lADRddGMdGBuCA==}
     engines: {node: '>=18.12'}
@@ -12345,7 +12351,7 @@ packages:
     resolution: {integrity: sha512-UCB0ioiyj8CRjtrvaceBLqqhZCVP+1B8+NWQhmdsm0VXOJtobBCf1dBQmebCCo34qZmUwZfIH2MZLqNHazrfjg==}
 
   comver-to-semver@1.0.0:
-    resolution: {integrity: sha512-gcGtbRxjwROQOdXLUWH1fQAXqThUVRZ219aAwgtX3KfYw429/Zv6EIJRf5TBSzWdAGwePmqH7w70WTaX4MDqag==}
+    resolution: {integrity: sha1-bD86+dehFVu9fteFtA9PSocGYZU=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/comver-to-semver/-/comver-to-semver-1.0.0.tgz}
     engines: {node: '>=12.17'}
 
   concat-map@0.0.1:
@@ -15790,7 +15796,7 @@ packages:
     engines: {node: '>=6'}
 
   mimic-fn@3.1.0:
-    resolution: {integrity: sha512-Ysbi9uYW9hFyfrThdDEQuykN4Ey6BuwPD2kpI5ES/nFTDn/98yxYNLZJcgUAKPT/mcrLLKaGzJR9YVxJrIdASQ==}
+    resolution: {integrity: sha1-ZXVRRbvz42lUuUnBZFBCdFHVynQ=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/mimic-fn/-/mimic-fn-3.1.0.tgz}
     engines: {node: '>=8'}
 
   mimic-response@1.0.1:
@@ -16490,7 +16496,7 @@ packages:
     engines: {node: '>=4'}
 
   path-key@3.1.1:
-    resolution: {integrity: sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==}
+    resolution: {integrity: sha1-WB9q3mWMu6ZaDTOA3ndTKVBU83U=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/path-key/-/path-key-3.1.1.tgz}
     engines: {node: '>=8'}
 
   path-name@1.0.0:
@@ -24298,27 +24304,6 @@ snapshots:
       p-settle: 4.1.1
       ramda: 0.27.2
 
-  '@pnpm/lockfile-file@8.1.8(@pnpm/logger@5.0.0)':
-    dependencies:
-      '@pnpm/constants': 7.1.1
-      '@pnpm/dependency-path': 2.1.8
-      '@pnpm/error': 5.0.3
-      '@pnpm/git-utils': 1.0.0
-      '@pnpm/lockfile-types': 5.1.5
-      '@pnpm/logger': 5.0.0
-      '@pnpm/merge-lockfile-changes': 5.0.7
-      '@pnpm/types': 9.4.2
-      '@pnpm/util.lex-comparator': 1.0.0
-      '@zkochan/rimraf': 2.1.3
-      comver-to-semver: 1.0.0
-      js-yaml: '@zkochan/js-yaml@0.0.6'
-      normalize-path: 3.0.0
-      ramda: '@pnpm/ramda@0.28.1'
-      semver: 7.7.4
-      sort-keys: 4.2.0
-      strip-bom: 4.0.0
-      write-file-atomic: 5.0.1
-
   '@pnpm/lockfile-types@5.1.5':
     dependencies:
       '@pnpm/types': 9.4.2
@@ -24471,8 +24456,6 @@ snapshots:
   '@pnpm/types@9.4.2': {}
 
   '@pnpm/types@900.0.0': {}
-
-  '@pnpm/util.lex-comparator@1.0.0': {}
 
   '@pnpm/util.lex-comparator@3.0.2': {}
 
@@ -28338,14 +28321,6 @@ snapshots:
   '@zkochan/js-yaml@0.0.11':
     dependencies:
       argparse: 2.0.1
-
-  '@zkochan/js-yaml@0.0.6':
-    dependencies:
-      argparse: 2.0.1
-
-  '@zkochan/rimraf@2.1.3':
-    dependencies:
-      rimraf: 3.0.2
 
   '@zkochan/rimraf@3.0.2': {}
 

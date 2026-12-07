@@ -127,6 +127,14 @@
       "allowedCategories": [ "libraries" ]
     },
     {
+      "name": "@pnpm/error",
+      "allowedCategories": [ "libraries" ]
+    },
+    {
+      "name": "@pnpm/git-utils",
+      "allowedCategories": [ "libraries" ]
+    },
+    {
       "name": "@pnpm/link-bins",
       "allowedCategories": [ "libraries" ]
     },
@@ -148,6 +156,10 @@
     },
     {
       "name": "@pnpm/logger",
+      "allowedCategories": [ "libraries" ]
+    },
+    {
+      "name": "@pnpm/merge-lockfile-changes",
       "allowedCategories": [ "libraries" ]
     },
     {
@@ -616,6 +628,10 @@
     },
     {
       "name": "compression",
+      "allowedCategories": [ "libraries" ]
+    },
+    {
+      "name": "comver-to-semver",
       "allowedCategories": [ "libraries" ]
     },
     {
