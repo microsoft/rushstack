@@ -5,3 +5,10 @@
 interface IAmbientInterfaceExample {
   member: number;
 }
+
+// Only the producer sees this optional peer; it is not installed for consumers of the rollup.
+declare module 'scenario-optional-peer' {
+  export interface OptionalCodec {
+    name: string;
+  }
+}
