@@ -92,6 +92,7 @@ export class ExtractorConfig {
     readonly skipLibCheck: boolean;
     readonly tagsToReport: Readonly<Record<`@${string}`, boolean>>;
     readonly testMode: boolean;
+    readonly trimUnusedImports: boolean;
     static tryLoadForFolder(options: IExtractorConfigLoadForFolderOptions): IExtractorConfigPrepareOptions | undefined;
     readonly tsconfigFilePath: string;
     // @internal
@@ -240,6 +241,7 @@ export interface IConfigFile {
     newlineKind?: 'crlf' | 'lf' | 'os';
     projectFolder?: string;
     testMode?: boolean;
+    trimUnusedImports?: boolean;
     // @beta
     tsdocMetadata?: IConfigTsdocMetadata;
 }
