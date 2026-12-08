@@ -58,7 +58,7 @@ export interface IGlobalVirtualStoreValidationOptions {
   usePnpmSyncForInjectedDependencies: boolean | undefined;
 }
 
-export function validateGlobalVirtualStoreOptions(
+export function validateGlobalVirtualStoreOptionsAndGetWarning(
   options: IGlobalVirtualStoreValidationOptions
 ): string | undefined {
   const {
@@ -507,7 +507,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     await InstallHelpers.generateCommonPackageJsonAsync(subspace, undefined, pnpmSettings);
 
     if (EnvironmentConfiguration.enablePnpmGlobalVirtualStore) {
-      const globalVirtualStoreWarning: string | undefined = validateGlobalVirtualStoreOptions({
+      const globalVirtualStoreWarning: string | undefined = validateGlobalVirtualStoreOptionsAndGetWarning({
         pnpmVersion: this.rushConfiguration.packageManagerToolVersion,
         rushJsonFolder: this.rushConfiguration.rushJsonFolder,
         pnpmStore: this.rushConfiguration.pnpmOptions.pnpmStore,

@@ -218,11 +218,11 @@ export function getCommonTempFlag(
 
   if (currentState.packageManager === 'pnpm' && rushConfiguration.pnpmOptions) {
     currentState.storePath = rushConfiguration.pnpmOptions.pnpmStorePath;
-    if (EnvironmentConfiguration.enablePnpmGlobalVirtualStore) {
-      currentState.pnpmGlobalVirtualStore = true;
-    }
     if (rushConfiguration.pnpmOptions.useWorkspaces) {
       currentState.workspaces = rushConfiguration.pnpmOptions.useWorkspaces;
+      if (EnvironmentConfiguration.enablePnpmGlobalVirtualStore) {
+        currentState.pnpmGlobalVirtualStore = true;
+      }
     }
   }
 

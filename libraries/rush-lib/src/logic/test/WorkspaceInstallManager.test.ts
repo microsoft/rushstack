@@ -10,7 +10,7 @@ import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import {
   WorkspaceInstallManager,
-  validateGlobalVirtualStoreOptions
+  validateGlobalVirtualStoreOptionsAndGetWarning
 } from '../installManager/WorkspaceInstallManager';
 import { PurgeManager } from '../PurgeManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
@@ -26,7 +26,7 @@ describe(WorkspaceInstallManager.name, () => {
   describe('enableGlobalVirtualStore validation', () => {
     it('throws if the configured PNPM version does not support global virtual store', () => {
       expect(() =>
-        validateGlobalVirtualStoreOptions({
+        validateGlobalVirtualStoreOptionsAndGetWarning({
           pnpmVersion: '10.12.0',
           rushJsonFolder: '/repo',
           pnpmStore: 'global',
@@ -42,7 +42,7 @@ describe(WorkspaceInstallManager.name, () => {
 
     it('throws if global virtual store is enabled with a worktree-local PNPM store', () => {
       expect(() =>
-        validateGlobalVirtualStoreOptions({
+        validateGlobalVirtualStoreOptionsAndGetWarning({
           pnpmVersion: '10.12.1',
           rushJsonFolder: '/repo',
           pnpmStore: 'local',
@@ -55,7 +55,7 @@ describe(WorkspaceInstallManager.name, () => {
 
     it('throws if global virtual store is enabled with pnpm-sync for injected dependencies', () => {
       expect(() =>
-        validateGlobalVirtualStoreOptions({
+        validateGlobalVirtualStoreOptionsAndGetWarning({
           pnpmVersion: '10.12.1',
           rushJsonFolder: '/repo',
           pnpmStore: 'global',
@@ -72,7 +72,7 @@ describe(WorkspaceInstallManager.name, () => {
 
     it('warns if the PNPM store path override points inside the Rush repo', () => {
       expect(
-        validateGlobalVirtualStoreOptions({
+        validateGlobalVirtualStoreOptionsAndGetWarning({
           pnpmVersion: '10.12.1',
           rushJsonFolder: '/repo',
           pnpmStore: 'local',
@@ -88,7 +88,7 @@ describe(WorkspaceInstallManager.name, () => {
 
     it('allows global virtual store with a PNPM store path override', () => {
       expect(
-        validateGlobalVirtualStoreOptions({
+        validateGlobalVirtualStoreOptionsAndGetWarning({
           pnpmVersion: '10.12.1',
           rushJsonFolder: '/repo',
           pnpmStore: 'local',
