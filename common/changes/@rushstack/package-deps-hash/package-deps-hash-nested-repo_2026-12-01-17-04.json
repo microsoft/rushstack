@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Skip untracked nested Git repositories, such as a removed submodule left on disk after checkout, when computing repo state. `git hash-object` cannot hash these folders and previously aborted the entire repo-state calculation.",
+      "type": "patch",
+      "packageName": "@rushstack/package-deps-hash"
+    }
+  ],
+  "packageName": "@rushstack/package-deps-hash",
+  "email": "iclanton@users.noreply.github.com"
+}
