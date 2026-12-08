@@ -2,8 +2,8 @@
   "changes": [
     {
       "packageName": "@microsoft/api-extractor",
-      "comment": "Omit unused imports from alpha, beta, and public declaration rollups and API reports.",
-      "type": "patch"
+      "comment": "Add the opt-in trimUnusedImports setting to omit unused imports from alpha, beta, and public declaration rollups and API reports.",
+      "type": "minor"
     }
   ],
   "packageName": "@microsoft/api-extractor"

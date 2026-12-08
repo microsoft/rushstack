@@ -28,7 +28,6 @@ interface IContext {
   collector: Collector;
   reportVariant: ApiReportVariant;
   alreadyProcessedSignatures: Set<Span>;
-  referencedImports: Set<CollectorEntity> | undefined;
 }
 
 const _trimSpacesRegExp: RegExp = / +$/gm;
@@ -90,16 +89,18 @@ export class ApiReportGenerator {
     }
     header.ensureSkippedLine();
 
-    // Emit the report body once, then fill in its imports. A rollup may include declarations the report omits.
-    const writer: IndentedWriter = new IndentedWriter();
+    const trimImports: boolean = collector.extractorConfig.trimUnusedImports && reportVariant !== 'complete';
+    const writer: IndentedWriter = trimImports ? new IndentedWriter() : header;
     writer.trimLeadingSpaces = true;
-    const referencedImports: Set<CollectorEntity> | undefined =
-      reportVariant === 'complete' ? undefined : new Set();
+    if (!trimImports) {
+      DtsEmitHelpers.emitImports(header, collector);
+      header.ensureSkippedLine();
+    }
+
     const context: IContext = {
       collector,
       reportVariant,
-      alreadyProcessedSignatures: new Set(),
-      referencedImports
+      alreadyProcessedSignatures: new Set()
     };
 
     // Emit the regular declarations
@@ -219,9 +220,7 @@ export class ApiReportGenerator {
               );
             }
 
-            exportClauses.push(
-              DtsEmitHelpers.getNamespaceExportClause(exportedName, collectorEntity, referencedImports)
-            );
+            exportClauses.push(DtsEmitHelpers.getNamespaceExportClause(exportedName, collectorEntity));
           }
           writer.writeLine(exportClauses.join(',\n'));
 
@@ -241,7 +240,7 @@ export class ApiReportGenerator {
             }
           }
 
-          DtsEmitHelpers.emitNamedExport(writer, exportToEmit.exportName, entity, referencedImports);
+          DtsEmitHelpers.emitNamedExport(writer, exportToEmit.exportName, entity);
         }
         writer.ensureSkippedLine();
       }
@@ -269,15 +268,16 @@ export class ApiReportGenerator {
       _writeLineAsComments(writer, '(No @packageDocumentation comment for this package)');
     }
 
-    // Write the closing delimiter for the Markdown code fence
     writer.ensureSkippedLine();
-    writer.writeLine('```');
+    const body: string = writer.toString();
+    let prefix: string = '';
+    if (trimImports) {
+      DtsEmitHelpers.emitImports(header, collector, body);
+      header.ensureSkippedLine();
+      prefix = header.toString();
+    }
 
-    DtsEmitHelpers.emitImports(header, collector, referencedImports);
-    header.ensureSkippedLine();
-
-    // Remove any trailing spaces
-    return (header.toString() + writer.toString()).replace(_trimSpacesRegExp, '');
+    return (prefix + body + '```\n').replace(_trimSpacesRegExp, '');
   }
 }
 
@@ -291,7 +291,7 @@ function _modifySpan(
   insideTypeLiteral: boolean,
   context: IContext
 ): void {
-  const { collector, reportVariant, referencedImports } = context;
+  const { collector, reportVariant } = context;
 
   // Should we process this declaration at all?
   if (!_shouldIncludeDeclaration(collector, astDeclaration, reportVariant)) {
@@ -403,7 +403,7 @@ function _modifySpan(
       break;
 
     case ts.SyntaxKind.Identifier:
-      DtsEmitHelpers.modifyIdentifierSpan(collector, span, referencedImports);
+      DtsEmitHelpers.modifyIdentifierSpan(collector, span);
       break;
 
     case ts.SyntaxKind.TypeLiteral:
@@ -415,7 +415,6 @@ function _modifySpan(
         collector,
         span,
         astDeclaration,
-        referencedImports,
         (childSpan, childAstDeclaration) => {
           _modifySpan(childSpan, entity, childAstDeclaration, insideTypeLiteral, context);
         }

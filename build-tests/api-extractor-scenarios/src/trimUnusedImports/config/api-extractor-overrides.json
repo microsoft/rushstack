@@ -1,4 +1,5 @@
 {
+  "trimUnusedImports": true,
   "apiReport": {
     "enabled": true,
     "reportFolder": "<projectFolder>/temp/etc/trimUnusedImports",

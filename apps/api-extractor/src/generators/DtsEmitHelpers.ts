@@ -24,27 +24,35 @@ function getReferencedName(entity: CollectorEntity): string {
   return nameForEmit;
 }
 
-function trackImportReference(
-  entity: CollectorEntity,
-  referencedImports: Set<CollectorEntity> | undefined
-): void {
-  if (referencedImports && entity.astEntity instanceof AstImport) {
-    referencedImports.add(entity);
+function collectIdentifiers(body: string): Set<string> {
+  const names: Set<string> = new Set();
+  function visit(node: ts.Node): void {
+    if (ts.isIdentifier(node)) {
+      names.add(node.text);
+    } else {
+      ts.forEachChild(node, visit);
+    }
   }
+
+  // Parse only the emitted declarations: trimming comments and string contents are not references.
+  visit(
+    ts.createSourceFile('body.d.ts', body, {
+      languageVersion: ts.ScriptTarget.Latest,
+      jsDocParsingMode: ts.JSDocParsingMode.ParseNone
+    })
+  );
+  return names;
 }
 
 /**
  * Some common code shared between DtsRollupGenerator and ApiReportGenerator.
  */
 export class DtsEmitHelpers {
-  public static emitImports(
-    writer: IndentedWriter,
-    collector: Collector,
-    referencedImports: ReadonlySet<CollectorEntity> | undefined
-  ): void {
-    // Keep collector order. A retained signature may reference an external symbol with a less public release tag.
+  public static emitImports(writer: IndentedWriter, collector: Collector, trimmedBody?: string): void {
+    const names: Set<string> | undefined =
+      trimmedBody === undefined ? undefined : collectIdentifiers(trimmedBody);
     for (const entity of collector.entities) {
-      if (entity.astEntity instanceof AstImport && (!referencedImports || referencedImports.has(entity))) {
+      if (entity.astEntity instanceof AstImport && (!names || names.has(getReferencedName(entity)))) {
         DtsEmitHelpers.emitImport(writer, entity, entity.astEntity);
       }
     }
@@ -107,11 +115,9 @@ export class DtsEmitHelpers {
   public static emitNamedExport(
     writer: IndentedWriter,
     exportName: string,
-    collectorEntity: CollectorEntity,
-    referencedImports: Set<CollectorEntity> | undefined
+    collectorEntity: CollectorEntity
   ): void {
     const localName: string = getReferencedName(collectorEntity);
-    trackImportReference(collectorEntity, referencedImports);
     if (exportName === ts.InternalSymbolName.Default) {
       writer.writeLine(`export default ${localName};`);
     } else if (localName !== exportName) {
@@ -121,13 +127,8 @@ export class DtsEmitHelpers {
     }
   }
 
-  public static getNamespaceExportClause(
-    exportName: string,
-    entity: CollectorEntity,
-    referencedImports: Set<CollectorEntity> | undefined
-  ): string {
+  public static getNamespaceExportClause(exportName: string, entity: CollectorEntity): string {
     const localName: string = getReferencedName(entity);
-    trackImportReference(entity, referencedImports);
     if (localName === exportName) {
       return localName;
     }
@@ -147,15 +148,10 @@ export class DtsEmitHelpers {
     }
   }
 
-  public static modifyIdentifierSpan(
-    collector: Collector,
-    span: Span,
-    referencedImports: Set<CollectorEntity> | undefined
-  ): void {
+  public static modifyIdentifierSpan(collector: Collector, span: Span): void {
     const entity: CollectorEntity | undefined = collector.tryGetEntityForNode(span.node as ts.Identifier);
     if (entity) {
       span.modification.prefix = getReferencedName(entity);
-      trackImportReference(entity, referencedImports);
     }
   }
 
@@ -163,7 +159,6 @@ export class DtsEmitHelpers {
     collector: Collector,
     span: Span,
     astDeclaration: AstDeclaration,
-    referencedImports: Set<CollectorEntity> | undefined,
     modifyNestedSpan: (childSpan: Span, childAstDeclaration: AstDeclaration) => void
   ): void {
     const node: ts.ImportTypeNode = span.node as ts.ImportTypeNode;
@@ -171,7 +166,6 @@ export class DtsEmitHelpers {
 
     if (referencedEntity) {
       const localName: string = getReferencedName(referencedEntity);
-      trackImportReference(referencedEntity, referencedImports);
 
       let typeArgumentsText: string = '';
 

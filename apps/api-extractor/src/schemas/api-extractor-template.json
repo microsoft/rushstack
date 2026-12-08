@@ -70,6 +70,19 @@
   "bundledPackages": [],
 
   /**
+   * Omit unused import bindings from alpha, beta, and public .d.ts rollups and API reports.
+   * The untrimmed rollup and complete report are unchanged.
+   *
+   * If an otherwise unused import loads a module augmentation needed by your API, add
+   *   /// <reference types="package-name" preserve="true" />
+   * at the top of your entry point before enabling this option (TypeScript 5.5 or later).
+   * This declares the type dependency without adding a JavaScript import.
+   *
+   * DEFAULT VALUE: false
+   */
+  // "trimUnusedImports": true,
+
+  /**
    * Specifies what type of newlines API Extractor should use when writing output files.  By default, the output files
    * will be written with Windows-style newlines.  To use POSIX-style newlines, specify "lf" instead.
    * To use the OS's default newline kind, specify "os".

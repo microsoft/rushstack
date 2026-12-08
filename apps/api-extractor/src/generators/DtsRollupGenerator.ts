@@ -101,17 +101,20 @@ function _generateTypingsFileContent(
   }
   writer.ensureSkippedLine();
 
-  const referencedImports: Set<CollectorEntity> | undefined =
-    dtsKind === DtsRollupKind.InternalRelease ? undefined : new Set();
-  const declarationsWriter: IndentedWriter = new IndentedWriter();
-  declarationsWriter.trimLeadingSpaces = true;
-  _generateDeclarations(collector, declarationsWriter, dtsKind, referencedImports);
-
-  DtsEmitHelpers.emitImports(writer, collector, referencedImports);
-  writer.ensureSkippedLine();
-
-  writer.trimLeadingSpaces = false;
-  writer.write(declarationsWriter.toString());
+  if (collector.extractorConfig.trimUnusedImports && dtsKind !== DtsRollupKind.InternalRelease) {
+    const declarationsWriter: IndentedWriter = new IndentedWriter();
+    declarationsWriter.trimLeadingSpaces = true;
+    _generateDeclarations(collector, declarationsWriter, dtsKind);
+    const body: string = declarationsWriter.toString();
+    DtsEmitHelpers.emitImports(writer, collector, body);
+    writer.ensureSkippedLine();
+    writer.trimLeadingSpaces = false;
+    writer.write(body);
+  } else {
+    DtsEmitHelpers.emitImports(writer, collector);
+    writer.ensureSkippedLine();
+    _generateDeclarations(collector, writer, dtsKind);
+  }
 
   DtsEmitHelpers.emitStarExports(writer, collector);
 
@@ -121,12 +124,7 @@ function _generateTypingsFileContent(
   writer.writeLine('export { }');
 }
 
-function _generateDeclarations(
-  collector: Collector,
-  writer: IndentedWriter,
-  dtsKind: DtsRollupKind,
-  referencedImports: Set<CollectorEntity> | undefined
-): void {
+function _generateDeclarations(collector: Collector, writer: IndentedWriter, dtsKind: DtsRollupKind): void {
   // Emit the regular declarations
   for (const entity of collector.entities) {
     const astEntity: AstEntity = entity.astEntity;
@@ -156,7 +154,7 @@ function _generateDeclarations(
           continue;
         } else {
           const span: Span = new Span(astDeclaration.declaration);
-          _modifySpan(collector, span, entity, astDeclaration, dtsKind, referencedImports);
+          _modifySpan(collector, span, entity, astDeclaration, dtsKind);
           writer.ensureSkippedLine();
           span.writeModifiedText(writer);
           writer.ensureNewLine();
@@ -225,9 +223,7 @@ function _generateDeclarations(
           continue;
         }
 
-        exportClauses.push(
-          DtsEmitHelpers.getNamespaceExportClause(exportedName, collectorEntity, referencedImports)
-        );
+        exportClauses.push(DtsEmitHelpers.getNamespaceExportClause(exportedName, collectorEntity));
       }
       writer.writeLine(exportClauses.join(',\n'));
 
@@ -239,7 +235,7 @@ function _generateDeclarations(
 
     if (!entity.shouldInlineExport) {
       for (const exportName of entity.exportNames) {
-        DtsEmitHelpers.emitNamedExport(writer, exportName, entity, referencedImports);
+        DtsEmitHelpers.emitNamedExport(writer, exportName, entity);
       }
     }
 
@@ -255,8 +251,7 @@ function _modifySpan(
   span: Span,
   entity: CollectorEntity,
   astDeclaration: AstDeclaration,
-  dtsKind: DtsRollupKind,
-  referencedImports: Set<CollectorEntity> | undefined
+  dtsKind: DtsRollupKind
 ): void {
   const previousSpan: Span | undefined = span.previousSibling;
 
@@ -363,7 +358,7 @@ function _modifySpan(
       break;
 
     case ts.SyntaxKind.Identifier:
-      DtsEmitHelpers.modifyIdentifierSpan(collector, span, referencedImports);
+      DtsEmitHelpers.modifyIdentifierSpan(collector, span);
       break;
 
     case ts.SyntaxKind.ImportType:
@@ -371,9 +366,8 @@ function _modifySpan(
         collector,
         span,
         astDeclaration,
-        referencedImports,
         (childSpan, childAstDeclaration) => {
-          _modifySpan(collector, childSpan, entity, childAstDeclaration, dtsKind, referencedImports);
+          _modifySpan(collector, childSpan, entity, childAstDeclaration, dtsKind);
         }
       );
       break;
@@ -447,7 +441,7 @@ function _modifySpan(
       }
 
       if (!trimmed) {
-        _modifySpan(collector, child, entity, childAstDeclaration, dtsKind, referencedImports);
+        _modifySpan(collector, child, entity, childAstDeclaration, dtsKind);
       }
     }
   }
