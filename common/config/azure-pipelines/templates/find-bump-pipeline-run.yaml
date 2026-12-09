@@ -1,3 +1,6 @@
+# Cross-project lookups require the publishing project's Build Service identity to have
+# View project-level information in the source project, plus View builds and
+# View build pipeline on the source pipeline.
 parameters:
   - name: PipelineId
     type: number
@@ -36,16 +39,22 @@ steps:
       echo "-H \"${AUTH_HEADER}\"" > "$CURL_CONFIG"
       echo '-H "Accept: application/vnd.github+json"' >> "$CURL_CONFIG"
 
-      github_api() {
+      api_request() {
+        local api_name="$1"
+        shift
         local response http_code body
-        response=$(curl -s -w "\n%{http_code}" -K "$CURL_CONFIG" "$@")
+        if ! response=$(curl -sS -w "\n%{http_code}" "$@"); then
+          echo "##[error]${api_name} API request failed." >&2
+          return 1
+        fi
+
         http_code=$(echo "$response" | tail -n1)
         body=$(echo "$response" | sed '$d')
 
         if [[ "$http_code" -ge 200 && "$http_code" -lt 300 ]]; then
           echo "$body"
         else
-          echo "##[error]GitHub API returned HTTP ${http_code}:" >&2
+          echo "##[error]${api_name} API returned HTTP ${http_code}:" >&2
           echo "$body" >&2
           return 1
         fi
@@ -60,7 +69,7 @@ steps:
       set_output_variable BumpPipelineDefinitionId "$PIPELINE_ID"
 
       echo "Looking up merged PR for commit ${{ parameters.CommitSha }}"
-      PR_JSON=$(github_api "https://api.github.com/repos/${REPO_SLUG}/commits/${{ parameters.CommitSha }}/pulls")
+      PR_JSON=$(api_request GitHub -K "$CURL_CONFIG" "https://api.github.com/repos/${REPO_SLUG}/commits/${{ parameters.CommitSha }}/pulls")
       PR_NUMBER=$(echo "$PR_JSON" | jq 'map(select(.merged_at != null))[0].number // empty')
       HEAD_SHA=$(echo "$PR_JSON" | jq -r 'map(select(.merged_at != null))[0].head.sha // empty')
 
@@ -75,8 +84,26 @@ steps:
       ENCODED_TAG=$(url_encode "$BUMP_TAG")
       BUILDS_URL="${SYSTEM_COLLECTIONURI}${{ parameters.TeamProject }}/_apis/build/builds?definitions=${PIPELINE_ID}&tagFilters=${ENCODED_TAG}&queryOrder=finishTimeDescending&\$top=1&api-version=7.1"
 
+      if [ -z "${SYSTEM_ACCESSTOKEN:-}" ]; then
+        echo "##[error]System.AccessToken is missing; cannot authenticate to Azure DevOps." >&2
+        exit 1
+      fi
+
       echo "Searching for bump pipeline build tagged ${BUMP_TAG}"
-      BUILD_RESPONSE=$(curl -sS -u ":${SYSTEM_ACCESSTOKEN}" "$BUILDS_URL")
+      BUILD_RESPONSE=$(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/json"\n' "$SYSTEM_ACCESSTOKEN" |
+        api_request "Azure DevOps" --config - "$BUILDS_URL")
+
+      if ! echo "$BUILD_RESPONSE" | jq -e '
+        type == "object" and
+        (.value | type == "array") and
+        (.count == (.value | length)) and
+        all(.value[]; (.id | type == "number") and .id > 0)
+      ' > /dev/null; then
+        echo "##[error]Azure DevOps returned an invalid builds response:" >&2
+        echo "$BUILD_RESPONSE" >&2
+        exit 1
+      fi
+
       BUILD_ID=$(echo "$BUILD_RESPONSE" | jq -r '.value[0].id // empty')
 
       if [ -z "$BUILD_ID" ]; then
