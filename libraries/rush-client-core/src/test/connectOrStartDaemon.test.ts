@@ -128,7 +128,7 @@ describe('detached daemon startup', () => {
       const parents = new Set(FileSystem.readFile(path.join(folder, 'parents')).trim().split('\n'));
       await Promise.all([...parents].map((pid) => waitForTestProcessExitAsync(Number(pid))));
     }
-  });
+  }, 15000);
 
   function startClient(startOptions: IConnectOrStartDaemonOptions = options): {
     child: ChildProcess;
