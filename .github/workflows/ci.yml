@@ -57,6 +57,11 @@ jobs:
         with:
           node-version: ${{ matrix.NodeVersion }}
 
+      - name: Test pipeline helpers
+        if: runner.os == 'Linux'
+        run: node --test common/config/azure-pipelines/test/pipeline-helpers.test.js
+        working-directory: repo-a
+
       - name: Verify Change Logs
         run: node common/scripts/install-run-rush.js change --verify
         working-directory: repo-a

@@ -202,62 +202,49 @@ extends:
             steps:
               - checkout: none
 
-              - pwsh: |
-                  $ErrorActionPreference = 'Stop'
-                  $resources = @{
-                    esrpPublishRushstack = @{
-                      definition = $env:RUSHSTACK_DEFINITION
-                      run = $env:RUSHSTACK_RUN
-                    }
-                    esrpPublishRush = @{
-                      definition = $env:RUSH_DEFINITION
-                      run = $env:RUSH_RUN
-                    }
-                  }
-                  $resource = $resources[$env:TRIGGERING_ALIAS]
-                  if (-not $resource) {
-                    throw "Unsupported API documentation trigger: $env:TRIGGERING_ALIAS"
-                  }
+              - bash: |
+                  set -euo pipefail
+                  case "$TRIGGERING_ALIAS" in
+                    esrpPublishRushstack)
+                      definition_id="$RUSHSTACK_DEFINITION"
+                      run_id="$RUSHSTACK_RUN"
+                      ;;
+                    esrpPublishRush)
+                      definition_id="$RUSH_DEFINITION"
+                      run_id="$RUSH_RUN"
+                      ;;
+                    *)
+                      echo "##[error]Unsupported API documentation trigger: $TRIGGERING_ALIAS"
+                      exit 1
+                      ;;
+                  esac
 
-                  $definitionId = [int]$resource.definition
-                  $runId = [int]$resource.run
-                  if ($definitionId -le 0 -or $runId -le 0 -or -not $env:SYSTEM_ACCESSTOKEN) {
-                    throw 'Publishing run identity or System.AccessToken is missing.'
-                  }
-
-                  $url = "${env:SYSTEM_COLLECTIONURI}GitHubProjectsPublish/_apis/build/builds/${runId}?api-version=7.1"
-                  $build = Invoke-RestMethod -Uri $url -Headers @{
-                    Authorization = "Bearer $env:SYSTEM_ACCESSTOKEN"
-                  }
-                  if ($build.definition.id -ne $definitionId) {
-                    throw "Publishing run $runId does not belong to pipeline $definitionId."
-                  }
-
-                  $ready = $build.tags -contains 'api-docs-ready'
-                  Write-Host "API documentation input: $env:TRIGGERING_ALIAS, run $runId, ready=$ready"
-                  Write-Host "##vso[task.setvariable variable=ApiDocsReady;isOutput=true]$($ready.ToString().ToLowerInvariant())"
-                  Write-Host "##vso[task.setvariable variable=PipelineDefinitionId;isOutput=true]$definitionId"
-                  Write-Host "##vso[task.setvariable variable=PipelineRunId;isOutput=true]$runId"
-                  if (-not $ready) {
-                    Write-Host 'Skipping API updates: the run did not complete a non-dry-run publish with API documentation readiness enabled.'
-                  }
-                name: CheckPublish
+                  echo "##vso[task.setvariable variable=PipelineDefinitionId;isOutput=true]${definition_id}"
+                  echo "##vso[task.setvariable variable=PipelineRunId;isOutput=true]${run_id}"
+                name: SelectPipeline
                 displayName: 'Select the exact published API input'
                 env:
-                  SYSTEM_ACCESSTOKEN: $(System.AccessToken)
                   TRIGGERING_ALIAS: $(resources.triggeringAlias)
                   RUSHSTACK_DEFINITION: $(resources.pipeline.esrpPublishRushstack.pipelineID)
                   RUSHSTACK_RUN: $(resources.pipeline.esrpPublishRushstack.runID)
                   RUSH_DEFINITION: $(resources.pipeline.esrpPublishRush.pipelineID)
                   RUSH_RUN: $(resources.pipeline.esrpPublishRush.runID)
 
+              - template: /common/config/azure-pipelines/templates/find-tagged-pipeline-run.yaml@self
+                parameters:
+                  PipelineId: $(SelectPipeline.PipelineDefinitionId)
+                  RunId: $(SelectPipeline.PipelineRunId)
+                  TeamProject: GitHubProjectsPublish
+                  BuildTag: api-docs-ready
+                  Name: CheckPublish
+
           - job: UpdateApiDocs
             displayName: 'Update API docs and create PR'
             dependsOn: CheckApiPublish
-            condition: and(succeeded(), eq(dependencies.CheckApiPublish.outputs['CheckPublish.ApiDocsReady'], 'true'))
+            condition: and(succeeded(), eq(dependencies.CheckApiPublish.outputs['CheckPublish.Found'], 'true'))
             variables:
-              PublishingDefinitionId: $[ dependencies.CheckApiPublish.outputs['CheckPublish.PipelineDefinitionId'] ]
-              PublishingRunId: $[ dependencies.CheckApiPublish.outputs['CheckPublish.PipelineRunId'] ]
+              PublishingDefinitionId: $[ dependencies.CheckApiPublish.outputs['SelectPipeline.PipelineDefinitionId'] ]
+              PublishingRunId: $[ dependencies.CheckApiPublish.outputs['CheckPublish.RunId'] ]
               BROWSERSLIST_IGNORE_OLD_DATA: 1
             pool:
               name: publish-rushstack
@@ -343,9 +330,8 @@ extends:
                     "--force-with-lease=refs/heads/$(BranchName):${expected_head}"
                 displayName: 'Update API docs and commit'
 
-              - template: /common/config/azure-pipelines/templates/push-and-create-github-pr.yaml@self
+              - template: /common/config/azure-pipelines/templates/create-github-pr.yaml@self
                 parameters:
                   BranchName: $(BranchName)
                   PrTitle: $(CommitMessage)
                   PrDescription: 'Automated API documentation update from publishing run $(PublishingRunId).'
-                  SkipPush: true

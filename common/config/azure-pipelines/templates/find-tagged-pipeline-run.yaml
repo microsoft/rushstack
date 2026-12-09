@@ -1,0 +1,115 @@
+# An omitted RunId selects the newest tagged run; otherwise verify the exact run.
+parameters:
+  - name: PipelineId
+    type: string
+  - name: TeamProject
+    type: string
+  - name: BuildTag
+    type: string
+  - name: RunId
+    type: string
+    default: ''
+  - name: Name
+    type: string
+  - name: Condition
+    type: string
+    default: succeeded()
+
+steps:
+  - bash: |
+      set -euo pipefail
+
+      set_output_variable() {
+        echo "##vso[task.setvariable variable=$1;isOutput=true]$2"
+      }
+
+      set_output_variable Found false
+
+      if [[ ! "$PIPELINE_ID" =~ ^[1-9][0-9]*$ ]] ||
+        { [ -n "$RUN_ID" ] && [[ ! "$RUN_ID" =~ ^[1-9][0-9]*$ ]]; } ||
+        [ -z "$BUILD_TAG" ] || [ -z "$TEAM_PROJECT" ] || [ -z "${SYSTEM_ACCESSTOKEN:-}" ]; then
+        echo "##[error]A valid pipeline ID, optional run ID, project, tag, and System.AccessToken are required."
+        exit 1
+      fi
+
+      api_request() {
+        local response http_code body
+        if ! response=$(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/json"\n' "$SYSTEM_ACCESSTOKEN" |
+          curl --config - -sS -w "\n%{http_code}" "$@"); then
+          echo "##[error]Azure DevOps API request failed." >&2
+          return 1
+        fi
+
+        http_code=$(echo "$response" | tail -n1)
+        body=$(echo "$response" | sed '$d')
+        if [[ "$http_code" -ge 200 && "$http_code" -lt 300 ]]; then
+          echo "$body"
+        else
+          echo "##[error]Azure DevOps API returned HTTP ${http_code}:" >&2
+          echo "$body" >&2
+          return 1
+        fi
+      }
+
+      PROJECT_PATH=$(jq -rn --arg value "$TEAM_PROJECT" '$value | @uri')
+      BUILDS_URL="${SYSTEM_COLLECTIONURI}${PROJECT_PATH}/_apis/build/builds"
+      if [ -n "$RUN_ID" ]; then
+        echo "Checking pipeline ${PIPELINE_ID}, run ${RUN_ID}, for tag ${BUILD_TAG}"
+        BUILD=$(api_request "${BUILDS_URL}/${RUN_ID}?api-version=7.1")
+      else
+        echo "Searching pipeline ${PIPELINE_ID} for tag ${BUILD_TAG}"
+        RESPONSE=$(api_request --get "$BUILDS_URL" \
+          --data-urlencode "definitions=${PIPELINE_ID}" \
+          --data-urlencode "tagFilters=${BUILD_TAG}" \
+          --data-urlencode "queryOrder=finishTimeDescending" \
+          --data-urlencode '$top=1' \
+          --data-urlencode 'api-version=7.1')
+        if ! echo "$RESPONSE" | jq -e '
+          type == "object" and (.value | type == "array") and (.count == (.value | length))
+        ' > /dev/null; then
+          echo "##[error]Azure DevOps returned an invalid builds response:"
+          echo "$RESPONSE"
+          exit 1
+        fi
+
+        BUILD=$(echo "$RESPONSE" | jq -c '.value[0] // null')
+        if [ "$BUILD" = "null" ]; then
+          echo "No pipeline run found for tag ${BUILD_TAG}."
+          exit 0
+        fi
+      fi
+
+      if ! echo "$BUILD" | jq -e --argjson definition "$PIPELINE_ID" --arg run "$RUN_ID" '
+        type == "object" and (.id | type == "number") and .id > 0 and (.id | floor) == .id and
+        .definition.id == $definition and ($run == "" or (.id | tostring) == $run) and
+        (.tags == null or (.tags | type == "array"))
+      ' > /dev/null; then
+        echo "##[error]Azure DevOps returned a build with invalid or mismatched identity:"
+        echo "$BUILD"
+        exit 1
+      fi
+
+      BUILD_ID=$(echo "$BUILD" | jq -r '.id')
+      if ! echo "$BUILD" | jq -e --arg tag "$BUILD_TAG" '(.tags // []) | index($tag) != null' > /dev/null; then
+        if [ -z "$RUN_ID" ]; then
+          echo "##[error]The tag-filtered builds response contains a run without the requested tag."
+          exit 1
+        fi
+
+        echo "Pipeline run ${BUILD_ID} does not have tag ${BUILD_TAG}. Skipping."
+        exit 0
+      fi
+
+      echo "Found tagged pipeline run: ${BUILD_ID}"
+      set_output_variable Found true
+      set_output_variable RunId "$BUILD_ID"
+    name: ${{ parameters.Name }}
+    displayName: 'Find tagged pipeline run'
+    condition: ${{ parameters.Condition }}
+    workingDirectory: $(Agent.TempDirectory)
+    env:
+      PIPELINE_ID: ${{ parameters.PipelineId }}
+      TEAM_PROJECT: ${{ parameters.TeamProject }}
+      BUILD_TAG: ${{ parameters.BuildTag }}
+      RUN_ID: ${{ parameters.RunId }}
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
