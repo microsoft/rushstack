@@ -236,7 +236,12 @@ describe(runDaemonStartupAsync.name, () => {
     }
 
     if (errors.length > 1) {
-      throw new AggregateError(errors, 'The launcher-exit regression and its cleanup failed.');
+      const details: string = errors
+        .map((error) => (error instanceof Error ? error.message : String(error)))
+        .join('\n');
+      throw new AggregateError(errors, `The launcher-exit regression and its cleanup failed:\n${details}`, {
+        cause: errors[0]
+      });
     }
   }, 15000);
 });

@@ -106,6 +106,9 @@ the launcher fails. Bound the failure-path join to 3 seconds, leaving headroom
 after a failed 10-second readiness wait. Preserve the primary error and every
 cleanup error, reporting multiple failures with `AggregateError` rather than
 allowing a cleanup exception to replace the primary error.
+Include each failure's message in the aggregate message and retain the primary
+error as its cause: Jest's reporter does not expand the aggregate's `errors`
+array, so retaining the objects alone would hide the PID-specific diagnostics.
 
 Give this test an explicit 15-second Jest timeout, leaving headroom above the
 10-second startup deadline. Keep the existing temporary-folder cleanup helper.
