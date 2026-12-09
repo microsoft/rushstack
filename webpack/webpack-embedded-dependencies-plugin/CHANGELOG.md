@@ -1,6 +1,11 @@
 # Change Log - @rushstack/webpack-embedded-dependencies-plugin
 
-This log was last generated on Fri, 27 Nov 2026 02:53:51 GMT and should not be manually modified.
+This log was last generated on Fri, 04 Dec 2026 01:21:57 GMT and should not be manually modified.
+
+## 0.4.36
+Fri, 04 Dec 2026 01:21:57 GMT
+
+_Version update only_
 
 ## 0.4.35
 Fri, 27 Nov 2026 02:53:51 GMT

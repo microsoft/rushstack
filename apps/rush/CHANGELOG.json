@@ -2,6 +2,38 @@
   "name": "@microsoft/rush",
   "entries": [
     {
+      "version": "5.182.2",
+      "tag": "@microsoft/rush_v5.182.2",
+      "date": "Fri, 04 Dec 2026 01:22:01 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fix a \"TypeError: Invalid comparator\" crash in \"rush install\" when a package in \"preferredVersions\" is referenced through a PNPM catalog or a non-SemVer specifier."
+          },
+          {
+            "comment": "Make version consistency checks compare PNPM catalog references (such as \"catalog:\") by the version they resolve to, and stop \"--make-consistent\" from replacing them with literal versions."
+          },
+          {
+            "comment": "Fix repo-state.json, change detection, and \"rush-pnpm update\" ignoring the PNPM catalogs of subspaces that use common/config/rush/pnpm-config.json."
+          },
+          {
+            "comment": "Fix \"rush install\" failing with ERR_PNPM_OUTDATED_LOCKFILE on PNPM 12 for subspaces with injected workspace dependencies, which now install with \"--prefer-frozen-lockfile\"."
+          },
+          {
+            "comment": "Update the Azure build-cache plugin to @azure/identity ~4.14.1 so that fresh Rush installs use @azure/msal-node 7.1.0 or newer."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Make \"rush add\" and \"rush upgrade-interactive\" aware of PNPM catalogs: they write or keep \"catalog:\" references and update catalog entries in pnpm-config.json instead of writing versions."
+          },
+          {
+            "comment": "Add support for `.tar`, `.tar.gz`, and `.tgz` archives to `rush deploy --create-archive`."
+          }
+        ]
+      }
+    },
+    {
       "version": "5.182.1",
       "tag": "@microsoft/rush_v5.182.1",
       "date": "Fri, 30 Oct 2026 21:34:23 GMT",
