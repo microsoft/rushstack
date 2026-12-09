@@ -20,7 +20,7 @@ steps:
         echo "##vso[task.setvariable variable=${name};isOutput=true]${value}"
       }
 
-      set_output_variable IsVersionBumpMerge false
+      set_output_variable Found false
 
       REPO_SLUG=$(git remote get-url origin | sed -E 's#.*github\.com[:/](.+/[^.]+)(\.git)?$#\1#')
       echo "Repository: ${REPO_SLUG}"
@@ -51,14 +51,6 @@ steps:
         fi
       }
 
-      url_encode() {
-        node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$1"
-      }
-
-      PIPELINE_ID="${{ parameters.PipelineId }}"
-
-      set_output_variable BumpPipelineDefinitionId "$PIPELINE_ID"
-
       echo "Looking up merged PR for commit ${{ parameters.CommitSha }}"
       PR_JSON=$(github_api "https://api.github.com/repos/${REPO_SLUG}/commits/${{ parameters.CommitSha }}/pulls")
       PR_NUMBER=$(echo "$PR_JSON" | jq 'map(select(.merged_at != null))[0].number // empty')
@@ -71,25 +63,54 @@ steps:
 
       echo "Found merged PR #${PR_NUMBER}; head SHA: ${HEAD_SHA}"
 
-      BUMP_TAG="bump-versions|${HEAD_SHA}"
-      ENCODED_TAG=$(url_encode "$BUMP_TAG")
-      BUILDS_URL="${SYSTEM_COLLECTIONURI}${{ parameters.TeamProject }}/_apis/build/builds?definitions=${PIPELINE_ID}&tagFilters=${ENCODED_TAG}&queryOrder=finishTimeDescending&\$top=1&api-version=7.1"
+      set_output_variable Found true
+      set_output_variable BumpTag "bump-versions|${HEAD_SHA}"
+      set_output_variable BumpCommitSha "$HEAD_SHA"
+    name: ${{ parameters.Name }}Pr
+    displayName: 'Find merged version bump PR'
+    workingDirectory: ${{ parameters.WorkingDirectory }}
 
-      echo "Searching for bump pipeline build tagged ${BUMP_TAG}"
-      BUILD_RESPONSE=$(curl -sS -u ":${SYSTEM_ACCESSTOKEN}" "$BUILDS_URL")
-      BUILD_ID=$(echo "$BUILD_RESPONSE" | jq -r '.value[0].id // empty')
+  - template: /common/config/azure-pipelines/templates/find-tagged-pipeline-run.yaml@self
+    parameters:
+      PipelineId: '${{ parameters.PipelineId }}'
+      TeamProject: ${{ parameters.TeamProject }}
+      BuildTag: $(${{ parameters.Name }}Pr.BumpTag)
+      Name: ${{ parameters.Name }}Build
+      Condition: "and(succeeded(), eq(variables['${{ parameters.Name }}Pr.Found'], 'true'))"
 
-      if [ -z "$BUILD_ID" ]; then
-        echo "No bump pipeline build found for tag ${BUMP_TAG}. Skipping publish."
+  - bash: |
+      set -euo pipefail
+
+      set_output_variable() {
+        echo "##vso[task.setvariable variable=$1;isOutput=true]$2"
+      }
+
+      set_output_variable IsVersionBumpMerge false
+      set_output_variable BumpPipelineDefinitionId "${{ parameters.PipelineId }}"
+      if [ "$PR_FOUND" = "false" ]; then
+        echo "No merged version bump PR. Skipping publish."
         exit 0
+      elif [ "$PR_FOUND" != "true" ]; then
+        echo "##[error]Invalid merged PR lookup result."
+        exit 1
       fi
 
-      echo "Found bump pipeline run: ${BUILD_ID}"
+      if [ "$BUILD_FOUND" = "false" ]; then
+        echo "No tagged bump pipeline run. Skipping publish."
+        exit 0
+      elif [ "$BUILD_FOUND" != "true" ]; then
+        echo "##[error]Invalid tagged pipeline lookup result."
+        exit 1
+      fi
+
       set_output_variable IsVersionBumpMerge true
       set_output_variable BumpPipelineRunId "$BUILD_ID"
       set_output_variable BumpCommitSha "$HEAD_SHA"
     name: ${{ parameters.Name }}
     displayName: 'Find Bump Pipeline Run'
-    workingDirectory: ${{ parameters.WorkingDirectory }}
+    workingDirectory: $(Agent.TempDirectory)
     env:
-      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      PR_FOUND: $(${{ parameters.Name }}Pr.Found)
+      BUILD_FOUND: $(${{ parameters.Name }}Build.Found)
+      BUILD_ID: $(${{ parameters.Name }}Build.RunId)
+      HEAD_SHA: $(${{ parameters.Name }}Pr.BumpCommitSha)
