@@ -1,6 +1,13 @@
 # Change Log - @rushstack/package-deps-hash
 
-This log was last generated on Fri, 27 Nov 2026 02:53:51 GMT and should not be manually modified.
+This log was last generated on Wed, 09 Dec 2026 01:19:41 GMT and should not be manually modified.
+
+## 4.8.4
+Wed, 09 Dec 2026 01:19:41 GMT
+
+### Patches
+
+- Skip untracked nested Git repositories, such as a removed submodule left on disk after checkout, when computing repo state. `git hash-object` cannot hash these folders and previously aborted the entire repo-state calculation.
 
 ## 4.8.3
 Fri, 27 Nov 2026 02:53:51 GMT
