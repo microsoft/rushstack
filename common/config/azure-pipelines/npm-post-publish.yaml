@@ -189,19 +189,88 @@ extends:
       # ──────────────────────────────────────────────────────────────────────────
       - stage: UpdateApiDocs
         displayName: 'Update API documentation'
-        dependsOn: WaitForPropagation
+        dependsOn: []
         variables:
           BranchName: 'automated/update-api-docs'
           CommitMessage: 'docs: update API documentation'
         jobs:
-          - job:
+          - job: CheckApiPublish
+            displayName: 'Check whether the triggering run published packages'
+            pool:
+              name: publish-rushstack
+              os: linux
+            steps:
+              - checkout: none
+
+              - pwsh: |
+                  $ErrorActionPreference = 'Stop'
+                  $resources = @{
+                    esrpPublishRushstack = @{
+                      definition = $env:RUSHSTACK_DEFINITION
+                      run = $env:RUSHSTACK_RUN
+                    }
+                    esrpPublishRush = @{
+                      definition = $env:RUSH_DEFINITION
+                      run = $env:RUSH_RUN
+                    }
+                  }
+                  $resource = $resources[$env:TRIGGERING_ALIAS]
+                  if (-not $resource) {
+                    throw "Unsupported API documentation trigger: $env:TRIGGERING_ALIAS"
+                  }
+
+                  $definitionId = [int]$resource.definition
+                  $runId = [int]$resource.run
+                  if ($definitionId -le 0 -or $runId -le 0 -or -not $env:SYSTEM_ACCESSTOKEN) {
+                    throw 'Publishing run identity or System.AccessToken is missing.'
+                  }
+
+                  $url = "${env:SYSTEM_COLLECTIONURI}GitHubProjectsPublish/_apis/build/builds/${runId}?api-version=7.1"
+                  $build = Invoke-RestMethod -Uri $url -Headers @{
+                    Authorization = "Bearer $env:SYSTEM_ACCESSTOKEN"
+                  }
+                  if ($build.definition.id -ne $definitionId) {
+                    throw "Publishing run $runId does not belong to pipeline $definitionId."
+                  }
+
+                  $ready = $build.tags -contains 'api-docs-ready'
+                  Write-Host "API documentation input: $env:TRIGGERING_ALIAS, run $runId, ready=$ready"
+                  Write-Host "##vso[task.setvariable variable=ApiDocsReady;isOutput=true]$($ready.ToString().ToLowerInvariant())"
+                  Write-Host "##vso[task.setvariable variable=PipelineDefinitionId;isOutput=true]$definitionId"
+                  Write-Host "##vso[task.setvariable variable=PipelineRunId;isOutput=true]$runId"
+                  if (-not $ready) {
+                    Write-Host 'Skipping API updates: the run did not complete a non-dry-run publish with API documentation readiness enabled.'
+                  }
+                name: CheckPublish
+                displayName: 'Select the exact published API input'
+                env:
+                  SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                  TRIGGERING_ALIAS: $(resources.triggeringAlias)
+                  RUSHSTACK_DEFINITION: $(resources.pipeline.esrpPublishRushstack.pipelineID)
+                  RUSHSTACK_RUN: $(resources.pipeline.esrpPublishRushstack.runID)
+                  RUSH_DEFINITION: $(resources.pipeline.esrpPublishRush.pipelineID)
+                  RUSH_RUN: $(resources.pipeline.esrpPublishRush.runID)
+
+          - job: UpdateApiDocs
             displayName: 'Update API docs and create PR'
+            dependsOn: CheckApiPublish
+            condition: and(succeeded(), eq(dependencies.CheckApiPublish.outputs['CheckPublish.ApiDocsReady'], 'true'))
+            variables:
+              PublishingDefinitionId: $[ dependencies.CheckApiPublish.outputs['CheckPublish.PipelineDefinitionId'] ]
+              PublishingRunId: $[ dependencies.CheckApiPublish.outputs['CheckPublish.PipelineRunId'] ]
+              BROWSERSLIST_IGNORE_OLD_DATA: 1
             pool:
               name: publish-rushstack
               os: linux
             steps:
               - checkout: rushstackWebsites
                 persistCredentials: true
+
+              - bash: |
+                  set -euo pipefail
+                  git ls-remote origin "refs/heads/$(BranchName)" |
+                    cut -f1 > "$(Agent.TempDirectory)/api-docs-branch-head"
+                displayName: 'Observe the shared API update branch'
 
               - template: /common/config/azure-pipelines/templates/install-node.yaml@self
                 parameters:
@@ -224,42 +293,42 @@ extends:
                   # rushstack-websites doesn't have an `install-run-rush` lockfile checked in
                   DisableInstallRunRushLockfile: true
 
-              # Download the api artifact from the triggering publish pipeline.
-              # AzDO automatically resolves which pipeline resource triggered this run.
               - task: DownloadPipelineArtifact@2
                 displayName: 'Download API review files'
                 inputs:
-                  source: specific
+                  buildType: specific
                   project: GitHubProjectsPublish
-                  pipeline: 'rushstack-esrp-publish'
-                  preferTriggeringPipeline: true
-                  runVersion: latest
-                  artifact: api
-                  path: $(Pipeline.Workspace)/api
+                  definition: $(PublishingDefinitionId)
+                  pipelineId: $(PublishingRunId)
+                  buildVersionToDownload: specific
+                  artifactName: api
+                  targetPath: $(Pipeline.Workspace)/api
 
-              # Run api-documenter with the Docusaurus plugin from the
-              # api.rushstack.io project directory so it picks up
-              # config/api-documenter.json.
               - script: >
-                  npx @microsoft/api-documenter@latest
-                  generate
-                  --input-folder $(Pipeline.Workspace)/api
-                  --output-folder ./docs/pages
+                  node ../../common/scripts/install-run-rushx.js update-api-docs
+                  --api-json-folder "$(Pipeline.Workspace)/api"
                 displayName: 'Generate API documentation'
                 workingDirectory: websites/api.rushstack.io
 
-              # Update the API docs folder in rushstack-websites and commit.
+              - template: /common/config/azure-pipelines/templates/install-run-rush.yaml@self
+                parameters:
+                  Arguments: 'build --to api.rushstack.io --verbose'
+                  DisplayName: 'Build generated API documentation'
+                  DisableInstallRunRushLockfile: true
+
               - bash: |
-                  set -e
+                  set -euo pipefail
 
                   git config --local user.email rushbot@users.noreply.github.com
                   git config --local user.name Rushbot
 
-                  # Move the generated nav data file to the expected location.
-                  mv websites/api.rushstack.io/docs/api_nav.json websites/api.rushstack.io/data/api_nav.json
+                  git add -- websites/api.rushstack.io/docs/pages websites/api.rushstack.io/data/api_nav.json
+                  if ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+                    echo "##[error]API generation changed files outside the generated pages and navigation."
+                    exit 1
+                  fi
 
-                  # Check for changes (tracked and untracked)
-                  if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+                  if git diff --cached --quiet; then
                     echo "No API documentation changes detected."
                     echo "##vso[task.setvariable variable=HasChanges]false"
                     exit 0
@@ -268,12 +337,15 @@ extends:
                   echo "##vso[task.setvariable variable=HasChanges]true"
 
                   git checkout -B $(BranchName)
-                  git add --all
                   git commit -m "$(CommitMessage)"
+                  expected_head=$(cat "$(Agent.TempDirectory)/api-docs-branch-head")
+                  git push origin "HEAD:refs/heads/$(BranchName)" \
+                    "--force-with-lease=refs/heads/$(BranchName):${expected_head}"
                 displayName: 'Update API docs and commit'
 
               - template: /common/config/azure-pipelines/templates/push-and-create-github-pr.yaml@self
                 parameters:
                   BranchName: $(BranchName)
                   PrTitle: $(CommitMessage)
-                  PrDescription: 'Automated PR to update API reference documentation from the latest published packages.'
+                  PrDescription: 'Automated API documentation update from publishing run $(PublishingRunId).'
+                  SkipPush: true

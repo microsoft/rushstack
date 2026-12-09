@@ -168,3 +168,7 @@ stages:
                   packagesPath: $(PackagesPath)
                   npmTag: ${{ parameters.NpmTag }}
                   dryRun: ${{ parameters.DryRun }}
+
+              - ${{ if eq(parameters.DryRun, false) }}:
+                  - bash: echo "##vso[build.addbuildtag]api-docs-ready"
+                    displayName: 'Mark published API documentation as ready'
