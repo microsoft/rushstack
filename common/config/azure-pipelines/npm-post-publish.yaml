@@ -1,8 +1,8 @@
 parameters:
   - name: delayMinutes
-    displayName: 'Minutes to wait for packages to propagate before running'
+    displayName: 'Minutes to wait for packages to propagate through CFS'
     type: number
-    default: 5
+    default: 1440
 
 name: 'Post-publish $(Date:yyyyMMdd).$(Rev:r) (triggered by $(resources.triggeringAlias))'
 
@@ -60,15 +60,15 @@ extends:
       os: windows
     stages:
       # ──────────────────────────────────────────────────────────────────────────
-      # Stage 0: Wait for packages to propagate to the npm registry
+      # Stage 0: Wait for packages to propagate through CFS
       # ──────────────────────────────────────────────────────────────────────────
       - stage: WaitForPropagation
-        displayName: 'Wait for npm propagation'
+        displayName: 'Wait for CFS package propagation'
         jobs:
           - job:
             displayName: 'Delay'
             pool: server
-            timeoutInMinutes: 120
+            timeoutInMinutes: 1500
             steps:
               - task: Delay@1
                 displayName: 'Wait ${{ parameters.delayMinutes }} minute(s)'
@@ -189,7 +189,7 @@ extends:
       # ──────────────────────────────────────────────────────────────────────────
       - stage: UpdateApiDocs
         displayName: 'Update API documentation'
-        dependsOn: WaitForPropagation
+        dependsOn: []
         variables:
           BranchName: 'automated/update-api-docs'
           CommitMessage: 'docs: update API documentation'
