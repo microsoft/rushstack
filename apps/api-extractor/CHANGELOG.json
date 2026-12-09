@@ -2,6 +2,37 @@
   "name": "@microsoft/api-extractor",
   "entries": [
     {
+      "version": "7.61.0",
+      "tag": "@microsoft/api-extractor_v7.61.0",
+      "date": "Wed, 09 Dec 2026 01:19:41 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Upgrade minimatch to ~11.0.9, which fixes GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4. The range also allows 11.0.10, which fixes GHSA-3924-r96c-gp9w."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Add the opt-in trimUnusedImports setting to omit unused imports from alpha, beta, and public declaration rollups and API reports."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor-model\" to `7.33.18`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.10`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.20`"
+          }
+        ]
+      }
+    },
+    {
       "version": "7.60.2",
       "tag": "@microsoft/api-extractor_v7.60.2",
       "date": "Fri, 27 Nov 2026 02:53:51 GMT",

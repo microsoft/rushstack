@@ -1,6 +1,13 @@
 # Change Log - @rushstack/webpack4-localization-plugin
 
-This log was last generated on Fri, 27 Nov 2026 02:53:51 GMT and should not be manually modified.
+This log was last generated on Wed, 09 Dec 2026 01:19:41 GMT and should not be manually modified.
+
+## 0.20.35
+Wed, 09 Dec 2026 01:19:41 GMT
+
+### Patches
+
+- Upgrade minimatch to ~11.0.9, which fixes GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4. The range also allows 11.0.10, which fixes GHSA-3924-r96c-gp9w.
 
 ## 0.20.34
 Fri, 27 Nov 2026 02:53:51 GMT

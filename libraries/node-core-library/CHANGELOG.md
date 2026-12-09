@@ -1,6 +1,13 @@
 # Change Log - @rushstack/node-core-library
 
-This log was last generated on Fri, 27 Nov 2026 02:53:51 GMT and should not be manually modified.
+This log was last generated on Wed, 09 Dec 2026 01:19:41 GMT and should not be manually modified.
+
+## 5.25.4
+Wed, 09 Dec 2026 01:19:41 GMT
+
+### Patches
+
+- Fix PackageNameParser skipping validation of a scope's last character, so names like "@types /node" or "@microsoft!/example-package" are now rejected instead of accepted.
 
 ## 5.25.3
 Fri, 27 Nov 2026 02:53:51 GMT
