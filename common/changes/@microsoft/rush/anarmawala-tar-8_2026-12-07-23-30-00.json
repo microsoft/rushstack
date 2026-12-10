@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Upgrade tar to ~8.0.2, so that fresh Rush installs no longer include a version of tar that is affected by security advisories.",
+      "type": "patch",
+      "packageName": "@microsoft/rush"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
