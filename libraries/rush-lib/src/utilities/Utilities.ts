@@ -106,6 +106,12 @@ export interface ILifecycleCommandOptions {
   initialEnvironment?: IEnvironment;
 
   /**
+   * If specified, the `npm_lifecycle_event` environment variable is set to this value, which is
+   * the name of the package.json script being run.
+   */
+  lifecycleEvent?: string;
+
+  /**
    * Options for what should be added to the PATH variable
    */
   environmentPathOptions: IEnvironmentPathOptions;
@@ -189,6 +195,11 @@ interface ICreateEnvironmentForRushCommandOptions {
    * an existing environment to copy instead of process.env
    */
   initialEnvironment?: IEnvironment;
+
+  /**
+   * The value of the `npm_lifecycle_event` environment variable
+   */
+  lifecycleEvent?: string;
 
   /**
    * Options for what should be added to the PATH variable
@@ -729,6 +740,7 @@ function _executeLifecycleCommandInternal<TCommandResult>(
   const {
     initCwd,
     initialEnvironment,
+    lifecycleEvent,
     environmentPathOptions,
     rushConfiguration,
     workingDirectory,
@@ -741,6 +753,7 @@ function _executeLifecycleCommandInternal<TCommandResult>(
   const environment: IEnvironment = _createEnvironmentForRushCommand({
     initCwd,
     initialEnvironment,
+    lifecycleEvent,
     pathOptions: {
       ...environmentPathOptions,
       rushJsonFolder: rushConfiguration?.rushJsonFolder,
@@ -848,6 +861,10 @@ function _createEnvironmentForRushCommand(options: ICreateEnvironmentForRushComm
   // More about this feature: https://github.com/npm/npm/pull/12356
   if (options.initCwd) {
     environment['INIT_CWD'] = options.initCwd; // eslint-disable-line dot-notation
+  }
+
+  if (options.lifecycleEvent !== undefined) {
+    environment[IS_WINDOWS ? 'NPM_LIFECYCLE_EVENT' : 'npm_lifecycle_event'] = options.lifecycleEvent;
   }
 
   if (options.pathOptions) {

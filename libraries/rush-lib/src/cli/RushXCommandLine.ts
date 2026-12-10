@@ -355,6 +355,7 @@ async function _launchRushXInternalAsync(
     // Otherwise look for npmrc in the project folder.
     initCwd: lifecycleConfiguration ? lifecycleConfiguration.commonTempFolder : packageFolder,
     handleOutput: false,
+    lifecycleEvent: commandName,
     ...(execution ? { initialEnvironment: execution.environment } : {}),
     environmentPathOptions: {
       includeProjectBin: true
