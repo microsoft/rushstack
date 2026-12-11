@@ -44,7 +44,7 @@
   "dependencies": {
     "@rushstack/node-core-library": "workspace:*",
     "@rushstack/terminal": "workspace:*",
-    "node-forge": "~1.4.0"
+    "node-forge": "~1.4.4"
   },
   "devDependencies": {
     "@rushstack/heft": "workspace:*",

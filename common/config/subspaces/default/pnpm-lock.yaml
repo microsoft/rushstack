@@ -947,7 +947,7 @@ importers:
         version: 9.1.20(@types/node@20.17.19)(@types/react@19.2.7)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
       '@storybook/react-webpack5':
         specifier: ~9.1.6
-        version: 9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/node@20.17.19)(@types/react@19.2.7)(@types/webpack@4.41.32)(postcss@8.5.12)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
+        version: 9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/node@20.17.19)(@types/react@19.2.7)(@types/webpack@4.41.32)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
       '@testing-library/dom':
         specifier: ~7.21.4
         version: 7.21.8
@@ -968,7 +968,7 @@ importers:
         version: 1.18.8
       css-loader:
         specifier: ~5.2.7
-        version: 5.2.7(webpack@5.113.0(postcss@8.5.12))
+        version: 5.2.7(webpack@5.113.0)
       eslint:
         specifier: ~9.37.0
         version: 9.37.0
@@ -977,25 +977,25 @@ importers:
         version: link:../heft-storybook-v9-react-tutorial-storykit
       html-webpack-plugin:
         specifier: ~5.5.0
-        version: 5.5.4(webpack@5.113.0(postcss@8.5.12))
+        version: 5.5.4(webpack@5.113.0)
       local-eslint-config:
         specifier: workspace:*
         version: link:../../eslint/local-eslint-config
       source-map-loader:
         specifier: ~1.1.3
-        version: 1.1.3(webpack@5.113.0(postcss@8.5.12))
+        version: 1.1.3(webpack@5.113.0)
       storybook:
         specifier: ~9.1.6
         version: 9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1)
       style-loader:
         specifier: ~2.0.0
-        version: 2.0.0(webpack@5.113.0(postcss@8.5.12))
+        version: 2.0.0(webpack@5.113.0)
       typescript:
         specifier: ~5.8.2
         version: 5.8.2
       webpack:
         specifier: ~5.113.0
-        version: 5.113.0(postcss@8.5.12)
+        version: 5.113.0
 
   ../../../build-tests-samples/heft-storybook-v9-react-tutorial-app:
     dependencies:
@@ -1029,7 +1029,7 @@ importers:
         version: 9.1.20(@types/node@20.17.19)(@types/react@19.2.7)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
       '@storybook/react-webpack5':
         specifier: ~9.1.6
-        version: 9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/node@20.17.19)(@types/react@19.2.7)(@types/webpack@4.41.32)(postcss@8.5.12)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
+        version: 9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/node@20.17.19)(@types/react@19.2.7)(@types/webpack@4.41.32)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
       '@testing-library/dom':
         specifier: ~7.21.4
         version: 7.21.8
@@ -1050,10 +1050,10 @@ importers:
         version: 1.18.8
       babel-loader:
         specifier: ~8.2.3
-        version: 8.2.5(@babel/core@7.20.12)(webpack@5.113.0(postcss@8.5.12))
+        version: 8.2.5(@babel/core@7.20.12)(webpack@5.113.0)
       css-loader:
         specifier: ~5.2.7
-        version: 5.2.7(webpack@5.113.0(postcss@8.5.12))
+        version: 5.2.7(webpack@5.113.0)
       jest:
         specifier: ~29.3.1
         version: 29.3.1(@types/node@20.17.19)(babel-plugin-macros@3.1.0)
@@ -1068,16 +1068,16 @@ importers:
         version: 9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1)
       style-loader:
         specifier: ~2.0.0
-        version: 2.0.0(webpack@5.113.0(postcss@8.5.12))
+        version: 2.0.0(webpack@5.113.0)
       terser-webpack-plugin:
         specifier: ~3.0.8
-        version: 3.0.8(webpack@5.113.0(postcss@8.5.12))
+        version: 3.0.8(webpack@5.113.0)
       typescript:
         specifier: ~5.8.2
         version: 5.8.2
       webpack:
         specifier: ~5.113.0
-        version: 5.113.0(postcss@8.5.12)
+        version: 5.113.0
     devDependencies:
       '@rushstack/heft':
         specifier: workspace:*
@@ -3804,8 +3804,8 @@ importers:
         specifier: workspace:*
         version: link:../terminal
       node-forge:
-        specifier: ~1.4.0
-        version: 1.4.0
+        specifier: ~1.4.4
+        version: 1.4.4
     devDependencies:
       '@rushstack/heft':
         specifier: workspace:*
@@ -16082,8 +16082,8 @@ packages:
       encoding:
         optional: true
 
-  node-forge@1.4.0:
-    resolution: {integrity: sha512-LarFH0+6VfriEhqMMcLX2F7SwSXeWwnEAJEsYm5QKWchiVYVvJyV9v7UDvUv+w5HO23ZpQTXDv/GxdDdMyOuoQ==}
+  node-forge@1.4.4:
+    resolution: {integrity: sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/node-forge/-/node-forge-1.4.4.tgz}
     engines: {node: '>= 6.13.0'}
 
   node-gyp@8.1.0:
@@ -26159,22 +26159,22 @@ snapshots:
       - webpack-cli
       - webpack-command
 
-  '@storybook/builder-webpack5@9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/webpack@4.41.32)(postcss@8.5.12)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)':
+  '@storybook/builder-webpack5@9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/webpack@4.41.32)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)':
     dependencies:
       '@storybook/core-webpack': 9.1.20(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))
       case-sensitive-paths-webpack-plugin: 2.4.0
       cjs-module-lexer: 1.4.3
-      css-loader: 6.11.0(@rspack/core@1.6.8(@swc/helpers@0.5.21))(webpack@5.113.0(postcss@8.5.12))
+      css-loader: 6.11.0(@rspack/core@1.6.8(@swc/helpers@0.5.21))(webpack@5.113.0)
       es-module-lexer: 1.7.0
-      fork-ts-checker-webpack-plugin: 8.0.0(typescript@5.8.2)(webpack@5.113.0(postcss@8.5.12))
-      html-webpack-plugin: 5.5.4(webpack@5.113.0(postcss@8.5.12))
+      fork-ts-checker-webpack-plugin: 8.0.0(typescript@5.8.2)(webpack@5.113.0)
+      html-webpack-plugin: 5.5.4(webpack@5.113.0)
       magic-string: 0.30.21
       storybook: 9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1)
-      style-loader: 3.3.4(webpack@5.113.0(postcss@8.5.12))
-      terser-webpack-plugin: 5.3.17(webpack@5.113.0(postcss@8.5.12))
+      style-loader: 3.3.4(webpack@5.113.0)
+      terser-webpack-plugin: 5.3.17(webpack@5.113.0)
       ts-dedent: 2.2.0
-      webpack: 5.113.0(postcss@8.5.12)
-      webpack-dev-middleware: 6.1.3(@types/webpack@4.41.32)(webpack@5.113.0(postcss@8.5.12))
+      webpack: 5.113.0
+      webpack-dev-middleware: 6.1.3(@types/webpack@4.41.32)(webpack@5.113.0)
       webpack-hot-middleware: 2.26.1
       webpack-virtual-modules: 0.6.2
     optionalDependencies:
@@ -26661,10 +26661,10 @@ snapshots:
     dependencies:
       core-js: 3.49.0
 
-  '@storybook/preset-react-webpack@9.1.20(postcss@8.5.12)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)':
+  '@storybook/preset-react-webpack@9.1.20(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)':
     dependencies:
       '@storybook/core-webpack': 9.1.20(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))
-      '@storybook/react-docgen-typescript-plugin': 1.0.6--canary.9.0c3f3b7.0(typescript@5.8.2)(webpack@5.113.0(postcss@8.5.12))
+      '@storybook/react-docgen-typescript-plugin': 1.0.6--canary.9.0c3f3b7.0(typescript@5.8.2)(webpack@5.113.0)
       '@types/semver': 7.7.1
       find-up: 7.0.0
       magic-string: 0.30.21
@@ -26675,7 +26675,7 @@ snapshots:
       semver: 7.7.4
       storybook: 9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1)
       tsconfig-paths: 4.2.0
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
     optionalDependencies:
       typescript: 5.8.2
     transitivePeerDependencies:
@@ -26736,7 +26736,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@storybook/react-docgen-typescript-plugin@1.0.6--canary.9.0c3f3b7.0(typescript@5.8.2)(webpack@5.113.0(postcss@8.5.12))':
+  '@storybook/react-docgen-typescript-plugin@1.0.6--canary.9.0c3f3b7.0(typescript@5.8.2)(webpack@5.113.0)':
     dependencies:
       debug: 4.4.3(supports-color@8.1.1)
       endent: 2.1.0
@@ -26746,7 +26746,7 @@ snapshots:
       react-docgen-typescript: 2.4.0(typescript@5.8.2)
       tslib: 2.8.1
       typescript: 5.8.2
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
     transitivePeerDependencies:
       - supports-color
 
@@ -26756,10 +26756,10 @@ snapshots:
       react-dom: 19.2.4(react@19.2.4)
       storybook: 9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1)
 
-  '@storybook/react-webpack5@9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/node@20.17.19)(@types/react@19.2.7)(@types/webpack@4.41.32)(postcss@8.5.12)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)':
+  '@storybook/react-webpack5@9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/node@20.17.19)(@types/react@19.2.7)(@types/webpack@4.41.32)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)':
     dependencies:
-      '@storybook/builder-webpack5': 9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/webpack@4.41.32)(postcss@8.5.12)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
-      '@storybook/preset-react-webpack': 9.1.20(postcss@8.5.12)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
+      '@storybook/builder-webpack5': 9.1.20(@rspack/core@1.6.8(@swc/helpers@0.5.21))(@types/webpack@4.41.32)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
+      '@storybook/preset-react-webpack': 9.1.20(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
       '@storybook/react': 9.1.20(@types/node@20.17.19)(@types/react@19.2.7)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)(storybook@9.1.20(@testing-library/dom@7.21.8)(prettier@3.8.1))(typescript@5.8.2)
       react: 19.2.4
       react-dom: 19.2.4(react@19.2.4)
@@ -28882,14 +28882,14 @@ snapshots:
       schema-utils: 2.7.1
       webpack: 4.47.0
 
-  babel-loader@8.2.5(@babel/core@7.20.12)(webpack@5.113.0(postcss@8.5.12)):
+  babel-loader@8.2.5(@babel/core@7.20.12)(webpack@5.113.0):
     dependencies:
       '@babel/core': 7.20.12
       find-cache-dir: 3.3.2
       loader-utils: 2.0.4
       make-dir: 3.1.0
       schema-utils: 2.7.1
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
 
   babel-plugin-add-react-displayname@0.0.5: {}
 
@@ -29991,7 +29991,7 @@ snapshots:
       semver: 7.7.4
       webpack: 4.47.0
 
-  css-loader@5.2.7(webpack@5.113.0(postcss@8.5.12)):
+  css-loader@5.2.7(webpack@5.113.0):
     dependencies:
       icss-utils: 5.1.0(postcss@8.4.49)
       loader-utils: 2.0.4
@@ -30003,9 +30003,9 @@ snapshots:
       postcss-value-parser: 4.2.0
       schema-utils: 3.3.0
       semver: 7.7.4
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
 
-  css-loader@6.11.0(@rspack/core@1.6.8(@swc/helpers@0.5.21))(webpack@5.113.0(postcss@8.5.12)):
+  css-loader@6.11.0(@rspack/core@1.6.8(@swc/helpers@0.5.21))(webpack@5.113.0):
     dependencies:
       icss-utils: 5.1.0(postcss@8.5.12)
       postcss: 8.5.12
@@ -30017,7 +30017,7 @@ snapshots:
       semver: 7.7.4
     optionalDependencies:
       '@rspack/core': 1.6.8(@swc/helpers@0.5.21)
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
 
   css-loader@6.6.0(webpack@5.113.0(postcss@8.5.12)):
     dependencies:
@@ -32089,7 +32089,7 @@ snapshots:
     optionalDependencies:
       eslint: 9.37.0
 
-  fork-ts-checker-webpack-plugin@8.0.0(typescript@5.8.2)(webpack@5.113.0(postcss@8.5.12)):
+  fork-ts-checker-webpack-plugin@8.0.0(typescript@5.8.2)(webpack@5.113.0):
     dependencies:
       '@babel/code-frame': 7.29.0
       chalk: 4.1.2
@@ -32104,7 +32104,7 @@ snapshots:
       semver: 7.7.4
       tapable: 2.3.0
       typescript: 5.8.2
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
 
   form-data@4.0.5:
     dependencies:
@@ -34916,7 +34916,7 @@ snapshots:
     optionalDependencies:
       encoding: 0.1.13
 
-  node-forge@1.4.0: {}
+  node-forge@1.4.4: {}
 
   node-gyp@8.1.0:
     dependencies:
@@ -36843,7 +36843,7 @@ snapshots:
   selfsigned@2.4.1:
     dependencies:
       '@types/node-forge': 1.3.14
-      node-forge: 1.4.0
+      node-forge: 1.4.4
 
   selfsigned@5.5.0:
     dependencies:
@@ -37189,14 +37189,14 @@ snapshots:
       webpack: 4.47.0
       whatwg-mimetype: 2.3.0
 
-  source-map-loader@1.1.3(webpack@5.113.0(postcss@8.5.12)):
+  source-map-loader@1.1.3(webpack@5.113.0):
     dependencies:
       abab: 2.0.6
       iconv-lite: 0.6.3
       loader-utils: 2.0.4
       schema-utils: 3.3.0
       source-map: 0.6.1
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
       whatwg-mimetype: 2.3.0
 
   source-map-loader@3.0.2(webpack@5.113.0(postcss@8.5.12)):
@@ -37537,15 +37537,19 @@ snapshots:
       schema-utils: 3.3.0
       webpack: 4.47.0
 
-  style-loader@2.0.0(webpack@5.113.0(postcss@8.5.12)):
+  style-loader@2.0.0(webpack@5.113.0):
     dependencies:
       loader-utils: 2.0.4
       schema-utils: 3.3.0
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
 
   style-loader@3.3.4(webpack@5.113.0(postcss@8.5.12)):
     dependencies:
       webpack: 5.113.0(postcss@8.5.12)
+
+  style-loader@3.3.4(webpack@5.113.0):
+    dependencies:
+      webpack: 5.113.0
 
   style-to-object@0.3.0:
     dependencies:
@@ -37711,7 +37715,7 @@ snapshots:
       webpack: 4.47.0
       webpack-sources: 1.4.3
 
-  terser-webpack-plugin@3.0.8(webpack@5.113.0(postcss@8.5.12)):
+  terser-webpack-plugin@3.0.8(webpack@5.113.0):
     dependencies:
       cacache: 15.3.0
       find-cache-dir: 3.3.2
@@ -37721,7 +37725,7 @@ snapshots:
       serialize-javascript: 4.0.0
       source-map: 0.6.1
       terser: 4.8.1
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
       webpack-sources: 1.4.3
 
   terser-webpack-plugin@4.2.3(webpack@4.47.0):
@@ -37744,6 +37748,14 @@ snapshots:
       schema-utils: 4.3.3
       terser: 5.46.1
       webpack: 5.113.0(postcss@8.5.12)
+
+  terser-webpack-plugin@5.3.17(webpack@5.113.0):
+    dependencies:
+      '@jridgewell/trace-mapping': 0.3.31
+      jest-worker: 27.5.1
+      schema-utils: 4.3.3
+      terser: 5.46.1
+      webpack: 5.113.0
 
   terser@4.8.1:
     dependencies:
@@ -38503,7 +38515,7 @@ snapshots:
     optionalDependencies:
       '@types/webpack': 4.41.32
 
-  webpack-dev-middleware@6.1.3(@types/webpack@4.41.32)(webpack@5.113.0(postcss@8.5.12)):
+  webpack-dev-middleware@6.1.3(@types/webpack@4.41.32)(webpack@5.113.0):
     dependencies:
       colorette: 2.0.20
       memfs: 3.5.3
@@ -38512,7 +38524,7 @@ snapshots:
       schema-utils: 4.3.3
     optionalDependencies:
       '@types/webpack': 4.41.32
-      webpack: 5.113.0(postcss@8.5.12)
+      webpack: 5.113.0
 
   webpack-dev-middleware@7.4.5(@types/webpack@4.41.32)(webpack@4.47.0):
     dependencies:
