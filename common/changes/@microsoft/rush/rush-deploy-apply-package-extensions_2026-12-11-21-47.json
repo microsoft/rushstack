@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix an issue where \"rush deploy\" did not copy dependencies added by the \"globalPackageExtensions\" setting in pnpm-config.json (GitHub #3849).",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "2132853+sdalonzo@users.noreply.github.com"
+}
