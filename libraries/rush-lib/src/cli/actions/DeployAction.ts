@@ -3,6 +3,7 @@
 
 import * as path from 'node:path';
 
+import type { IPackageJson } from '@rushstack/node-core-library';
 import type { CommandLineFlagParameter, CommandLineStringParameter } from '@rushstack/ts-command-line';
 import type {
   PackageExtractor,
@@ -13,6 +14,8 @@ import type {
 import { BaseRushAction } from './BaseRushAction';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
 import { PnpmfileConfiguration } from '../../logic/pnpm/PnpmfileConfiguration';
+import { getEffectivePnpmOptions } from '../../logic/pnpm/EffectivePnpmOptions';
+import { createPackageExtender } from '../../logic/pnpm/PnpmPackageExtender';
 import type { ILogger } from '../../pluginFramework/logging/Logger';
 import type {
   DeployScenarioConfiguration,
@@ -169,9 +172,19 @@ export class DeployAction extends BaseRushAction {
           project.subspace,
           currentlyInstalledVariant
         );
+        // The extractor copies only the dependencies that a package.json declares, so it must also see
+        // the ones that "globalPackageExtensions" add. PNPM applies them before the pnpmfile's
+        // readPackage hook, so do the same here.
+        const extendPackageJson: ((packageJson: IPackageJson) => IPackageJson) | undefined =
+          createPackageExtender(
+            getEffectivePnpmOptions(project.subspace, this.rushConfiguration).pnpmOptions
+              .globalPackageExtensions
+          );
         const subspace: IExtractorSubspace = {
           subspaceName: project.subspace.subspaceName,
-          transformPackageJson: pnpmfileConfiguration.transform.bind(pnpmfileConfiguration)
+          transformPackageJson: extendPackageJson
+            ? (packageJson: IPackageJson) => pnpmfileConfiguration.transform(extendPackageJson(packageJson))
+            : pnpmfileConfiguration.transform.bind(pnpmfileConfiguration)
         };
 
         if (subspaces.has(subspace.subspaceName)) {
