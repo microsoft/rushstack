@@ -27,6 +27,7 @@ import {
   Async
 } from '@rushstack/node-core-library';
 import { PrintUtilities, Colorize, type ITerminal } from '@rushstack/terminal';
+import { getRepoRoot } from '@rushstack/package-deps-hash';
 
 import { ApprovedPackagesChecker } from '../ApprovedPackagesChecker';
 import type { AsyncRecycler } from '../../utilities/AsyncRecycler';
@@ -792,8 +793,9 @@ export abstract class BaseInstallManager {
         // Clear the currently installed git hooks and install fresh copies
         FileSystem.ensureEmptyFolder(hookDestination);
 
-        // Find the relative path from Git hooks directory to the directory storing the actual scripts.
-        const hookRelativePath: string = Path.convertToSlashes(path.relative(hookDestination, hookSource));
+        // All worktrees share the hooks folder, so find the scripts from the worktree that runs the hook.
+        const repoRoot: string = getRepoRoot(this.rushConfiguration.rushJsonFolder, git.getGitPathOrThrow());
+        const hookRelativePath: string = Path.convertToSlashes(path.relative(repoRoot, hookSource));
 
         // Only copy files that look like Git hook names
         const filteredHookFilenames: string[] = hookFilenames.filter((x) => /^[a-z\-]+/.test(x));
@@ -823,8 +825,7 @@ fi
 
           const hookFileContent: string = `#!/usr/bin/env bash
 set -e
-SCRIPT_DIR="$( cd "$( dirname "\${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
-SCRIPT_IMPLEMENTATION_PATH="$SCRIPT_DIR/${hookRelativePath}/${filename}"
+SCRIPT_IMPLEMENTATION_PATH="$(git rev-parse --show-toplevel)/${hookRelativePath}/${filename}"
 
 if [[ -f "$SCRIPT_IMPLEMENTATION_PATH" ]]; then
   "$SCRIPT_IMPLEMENTATION_PATH" $@
