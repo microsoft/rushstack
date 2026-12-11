@@ -12,6 +12,7 @@ Array [
     "project1/.rush/temp/shrinkwrap-deps.json",
     Object {
       "ensureFolderExists": true,
+      "onlyIfChanged": true,
     },
   ],
 ]
@@ -28,6 +29,7 @@ Array [
     "project2/.rush/temp/shrinkwrap-deps.json",
     Object {
       "ensureFolderExists": true,
+      "onlyIfChanged": true,
     },
   ],
 ]
@@ -45,6 +47,7 @@ Array [
     "project3/.rush/temp/shrinkwrap-deps.json",
     Object {
       "ensureFolderExists": true,
+      "onlyIfChanged": true,
     },
   ],
 ]
@@ -62,6 +65,7 @@ Array [
     "project1/.rush/temp/shrinkwrap-deps.json",
     Object {
       "ensureFolderExists": true,
+      "onlyIfChanged": true,
     },
   ],
 ]
@@ -78,6 +82,7 @@ Array [
     "project2/.rush/temp/shrinkwrap-deps.json",
     Object {
       "ensureFolderExists": true,
+      "onlyIfChanged": true,
     },
   ],
 ]
@@ -95,6 +100,7 @@ Array [
     "project3/.rush/temp/shrinkwrap-deps.json",
     Object {
       "ensureFolderExists": true,
+      "onlyIfChanged": true,
     },
   ],
 ]
@@ -112,6 +118,7 @@ Array [
     "project1/.rush/temp/shrinkwrap-deps.json",
     Object {
       "ensureFolderExists": true,
+      "onlyIfChanged": true,
     },
   ],
 ]
@@ -128,6 +135,7 @@ Array [
     "project2/.rush/temp/shrinkwrap-deps.json",
     Object {
       "ensureFolderExists": true,
+      "onlyIfChanged": true,
     },
   ],
 ]
@@ -145,6 +153,7 @@ Array [
     "project3/.rush/temp/shrinkwrap-deps.json",
     Object {
       "ensureFolderExists": true,
+      "onlyIfChanged": true,
     },
   ],
 ]

@@ -234,6 +234,9 @@ export class PnpmProjectShrinkwrapFile extends BaseProjectShrinkwrapFile<PnpmShr
     for (const key of keys) {
       file[key] = projectShrinkwrapMap.get(key)!;
     }
-    await JsonFile.saveAsync(file, this.projectShrinkwrapFilePath, { ensureFolderExists: true });
+    await JsonFile.saveAsync(file, this.projectShrinkwrapFilePath, {
+      ensureFolderExists: true,
+      onlyIfChanged: true
+    });
   }
 }
