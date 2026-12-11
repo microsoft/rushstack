@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Set the \"npm_lifecycle_event\" environment variable to the package.json script name when running scripts with \"rushx\" and with bulk and phased commands such as \"rush build\".",
+      "type": "none"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
