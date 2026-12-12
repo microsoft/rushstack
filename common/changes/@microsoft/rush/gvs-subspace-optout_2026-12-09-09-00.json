@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Allow a subspace to opt out of the PNPM global virtual store with `\"globalVirtualStore\": false` in its pnpm-config.json, or through the RUSH_PNPM_GLOBAL_VIRTUAL_STORE_EXCLUDE_SUBSPACES environment variable.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "QuanticPotatoes@users.noreply.github.com"
+}
