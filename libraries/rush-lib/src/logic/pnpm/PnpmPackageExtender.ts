@@ -28,6 +28,10 @@ interface IPackageExtensionForRange {
  *
  * PNPM runs its package extender before the pnpmfile `readPackage` hook, so a caller that also runs the
  * pnpmfile should apply this function first. Unlike PNPM, this function does not modify its input.
+ *
+ * PNPM's function is not reused because that package does not export it. Its exported
+ * `createReadPackageHook()` returns a hook that can return a promise, and the package extractor's
+ * `transformPackageJson` callback is synchronous.
  */
 export function createPackageExtender(
   packageExtensions: Record<string, IPnpmPackageExtension> | undefined
