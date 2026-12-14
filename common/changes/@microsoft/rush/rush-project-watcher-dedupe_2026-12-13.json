@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Improve Linux watch mode startup by scanning tracked files only once per project when setting up directory watchers.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
