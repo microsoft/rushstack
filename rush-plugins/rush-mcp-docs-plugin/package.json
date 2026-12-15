@@ -1,6 +1,6 @@
 {
   "name": "@rushstack/rush-mcp-docs-plugin",
-  "version": "0.3.34",
+  "version": "0.3.35",
   "description": "Docs plugin for @rushstack/mcp-server",
   "repository": {
     "url": "https://github.com/microsoft/rushstack.git",

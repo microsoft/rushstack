@@ -1,6 +1,11 @@
 # Change Log - @rushstack/heft-sass-plugin
 
-This log was last generated on Wed, 09 Dec 2026 01:19:41 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.6.4
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
 
 ## 1.6.3
 Wed, 09 Dec 2026 01:19:41 GMT

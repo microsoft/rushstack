@@ -2,6 +2,18 @@
   "name": "@microsoft/load-themed-styles",
   "entries": [
     {
+      "version": "2.2.35",
+      "tag": "@microsoft/load-themed-styles_v2.2.35",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.2`"
+          }
+        ]
+      }
+    },
+    {
       "version": "2.2.34",
       "tag": "@microsoft/load-themed-styles_v2.2.34",
       "date": "Wed, 09 Dec 2026 01:19:41 GMT",

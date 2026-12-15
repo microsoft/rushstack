@@ -2,6 +2,33 @@
   "name": "@rushstack/package-extractor",
   "entries": [
     {
+      "version": "0.14.2",
+      "tag": "@rushstack/package-extractor_v0.14.2",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.11`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.21`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-webpack5-plugin\" to `1.4.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/webpack-preserve-dynamic-require-plugin\" to `0.12.36`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.14.1",
       "tag": "@rushstack/package-extractor_v0.14.1",
       "date": "Wed, 09 Dec 2026 01:19:41 GMT",

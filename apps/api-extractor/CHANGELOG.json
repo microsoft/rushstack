@@ -2,6 +2,32 @@
   "name": "@microsoft/api-extractor",
   "entries": [
     {
+      "version": "7.61.1",
+      "tag": "@microsoft/api-extractor_v7.61.1",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fix a crash (\"Target is a folder, not a file\") when a .d.ts.map contains a mapping segment with no source, such as those emitted by rolldown."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor-model\" to `7.33.19`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.11`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.21`"
+          }
+        ]
+      }
+    },
+    {
       "version": "7.61.0",
       "tag": "@microsoft/api-extractor_v7.61.0",
       "date": "Wed, 09 Dec 2026 01:19:41 GMT",

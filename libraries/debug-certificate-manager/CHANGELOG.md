@@ -1,6 +1,13 @@
 # Change Log - @rushstack/debug-certificate-manager
 
-This log was last generated on Wed, 09 Dec 2026 01:19:41 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.7.36
+Tue, 15 Dec 2026 06:04:48 GMT
+
+### Patches
+
+- Bump node-forge to ~1.4.4 to address security advisories published against 1.4.0
 
 ## 1.7.35
 Wed, 09 Dec 2026 01:19:41 GMT
