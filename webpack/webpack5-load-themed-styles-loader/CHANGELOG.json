@@ -2,6 +2,27 @@
   "name": "@microsoft/webpack5-load-themed-styles-loader",
   "entries": [
     {
+      "version": "0.4.35",
+      "tag": "@microsoft/webpack5-load-themed-styles-loader_v0.4.35",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/load-themed-styles\" to `2.2.35`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.5`"
+          },
+          {
+            "comment": "Updating dependency \"@microsoft/load-themed-styles\" from `^2.2.34` to `2.2.35`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.4.34",
       "tag": "@microsoft/webpack5-load-themed-styles-loader_v0.4.34",
       "date": "Wed, 09 Dec 2026 01:19:41 GMT",

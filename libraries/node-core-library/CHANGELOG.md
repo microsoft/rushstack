@@ -1,6 +1,13 @@
 # Change Log - @rushstack/node-core-library
 
-This log was last generated on Wed, 09 Dec 2026 01:19:41 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 5.25.5
+Tue, 15 Dec 2026 06:04:48 GMT
+
+### Patches
+
+- Handle SIGHUP in `SubprocessTerminator` the same way as SIGINT and SIGTERM, so detached child processes are cleaned up when the terminal is closed.
 
 ## 5.25.4
 Wed, 09 Dec 2026 01:19:41 GMT

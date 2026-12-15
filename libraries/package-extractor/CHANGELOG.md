@@ -1,6 +1,11 @@
 # Change Log - @rushstack/package-extractor
 
-This log was last generated on Wed, 09 Dec 2026 01:19:41 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.14.2
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
 
 ## 0.14.1
 Wed, 09 Dec 2026 01:19:41 GMT

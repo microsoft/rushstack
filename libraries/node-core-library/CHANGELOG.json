@@ -2,6 +2,18 @@
   "name": "@rushstack/node-core-library",
   "entries": [
     {
+      "version": "5.25.5",
+      "tag": "@rushstack/node-core-library_v5.25.5",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Handle SIGHUP in `SubprocessTerminator` the same way as SIGINT and SIGTERM, so detached child processes are cleaned up when the terminal is closed."
+          }
+        ]
+      }
+    },
+    {
       "version": "5.25.4",
       "tag": "@rushstack/node-core-library_v5.25.4",
       "date": "Wed, 09 Dec 2026 01:19:41 GMT",
