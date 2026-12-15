@@ -48,11 +48,15 @@ export class TempProjectHelper {
       // With bigint stats (the Windows default), tar passes a copy to filter. Set the header directly.
       onWriteEntry: (entry: tar.WriteEntry): void => {
         if (
-          !this.#rushConfiguration.experimentsConfiguration.configuration.noChmodFieldInTarHeaderNormalization &&
+          !this.#rushConfiguration.experimentsConfiguration.configuration
+            .noChmodFieldInTarHeaderNormalization &&
           entry.mode !== undefined
         ) {
           entry.mode =
-            (entry.mode & ~0x1ff) | PosixModeBits.AllRead | PosixModeBits.UserWrite | PosixModeBits.AllExecute;
+            (entry.mode & ~0x1ff) |
+            PosixModeBits.AllRead |
+            PosixModeBits.UserWrite |
+            PosixModeBits.AllExecute;
         }
       }
     };
