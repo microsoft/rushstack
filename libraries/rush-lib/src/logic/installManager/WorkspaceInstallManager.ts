@@ -640,7 +640,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
     }
 
-    const runPnpmAsync = async (installArgs: string[], checkLockfile?: () => void): Promise<void> => {
+    const runPnpmAsync = async (
+      installArgs: string[],
+      { checkLockfile, recycleOnRetry = true }: { checkLockfile?: () => void; recycleOnRetry?: boolean } = {}
+    ): Promise<void> => {
       // Run "npm install" in the common folder
       // To ensure that the output is always colored, set the option "--color=always", even when it's piped.
       // Without this argument, certain text that should be colored (such as red) will appear white.
@@ -723,7 +726,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           this.options.maxInstallAttempts,
           () => {
             checkLockfile?.();
-            if (this.rushConfiguration.isPnpm) {
+            if (this.rushConfiguration.isPnpm && recycleOnRetry) {
               this._terminal.writeWarningLine(`Deleting the "node_modules" folder`);
               this.installRecycler.moveFolder(commonNodeModulesFolder);
 
@@ -757,7 +760,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       if (lockfile && installArgs.includes('--frozen-lockfile')) {
         // PNPM can't check excluded workspace targets outside common/temp. Validate with all
         // manifests visible, then install only the requested projects against that same lock.
-        await runPnpmAsync([...installArgs, '--lockfile-only', '--ignore-scripts']);
+        // The validation doesn't touch node_modules, so a retry must not recycle a reusable installation.
+        await runPnpmAsync([...installArgs, '--lockfile-only', '--ignore-scripts'], {
+          recycleOnRetry: false
+        });
         checkLockfile = () => {
           const filename: string = subspace.getTempShrinkwrapFilename();
           if (
@@ -774,7 +780,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           installArgs.push('--filter', arg);
         }
       }
-      await runPnpmAsync(installArgs, checkLockfile);
+      await runPnpmAsync(installArgs, { checkLockfile });
       checkLockfile?.();
     };
 

@@ -836,6 +836,26 @@ importers:
       expect(run).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      { retried: 'validation', recycled: false },
+      { retried: 'installation', recycled: true }
+    ])('recycles node_modules only to retry the $retried', async ({ retried, recycled }) => {
+      jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const manager: TestWorkspaceInstallManager = createManager();
+      const installed: string = `${path.dirname(TEMP_SHRINKWRAP_PATH)}/node_modules/.modules.yaml`;
+      FileSystem.writeFile(installed, '{}', { ensureFolderExists: true });
+      let failed: boolean = false;
+      const run = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async ({ args }) => {
+        if (!failed && args.includes('--lockfile-only') === (retried === 'validation')) {
+          failed = true;
+          throw new Error('transient failure');
+        }
+      });
+      await manager.runAsync();
+      expect(run).toHaveBeenCalledTimes(3);
+      expect(FileSystem.exists(installed)).toBe(!recycled);
+    });
+
     it.each([false, true])(
       'refuses lockfile drift before materialization or retry (retry=%s)',
       async (retry) => {

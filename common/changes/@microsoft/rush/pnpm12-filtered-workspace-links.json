@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Fix false outdated-lockfile errors when a filtered PNPM 12 install excludes a linked workspace dependency, without installing the excluded project's dependencies.",
+      "comment": "Fix false outdated-lockfile errors when a filtered PNPM 12 install excludes a linked workspace dependency, without installing the excluded project's dependencies. Retrying the lockfile check keeps the existing installation.",
       "type": "patch"
     }
   ],
