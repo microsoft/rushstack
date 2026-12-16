@@ -93,7 +93,8 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
 
   async function executeAsync(
     pnpmVersion: string,
-    environmentVariables?: Record<string, { value: string; override: boolean }>
+    environmentVariables?: Record<string, { value: string; override: boolean }>,
+    commandName: string = 'store'
   ): Promise<IExecuteCommandOptions> {
     const executeCommandAsync: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
     jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(executeCommandAsync);
@@ -118,7 +119,7 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     const writeDebugLine: jest.SpyInstance = jest.spyOn(terminal, 'writeDebugLine');
     jest.spyOn(process, 'cwd').mockReturnValue('/repo/packages/app');
     await RushPnpmCommandLineParser._executeForTestingAsync({
-      commandName: 'store',
+      commandName,
       doRushUpdateAsync: async () => {},
       rushConfiguration,
       subspace,
@@ -180,6 +181,51 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     expect(environment?.NPM_CONFIG_USERCONFIG).toBe('/custom/npmrc');
     expect(environment?.NPM_CONFIG_WORKSPACE_DIR).toBe(SUBSPACE_TEMP_FOLDER);
   });
+
+  it.each(['11.29.0', '12.24.0'])(
+    'keeps the inherited registry for npm under PNPM %s exec',
+    async (version) => {
+      const registry: string = 'https://registry.example/';
+      process.env.NPM_CONFIG_REGISTRY = registry;
+      const { environment } = await executeAsync(version, undefined, 'exec');
+      expect(environment?.PNPM_CONFIG_REGISTRY).toBe(registry);
+
+      const selectedRegistry: string = await Utilities.executeCommandAndCaptureOutputAsync({
+        command: 'npm',
+        args: ['config', 'get', 'registry'],
+        workingDirectory: __dirname,
+        keepEnvironment: true,
+        useShell: false,
+        environment: {
+          PATH: `${path.dirname(process.execPath)}${path.delimiter}${originalEnvironment.PATH}`,
+          SYSTEMROOT: originalEnvironment.SYSTEMROOT,
+          ...environment
+        }
+      });
+      expect(selectedRegistry.trim()).toBe(registry);
+    }
+  );
+
+  it.each([false, true])(
+    'keeps npm aliases in sync with PNPM exec overrides when override is %s',
+    async (override) => {
+      process.env.npm_config_target = '22.0.0';
+      process.env.NPM_CONFIG_REGISTRY = 'https://inherited.example/';
+      const { environment } = await executeAsync(
+        '12.24.0',
+        {
+          PNPM_CONFIG_REGISTRY: { value: 'https://configured.example/', override },
+          ['npm_config_arch']: { value: 'arm64', override: false }
+        },
+        'exec'
+      );
+      const registry: string = override ? 'https://configured.example/' : 'https://inherited.example/';
+      expect(environment?.NPM_CONFIG_REGISTRY).toBe(registry);
+      expect(environment?.PNPM_CONFIG_REGISTRY).toBe(registry);
+      expect(environment?.npm_config_target).toBe('22.0.0');
+      expect(environment?.npm_config_arch).toBe('arm64');
+    }
+  );
 });
 
 describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {

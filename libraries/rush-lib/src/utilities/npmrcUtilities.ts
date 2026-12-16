@@ -11,8 +11,12 @@ export type LogPrivacyClassification = 'public' | 'local-sensitive';
 /**
  * Migrates legacy npm configuration names for PNPM 11+, keeping the workspace and userconfig names.
  * Explicit pnpm configuration names take precedence over legacy aliases.
+ * Optionally record original spellings for tools launched by rush-pnpm.
  */
-export function normalizePnpmEnvironmentVariables<T>(environment: Record<string, T>): Record<string, T> {
+export function normalizePnpmEnvironmentVariables<T>(
+  environment: Record<string, T>,
+  npmConfigAliases?: Map<string, string>
+): Record<string, T> {
   const result: Record<string, T> = {};
   const keys: Map<string, string> = new Map();
   const set = (key: string, value: T): void => {
@@ -33,7 +37,9 @@ export function normalizePnpmEnvironmentVariables<T>(environment: Record<string,
       set(uppercaseKey, environment.NPM_CONFIG_WORKSPACE_DIR ?? value);
     } else if (uppercaseKey.startsWith('NPM_CONFIG_')) {
       const suffix: string = key.slice('NPM_CONFIG_'.length);
-      set(`PNPM_CONFIG_${suffix.startsWith('//') ? suffix : suffix.toUpperCase()}`, value);
+      const pnpmName: string = `PNPM_CONFIG_${suffix.startsWith('//') ? suffix : suffix.toUpperCase()}`;
+      npmConfigAliases?.set(key, pnpmName);
+      set(pnpmName, value);
     } else if (!uppercaseKey.startsWith('PNPM_CONFIG_')) {
       set(key, value);
     }

@@ -535,8 +535,9 @@ export class RushPnpmCommandLineParser {
     const rushConfiguration: RushConfiguration = this.#rushConfiguration;
     const workspaceFolder: string = this.#subspace.getSubspaceTempFolderPath();
     const isPnpm11OrNewer: boolean = parseInt(rushConfiguration.packageManagerToolVersion, 10) >= 11;
+    const npmConfigAliases: Map<string, string> = new Map();
     const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(
-      isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env) : process.env
+      isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env, npmConfigAliases) : process.env
     );
     pnpmEnvironmentMap.set('NPM_CONFIG_WORKSPACE_DIR', workspaceFolder);
 
@@ -551,7 +552,10 @@ export class RushPnpmCommandLineParser {
     if (rushConfiguration.pnpmOptions.environmentVariables) {
       const environmentVariables: NonNullable<PnpmOptionsConfiguration['environmentVariables']> =
         isPnpm11OrNewer
-          ? normalizePnpmEnvironmentVariables(rushConfiguration.pnpmOptions.environmentVariables)
+          ? normalizePnpmEnvironmentVariables(
+              rushConfiguration.pnpmOptions.environmentVariables,
+              npmConfigAliases
+            )
           : rushConfiguration.pnpmOptions.environmentVariables;
       for (const [envKey, { value: envValue, override }] of Object.entries(environmentVariables)) {
         if (override) {
@@ -561,6 +565,15 @@ export class RushPnpmCommandLineParser {
             pnpmEnvironmentMap.set(envKey, envValue);
           }
         }
+      }
+    }
+
+    // Tools launched by PNPM (e.g. `rush-pnpm exec npm`) still read the original npm names.
+    // Restore them after merging so a legacy alias cannot bypass an override.
+    for (const [npmName, pnpmName] of npmConfigAliases) {
+      const value: string | undefined = pnpmEnvironmentMap.get(pnpmName);
+      if (value !== undefined) {
+        pnpmEnvironmentMap.set(npmName, value);
       }
     }
 
