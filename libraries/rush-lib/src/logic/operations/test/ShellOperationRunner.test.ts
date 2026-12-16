@@ -15,7 +15,7 @@ import {
 import type { IPhase } from '../../../api/CommandLineConfiguration';
 import type { RushConfigurationProject } from '../../../api/RushConfigurationProject';
 import { Utilities } from '../../../utilities/Utilities';
-import type { IOperationRunnerContext } from '../IOperationRunner';
+import type { IOperationLastState, IOperationRunnerContext } from '../IOperationRunner';
 import type { IOperationChildProcessReporter } from '../OperationEventSink';
 import { HeftChildReporterNonFatalError } from '../HeftChildProcessReporter';
 import { OperationStatus } from '../OperationStatus';
@@ -191,5 +191,78 @@ describe(convertSlashesForWindows.name, () => {
     expect(convertSlashesForWindows('/blah\\bleep && /bloop')).toEqual('/blah\\bleep && /bloop');
     expect(convertSlashesForWindows('cmd.exe /c blah')).toEqual('cmd.exe /c blah');
     expect(convertSlashesForWindows('"/blah/bleep"')).toEqual('"/blah/bleep"');
+  });
+});
+
+describe('ShellOperationRunner lifecycle event', () => {
+  async function runAsync(options: {
+    incrementalCommand?: string;
+    initialLifecycleEvent?: string;
+    incrementalLifecycleEvent?: string;
+    lastState?: boolean;
+  }): Promise<string | undefined> {
+    const child: childProcess.ChildProcess = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdio: []
+    }) as unknown as childProcess.ChildProcess;
+    let lifecycleEvent: string | undefined;
+    const executeSpy = jest
+      .spyOn(Utilities, 'executeLifecycleCommandAsync')
+      .mockImplementation((command, opts) => {
+        lifecycleEvent =
+          command === 'initial' || command === 'incremental' ? opts.lifecycleEvent : 'unexpected';
+        queueMicrotask(() => {
+          child.stdout!.emit('end');
+          child.emit('close', 0, null);
+        });
+        return child;
+      });
+    const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    const context = {
+      environment: undefined,
+      async runWithTerminalAsync<T>(
+        callback: (
+          terminal: ITerminal,
+          operationTerminalProvider: ITerminalProvider,
+          structuredChildOutputTerminalProvider: ITerminalProvider
+        ) => Promise<T>
+      ): Promise<T> {
+        return await callback(new Terminal(terminalProvider), terminalProvider, terminalProvider);
+      }
+    } as unknown as IOperationRunnerContext;
+    const runner: ShellOperationRunner = new ShellOperationRunner({
+      phase: { allowWarningsOnSuccess: false } as IPhase,
+      rushProject: {
+        projectFolder: process.cwd(),
+        rushConfiguration: { commonTempFolder: process.cwd() }
+      } as RushConfigurationProject,
+      displayName: 'lifecycle event',
+      initialCommand: 'initial',
+      incrementalCommand: options.incrementalCommand,
+      initialLifecycleEvent: options.initialLifecycleEvent,
+      incrementalLifecycleEvent: options.incrementalLifecycleEvent,
+      commandForHash: 'initial',
+      ignoredParameterValues: []
+    });
+    try {
+      await runner.executeAsync(context, options.lastState ? ({} as IOperationLastState) : undefined);
+    } finally {
+      executeSpy.mockRestore();
+    }
+    return lifecycleEvent;
+  }
+
+  it('reports the script that is run', async () => {
+    const base = { incrementalCommand: 'incremental', initialLifecycleEvent: '_phase:build' };
+    const incrementalLifecycleEvent: string = '_phase:build:incremental';
+    expect(await runAsync({ ...base, incrementalLifecycleEvent })).toBe('_phase:build');
+    expect(await runAsync({ ...base, incrementalLifecycleEvent, lastState: true })).toBe(
+      incrementalLifecycleEvent
+    );
+  });
+
+  it('does not set an event for a command that is not a package.json script', async () => {
+    expect(await runAsync({})).toBeUndefined();
   });
 });

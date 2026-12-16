@@ -365,11 +365,11 @@ describe(ShellOperationRunnerPlugin.name, () => {
   });
 
   it.each([
-    [false, ['node build.js', 'node build.js']],
-    [true, ['node build.js', 'node build.js --incremental']]
+    [false, ['node build.js', 'node build.js'], ['_phase:build', '_phase:build']],
+    [true, ['node build.js', 'node build.js --incremental'], ['_phase:build', '_phase:build:incremental']]
   ])(
     'runs the :incremental script for a repeated operation only in watch mode (isWatch: %s)',
-    async (isWatch: boolean, expectedCommands: string[]) => {
+    async (isWatch: boolean, expectedCommands: string[], expectedLifecycleEvents: string[]) => {
       const phase: IPhase = {
         name: '_phase:build',
         isSynthetic: false,
@@ -397,10 +397,12 @@ describe(ShellOperationRunnerPlugin.name, () => {
       } as unknown as ICreateOperationsContext);
 
       const commands: string[] = [];
+      const lifecycleEvents: (string | undefined)[] = [];
       const executeSpy = jest
         .spyOn(Utilities, 'executeLifecycleCommandAsync')
-        .mockImplementation((command) => {
+        .mockImplementation((command, options) => {
           commands.push(command.trim());
+          lifecycleEvents.push(options.lifecycleEvent);
           const stdout: PassThrough = new PassThrough();
           const stderr: PassThrough = new PassThrough();
           const child: childProcess.ChildProcess = Object.assign(new EventEmitter(), {
@@ -437,6 +439,7 @@ describe(ShellOperationRunnerPlugin.name, () => {
         executeSpy.mockRestore();
       }
       expect(commands).toEqual(expectedCommands);
+      expect(lifecycleEvents).toEqual(expectedLifecycleEvents);
     }
   );
 

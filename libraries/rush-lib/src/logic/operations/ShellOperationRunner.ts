@@ -31,6 +31,15 @@ export interface IShellOperationRunnerOptions {
   initialCommand: string;
   incrementalCommand: string | undefined;
   /**
+   * The package.json script that the initial command comes from, which is reported to the command as the
+   * `npm_lifecycle_event` environment variable. Leave it undefined if the command is not a package.json script.
+   */
+  initialLifecycleEvent?: string;
+  /**
+   * Like `initialLifecycleEvent`, for the incremental command.
+   */
+  incrementalLifecycleEvent?: string;
+  /**
    * If true, the incremental command runs only if a plugin registered an incremental execution guard for the
    * operation's execution record and the guard allows it, and the guard checks the outputs of the incremental command
    * afterwards. Otherwise the incremental command runs whenever the operation has a last state, as in watch mode.
@@ -70,6 +79,8 @@ export class ShellOperationRunner implements IOperationRunner {
   readonly #commandForHash: string;
   readonly #initialCommand: string;
   readonly #incrementalCommand: string | undefined;
+  readonly #initialLifecycleEvent: string | undefined;
+  readonly #incrementalLifecycleEvent: string | undefined;
   readonly #incrementalCommandRequiresGuard: boolean;
 
   readonly #rushProject: RushConfigurationProject;
@@ -83,6 +94,8 @@ export class ShellOperationRunner implements IOperationRunner {
       rushProject,
       initialCommand,
       incrementalCommand,
+      initialLifecycleEvent,
+      incrementalLifecycleEvent,
       incrementalCommandRequiresGuard = false,
       commandForHash,
       ignoredParameterValues
@@ -94,6 +107,8 @@ export class ShellOperationRunner implements IOperationRunner {
     this.#rushProject = rushProject;
     this.#initialCommand = initialCommand;
     this.#incrementalCommand = incrementalCommand;
+    this.#initialLifecycleEvent = initialLifecycleEvent;
+    this.#incrementalLifecycleEvent = incrementalLifecycleEvent;
     this.#incrementalCommandRequiresGuard = incrementalCommandRequiresGuard;
     this.#commandForHash = commandForHash;
     this.#ignoredParameterValues = ignoredParameterValues;
@@ -182,7 +197,8 @@ export class ShellOperationRunner implements IOperationRunner {
       terminals,
       this.#rushProject,
       kind,
-      commandToRun
+      commandToRun,
+      kind === 'incremental' ? this.#incrementalLifecycleEvent : this.#initialLifecycleEvent
     );
   }
 
@@ -195,7 +211,8 @@ export class ShellOperationRunner implements IOperationRunner {
     { terminal, terminalProvider, structuredChildOutputTerminalProvider }: ICommandTerminals,
     rushProject: RushConfigurationProject,
     kind: ICommandExecution['kind'],
-    commandToRun: string
+    commandToRun: string,
+    lifecycleEvent?: string
   ): Promise<OperationStatus> {
     let hasWarningOrError: boolean = false;
 
@@ -213,6 +230,7 @@ export class ShellOperationRunner implements IOperationRunner {
       workingDirectory: projectFolder,
       initCwd: rushConfiguration.commonTempFolder,
       handleOutput: true,
+      lifecycleEvent,
       environmentPathOptions: {
         includeProjectBin: true
       },
