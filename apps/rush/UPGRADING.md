@@ -14,7 +14,11 @@ the new field.
    See the credential migration below for private registries.
 2. Review the lockfile produced by `rush update` before adopting it. A format migration can also
    change resolved versions: compare importer references, peer dependencies, and patches, not just
-   package counts.
+   package counts. Autoinstallers have independent lockfiles; to update one, run
+   `rush update-autoinstaller --name <name>` and review its changes separately. Keep the
+   autoinstaller's hook present when generating its lockfile: PNPM checks its `pnpmfileChecksum`
+   on frozen installs. Rush rechecks the installation when the default hook changes. PNPM 11+
+   prefers `.pnpmfile.mjs` over `.pnpmfile.cjs` when both are present.
 3. Use a clean checkout and run `rush install` followed by a representative production build.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials

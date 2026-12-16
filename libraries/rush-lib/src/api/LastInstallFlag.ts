@@ -68,6 +68,22 @@ export interface ILastInstallFlagJson {
    * pnpm-sync-lib version
    */
   pnpmSync?: string;
+  /**
+   * Fingerprint of the PNPM workspace settings used to install an autoinstaller.
+   */
+  pnpmWorkspaceHash?: string;
+  /**
+   * PNPM layout arguments used to install the autoinstaller. Older installations may have used a shared store.
+   */
+  pnpmInstallArgs?: string[];
+  /**
+   * Fingerprint of the autoinstaller's PNPM lockfile, including when there is no workspace YAML.
+   */
+  pnpmLockfileHash?: string;
+  /**
+   * Fingerprint of the autoinstaller's active default PNPM hook file.
+   */
+  pnpmfileHash?: string;
 }
 
 interface ILockfileValidityCheckOptions {
