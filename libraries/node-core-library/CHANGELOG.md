@@ -1,6 +1,28 @@
 # Change Log - @rushstack/node-core-library
 
-This log was last generated on Fri, 30 Oct 2026 21:34:20 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 5.25.5
+Tue, 15 Dec 2026 06:04:48 GMT
+
+### Patches
+
+- Handle SIGHUP in `SubprocessTerminator` the same way as SIGINT and SIGTERM, so detached child processes are cleaned up when the terminal is closed.
+
+## 5.25.4
+Wed, 09 Dec 2026 01:19:41 GMT
+
+### Patches
+
+- Fix PackageNameParser skipping validation of a scope's last character, so names like "@types /node" or "@microsoft!/example-package" are now rejected instead of accepted.
+
+## 5.25.3
+Fri, 27 Nov 2026 02:53:51 GMT
+
+### Patches
+
+- Fix intermittent folder-deletion failures for Windows users of `FileSystem.deleteFolder`, `FileSystem.deleteFolderAsync`, `FileSystem.ensureEmptyFolder`, and `FileSystem.ensureEmptyFolderAsync` when another process briefly holds a file open.
+- `FileSystem.ensureEmptyFolderAsync` now limits deletion to 10 concurrent top-level entries. Both folder-emptying methods now throw on read errors other than `ENOENT` instead of silently leaving an unreadable folder unemptied.
 
 ## 5.25.2
 Fri, 30 Oct 2026 21:34:20 GMT

@@ -1,6 +1,21 @@
 # Change Log - @rushstack/heft-vscode-extension-rig
 
-This log was last generated on Fri, 30 Oct 2026 21:34:21 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.1.62
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 1.1.61
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 1.1.60
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
 
 ## 1.1.59
 Fri, 30 Oct 2026 21:34:21 GMT
