@@ -851,6 +851,21 @@ describe(InstallHelpers.name, () => {
       expect(resolved?.workspaceFile.additionalSettings).toEqual(settings);
     });
 
+    it('leaves lockfile.format to PNPM versions before the v13 opt-in was introduced', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: '11.19.0' });
+      const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+      Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', { value: { lockfile: { format: 'v13' } } });
+      const resolved = InstallHelpers.resolvePnpmSettings(
+        rushConfiguration,
+        rushConfiguration.defaultSubspace,
+        new Terminal(new StringBufferTerminalProvider())
+      );
+      expect(resolved?.workspaceFile.additionalSettings?.lockfile).toEqual({ format: 'v13' });
+    });
+
     it('checks the effective subspace settings against that subspace workspace root', () => {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`

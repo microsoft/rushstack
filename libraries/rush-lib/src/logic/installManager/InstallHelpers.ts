@@ -393,7 +393,8 @@ export class InstallHelpers {
         typeof lockfile === 'object' &&
         lockfile !== null &&
         'format' in lockfile &&
-        lockfile.format === 'v13'
+        lockfile.format === 'v13' &&
+        semver.gte(pnpmVersion, '12.19.0')
       ) {
         throw new Error(
           `Rush cannot read the PNPM v13 lockfile format. Remove "lockfile.format" from ` +
