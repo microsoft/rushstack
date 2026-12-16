@@ -22,7 +22,6 @@ import type { RushConfigurationProject } from '../../api/RushConfigurationProjec
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
-import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import * as npmrcUtilities from '../../utilities/npmrcUtilities';
 import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
@@ -535,11 +534,26 @@ describe('Saving the shrinkwrap file after installation', () => {
   const COMMITTED_SHRINKWRAP_PATH: string = `${TEST_FOLDER}/common/config/rush/pnpm-lock.yaml`;
   const COMMITTED_SHRINKWRAP: string = "lockfileVersion: '9.0'\n\npackages:\n  graphql@17.0.0-alpha.7: {}\n";
   const RESOLVED_SHRINKWRAP: string = "lockfileVersion: '9.0'\n\npackages:\n  graphql@16.13.1: {}\n";
+  const LINKED_SHRINKWRAP: string = `lockfileVersion: '9.0'
+importers:
+  .: {}
+  ../../project:
+    dependencies:
+      lib: {specifier: 'workspace:*', version: 'link:../lib'}
+  ../../lib: {}
+  ../../other: {}
+`;
+  const INJECTED_SHRINKWRAP: string = `${LINKED_SHRINKWRAP.replace('link:../lib', 'file:../../lib')}packages:
+  lib@file:../../lib:
+    resolution: {directory: ../../lib, type: directory}
+snapshots:
+  lib@file:../../lib: {}
+`;
 
   interface IShrinkwrapScenario {
     pnpmVersion: string;
     allowShrinkwrapUpdates: boolean;
-    tempShrinkwrap: string;
+    tempShrinkwrap: string | undefined;
     committedShrinkwrap?: string;
     enforcePolicy?: boolean;
     shrinkwrapIsUpToDate?: boolean;
@@ -549,7 +563,6 @@ describe('Saving the shrinkwrap file after installation', () => {
   beforeEach(async () => {
     await FileSystem.ensureEmptyFolderAsync(TEST_FOLDER);
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
-    jest.spyOn(ShrinkwrapFileFactory, 'getShrinkwrapFile').mockReturnValue(undefined);
   });
 
   afterEach(async () => {
@@ -566,7 +579,9 @@ describe('Saving the shrinkwrap file after installation', () => {
     shrinkwrapIsUpToDate = true,
     pnpmFilterArgumentValues = []
   }: IShrinkwrapScenario): Promise<{ committedShrinkwrap: string; output: string; warnings: string }> {
-    await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, tempShrinkwrap, { ensureFolderExists: true });
+    if (tempShrinkwrap !== undefined) {
+      await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, tempShrinkwrap, { ensureFolderExists: true });
+    }
     await FileSystem.writeFileAsync(COMMITTED_SHRINKWRAP_PATH, committedShrinkwrap, {
       ensureFolderExists: true
     });
@@ -578,15 +593,17 @@ describe('Saving the shrinkwrap file after installation', () => {
           TEST_FOLDER
         )
       : undefined;
+    const projects: RushConfigurationProject[] = [];
     const subspace: Subspace = {
       subspaceName: 'default',
       getSubspaceTempFolderPath: () => `${TEST_FOLDER}/common/temp`,
       getTempShrinkwrapFilename: () => TEMP_SHRINKWRAP_PATH,
       getCommittedShrinkwrapFilePath: () => COMMITTED_SHRINKWRAP_PATH,
-      getProjects: () => [],
+      getProjects: () => projects,
       getPnpmOptions: () => pnpmOptions,
       getPnpmConfigFilePath: () => `${TEST_FOLDER}/pnpm-config.json`
     } as unknown as Subspace;
+    projects.push({ projectFolder: `${TEST_FOLDER}/project`, subspace } as RushConfigurationProject);
     const rushConfiguration: RushConfiguration = {
       packageManager: 'pnpm',
       isPnpm: true,
@@ -604,6 +621,7 @@ describe('Saving the shrinkwrap file after installation', () => {
         subspace,
         terminal: new Terminal(terminalProvider),
         allowShrinkwrapUpdates,
+        selectedProjects: new Set(projects),
         pnpmFilterArgumentValues
       } as unknown as IInstallManagerOptions
     );
@@ -675,16 +693,42 @@ describe('Saving the shrinkwrap file after installation', () => {
     expect(warnings).toContain('Run "rush update"');
   });
 
-  it('does not warn about a filtered "rush install"', async () => {
+  it('preserves the committed lockfile when PNPM 12 generates no shared lockfile', async () => {
+    await expect(
+      saveShrinkwrapAsync({
+        pnpmVersion: '12.15.0',
+        allowShrinkwrapUpdates: true,
+        shrinkwrapIsUpToDate: false,
+        tempShrinkwrap: undefined
+      })
+    ).rejects.toThrow('PNPM did not generate the shared workspace lockfile');
+    expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
+  });
+
+  it('does not warn about unselected changes during a filtered "rush install"', async () => {
     const { committedShrinkwrap, warnings } = await saveShrinkwrapAsync({
       pnpmVersion: '12.10.1',
       allowShrinkwrapUpdates: false,
-      tempShrinkwrap: RESOLVED_SHRINKWRAP,
-      pnpmFilterArgumentValues: ['my-project...']
+      committedShrinkwrap: LINKED_SHRINKWRAP,
+      tempShrinkwrap: LINKED_SHRINKWRAP.replace('  ../../other: {}\n', ''),
+      pnpmFilterArgumentValues: ['project...']
     });
 
-    expect(committedShrinkwrap).toEqual(COMMITTED_SHRINKWRAP);
+    expect(committedShrinkwrap).toEqual(LINKED_SHRINKWRAP);
     expect(warnings).toEqual('');
+  });
+
+  it('warns if a filtered "rush install" changes a selected dependency to an injected copy', async () => {
+    const { committedShrinkwrap, warnings } = await saveShrinkwrapAsync({
+      pnpmVersion: '12.15.0',
+      allowShrinkwrapUpdates: false,
+      committedShrinkwrap: LINKED_SHRINKWRAP,
+      tempShrinkwrap: INJECTED_SHRINKWRAP,
+      pnpmFilterArgumentValues: ['project...']
+    });
+
+    expect(committedShrinkwrap).toEqual(LINKED_SHRINKWRAP);
+    expect(warnings).toContain('Run "rush update"');
   });
 
   it.each([true, false])(
@@ -899,16 +943,25 @@ importers:
       reruns: false
     },
     {
-      description: 'changed filtered install',
-      installLockfile: RESOLVED_SHRINKWRAP,
+      description: 'filtered install that pruned an unrelated importer',
+      committedLockfile: LINKED_SHRINKWRAP,
+      installLockfile: LINKED_SHRINKWRAP.replace('  ../../other: {}\n', ''),
       filtered: true,
       markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'filtered install that injected a selected dependency',
+      committedLockfile: LINKED_SHRINKWRAP,
+      installLockfile: INJECTED_SHRINKWRAP,
+      filtered: true,
+      markerExists: false,
       reruns: true
     }
   ])(
     'handles the next update after a $description',
-    async ({ installLockfile, filtered, legacyMarker, markerExists, reruns }) => {
-      await FileSystem.writeFileAsync(COMMITTED_SHRINKWRAP_PATH, COMMITTED_SHRINKWRAP, {
+    async ({ committedLockfile, installLockfile, filtered, legacyMarker, markerExists, reruns }) => {
+      await FileSystem.writeFileAsync(COMMITTED_SHRINKWRAP_PATH, committedLockfile ?? COMMITTED_SHRINKWRAP, {
         ensureFolderExists: true
       });
       await FileSystem.ensureFolderAsync(path.dirname(TEMP_SHRINKWRAP_PATH));
@@ -959,7 +1012,9 @@ importers:
         collectLogFile: false,
         variant: undefined,
         maxInstallAttempts: 1,
-        selectedProjects: new Set([{ packageName: 'project' } as RushConfigurationProject])
+        selectedProjects: new Set([
+          { packageName: 'project', projectFolder, subspace } as RushConfigurationProject
+        ])
       };
       const createManager = (allowShrinkwrapUpdates: boolean, isFiltered: boolean): LifecycleInstallManager =>
         new LifecycleInstallManager(

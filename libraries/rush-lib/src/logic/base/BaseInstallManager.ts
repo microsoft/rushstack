@@ -51,6 +51,7 @@ import * as PolicyValidator from '../policy/PolicyValidator';
 import type { WebClient as WebClientType, IWebClientResponse } from '../../utilities/WebClient';
 import { SetupPackageRegistry } from '../setup/SetupPackageRegistry';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
+import { type ILoadFromStringOptions, PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import type { IInstallManagerOptions } from './BaseInstallManagerTypes';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import type { PnpmResolutionMode } from '../pnpm/PnpmOptionsConfiguration';
@@ -1245,7 +1246,7 @@ ${gitLfsHookHandling}
     variant: string | undefined,
     shrinkwrapIsUpToDate: boolean
   ): Promise<boolean> {
-    const { allowShrinkwrapUpdates, pnpmFilterArgumentValues } = this.options;
+    const { allowShrinkwrapUpdates } = this.options;
     if (allowShrinkwrapUpdates && !shrinkwrapIsUpToDate) {
       this.#saveTempShrinkwrap(subspace, variant);
     } else if (
@@ -1265,7 +1266,7 @@ ${gitLfsHookHandling}
           )
         );
         this.#saveTempShrinkwrap(subspace, variant);
-      } else if (!pnpmFilterArgumentValues?.length) {
+      } else {
         this._terminal.writeWarningLine(
           `PNPM ${packageManagerToolVersion} changed the ${shrinkwrapFilePhrase} during installation, ` +
             `so the installed packages might not match ${subspace.getCommittedShrinkwrapFilePath(variant)}. ` +
@@ -1282,13 +1283,21 @@ ${gitLfsHookHandling}
    */
   #saveTempShrinkwrap(subspace: Subspace, variant: string | undefined): void {
     const shrinkwrapFilePath: string = subspace.getCommittedShrinkwrapFilePath(variant);
+    const tempShrinkwrapFilePath: string = subspace.getTempShrinkwrapFilename();
+    const subspaceHasNoProjects: boolean = subspace.getProjects().length === 0;
     const shrinkwrapFile: BaseShrinkwrapFile | undefined = ShrinkwrapFileFactory.getShrinkwrapFile({
       packageManager: this.rushConfiguration.packageManager,
-      shrinkwrapFilePath: subspace.getTempShrinkwrapFilename(),
-      subspaceHasNoProjects: subspace.getProjects().length === 0
+      shrinkwrapFilePath: tempShrinkwrapFilePath,
+      subspaceHasNoProjects
     });
+    if (!shrinkwrapFile && !subspaceHasNoProjects && isPnpmLockfileDeterministic(this.rushConfiguration)) {
+      throw new Error(
+        `PNPM did not generate the shared workspace lockfile at "${tempShrinkwrapFilePath}". ` +
+          `Rush will not overwrite "${shrinkwrapFilePath}".`
+      );
+    }
     shrinkwrapFile?.validateShrinkwrapAfterUpdate(this.rushConfiguration, subspace, this._terminal);
-    Utilities.syncFile(subspace.getTempShrinkwrapFilename(), shrinkwrapFilePath);
+    Utilities.syncFile(tempShrinkwrapFilePath, shrinkwrapFilePath);
   }
 
   async #isTempShrinkwrapModifiedAsync(subspace: Subspace, variant: string | undefined): Promise<boolean> {
@@ -1311,7 +1320,32 @@ ${gitLfsHookHandling}
       throw error;
     }
 
-    return tempShrinkwrapContent !== committedShrinkwrapContent;
+    if (tempShrinkwrapContent === committedShrinkwrapContent) {
+      return false;
+    }
+
+    const { allowShrinkwrapUpdates, pnpmFilterArgumentValues, selectedProjects } = this.options;
+    if (allowShrinkwrapUpdates || !pnpmFilterArgumentValues.length) {
+      return true;
+    }
+
+    // A filtered install can prune unrelated entries. Only compare the selected projects and
+    // their dependency graphs, including workspace links that PNPM may have replaced with copies.
+    const options: ILoadFromStringOptions = { subspaceHasNoProjects: subspace.getProjects().length === 0 };
+    const installed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(tempShrinkwrapContent, options);
+    const committed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+      committedShrinkwrapContent,
+      options
+    );
+    if (!installed.isWorkspaceCompatible || !committed.isWorkspaceCompatible) {
+      return true;
+    }
+    for (const project of selectedProjects) {
+      if (installed.getProjectShrinkwrap(project).hasChanges(committed.getProjectShrinkwrap(project))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   #syncTempShrinkwrap(

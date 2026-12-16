@@ -185,9 +185,12 @@ export async function afterInstallAsync(
   const { terminal } = logger;
   const rushRoot: string = `${rushConfiguration.rushJsonFolder}/`;
 
-  const lockFilePath: string = subspace.getCommittedShrinkwrapFilePath(variant);
-
   const pnpmMajorVersion: PnpmMajorVersion = getPnpmMajorVersion(rushConfiguration.packageManagerToolVersion);
+  // PNPM 12 can resolve a workspace link to an injected copy without updating the committed lockfile.
+  const lockFilePath: string =
+    pnpmMajorVersion === 12 && rushConfiguration.pnpmOptions.useWorkspaces
+      ? subspace.getTempShrinkwrapFilename()
+      : subspace.getCommittedShrinkwrapFilePath(variant);
 
   terminal.writeLine(`Using pnpm-lock from: ${lockFilePath}`);
 
@@ -436,7 +439,7 @@ export async function afterInstallAsync(
         }
       }
       if (!packageIsInstalled) {
-        // Filtered installs retain unselected packages in the committed lockfile.
+        // Filtered installs can retain unselected packages in the lockfile.
         result = false;
       } else if (context.isPatched) {
         // The store index and the integrity hash describe the unpatched tarball, not the installed files.

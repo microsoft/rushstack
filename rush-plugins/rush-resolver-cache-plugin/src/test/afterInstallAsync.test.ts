@@ -50,13 +50,17 @@ describe(afterInstallAsync.name, () => {
     rushConfiguration = {
       rushJsonFolder: root,
       packageManagerToolVersion: '12.24.0',
-      pnpmOptions: { pnpmStorePath: '' },
+      pnpmOptions: { pnpmStorePath: '', useWorkspaces: true },
       getProjectLookupForRoot: () => ({
-        findChildPath: () => ({ projectFolder: `${root}/project`, packageJson: { name: 'project' } })
+        findChildPath: (importer: string) => {
+          const name: string = path.basename(importer);
+          return { projectFolder: `${root}/${name}`, packageJson: { name } };
+        }
       })
     } as unknown as RushConfiguration;
     subspace = {
       getCommittedShrinkwrapFilePath: () => `${root}/pnpm-lock.yaml`,
+      getTempShrinkwrapFilename: () => `${root}/pnpm-lock.yaml`,
       getSubspaceTempFolderPath: () => workspace,
       getProjects: () => [1]
     } as unknown as Subspace;
@@ -116,6 +120,40 @@ describe(afterInstallAsync.name, () => {
     await FileSystem.writeFileAsync(`${packageRoot}/package.json`, '{"name":"foo"}');
     return packageRoot;
   }
+
+  it('resolves an injected workspace copy when the committed lockfile still links to source', async () => {
+    const key: string = 'foo@file:../../foo';
+    const importers = (version: string): object => ({
+      '../../project': { dependencies: { foo: { specifier: 'workspace:*', version } } },
+      '../../foo': {}
+    });
+    await writeModulesAsync(120);
+    await FileSystem.writeFileAsync(
+      subspace.getCommittedShrinkwrapFilePath(undefined),
+      JSON.stringify({ lockfileVersion: '9.0', importers: importers('link:../foo') })
+    );
+    jest.spyOn(subspace, 'getTempShrinkwrapFilename').mockReturnValue(`${workspace}/pnpm-lock.yaml`);
+    await FileSystem.writeFileAsync(
+      subspace.getTempShrinkwrapFilename(),
+      JSON.stringify({
+        lockfileVersion: '9.0',
+        importers: importers('file:../../foo'),
+        packages: { [key]: { resolution: { directory: '../../foo', type: 'directory' } } },
+        snapshots: { [key]: {} }
+      })
+    );
+    const packageRoot: string = await createPackageAsync(key, 120, `${workspace}/node_modules/.pnpm`);
+    const projectModules: string = `${root}/project/node_modules`;
+    await fs.mkdir(projectModules, { recursive: true });
+    await fs.symlink(packageRoot, `${projectModules}/foo`, process.platform === 'win32' ? 'junction' : 'dir');
+    const layout: WorkspaceLayoutCache = new WorkspaceLayoutCache({
+      cacheData: await installRawAsync(),
+      resolverPathSeparator: '/'
+    });
+    const project = layout.contextLookup.findLongestPrefixMatch(`${root}/project`);
+    const cached: string = project!.value.findDependency('foo')!.value.descriptionFileRoot;
+    expect(await fs.realpath(cached)).toBe(await fs.realpath(`${projectModules}/foo`));
+  });
 
   it('regenerates paths for layout changes without a lockfile change', async () => {
     const key: string = `foo@1.0.0(peer-with-a-very-long-name-that-requires-the-folder-to-be-shortened@1.0.0)`;

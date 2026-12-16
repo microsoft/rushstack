@@ -45,7 +45,9 @@ the new field.
    the frozen lockfile with all workspace manifests visible, then installs with the original
    filters. Subspaces with injected dependencies instead use `--no-frozen-lockfile` with
    `--prefer-frozen-lockfile` after Rush's own validation, since PNPM can reject those dependencies
-   even with all the manifests present.
+   even with all the manifests present. If PNPM changes a selected project's dependency graph,
+   Rush warns and does not mark the install as current. Run `rush update` to save the new
+   resolutions. Changes confined to unrelated projects do not invalidate a filtered install.
 
    If a `.pnpmfile.cjs` hook redirects a **published package's** dependency to a workspace project,
    PNPM may report `ERR_PNPM_LOCAL_SUBDEP_NOT_ALLOWED` during the filtered install. The second

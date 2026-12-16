@@ -16,6 +16,9 @@ The plugin supports repos that use PNPM 8, 9, 10, 11, or 12. In addition to the 
   this index in a SQLite database, which the plugin reads with the `node:sqlite` module of Node.js 22.13.0 and newer. If the
   plugin cannot read the index, it scans the installed packages instead, which is slower.
 
+For PNPM 12 workspaces, the plugin reads the lockfile in the subspace's temp folder. This keeps the cache
+pointing at the installed package even if a filtered install replaces a workspace link with an injected copy.
+
 The cache is regenerated after each successful install, including installs that change only the PNPM version, virtual-store
 settings, or optional package availability. Immutable package file lists are cached separately.
 Regeneration does not repair installed links. When migrating an external virtual store, follow the
