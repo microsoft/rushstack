@@ -8,6 +8,16 @@ jest.mock('../externals', () => ({
   loadYaml: JSON.parse
 }));
 
+// Node.js 22 prints a warning when node:sqlite loads. The plugin hides it in a Rush process, but cannot hide
+// it from inside of a Jest sandbox. These tests only need the store index to be unavailable, so they do not
+// load the module where it prints the warning. The node:sqlite tests are in storeIndex.test.ts.
+jest.mock('../pnpm/store/nodeSqlite', () => {
+  const actual: typeof import('../pnpm/store/nodeSqlite') = jest.requireActual('../pnpm/store/nodeSqlite');
+  return parseInt(process.versions.node, 10) >= 24
+    ? actual
+    : { ...actual, tryLoadNodeSqlite: () => undefined };
+});
+
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
