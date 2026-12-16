@@ -625,22 +625,35 @@ snapshots:
   });
 
   describe('Check is workspace project modified', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
     it.each([
-      ['9.0', 'file:../vendor/tool.tgz', 'file:../../common/vendor/tool.tgz', false],
-      ['9.0', 'file:../vendor/tool.tgz', 'file:../vendor/tool.tgz', true],
-      ['9.0', 'link:../../apps/foo/child', 'link:child', false],
-      ['9.0', 'file:/vendor/tool.tgz', 'file:/vendor/tool.tgz', false],
-      ['9.0', 'file:~/vendor/tool.tgz', 'file:~/vendor/tool.tgz', false],
-      ['9.0', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
-      ['6.0', 'link:../vendor/tool', 'link:../../common/vendor/tool', false]
+      ['8.15.9', 'link:../vendor/tool', 'link:../../common/vendor/tool', false],
+      ['9.15.9', 'file:../vendor/tool.tgz', 'file:../../common/vendor/tool.tgz', false],
+      ['9.15.9', 'file:../vendor/tool.tgz', 'file:../vendor/tool.tgz', true],
+      ['9.15.9', 'link:../../apps/foo/child', 'link:child', false],
+      ['9.15.9', 'file:/vendor/tool.tgz', 'file:/vendor/tool.tgz', false],
+      ['10.34.9', 'file:~/vendor/tool.tgz', 'file:../../common/temp/~/vendor/tool.tgz', false],
+      ['11.27.0', 'link:~/vendor/tool', 'link:../../common/temp/~/vendor/tool', false],
+      ['11.27.0', 'link:~/vendor/tool', 'link:~/vendor/tool', true],
+      ['11.27.1', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
+      ['11.27.1', 'link:~/vendor/tool', 'link:../../common/temp/~/vendor/tool', true],
+      ['11.27.1', 'file:~\\vendor\\tool.tgz', 'file:~\\vendor\\tool.tgz', false],
+      ['12.8.0', 'file:~/vendor/tool.tgz', 'file:~/vendor/tool.tgz', false],
+      ['12.8.0', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
+      ['12.8.0', 'file:~\\vendor\\tool.tgz', 'file:~/vendor/tool.tgz', false],
+      ['12.24.0', 'link:~\\vendor\\tool', 'link:~/vendor/tool', false]
     ] as const)(
-      'checks lockfile %s override %s against importer specifier %s',
-      async (lockfileVersion, override, specifier, modified) => {
+      'checks PNPM %s override %s against importer specifier %s',
+      async (pnpmVersion, override, specifier, modified) => {
         const project: RushConfigurationProject = getMockRushProject();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
         const subspace: Subspace = project.rushConfiguration.defaultSubspace;
         const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
           `
-lockfileVersion: '${lockfileVersion}'
+lockfileVersion: '${pnpmVersion.startsWith('8.') ? '6.0' : '9.0'}'
 overrides:
   typescript: '${override}'
 importers:
@@ -658,28 +671,32 @@ importers:
       }
     );
 
-    it('checks PNPM 8 file overrides against the absolute native target', async () => {
-      const project: RushConfigurationProject = getMockRushProject();
-      const subspace: Subspace = project.rushConfiguration.defaultSubspace;
-      const target: string = path.resolve(subspace.getSubspaceTempFolderPath(), '../vendor/tool.tgz');
-      const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
-        `
+    it.each(['../vendor/tool.tgz', '~/vendor/tool.tgz'])(
+      'checks PNPM 8 file:%s against the absolute native target',
+      async (relativeTarget) => {
+        const project: RushConfigurationProject = getMockRushProject();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '8.15.9');
+        const subspace: Subspace = project.rushConfiguration.defaultSubspace;
+        const target: string = path.resolve(subspace.getSubspaceTempFolderPath(), relativeTarget);
+        const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+          `
 lockfileVersion: '6.0'
 overrides:
-  typescript: file:../vendor/tool.tgz
+  typescript: file:${relativeTarget}
 importers:
   ../../apps/foo:
     dependencies:
       tslib: { specifier: '~2.3.1', version: 2.3.1 }
     devDependencies:
-      typescript: { specifier: ${JSON.stringify(`file:${target}`)}, version: 'file:../vendor/tool.tgz' }
+      typescript: { specifier: ${JSON.stringify(`file:${target}`)}, version: 'file:${relativeTarget}' }
 `,
-        { subspaceHasNoProjects: false }
-      );
-      await expect(lockfile.isWorkspaceProjectModifiedAsync(project, subspace, undefined)).resolves.toBe(
-        false
-      );
-    });
+          { subspaceHasNoProjects: false }
+        );
+        await expect(lockfile.isWorkspaceProjectModifiedAsync(project, subspace, undefined)).resolves.toBe(
+          false
+        );
+      }
+    );
 
     describe('pnpm lockfile major version 5', () => {
       it('can detect not modified', async () => {

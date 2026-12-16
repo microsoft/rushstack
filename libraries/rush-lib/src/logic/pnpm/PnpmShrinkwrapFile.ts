@@ -1220,10 +1220,16 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           const override: string | undefined = this.overrides.get(name);
           let expected: string = Path.convertToSlashes(override ?? version);
           if (override?.startsWith('file:') || override?.startsWith('link:')) {
-            // Local overrides start at the workspace root, not at the package declaring the dependency.
             const protocol: string = override.slice(0, 5);
             const target: string = override.slice(protocol.length);
-            if (!path.isAbsolute(target) && !target.startsWith('~/')) {
+            const pnpmVersion: string = project.rushConfiguration.packageManagerToolVersion;
+            // PNPM 11.27.1 started preserving home-relative overrides verbatim. PNPM 12 normalizes slashes.
+            if (/^~[\\/]/.test(target) && semver.gte(pnpmVersion, '11.27.1')) {
+              if (semver.lt(pnpmVersion, '12.0.0')) {
+                expected = override;
+              }
+            } else if (!path.isAbsolute(target)) {
+              // Relative overrides start at the workspace root, not at the package declaring the dependency.
               const absoluteTarget: string = path.resolve(workspaceRoot, target);
               // PNPM 8 records an absolute native path for file: overrides, unlike PNPM 9+.
               expected =
