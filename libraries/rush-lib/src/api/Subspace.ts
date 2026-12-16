@@ -15,7 +15,9 @@ import { CommonVersionsConfiguration } from './CommonVersionsConfiguration';
 import { RepoStateFile } from '../logic/RepoStateFile';
 import type { PnpmPackageManager } from './packageManager/PnpmPackageManager';
 import { PnpmOptionsConfiguration } from '../logic/pnpm/PnpmOptionsConfiguration';
-import { getEffectivePnpmCatalogs } from '../logic/pnpm/EffectivePnpmOptions';
+import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../logic/pnpm/EffectivePnpmOptions';
+import { tryGetPnpmCatalogVersion, tryParsePnpmCatalogName } from '../logic/pnpm/PnpmCatalogReference';
+import { tryGetProjectDependency } from '../logic/pnpm/ProjectDependencySpecifier';
 import { SubspacePnpmfileConfiguration } from '../logic/pnpm/SubspacePnpmfileConfiguration';
 import type { ISubspacePnpmfileShimSettings } from '../logic/pnpm/IPnpmfile';
 
@@ -448,10 +450,22 @@ export class Subspace {
         continue;
       }
 
-      const injectedDependencySet: Set<string> = new Set(injectedDependencies);
+      const injectedDependencySet: Set<RushConfigurationProject> = new Set();
+      for (const dependencyName of injectedDependencies) {
+        const version: string | undefined =
+          rushProject.packageJson.dependencies?.[dependencyName] ??
+          rushProject.packageJson.optionalDependencies?.[dependencyName] ??
+          rushProject.packageJson.devDependencies?.[dependencyName];
+        const dependencyProject: RushConfigurationProject | undefined = version
+          ? tryGetProjectDependency(rushProject, dependencyName, version)
+          : undefined;
+        if (dependencyProject) {
+          injectedDependencySet.add(dependencyProject);
+        }
+      }
 
       for (const dependencyProject of rushProject.dependencyProjects) {
-        if (injectedDependencySet.has(dependencyProject.packageName)) {
+        if (injectedDependencySet.has(dependencyProject)) {
           relatedProjects.push(dependencyProject);
         }
       }
@@ -465,6 +479,26 @@ export class Subspace {
     const allWorkspaceProjectSet: Set<string> = new Set(
       this.#rushConfiguration.projects.map((rushProject) => rushProject.packageName)
     );
+
+    const catalogsBySubspaceName: Map<string, PnpmCatalogs | undefined> = new Map();
+    const getOtherSubspaceCatalogs: (rushProject: RushConfigurationProject) => PnpmCatalogs | undefined = (
+      rushProject: RushConfigurationProject
+    ) => {
+      // PNPM resolves the catalog references of this subspace's own projects
+      if (this.contains(rushProject)) {
+        return undefined;
+      }
+
+      const { subspace } = rushProject;
+      if (!catalogsBySubspaceName.has(subspace.subspaceName)) {
+        catalogsBySubspaceName.set(
+          subspace.subspaceName,
+          getEffectivePnpmCatalogs(subspace, this.#rushConfiguration)
+        );
+      }
+
+      return catalogsBySubspaceName.get(subspace.subspaceName);
+    };
 
     // get all related package.json
     while (relatedProjects.length > 0) {
@@ -483,20 +517,24 @@ export class Subspace {
 
       // special handing for peerDependencies
       // for workspace packages, the version range is meaningless here.
-      if (peerDependencies) {
-        for (const packageName of Object.keys(peerDependencies)) {
+      let hashedPeerDependencies: Record<string, string> | undefined = peerDependencies;
+      if (peerDependencies && this.contains(rushProject)) {
+        hashedPeerDependencies = { ...peerDependencies };
+        for (const packageName of Object.keys(hashedPeerDependencies)) {
           if (allWorkspaceProjectSet.has(packageName)) {
-            peerDependencies[packageName] = 'workspace:*';
+            hashedPeerDependencies[packageName] = 'workspace:*';
           }
         }
       }
 
+      // Hash the resolved versions so that editing a catalog entry triggers a reinstall
+      const catalogs: PnpmCatalogs | undefined = getOtherSubspaceCatalogs(rushProject);
       allPackageJson.push({
         name,
         bin,
-        dependencies,
-        peerDependencies,
-        optionalDependencies,
+        dependencies: _resolveCatalogReferences(dependencies, catalogs),
+        peerDependencies: _resolveCatalogReferences(hashedPeerDependencies, catalogs),
+        optionalDependencies: _resolveCatalogReferences(optionalDependencies, catalogs),
         dependenciesMeta,
         peerDependenciesMeta,
         resolutions
@@ -516,4 +554,30 @@ export class Subspace {
 
     return packageJsonInjectedDependenciesHash;
   }
+}
+
+function _resolveCatalogReferences(
+  dependencies: Record<string, string> | undefined,
+  catalogs: PnpmCatalogs | undefined
+): Record<string, string> | undefined {
+  if (!dependencies || !catalogs) {
+    return dependencies;
+  }
+
+  let result: Record<string, string> | undefined;
+  for (const [dependencyName, versionSpecifier] of Object.entries(dependencies)) {
+    const catalogName: string | undefined = tryParsePnpmCatalogName(versionSpecifier);
+    if (catalogName !== undefined) {
+      const catalogVersion: string | undefined = tryGetPnpmCatalogVersion(
+        catalogs,
+        catalogName,
+        dependencyName
+      );
+      if (catalogVersion !== undefined) {
+        (result ??= { ...dependencies })[dependencyName] = catalogVersion;
+      }
+    }
+  }
+
+  return result ?? dependencies;
 }

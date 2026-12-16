@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix rush-resolver-cache-plugin resolving PNPM 8 hosted tarballs and tarball aliases to the wrong package folders.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

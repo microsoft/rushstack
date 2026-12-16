@@ -8,5 +8,6 @@ export {
   type IWorkspaceLayoutCacheOptions,
   type IResolveContext,
   type ISerializedResolveContext,
-  type IResolverCacheFile
+  type IResolverCacheFile,
+  type IResolverCacheFileV2
 } from './WorkspaceLayoutCache';

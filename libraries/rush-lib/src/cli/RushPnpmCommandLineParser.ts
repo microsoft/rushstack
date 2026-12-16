@@ -30,7 +30,7 @@ import type { IBuiltInPluginConfiguration } from '../pluginFramework/PluginLoade
 import type { BaseInstallManager } from '../logic/base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../logic/base/BaseInstallManagerTypes';
 import { Utilities } from '../utilities/Utilities';
-import { getNpmrcEnvironmentVariables } from '../utilities/npmrcUtilities';
+import { getNpmrcEnvironmentVariables, normalizePnpmEnvironmentVariables } from '../utilities/npmrcUtilities';
 import { InstallHelpers } from '../logic/installManager/InstallHelpers';
 import type { Subspace } from '../api/Subspace';
 import type { PnpmOptionsConfiguration } from '../logic/pnpm/PnpmOptionsConfiguration';
@@ -533,21 +533,26 @@ export class RushPnpmCommandLineParser {
   async #executeAsync(): Promise<void> {
     const rushConfiguration: RushConfiguration = this.#rushConfiguration;
     const workspaceFolder: string = this.#subspace.getSubspaceTempFolderPath();
-    const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(process.env);
+    const isPnpm11OrNewer: boolean = parseInt(rushConfiguration.packageManagerToolVersion, 10) >= 11;
+    const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(
+      isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env) : process.env
+    );
     pnpmEnvironmentMap.set('NPM_CONFIG_WORKSPACE_DIR', workspaceFolder);
 
     if (rushConfiguration.pnpmOptions.pnpmStorePath) {
-      const pnpmConfigPrefix: string =
-        parseInt(rushConfiguration.packageManagerToolVersion, 10) >= 12 ? 'PNPM_CONFIG_' : 'NPM_CONFIG_';
+      // PNPM 11 and newer don't read "npm_config_*" environment variables, except for the workspace directory.
+      const pnpmConfigPrefix: string = isPnpm11OrNewer ? 'PNPM_CONFIG_' : 'NPM_CONFIG_';
       pnpmEnvironmentMap.set(`${pnpmConfigPrefix}STORE_DIR`, rushConfiguration.pnpmOptions.pnpmStorePath);
       pnpmEnvironmentMap.set(`${pnpmConfigPrefix}CACHE_DIR`, rushConfiguration.pnpmOptions.pnpmStorePath);
       pnpmEnvironmentMap.set(`${pnpmConfigPrefix}STATE_DIR`, rushConfiguration.pnpmOptions.pnpmStorePath);
     }
 
     if (rushConfiguration.pnpmOptions.environmentVariables) {
-      for (const [envKey, { value: envValue, override }] of Object.entries(
-        rushConfiguration.pnpmOptions.environmentVariables
-      )) {
+      const environmentVariables: NonNullable<PnpmOptionsConfiguration['environmentVariables']> =
+        isPnpm11OrNewer
+          ? normalizePnpmEnvironmentVariables(rushConfiguration.pnpmOptions.environmentVariables)
+          : rushConfiguration.pnpmOptions.environmentVariables;
+      for (const [envKey, { value: envValue, override }] of Object.entries(environmentVariables)) {
         if (override) {
           pnpmEnvironmentMap.set(envKey, envValue);
         } else {
@@ -593,7 +598,7 @@ export class RushPnpmCommandLineParser {
         workingDirectory: process.cwd(),
         environment: pnpmEnvironmentMap.toObject(),
         keepEnvironment: true,
-        useShell: !InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(rushConfiguration),
+        useShell: InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration).useShell,
         onStdoutStreamChunk,
         captureExitCodeAndSignal: true
       });

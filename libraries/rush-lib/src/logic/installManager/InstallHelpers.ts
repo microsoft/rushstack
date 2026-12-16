@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import * as semver from 'semver';
 
 import {
@@ -16,13 +18,18 @@ import { LastInstallFlag } from '../../api/LastInstallFlag';
 import type { PackageManagerName } from '../../api/packageManager/PackageManager';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
-import { Utilities } from '../../utilities/Utilities';
+import { type IExecuteCommandOptions, Utilities } from '../../utilities/Utilities';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
 import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import { merge } from '../../utilities/objectUtilities';
-import { getNpmrcEnvironmentVariables } from '../../utilities/npmrcUtilities';
+import {
+  getNpmrcEnvironmentVariables,
+  getNpmrcSettingNames,
+  isSensitiveNpmConfigEnvironmentVariable,
+  normalizePnpmEnvironmentVariables
+} from '../../utilities/npmrcUtilities';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
 
@@ -138,7 +145,20 @@ export class InstallHelpers {
     if (!rushConfiguration.isPnpm) {
       return undefined;
     }
+    if (
+      semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0') &&
+      !rushConfiguration.pnpmOptions.useWorkspaces
+    ) {
+      throw new Error(
+        `PNPM ${rushConfiguration.packageManagerToolVersion} requires "useWorkspaces": true in ` +
+          `pnpm-config.json. PNPM 11 and newer read install settings from pnpm-workspace.yaml.`
+      );
+    }
 
+    const { pnpmOptions, pnpmConfigFilePath: pnpmConfigLocation } = getEffectivePnpmOptions(
+      subspace,
+      rushConfiguration
+    );
     const {
       globalOverrides = {},
       globalPackageExtensions,
@@ -156,13 +176,12 @@ export class InstallHelpers {
       trustPolicyExclude,
       // NOTE: the pnpm setting is `trustPolicyIgnoreAfter`, but the rush pnpm setting is `trustPolicyIgnoreAfterMinutes`
       trustPolicyIgnoreAfterMinutes: trustPolicyIgnoreAfter,
-      unsupportedPackageJsonSettings
-    } = getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions;
+      unsupportedPackageJsonSettings,
+      pnpmWorkspaceSettings
+    } = pnpmOptions;
 
     const pnpmVersion: string = rushConfiguration.packageManagerToolVersion;
     const isPnpm11: boolean = semver.gte(pnpmVersion, '11.0.0');
-    // Example: "C:\MyRepo\common\config\rush\pnpm-config.json"
-    const pnpmConfigLocation: string = `${rushConfiguration.commonRushConfigFolder}/${RushConstants.pnpmConfigFilename}`;
 
     //
     // Derive the "pnpm" field of common/temp/package.json
@@ -326,6 +345,49 @@ export class InstallHelpers {
     workspaceFile.minimumReleaseAge = minimumReleaseAgeMinutes;
     workspaceFile.minimumReleaseAgeExclude = minimumReleaseAgeExclude;
 
+    const hasPnpmWorkspaceSettings: boolean =
+      !!pnpmWorkspaceSettings && Object.keys(pnpmWorkspaceSettings).length > 0;
+    if (hasPnpmWorkspaceSettings && !rushConfiguration.pnpmOptions.useWorkspaces) {
+      throw new Error(
+        `The "pnpmWorkspaceSettings" field in ${pnpmConfigLocation} requires "useWorkspaces": true.`
+      );
+    }
+    if (hasPnpmWorkspaceSettings && semver.lt(pnpmVersion, '10.6.0')) {
+      terminal.writeWarningLine(
+        Colorize.yellow(
+          `Your version of pnpm (${pnpmVersion}) ` +
+            `doesn't support the "pnpmWorkspaceSettings" field in ` +
+            `${pnpmConfigLocation}. ` +
+            'Remove this field or upgrade to pnpm 10.6.0 or newer.'
+        )
+      );
+    } else if (hasPnpmWorkspaceSettings && pnpmWorkspaceSettings) {
+      if (pnpmWorkspaceSettings.lockfile === false || pnpmWorkspaceSettings.sharedWorkspaceLockfile === false) {
+        throw new Error(
+          `The "pnpmWorkspaceSettings" field in ${pnpmConfigLocation} cannot disable the shared PNPM lockfile.`
+        );
+      }
+      const { lockfileDir } = pnpmWorkspaceSettings;
+      if (typeof lockfileDir === 'string') {
+        const workspaceDir: string = path.resolve(subspace.getSubspaceTempFolderPath());
+        const configuredDir: string = path.resolve(workspaceDir, lockfileDir);
+        const matchesWorkspaceDir: boolean =
+          process.platform === 'win32'
+            ? configuredDir.toLowerCase() === workspaceDir.toLowerCase()
+            : configuredDir === workspaceDir;
+        if (!matchesWorkspaceDir) {
+          throw new Error(
+            `The "lockfileDir" setting in ${pnpmConfigLocation} must point to the PNPM workspace root.`
+          );
+        }
+      }
+      workspaceFile.additionalSettings = pnpmWorkspaceSettings;
+    }
+
+    if (isPnpm11) {
+      warnAboutIgnoredNpmrcSettings(rushConfiguration, subspace, pnpmOptions, terminal);
+    }
+
     // pnpm 11 no longer reads the "pnpm" field of package.json, so for pnpm 11+ we don't generate
     // it at all; every setting is written to common/temp/pnpm-workspace.yaml instead.
     // See https://github.com/microsoft/rushstack/issues/5837
@@ -396,13 +458,34 @@ export class InstallHelpers {
       return false;
     }
 
-    // PNPM 11.6.0 added URL-scoped `pnpm_config_//...` credentials, which let CI bind a token to
-    // a registry without deriving that trusted binding from repository-controlled configuration.
-    // Keep this compatibility workaround only for patched versions that lack that native path.
-    return (
-      (semver.gte(packageManagerToolVersion, '10.34.2') && semver.lt(packageManagerToolVersion, '11.0.0')) ||
-      (semver.gte(packageManagerToolVersion, '11.5.3') && semver.lt(packageManagerToolVersion, '11.6.0'))
-    );
+    if (semver.gte(packageManagerToolVersion, '11.5.3') && semver.lt(packageManagerToolVersion, '11.6.0')) {
+      throw new Error(
+        `The "provideNpmrcCredentialsViaEnvironment" experiment is not supported with PNPM ` +
+          `${packageManagerToolVersion}: this version cannot consume URL-scoped environment credentials. ` +
+          `Disable the experiment and use trusted user-level .npmrc credentials, or upgrade to PNPM 11.6.0 ` +
+          `or newer and provide URL-scoped pnpm_config_//... credentials. See the Rush upgrade notes.`
+      );
+    }
+
+    return semver.gte(packageManagerToolVersion, '10.34.2') && semver.lt(packageManagerToolVersion, '11.0.0');
+  }
+
+  /**
+   * POSIX shells can discard URL-scoped configuration names. PNPM 11+ accepts them directly,
+   * independently of the earlier experiment that extracts credentials from .npmrc.
+   */
+  public static getPackageManagerExecutionOptions(
+    rushConfiguration: RushConfiguration
+  ): Pick<IExecuteCommandOptions, 'keepEnvironment' | 'preserveNpmUserConfig' | 'useShell'> {
+    const isPnpm11OrNewer: boolean =
+      rushConfiguration.isPnpm && semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0');
+    const keepEnvironment: boolean =
+      !isPnpm11OrNewer && InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(rushConfiguration);
+    return {
+      keepEnvironment,
+      preserveNpmUserConfig: isPnpm11OrNewer,
+      useShell: !isPnpm11OrNewer && !keepEnvironment
+    };
   }
 
   /**
@@ -426,8 +509,15 @@ export class InstallHelpers {
       configurationEnvironment = rushConfiguration.yarnOptions?.environmentVariables;
     }
 
+    let baseEnvironment: NodeJS.ProcessEnv = process.env;
+    if (rushConfiguration.isPnpm && semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0')) {
+      baseEnvironment = normalizePnpmEnvironmentVariables(baseEnvironment);
+      if (configurationEnvironment) {
+        configurationEnvironment = normalizePnpmEnvironmentVariables(configurationEnvironment);
+      }
+    }
     const packageManagerEnvironment: NodeJS.ProcessEnv = _mergeEnvironmentVariables(
-      process.env,
+      baseEnvironment,
       configurationEnvironment,
       options
     );
@@ -573,6 +663,110 @@ export class InstallHelpers {
   }
 }
 
+/**
+ * PNPM settings that PNPM 10 and earlier read from `.npmrc`, but PNPM 11 and newer read only from
+ * `pnpm-workspace.yaml`. ("auto-install-peers" and "resolution-mode" are reported separately, since
+ * Rush provides them using its own pnpm-config.json settings.)
+ */
+const NPMRC_SETTINGS_MOVED_TO_PNPM_WORKSPACE: ReadonlySet<string> = new Set([
+  'block-exotic-subdeps',
+  'dedupe-direct-deps',
+  'dedupe-injected-deps',
+  'dedupe-peer-dependents',
+  'enable-pre-post-scripts',
+  'engine-strict',
+  'hoist',
+  'hoist-pattern',
+  'hoist-workspace-packages',
+  'ignore-scripts',
+  'inject-workspace-packages',
+  'node-linker',
+  'package-import-method',
+  'peers-suffix-max-length',
+  'prefer-workspace-packages',
+  'public-hoist-pattern',
+  'shamefully-hoist',
+  'side-effects-cache',
+  'side-effects-cache-readonly',
+  'strict-dep-builds',
+  'symlink',
+  'verify-store-integrity',
+  'virtual-store-dir',
+  'virtual-store-dir-max-length'
+]);
+
+const NPMRC_POLICY_SETTINGS: ReadonlyMap<string, keyof PnpmOptionsConfiguration> = new Map([
+  ['trust-policy', 'trustPolicy'],
+  ['trust-policy-exclude', 'trustPolicyExclude'],
+  ['trust-policy-ignore-after', 'trustPolicyIgnoreAfterMinutes'],
+  ['minimum-release-age', 'minimumReleaseAgeMinutes'],
+  ['minimum-release-age-exclude', 'minimumReleaseAgeExclude']
+]);
+
+function warnAboutIgnoredNpmrcSettings(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  pnpmOptions: PnpmOptionsConfiguration,
+  terminal: ITerminal
+): void {
+  const npmrcFolders: Set<string> = new Set([subspace.getSubspaceConfigFolderPath()]);
+  if (rushConfiguration.subspacesFeatureEnabled) {
+    // Rush merges the common .npmrc file into the .npmrc file that it generates for each subspace
+    npmrcFolders.add(rushConfiguration.commonRushConfigFolder);
+  }
+
+  const ignoredSettingNames: Set<string> = new Set();
+  for (const npmrcFolder of npmrcFolders) {
+    for (const settingName of getNpmrcSettingNames(npmrcFolder, true)) {
+      const policyField: keyof PnpmOptionsConfiguration | undefined = NPMRC_POLICY_SETTINGS.get(settingName);
+      if (policyField && pnpmOptions[policyField] === undefined && !ignoredSettingNames.has(settingName)) {
+        terminal.writeWarningLine(
+          `PNPM ${rushConfiguration.packageManagerToolVersion} ignores "${settingName}" in .npmrc. ` +
+            `Set "${policyField}" in pnpm-config.json instead.`
+        );
+        ignoredSettingNames.add(settingName);
+      }
+      if (
+        NPMRC_SETTINGS_MOVED_TO_PNPM_WORKSPACE.has(settingName) &&
+        !Object.prototype.hasOwnProperty.call(
+          pnpmOptions.pnpmWorkspaceSettings ?? {},
+          toCamelCase(settingName)
+        )
+      ) {
+        ignoredSettingNames.add(settingName);
+      }
+    }
+  }
+
+  if (ignoredSettingNames.size > 0) {
+    const sortedSettingNames: string[] = Array.from(ignoredSettingNames)
+      .filter((settingName) => !NPMRC_POLICY_SETTINGS.has(settingName))
+      .sort();
+    if (sortedSettingNames.length === 0) {
+      return;
+    }
+    terminal.writeWarningLine(
+      `PNPM ${rushConfiguration.packageManagerToolVersion} ignores these .npmrc settings: ` +
+        `${sortedSettingNames.map((settingName) => `"${settingName}"`).join(', ')}. Specify them in the ` +
+        `"pnpmWorkspaceSettings" field of pnpm-config.json instead, using camelCase names such as ` +
+        `"${toCamelCase(sortedSettingNames[0])}".`
+    );
+  }
+}
+
+function toCamelCase(settingName: string): string {
+  return settingName.replace(/-([a-z])/g, (match: string, letter: string) => letter.toUpperCase());
+}
+
+function formatEnvironmentValue(name: string, value: string | undefined): string | undefined {
+  const sensitiveName: boolean =
+    isSensitiveNpmConfigEnvironmentVariable(name) ||
+    /token|password|passwd|secret|credential|auth|(?:api|access|private)[_-]?key/i.test(name);
+  const containsUrl: boolean =
+    value !== undefined && /(?:\b[a-z][a-z0-9+.-]*:\/\/|(?:^|\s)\/\/)/i.test(value);
+  return sensitiveName || containsUrl ? '<redacted>' : value;
+}
+
 // Helper for getPackageManagerEnvironment
 function _mergeEnvironmentVariables(
   baseEnv: NodeJS.ProcessEnv,
@@ -582,26 +776,38 @@ function _mergeEnvironmentVariables(
   } = {}
 ): NodeJS.ProcessEnv {
   const packageManagerEnv: NodeJS.ProcessEnv = { ...baseEnv };
+  const environmentKeys: Map<string, string> = new Map(
+    Object.keys(packageManagerEnv).map((name) => [
+      process.platform === 'win32' ? name.toUpperCase() : name,
+      name
+    ])
+  );
 
   if (environmentVariables) {
     // eslint-disable-next-line guard-for-in
     for (const envVar in environmentVariables) {
       let setEnvironmentVariable: boolean = true;
+      const lookupKey: string = process.platform === 'win32' ? envVar.toUpperCase() : envVar;
+      const existingName: string | undefined = environmentKeys.get(lookupKey);
+      const configuredValue: string | undefined = formatEnvironmentValue(
+        envVar,
+        environmentVariables[envVar].value
+      );
       // eslint-disable-next-line no-console
       console.log(`\nProcessing definition for environment variable: ${envVar}`);
 
-      if (baseEnv.hasOwnProperty(envVar)) {
+      if (existingName !== undefined) {
         setEnvironmentVariable = false;
         // eslint-disable-next-line no-console
         console.log(`Environment variable already defined:`);
         // eslint-disable-next-line no-console
         console.log(`  Name: ${envVar}`);
         // eslint-disable-next-line no-console
-        console.log(`  Existing value: ${baseEnv[envVar]}`);
-        // eslint-disable-next-line no-console
         console.log(
-          `  Value set in ${RushConstants.rushJsonFilename}: ${environmentVariables[envVar].value}`
+          `  Existing value: ${formatEnvironmentValue(existingName, packageManagerEnv[existingName])}`
         );
+        // eslint-disable-next-line no-console
+        console.log(`  Value set in ${RushConstants.rushJsonFilename}: ${configuredValue}`);
 
         if (environmentVariables[envVar].override) {
           setEnvironmentVariable = true;
@@ -622,9 +828,13 @@ function _mergeEnvironmentVariables(
           // eslint-disable-next-line no-console
           console.log(`  Name: ${envVar}`);
           // eslint-disable-next-line no-console
-          console.log(`  Value: ${environmentVariables[envVar].value}`);
+          console.log(`  Value: ${configuredValue}`);
+        }
+        if (existingName !== undefined && existingName !== envVar) {
+          delete packageManagerEnv[existingName];
         }
         packageManagerEnv[envVar] = environmentVariables[envVar].value;
+        environmentKeys.set(lookupKey, envVar);
       }
     }
   }

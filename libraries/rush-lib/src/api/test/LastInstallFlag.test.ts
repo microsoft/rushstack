@@ -76,6 +76,26 @@ describe(LastInstallFlag.name, () => {
     FileSystem.deleteFile(flag.path);
   });
 
+  it('reuses a full or superset install only when its PNPM settings still match', async () => {
+    const options: { rushVerb: string } = { rushVerb: 'install' };
+    for (const selection of [{}, { selectedProjectNames: ['app', 'lib'] }]) {
+      const previous: LastInstallFlag = new LastInstallFlag(TEMP_DIR_PATH, {
+        packageManager: 'pnpm',
+        packageManagerVersion: '8.14.0',
+        ...selection
+      });
+      await previous.createAsync();
+      const subset: LastInstallFlag = new LastInstallFlag(TEMP_DIR_PATH, {
+        packageManager: 'pnpm',
+        packageManagerVersion: '8.14.0',
+        selectedProjectNames: ['app']
+      });
+      expect(await subset.checkValidAndReportStoreIssuesAsync(options)).toBe(true);
+      subset.mergeFromObject({ packageManagerVersion: '12.24.0' });
+      expect(await subset.checkValidAndReportStoreIssuesAsync(options)).toBe(false);
+    }
+  });
+
   it("throws an error if new storePath doesn't match the old one", async () => {
     const flag1: LastInstallFlag = new LastInstallFlag(TEMP_DIR_PATH, {
       packageManager: 'pnpm',

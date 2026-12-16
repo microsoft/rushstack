@@ -105,17 +105,17 @@
     "@rushstack/node-core-library": "workspace:*",
     "@rushstack/terminal": "workspace:*",
     "@rushstack/vscode-shared": "workspace:*",
-    "playwright-core": "~1.62.1",
-    "tslib": "~2.8.1"
+    "playwright-core": "catalog:",
+    "tslib": "catalog:"
   },
   "devDependencies": {
     "@rushstack/heft-vscode-extension-rig": "workspace:*",
     "@rushstack/heft-node-rig": "workspace:*",
     "@rushstack/heft": "workspace:*",
-    "@types/node": "20.17.19",
+    "@types/node": "catalog:",
     "@types/vscode": "1.103.0",
-    "@types/webpack-env": "1.18.8",
-    "@vscode/test-electron": "^1.6.2"
+    "@types/webpack-env": "catalog:",
+    "@vscode/test-electron": "catalog:"
   },
   "sideEffects": false
 }

@@ -46,3 +46,5 @@ export const { Async } = importDependency<typeof import('@rushstack/node-core-li
 export const { FileSystem } = importDependency<typeof import('@rushstack/node-core-library/lib/FileSystem')>(
   `@rushstack/node-core-library/lib/FileSystem`
 );
+// Used to read the node_modules/.modules.yaml file that pnpm writes
+export const { load: loadYaml } = importDependency<{ load: (content: string) => unknown }>('js-yaml');

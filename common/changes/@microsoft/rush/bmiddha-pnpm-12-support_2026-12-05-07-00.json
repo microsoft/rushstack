@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "With PNPM 12, make \"rush update\" save the pnpm-lock.yaml changes that PNPM makes when it resolves peer dependencies again, make \"rush install\" pass \"--prefer-frozen-lockfile\" by default so that the installed packages match the committed shrinkwrap file, and warn if \"rush install\" changes the shrinkwrap file. Ensure a subsequent \"rush update\" does not skip installation after such a change, and validate the newly generated lockfile before saving it.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Pass the RUSH_PNPM_VERIFY_STORE_INTEGRITY and \"link-workspace-packages\" values to PNPM as \"--flag=value\" arguments, since PNPM 12 rejects a boolean flag followed by its value as a separate argument.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "223556219+Copilot@users.noreply.github.com"
+}

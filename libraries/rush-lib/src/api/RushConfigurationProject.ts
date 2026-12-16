@@ -12,7 +12,11 @@ import type { VersionPolicy, LockStepVersionPolicy } from './VersionPolicy';
 import type { PackageJsonEditor } from './PackageJsonEditor';
 import { RushConstants } from '../logic/RushConstants';
 import { PackageNameParsers } from './PackageNameParsers';
-import { DependencySpecifier, DependencySpecifierType } from '../logic/DependencySpecifier';
+import { type DependencySpecifier, DependencySpecifierType } from '../logic/DependencySpecifier';
+import {
+  getProjectDependencySpecifier,
+  tryGetProjectDependency
+} from '../logic/pnpm/ProjectDependencySpecifier';
 import { SaveCallbackPackageJsonEditor } from './SaveCallbackPackageJsonEditor';
 import type { Subspace } from './Subspace';
 
@@ -413,15 +417,14 @@ export class RushConfigurationProject {
       ]) {
         if (dependencySet) {
           for (const [dependency, version] of Object.entries(dependencySet)) {
-            const dependencySpecifier: DependencySpecifier = DependencySpecifier.parseWithCache(
+            const dependencySpecifier: DependencySpecifier = getProjectDependencySpecifier(
+              this,
               dependency,
               version
             );
-            const dependencyName: string =
-              dependencySpecifier.aliasTarget?.packageName ?? dependencySpecifier.packageName;
             // Skip if we can't find the local project or it's a cyclic dependency
             const localProject: RushConfigurationProject | undefined =
-              this.rushConfiguration.getProjectByName(dependencyName);
+              tryGetProjectDependency(this, dependency, version);
             if (localProject && !this.decoupledLocalDependencies.has(dependency)) {
               // Set the value if it's a workspace project, or if we have a local project and the semver is satisfied
               switch (dependencySpecifier.specifierType) {

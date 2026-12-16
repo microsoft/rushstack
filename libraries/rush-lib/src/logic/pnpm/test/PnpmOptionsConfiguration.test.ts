@@ -139,6 +139,37 @@ describe(PnpmOptionsConfiguration.name, () => {
     ).toThrow(/Both settings cannot be specified together/);
   });
 
+  it('loads pnpmWorkspaceSettings', () => {
+    const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonObject(
+      { pnpmWorkspaceSettings: { hoistPattern: ['*eslint*'], nodeLinker: 'isolated' } },
+      fakeCommonTempFolder
+    );
+
+    expect(pnpmConfiguration.pnpmWorkspaceSettings).toEqual({
+      hoistPattern: ['*eslint*'],
+      nodeLinker: 'isolated'
+    });
+  });
+
+  it.each([
+    ['catalogs', 'Use "globalCatalogs" instead.'],
+    ['overrides', 'Use "globalOverrides" instead.'],
+    ['packages', 'Rush adds the projects from rush.json.']
+  ])(
+    'rejects the "%s" setting in pnpmWorkspaceSettings',
+    (settingName: string, expectedGuidance: string) => {
+      expect(() =>
+        PnpmOptionsConfiguration.loadFromJsonObject(
+          { pnpmWorkspaceSettings: { [settingName]: {} } },
+          fakeCommonTempFolder
+        )
+      ).toThrow(
+        `The "${settingName}" setting cannot be specified in the "pnpmWorkspaceSettings" field of ` +
+          `pnpm-config.json because Rush provides it to PNPM. ${expectedGuidance}`
+      );
+    }
+  );
+
   it('loads trustPolicy', () => {
     const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
       `${__dirname}/jsonFiles/pnpm-config-trustPolicy.json`,

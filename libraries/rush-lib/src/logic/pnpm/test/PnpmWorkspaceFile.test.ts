@@ -258,6 +258,18 @@ describe(PnpmWorkspaceFile.name, () => {
   });
 
   describe('packageExtensions functionality', () => {
+    it('preserves precedence when a specific and a general selector both add the same dependency', async () => {
+      const workspaceFile: PnpmWorkspaceFile = new PnpmWorkspaceFile(workspaceFilePath);
+      workspaceFile.packageExtensions = {
+        'debug@4': { dependencies: { 'color-name': '1.1.3' } },
+        debug: { dependencies: { 'color-name': '1.1.4' } }
+      };
+      await workspaceFile.saveAsync(workspaceFilePath, {});
+      const yaml: typeof import('js-yaml') = await import('js-yaml');
+      const parsed = yaml.load(writtenContent!) as { packageExtensions: Record<string, unknown> };
+      expect(Object.keys(parsed.packageExtensions)).toEqual(['debug@4', 'debug']);
+    });
+
     it('generates workspace file with packageExtensions', async () => {
       const workspaceFile: PnpmWorkspaceFile = new PnpmWorkspaceFile(workspaceFilePath);
       workspaceFile.addPackage(`${projectsDir}/app1`);
@@ -493,6 +505,30 @@ describe(PnpmWorkspaceFile.name, () => {
       await workspaceFile.saveAsync(workspaceFilePath, { onlyIfChanged: true });
 
       expect(writtenContent).toMatchSnapshot();
+    });
+  });
+
+  describe('additionalSettings functionality', () => {
+    it('writes additional settings together with the managed settings', async () => {
+      const workspaceFile: PnpmWorkspaceFile = new PnpmWorkspaceFile(workspaceFilePath);
+      workspaceFile.addPackage(`${projectsDir}/app1`);
+      workspaceFile.allowBuilds = { esbuild: true };
+      workspaceFile.additionalSettings = { nodeLinker: 'isolated', hoist: false, hoistPattern: [] };
+
+      await workspaceFile.saveAsync(workspaceFilePath, { onlyIfChanged: true });
+
+      expect(writtenContent).toEqual(
+        [
+          'allowBuilds:',
+          '  esbuild: true',
+          'hoist: false',
+          'hoistPattern: []',
+          'nodeLinker: isolated',
+          'packages:',
+          '  - projects/app1',
+          ''
+        ].join('\n')
+      );
     });
   });
 

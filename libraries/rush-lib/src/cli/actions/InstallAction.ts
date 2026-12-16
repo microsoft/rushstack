@@ -63,7 +63,7 @@ export class InstallAction extends BaseInstallAction {
     if (this.#resolutionOnlyParameter?.value && parseInt(pnpmVersion, 10) >= 12) {
       throw new Error(
         `The "--resolution-only" parameter is not supported with PNPM ${pnpmVersion}. ` +
-          'Use "rush-pnpm why <package>" to inspect dependencies, or run "rush update" to update the lockfile.'
+          'Use "rush-pnpm peers check" to check peers in the current lockfile, or run "rush update" to update the lockfile.'
       );
     }
 
