@@ -26,11 +26,12 @@ export function normalizePnpmEnvironmentVariables<T>(environment: Record<string,
   };
   for (const [key, value] of Object.entries(environment)) {
     const uppercaseKey: string = key.toUpperCase();
-    if (
-      uppercaseKey.startsWith('NPM_CONFIG_') &&
-      uppercaseKey !== 'NPM_CONFIG_WORKSPACE_DIR' &&
-      uppercaseKey !== 'NPM_CONFIG_USERCONFIG'
-    ) {
+    if (uppercaseKey === 'NPM_CONFIG_USERCONFIG') {
+      // PNPM reads the lowercase spelling first on POSIX. Merge both spellings under one name.
+      set(uppercaseKey, environment.npm_config_userconfig ?? value);
+    } else if (uppercaseKey === 'NPM_CONFIG_WORKSPACE_DIR') {
+      set(uppercaseKey, environment.NPM_CONFIG_WORKSPACE_DIR ?? value);
+    } else if (uppercaseKey.startsWith('NPM_CONFIG_')) {
       const suffix: string = key.slice('NPM_CONFIG_'.length);
       set(`PNPM_CONFIG_${suffix.startsWith('//') ? suffix : suffix.toUpperCase()}`, value);
     } else if (!uppercaseKey.startsWith('PNPM_CONFIG_')) {

@@ -107,10 +107,10 @@ describe(InstallHelpers.name, () => {
         const key: string = 'PNPM_CONFIG_//registry.example/Team/:always-auth';
         const environmentMock = jest.replaceProperty(process, 'env', {
           ...process.env,
-          NPM_CONFIG_USERCONFIG: '/custom/my settings.npmrc',
+          ['npm_config_userconfig']: '/custom/my settings.npmrc',
           [key]: 'true',
           INIT_CWD: '/parent',
-          NPM_CONFIG_WORKSPACE_DIR: '/parent/workspace'
+          ['npm_config_workspace_dir']: '/parent/workspace'
         });
         try {
           await FileSystem.writeFileAsync(
@@ -120,7 +120,7 @@ describe(InstallHelpers.name, () => {
                userconfig: env.NPM_CONFIG_USERCONFIG,
                scoped: env[${JSON.stringify(key)}],
                initCwd: env.INIT_CWD,
-               workspace: env.NPM_CONFIG_WORKSPACE_DIR
+               workspace: env.NPM_CONFIG_WORKSPACE_DIR ?? env.npm_config_workspace_dir
              }));`
           );
           const output: string = await Utilities.executeCommandAndCaptureOutputAsync({
@@ -138,6 +138,25 @@ describe(InstallHelpers.name, () => {
         }
       }
     );
+
+    it.each([false, true])('merges userconfig aliases with override %s', (override) => {
+      const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      const environmentMock = jest.replaceProperty(process, 'env', {
+        ['npm_config_userconfig']: '/inherited.npmrc'
+      });
+      Object.defineProperty(configuration.pnpmOptions, 'environmentVariables', {
+        value: { NPM_CONFIG_USERCONFIG: { value: '/configured.npmrc', override } }
+      });
+      try {
+        const environment = InstallHelpers.getPackageManagerEnvironment(configuration);
+        expect(environment.NPM_CONFIG_USERCONFIG).toBe(override ? '/configured.npmrc' : '/inherited.npmrc');
+        expect(environment.npm_config_userconfig).toBeUndefined();
+      } finally {
+        environmentMock.restore();
+      }
+    });
 
     it('migrates inherited and configured pnpm configuration names', () => {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
