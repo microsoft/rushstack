@@ -367,7 +367,8 @@ export class InstallHelpers {
         );
       }
       const { lockfile, lockfileDir, mergeGitBranchLockfilesBranchPattern } = pnpmWorkspaceSettings;
-      const isLockfileOptions = typeof lockfile === 'object' && lockfile !== null && !Array.isArray(lockfile);
+      const lockfileOptions: object | undefined =
+        typeof lockfile === 'object' && lockfile !== null && !Array.isArray(lockfile) ? lockfile : undefined;
       // PNPM versions interpret string booleans differently, even when quoted in the workspace YAML.
       for (const settingName of [
         'lockfile',
@@ -380,7 +381,7 @@ export class InstallHelpers {
         if (
           value !== undefined &&
           typeof value !== 'boolean' &&
-          !(settingName === 'lockfile' && isLockfileOptions)
+          !(settingName === 'lockfile' && lockfileOptions)
         ) {
           throw new Error(
             `The "${settingName}" setting in "pnpmWorkspaceSettings" in ${pnpmConfigLocation} must be a ` +
@@ -411,9 +412,9 @@ export class InstallHelpers {
         );
       }
       if (
-        isLockfileOptions &&
-        'format' in lockfile &&
-        lockfile.format === 'v13' &&
+        lockfileOptions &&
+        'format' in lockfileOptions &&
+        lockfileOptions.format === 'v13' &&
         semver.gte(pnpmVersion, '12.19.0')
       ) {
         throw new Error(
