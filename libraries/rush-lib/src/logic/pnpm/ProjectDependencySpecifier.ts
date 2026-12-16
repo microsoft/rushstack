@@ -29,8 +29,13 @@ export function getProjectDependencySpecifier(
 export function tryGetProjectDependency(
   project: RushConfigurationProject,
   dependencyName: string,
-  version: string
+  version: string | undefined = project.packageJson.optionalDependencies?.[dependencyName] ??
+    project.packageJson.dependencies?.[dependencyName] ??
+    project.packageJson.devDependencies?.[dependencyName]
 ): RushConfigurationProject | undefined {
+  if (version === undefined) {
+    return undefined;
+  }
   const dependencySpecifier: DependencySpecifier = getProjectDependencySpecifier(
     project,
     dependencyName,

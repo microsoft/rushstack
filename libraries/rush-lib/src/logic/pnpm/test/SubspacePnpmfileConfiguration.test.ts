@@ -71,9 +71,9 @@ describe(SubspacePnpmfileConfiguration.name, () => {
       rushConfiguration.pnpmOptions.globalCatalogs!.default['transitive-provider'] = 'workspace:unrelated@*';
 
       expect(provider.dependencyProjects.has(rushConfiguration.getProjectByName('unrelated')!)).toBe(true);
-      expect(provider.dependencyProjects.has(rushConfiguration.getProjectByName('transitive-provider')!)).toBe(
-        false
-      );
+      expect(
+        provider.dependencyProjects.has(rushConfiguration.getProjectByName('transitive-provider')!)
+      ).toBe(false);
       const settings = SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
         rushConfiguration,
         rushConfiguration.getSubspace('consumer-subspace'),
@@ -110,6 +110,31 @@ describe(SubspacePnpmfileConfiguration.name, () => {
       ).toBeDefined();
     });
 
+    it('uses the optional catalog target when it overrides a regular dependency', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        INJECTED_SUBSPACE_CATALOGS_RUSH_JSON
+      );
+      const consumer = rushConfiguration.getProjectByName('catalog-consumer')!;
+      consumer.packageJson.dependencies = { alias: 'workspace:unrelated@*' };
+      consumer.packageJson.optionalDependencies = { alias: 'catalog:' };
+      consumer.packageJson.dependenciesMeta = { alias: { injected: true } };
+      consumer.subspace.getPnpmOptions()!.globalCatalogs!.default.alias = 'workspace:catalog-provider@*';
+
+      const settings = SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
+        rushConfiguration,
+        consumer.subspace,
+        undefined
+      );
+      expect(settings.catalogsBySubspaceName).toEqual({
+        default: rushConfiguration.pnpmOptions.globalCatalogs
+      });
+      expect(consumer.dependencyProjects.has(rushConfiguration.getProjectByName('unrelated')!)).toBe(false);
+      const hash = consumer.subspace.getPackageJsonInjectedDependenciesHash();
+      expect(hash).toBeDefined();
+      rushConfiguration.pnpmOptions.globalCatalogs!.default.semver = '~7.6.0';
+      expect(consumer.subspace.getPackageJsonInjectedDependenciesHash()).not.toBe(hash);
+    });
+
     it('follows a catalog workspace path to the target project instead of the dependency key', () => {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         INJECTED_SUBSPACE_CATALOGS_RUSH_JSON
@@ -122,8 +147,7 @@ describe(SubspacePnpmfileConfiguration.name, () => {
 
       const provider = rushConfiguration.getProjectByName('catalog-provider')!;
       provider.packageJson.dependencies = { other: 'catalog:' };
-      rushConfiguration.pnpmOptions.globalCatalogs!.default.other =
-        'workspace:../../../transitive-provider';
+      rushConfiguration.pnpmOptions.globalCatalogs!.default.other = 'workspace:../../../transitive-provider';
       const transitive = rushConfiguration.getProjectByName('transitive-provider')!;
 
       expect(consumer.dependencyProjects.has(provider)).toBe(true);

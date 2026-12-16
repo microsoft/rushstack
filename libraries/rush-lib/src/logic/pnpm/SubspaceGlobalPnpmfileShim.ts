@@ -23,7 +23,11 @@ import type {
 } from './IPnpmfile';
 import type { IPnpmShrinkwrapYaml } from './PnpmShrinkwrapFile';
 import type { PnpmCatalogs } from './EffectivePnpmOptions';
-import { tryGetPnpmCatalogVersion, tryParsePnpmCatalogName } from './PnpmCatalogReference';
+import {
+  resolveCatalogLocalPath,
+  tryGetPnpmCatalogVersion,
+  tryParsePnpmCatalogName
+} from './PnpmCatalogReference';
 
 let settings: ISubspacePnpmfileShimSettings | undefined;
 let userPnpmfile: IPnpmfile | undefined;
@@ -94,6 +98,9 @@ function resolveOtherSubspaceCatalogReferences(pkg: IPackageJson): Set<string> {
     return new Set();
   }
 
+  const { subspaceName, projectRelativeFolder } = workspaceProject;
+  const catalogRoot: string | undefined =
+    subspaceName === undefined ? undefined : settings.catalogRootsBySubspaceName?.[subspaceName];
   const registryAliases: Set<string> = new Set();
   for (const dependencyField of INSTALLED_PACKAGE_DEPENDENCY_FIELDS) {
     if (
@@ -121,11 +128,12 @@ function resolveOtherSubspaceCatalogReferences(pkg: IPackageJson): Set<string> {
           }
           const packageSpec: string = ownVersion.slice('workspace:'.length);
           if (isRelativeWorkspacePath(packageSpec)) {
-            const subspaceName: string | undefined = workspaceProject.subspaceName;
-            const catalogRoot: string | undefined =
-              subspaceName === undefined ? undefined : settings.catalogRootsBySubspaceName?.[subspaceName];
             if (catalogRoot && findOtherSubspaceProjectByPath(catalogRoot, packageSpec)) {
-              dependencies[dependencyName] = resolveCatalogLocalPath(workspaceProject, ownVersion);
+              dependencies[dependencyName] = resolveCatalogLocalPath(
+                ownVersion,
+                catalogRoot,
+                projectRelativeFolder
+              );
             }
             continue;
           }
@@ -150,7 +158,11 @@ function resolveOtherSubspaceCatalogReferences(pkg: IPackageJson): Set<string> {
         ) {
           registryAliases.add(dependencyName);
         }
-        dependencies[dependencyName] = resolveCatalogLocalPath(workspaceProject, catalogVersion);
+        dependencies[dependencyName] = resolveCatalogLocalPath(
+          catalogVersion,
+          catalogRoot,
+          projectRelativeFolder
+        );
       }
     }
   }
@@ -169,37 +181,6 @@ function findOtherSubspaceProjectByPath(
   return Object.values(settings!.workspaceProjects).find(
     (project) => path.relative(project.projectRelativeFolder, targetPath) === ''
   );
-}
-
-function resolveCatalogLocalPath(workspaceProject: IWorkspaceProjectInfo, version: string): string {
-  const subspaceName: string | undefined = workspaceProject.subspaceName;
-  const catalogRoot: string | undefined =
-    subspaceName === undefined ? undefined : settings?.catalogRootsBySubspaceName?.[subspaceName];
-  if (!catalogRoot) {
-    return version;
-  }
-
-  const protocolMatch: RegExpMatchArray | null = /^(file:|link:|workspace:)(.*)$/.exec(version);
-  const protocol: string = protocolMatch?.[1] ?? '';
-  const localPath: string = protocolMatch?.[2] ?? version;
-  if (
-    (!protocol && !localPath.startsWith('./') && !localPath.startsWith('../')) ||
-    (protocol === 'workspace:' && !localPath.startsWith('./') && !localPath.startsWith('../')) ||
-    localPath.startsWith('//') ||
-    path.isAbsolute(localPath)
-  ) {
-    return version;
-  }
-
-  let relativePath: string = path.relative(
-    workspaceProject.projectRelativeFolder,
-    path.join(catalogRoot, localPath)
-  );
-  relativePath = relativePath.split(path.sep).join(path.posix.sep);
-  if (!relativePath.startsWith('.')) {
-    relativePath = `./${relativePath}`;
-  }
-  return protocol + relativePath;
 }
 
 function getCatalogVersion(

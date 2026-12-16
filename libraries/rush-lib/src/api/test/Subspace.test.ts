@@ -3,7 +3,7 @@
 
 import * as path from 'node:path';
 
-import type { IPackageJson } from '@rushstack/node-core-library';
+import { JsonFile, type IPackageJson } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../RushConfiguration';
 import { Subspace } from '../Subspace';
@@ -192,6 +192,61 @@ describe(Subspace.name, () => {
         expect(hashBefore).toBeDefined();
         expect(hashAfter).toBeDefined();
         expect(hashAfter).not.toBe(hashBefore);
+      });
+
+      it('hashes local catalog paths relative to the owning workspace, not the project', () => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          injectedSubspaceCatalogsRushJson
+        );
+        const consumer = rushConfiguration.getSubspace('consumer-subspace');
+        const provider = rushConfiguration.getProjectByName('catalog-provider')!;
+        provider.packageJson.dependencies = { archive: 'catalog:' };
+        rushConfiguration.pnpmOptions.globalCatalogs!.default.archive = 'file:./tarballs/archive.tgz';
+        const hash = consumer.getPackageJsonInjectedDependenciesHash();
+        expect(hash).toBeDefined();
+
+        provider.packageJson.dependencies.archive = 'file:./tarballs/archive.tgz';
+        expect(consumer.getPackageJsonInjectedDependenciesHash()).not.toBe(hash);
+        provider.packageJson.dependencies.archive = 'file:../common/temp/default/tarballs/archive.tgz';
+        expect(consumer.getPackageJsonInjectedDependenciesHash()).toBe(hash);
+
+        provider.packageJson.dependencies.archive = 'catalog:';
+        jest
+          .spyOn(provider.subspace, 'getSubspaceTempFolderPath')
+          .mockReturnValue(rushConfiguration.getSubspace('unrelated-subspace').getSubspaceTempFolderPath());
+        expect(consumer.getPackageJsonInjectedDependenciesHash()).not.toBe(hash);
+      });
+
+      it('refreshes both project graphs and the injected hash when a catalog target changes', async () => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          injectedSubspaceCatalogsRushJson
+        );
+        const consumer = rushConfiguration.getProjectByName('catalog-consumer')!;
+        const provider = rushConfiguration.getProjectByName('catalog-provider')!;
+        const replacement = rushConfiguration.getProjectByName('unrelated')!;
+        const options = consumer.subspace.getPnpmOptions()!;
+        consumer.packageJson.dependencies = { alias: 'catalog:' };
+        consumer.packageJson.dependenciesMeta = { alias: { injected: true } };
+        options.globalCatalogs!.default.alias = 'workspace:catalog-provider@*';
+        expect(provider.consumingProjects.has(consumer)).toBe(true);
+        const before = consumer.subspace.getPackageJsonInjectedDependenciesHash();
+        expect(before).toBeDefined();
+
+        const save = jest.spyOn(JsonFile, 'saveAsync').mockResolvedValue(true);
+        try {
+          await options.updateGlobalCatalogsAsync({ default: { alias: 'workspace:unrelated@*' } });
+        } finally {
+          save.mockRestore();
+        }
+
+        expect(provider.consumingProjects.has(consumer)).toBe(false);
+        expect(replacement.consumingProjects.has(consumer)).toBe(true);
+        expect(consumer.dependencyProjects.has(replacement)).toBe(true);
+        const after = consumer.subspace.getPackageJsonInjectedDependenciesHash();
+        expect(after).toBeDefined();
+        expect(after).not.toBe(before);
+        replacement.packageJson.dependencies = { lodash: '^4.0.0' };
+        expect(consumer.subspace.getPackageJsonInjectedDependenciesHash()).not.toBe(after);
       });
 
       it('tracks catalog-backed workspace-named peers without changing the manifest', () => {
