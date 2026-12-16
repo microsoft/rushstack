@@ -348,8 +348,8 @@ describe(Autoinstaller.name, () => {
     expect(executeSpy).toHaveBeenCalledTimes(4);
   });
 
-  it.each(['8.14.0', '12.24.0'])(
-    'keeps the pnpm %s virtual store inside the autoinstaller for both install paths',
+  it.each(['8.14.0', '10.34.9', '12.24.0'])(
+    'passes the pnpm %s virtual store relative to the autoinstaller working directory on both install paths',
     async (version) => {
       const { parser, repoPath } = await getCommandLineParserInstanceAsync(
         'pluginWithBuildCommandRepo',
@@ -377,17 +377,11 @@ describe(Autoinstaller.name, () => {
       await autoinstaller.prepareAsync();
       await autoinstaller.updateAsync();
 
-      const expectedVirtualStore: string = path.join(
-        repoPath,
-        'common',
-        'autoinstallers',
-        'plugins',
-        'node_modules',
-        '.pnpm'
-      );
-      expect(executeSpy.mock.calls.map(([options]) => options.args)).toEqual([
-        ['install', '--frozen-lockfile', '--virtual-store-dir', expectedVirtualStore],
-        ['install', '--virtual-store-dir', expectedVirtualStore]
+      const workingDirectory: string = path.join(repoPath, 'common', 'autoinstallers', 'plugins');
+      const store: string = path.join('node_modules', '.pnpm');
+      expect(executeSpy.mock.calls.map(([options]) => [options.workingDirectory, ...options.args])).toEqual([
+        [workingDirectory, 'install', '--frozen-lockfile', '--virtual-store-dir', store],
+        [workingDirectory, 'install', '--virtual-store-dir', store]
       ]);
     }
   );
