@@ -15,7 +15,8 @@ const GRADUATED_EXPERIMENTS: Set<string> = new Set(['phasedCommands']);
  */
 export interface IExperimentsJson {
   /**
-   * By default, 'rush install' passes --no-prefer-frozen-lockfile to 'pnpm install'.
+   * By default, 'rush install' passes --no-prefer-frozen-lockfile to 'pnpm install'
+   * (or --prefer-frozen-lockfile when using PNPM 12 or newer with workspaces).
    * Set this option to true to pass '--frozen-lockfile' instead for faster installs.
    */
   usePnpmFrozenLockfileForRushInstall?: boolean;

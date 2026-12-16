@@ -1,5 +1,14 @@
 # Upgrade notes for @microsoft/rush
 
+### Moving a workspace to PNPM 12
+
+1. Enable `useWorkspaces` in `pnpm-config.json` and pin a stable `pnpmVersion` of 12.8.0 or later
+   in the 12.x line.
+2. Review the lockfile produced by `rush update` before adopting it. A format migration can also
+   change resolved versions: compare importer references, peer dependencies, and patches, not just
+   package counts.
+3. Use a clean checkout and run `rush install` followed by a representative production build.
+
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
 PNPM 11.5.3 stopped expanding environment variables in registry credentials and request destinations

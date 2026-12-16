@@ -47,7 +47,7 @@ describe(InstallAction.name, () => {
 
     await expect(action.buildInstallOptionsAsync()).rejects.toThrow(
       'The "--resolution-only" parameter is not supported with PNPM 12.11.2. ' +
-        'Use "rush-pnpm why <package>" to inspect dependencies, or run "rush update" to update the lockfile.'
+        'Use "rush-pnpm peers check" to check peers in the current lockfile, or run "rush update" to update the lockfile.'
     );
     expect(selectProjects).not.toHaveBeenCalled();
   });

@@ -872,7 +872,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Add workspace-specific args
     if (this.rushConfiguration.isPnpm) {
       args.push('--recursive');
-      args.push('--link-workspace-packages', 'false');
+      args.push(
+        semver.gte(this.rushConfiguration.packageManagerToolVersion, '12.0.0')
+          ? '--config.link-workspace-packages=false'
+          : '--link-workspace-packages=false'
+      );
 
       if (process.stdout.isTTY) {
         // If we're on a TTY console and something else didn't set a `--reporter` parameter,
