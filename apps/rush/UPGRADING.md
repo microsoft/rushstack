@@ -2,8 +2,16 @@
 
 ### Moving a workspace to PNPM 12
 
+Upgrade `rushVersion` in `rush.json` and any project dependencies on `@microsoft/rush-lib` that
+load the repository configuration before adding `pnpmWorkspaceSettings`. Older releases reject
+the new field.
+
 1. Enable `useWorkspaces` in `pnpm-config.json` and pin a stable `pnpmVersion` of 12.8.0 or later
-   in the 12.x line.
+   in the 12.x line. PNPM 11 and newer ignore most install settings in `.npmrc`. Move settings
+   such as `hoist-pattern` and `virtual-store-dir-max-length` to `pnpmWorkspaceSettings` using
+   camelCase names (`hoistPattern` and `virtualStoreDirMaxLength`). Use the dedicated
+   `globalCatalogs` and `globalAllowBuilds` fields for catalogs and build-script approvals.
+   See the credential migration below for private registries.
 2. Review the lockfile produced by `rush update` before adopting it. A format migration can also
    change resolved versions: compare importer references, peer dependencies, and patches, not just
    package counts.

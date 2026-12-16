@@ -4,6 +4,11 @@
       "packageName": "@microsoft/rush",
       "comment": "Use universal PNPM 12 configuration arguments for peer, store-integrity, cache, and workspace-link settings. Require PNPM 12.8.0 or newer because early PNPM 12 releases can create broken workspace links.",
       "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Warn about ignored .npmrc policies and reject workspace settings for non-workspace installs. Require workspace installs for PNPM 11 and newer so install policies cannot be silently ignored.",
+      "type": "patch"
     }
   ],
   "packageName": "@microsoft/rush",

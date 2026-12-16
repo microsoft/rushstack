@@ -15,8 +15,11 @@ import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { Utilities } from '../../utilities/Utilities';
+import { copyTemplateFileAsync } from '../../utilities/templateUtilities';
 import type { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
+import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import type { Subspace } from '../../api/Subspace';
+import * as npmrcUtilities from '../../utilities/npmrcUtilities';
 
 describe(InstallHelpers.name, () => {
   describe(InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment.name, () => {
@@ -394,6 +397,179 @@ describe(InstallHelpers.name, () => {
   });
 
   describe(InstallHelpers.resolvePnpmSettings.name, () => {
+    it('does not activate workspace settings in the generated pnpm-config template', async () => {
+      const tempFolder: string = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-pnpm-config-template-'));
+      try {
+        const sourcePath: string = path.resolve(
+          __dirname,
+          '../../../assets/rush-init/common/config/rush/pnpm-config.json'
+        );
+        const destinationPath: string = path.join(tempFolder, 'pnpm-config.json');
+        await copyTemplateFileAsync(sourcePath, destinationPath, true);
+        const generatedConfig: Record<string, unknown> = JsonFile.load(destinationPath);
+        expect(generatedConfig.pnpmWorkspaceSettings).toBeUndefined();
+      } finally {
+        fs.rmSync(tempFolder, { recursive: true, force: true });
+      }
+    });
+
+    it.each(['9.15.9', '10.5.0', '10.34.9'])(
+      'accepts empty workspace settings in legacy PNPM %s installs',
+      (version: string) => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          `${__dirname}/pnpmWorkspaceSettings/rush.json`
+        );
+        Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: version });
+        Object.defineProperty(rushConfiguration.pnpmOptions, 'useWorkspaces', { value: false });
+        const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+        Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', { value: {} });
+        const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+        const resolved = InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          rushConfiguration.defaultSubspace,
+          new Terminal(provider)
+        );
+        expect(resolved?.workspaceFile.additionalSettings).toBeUndefined();
+        expect(provider.getWarningOutput()).not.toContain('pnpmWorkspaceSettings');
+      }
+    );
+
+    it.each(['11.29.0', '12.24.0'])(
+      'warns about ignored safety settings with PNPM %s unless migrated',
+      (version: string) => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          `${__dirname}/pnpmWorkspaceSettings/rush.json`
+        );
+        Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: version });
+        const settingNamesSpy = jest
+          .spyOn(npmrcUtilities, 'getNpmrcSettingNames')
+          .mockReturnValue(new Set(['ignore-scripts', 'verify-store-integrity', 'block-exotic-subdeps']));
+        try {
+          const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+          InstallHelpers.resolvePnpmSettings(
+            rushConfiguration,
+            rushConfiguration.defaultSubspace,
+            new Terminal(provider)
+          );
+          expect(provider.getWarningOutput()).toContain(
+            '"block-exotic-subdeps", "ignore-scripts", "verify-store-integrity"'
+          );
+
+          const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+          Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', {
+            value: { ignoreScripts: true, verifyStoreIntegrity: true, blockExoticSubdeps: true }
+          });
+          const migratedProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+          InstallHelpers.resolvePnpmSettings(
+            rushConfiguration,
+            rushConfiguration.defaultSubspace,
+            new Terminal(migratedProvider)
+          );
+          expect(migratedProvider.getWarningOutput()).not.toContain('ignores these .npmrc settings');
+        } finally {
+          settingNamesSpy.mockRestore();
+        }
+      }
+    );
+
+    it.each([
+      [{ lockfile: false }, 'cannot disable the shared PNPM lockfile'],
+      [{ sharedWorkspaceLockfile: false }, 'cannot disable the shared PNPM lockfile'],
+      [{ lockfileDir: 'other' }, 'must point to the PNPM workspace root']
+    ])('rejects workspace settings that violate the shared lockfile invariant', (settings, message) => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+      Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', { value: settings });
+      expect(() =>
+        InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          rushConfiguration.defaultSubspace,
+          new Terminal(new StringBufferTerminalProvider())
+        )
+      ).toThrow(message);
+    });
+
+    it.each([
+      { lockfile: true, sharedWorkspaceLockfile: true, lockfileDir: '.' },
+      { lockfile: { includeResolutionSettings: true } }
+    ])('allows workspace settings that preserve the shared lockfile', (settings) => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+      Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', { value: settings });
+      const resolved = InstallHelpers.resolvePnpmSettings(
+        rushConfiguration,
+        rushConfiguration.defaultSubspace,
+        new Terminal(new StringBufferTerminalProvider())
+      );
+      expect(resolved?.workspaceFile.additionalSettings).toEqual(settings);
+    });
+
+    it('checks the effective subspace settings against that subspace workspace root', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`
+      );
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: '12.24.0' });
+      const subspace: Subspace = rushConfiguration.getSubspace('own-config-subspace');
+      Object.defineProperty(subspace.getPnpmOptions(), 'pnpmWorkspaceSettings', {
+        value: { lockfileDir: rushConfiguration.commonTempFolder }
+      });
+      expect(() =>
+        InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          subspace,
+          new Terminal(new StringBufferTerminalProvider())
+        )
+      ).toThrow('must point to the PNPM workspace root');
+    });
+
+    it('rejects PNPM 11 policy settings that the legacy install manager cannot emit', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmConfigPnpm11/rush.json`
+      );
+      Object.defineProperty(rushConfiguration.pnpmOptions, 'useWorkspaces', { value: false });
+      expect(() =>
+        InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          rushConfiguration.defaultSubspace,
+          new Terminal(new StringBufferTerminalProvider())
+        )
+      ).toThrow('requires "useWorkspaces": true');
+    });
+
+    it('warns about ignored policy settings and identifies their supported Rush fields', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      const settingNamesSpy = jest
+        .spyOn(npmrcUtilities, 'getNpmrcSettingNames')
+        .mockReturnValue(
+          new Set([
+            'trust-policy',
+            'trust-policy-exclude',
+            'trust-policy-ignore-after',
+            'minimum-release-age',
+            'minimum-release-age-exclude'
+          ])
+        );
+      const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+      try {
+        InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          rushConfiguration.defaultSubspace,
+          new Terminal(provider)
+        );
+        expect(provider.getWarningOutput()).toContain('Set "trustPolicy" in pnpm-config.json');
+        expect(provider.getWarningOutput()).toContain('Set "minimumReleaseAgeMinutes" in pnpm-config.json');
+        expect(provider.getWarningOutput()).not.toContain('"pnpmWorkspaceSettings"');
+      } finally {
+        settingNamesSpy.mockRestore();
+      }
+    });
+
     it('writes the same catalogs that the repo-state.json catalog hash is computed from', () => {
       const RUSH_JSON_FILENAME: string = `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`;
       const rushConfiguration: RushConfiguration =
@@ -418,6 +594,79 @@ describe(InstallHelpers.name, () => {
           crypto.createHash('sha1').update(JSON.stringify(catalogs)).digest('hex')
         );
       }
+    });
+
+    it('writes pnpmWorkspaceSettings and reports .npmrc settings that PNPM ignores', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+      const pnpmSettings = InstallHelpers.resolvePnpmSettings(
+        rushConfiguration,
+        rushConfiguration.defaultSubspace,
+        new Terminal(terminalProvider)
+      );
+
+      expect(TestUtilities.stripAnnotations(pnpmSettings?.workspaceFile.additionalSettings)).toEqual({
+        hoist: false,
+        hoistPattern: [],
+        nodeLinker: 'isolated'
+      });
+      // "hoist" and "hoist-pattern" are specified in pnpmWorkspaceSettings
+      expect(terminalProvider.getWarningOutput()).toContain(
+        'PNPM 12.24.0 ignores these .npmrc settings: "public-hoist-pattern". Specify them in the ' +
+          '"pnpmWorkspaceSettings" field of pnpm-config.json instead, using camelCase names such as ' +
+          '"publicHoistPattern".'
+      );
+    });
+
+    it('does not write pnpmWorkspaceSettings for PNPM versions that cannot read them', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', {
+        value: '10.5.0',
+        configurable: true
+      });
+      const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+      const pnpmSettings = InstallHelpers.resolvePnpmSettings(
+        rushConfiguration,
+        rushConfiguration.defaultSubspace,
+        new Terminal(terminalProvider)
+      );
+
+      expect(pnpmSettings?.workspaceFile.additionalSettings).toBeUndefined();
+      const warnings: string = terminalProvider.getWarningOutput();
+      expect(warnings).toContain(`doesn't support the "pnpmWorkspaceSettings" field`);
+      expect(warnings).not.toContain('ignores these .npmrc settings');
+    });
+
+    it('rejects workspace-only settings when workspace installs are disabled', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      Object.defineProperty(rushConfiguration.pnpmOptions, 'useWorkspaces', { value: false });
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: '10.34.9' });
+      expect(() =>
+        InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          rushConfiguration.defaultSubspace,
+          new Terminal(new StringBufferTerminalProvider())
+        )
+      ).toThrow('requires "useWorkspaces": true');
+    });
+
+    it('reports the effective subspace config path in compatibility warnings', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`
+      );
+      const subspace: Subspace = rushConfiguration.getSubspace('own-config-subspace');
+      const pnpmOptions = subspace.getPnpmOptions();
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: '10.5.0' });
+      Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', { value: { hoist: false } });
+      const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+      InstallHelpers.resolvePnpmSettings(rushConfiguration, subspace, new Terminal(provider));
+      expect(provider.getWarningOutput()).toContain(subspace.getPnpmConfigFilePath());
     });
   });
 });

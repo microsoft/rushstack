@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Document the \"globalAllowBuilds\" and \"globalCatalogs\" settings in the pnpm-config.json template that \"rush init\" generates, and note where PNPM 11 and newer read the other settings.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "223556219+Copilot@users.noreply.github.com"
+}

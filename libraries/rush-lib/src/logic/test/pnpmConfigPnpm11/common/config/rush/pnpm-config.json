@@ -1,4 +1,5 @@
 {
+  "useWorkspaces": true,
   "globalOverrides": {
     "foo": "^1.0.0",
     "bar@^2.1.0": "3.0.0"
