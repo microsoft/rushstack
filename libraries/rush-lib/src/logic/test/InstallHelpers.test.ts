@@ -810,14 +810,31 @@ describe(InstallHelpers.name, () => {
     );
 
     it.each([
+      // PNPM 12.15 and 12.24 coerce "TRUE"/"on" and "false"/"off" where 10.27 and 11.19
+      // leave a shared lockfile. The packageLock alias also accepts "false" in PNPM 11.19.
+      [{ gitBranchLockfile: 'true' }, 'must be a JSON boolean'],
+      [{ gitBranchLockfile: 'TRUE' }, 'must be a JSON boolean'],
+      [{ gitBranchLockfile: 'on' }, 'must be a JSON boolean'],
+      [{ gitBranchLockfile: 'false' }, 'must be a JSON boolean'],
+      [{ sharedWorkspaceLockfile: 'false' }, 'must be a JSON boolean'],
+      [{ sharedWorkspaceLockfile: 'off' }, 'must be a JSON boolean'],
+      [{ sharedWorkspaceLockfile: 1 }, 'must be a JSON boolean'],
+      [{ lockfile: 'false' }, 'must be a JSON boolean or a lockfile options object'],
+      [{ lockfile: 'off' }, 'must be a JSON boolean or a lockfile options object'],
+      [{ lockfile: null }, 'must be a JSON boolean or a lockfile options object'],
+      [{ lockfile: [] }, 'must be a JSON boolean or a lockfile options object'],
+      [{ packageLock: 'false' }, 'must be a JSON boolean'],
+      [{ mergeGitBranchLockfiles: 'TRUE' }, 'must be a JSON boolean'],
       [{ lockfile: false }, 'cannot disable the shared PNPM lockfile'],
+      [{ packageLock: false }, 'cannot disable the shared PNPM lockfile'],
       [{ sharedWorkspaceLockfile: false }, 'cannot disable the shared PNPM lockfile'],
       [{ gitBranchLockfile: true }, 'Rush only synchronizes pnpm-lock.yaml'],
-      [{ gitBranchLockfile: 'true' }, 'Rush only synchronizes pnpm-lock.yaml'],
+      [{ mergeGitBranchLockfiles: true }, 'Rush only synchronizes pnpm-lock.yaml'],
+      [{ mergeGitBranchLockfilesBranchPattern: 'feature' }, 'Rush only synchronizes pnpm-lock.yaml'],
       [{ mergeGitBranchLockfilesBranchPattern: ['main'] }, 'Rush only synchronizes pnpm-lock.yaml'],
       [{ lockfile: { format: 'v13' } }, 'Rush cannot read the PNPM v13 lockfile format'],
       [{ lockfileDir: 'other' }, 'must point to the PNPM workspace root']
-    ])('rejects workspace settings that violate the shared lockfile invariant', (settings, message) => {
+    ])('rejects workspace settings that violate the shared lockfile invariant: %j', (settings, message) => {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         `${__dirname}/pnpmWorkspaceSettings/rush.json`
       );
@@ -833,8 +850,8 @@ describe(InstallHelpers.name, () => {
     });
 
     it.each([
-      { lockfile: true, sharedWorkspaceLockfile: true, lockfileDir: '.' },
-      { gitBranchLockfile: false, mergeGitBranchLockfilesBranchPattern: [] },
+      { lockfile: true, packageLock: true, sharedWorkspaceLockfile: true, lockfileDir: '.' },
+      { gitBranchLockfile: false, mergeGitBranchLockfiles: false, mergeGitBranchLockfilesBranchPattern: [] },
       { lockfile: { format: 'v9' } },
       { lockfile: { includeResolutionSettings: true } }
     ])('allows workspace settings that preserve the shared lockfile', (settings) => {
