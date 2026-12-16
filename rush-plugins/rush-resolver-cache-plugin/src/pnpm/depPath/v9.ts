@@ -7,8 +7,17 @@
 import { createDepPathToFilename } from './common';
 import { createBase32Hash } from './hash';
 
-export const depPathToFilename: (depPath: string) => string = createDepPathToFilename({
-  specialCharsRegex: /[\\/:*?"<>|]/g,
-  maxLengthWithoutHash: 120 - 26 - 1,
-  hashFn: createBase32Hash
-});
+/**
+ * Creates the pnpm 9 depPathToFilename function.
+ * @param virtualStoreDirMaxLength - The value of pnpm's `virtualStoreDirMaxLength` setting
+ */
+export function createDepPathToFilenameV9(virtualStoreDirMaxLength: number): (depPath: string) => string {
+  return createDepPathToFilename(
+    {
+      specialCharsRegex: /[\\/:*?"<>|]/g,
+      hashLength: 26,
+      hashFn: createBase32Hash
+    },
+    virtualStoreDirMaxLength
+  );
+}

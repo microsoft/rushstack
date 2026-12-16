@@ -2,11 +2,25 @@
 // See LICENSE in the project root for license information.
 
 // Store v3 index path format (used by pnpm 8 and 9):
-// {storeDir}/v3/files/{hash[0:2]}/{hash[2:]}-index.json
+// {storeDir}/files/{hash[0:2]}/{hash[2:]}-index.json
+// where {storeDir} is the "v3" folder of the pnpm store.
 
-import type { IResolverContext } from '../../types';
+import { type IPnpmStoreIndex, integrityToHex, tryReadJsonIndexFileAsync } from './common';
 
-// eslint-disable-next-line @typescript-eslint/naming-convention
-export function getStoreIndexPath(pnpmStorePath: string, _context: IResolverContext, hash: string): string {
-  return `${pnpmStorePath}/v3/files/${hash.slice(0, 2)}/${hash.slice(2)}-index.json`;
+export function getStoreIndexPath(storeDir: string, hash: string): string {
+  return `${storeDir}/files/${hash.slice(0, 2)}/${hash.slice(2)}-index.json`;
+}
+
+/**
+ * Opens the index of a pnpm 8 or 9 store.
+ * @param storeDir - The "v3" folder of the pnpm store
+ */
+export function createStoreIndex(storeDir: string): IPnpmStoreIndex {
+  return {
+    tryGetNestedPackageJsonDirsAsync: (context, integrity) =>
+      tryReadJsonIndexFileAsync(getStoreIndexPath(storeDir, integrityToHex(integrity))),
+    dispose: () => {
+      // Nothing to release
+    }
+  };
 }

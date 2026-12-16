@@ -6,12 +6,15 @@
 import type { IPnpmVersionHelpers } from './pnpmVersionHelpers';
 // pnpm 9 uses the same dep-path hashing algorithm as pnpm 8 (MD5 base32)
 // but a different depPathToFilenameUnescaped (indexOf('@') vs lastIndexOf('/'))
-import { depPathToFilename } from './depPath/v9';
+import { createDepPathToFilenameV9 } from './depPath/v9';
 import { buildDependencyKey } from './keys/v9';
-import { getStoreIndexPath } from './store/v3';
+import { createStoreIndex } from './store/v3';
 
-export const helpers: IPnpmVersionHelpers = {
-  depPathToFilename,
-  buildDependencyKey,
-  getStoreIndexPath
-};
+export function createHelpers(virtualStoreDirMaxLength: number): IPnpmVersionHelpers {
+  return {
+    depPathToFilename: createDepPathToFilenameV9(virtualStoreDirMaxLength),
+    buildDependencyKey,
+    storeVersionFolderName: 'v3',
+    createStoreIndex
+  };
+}

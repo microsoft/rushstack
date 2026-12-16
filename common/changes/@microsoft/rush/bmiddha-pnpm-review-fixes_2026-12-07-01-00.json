@@ -12,6 +12,11 @@
     },
     {
       "packageName": "@microsoft/rush",
+      "comment": "Regenerate resolver caches when installation layouts or optional packages change, honor custom virtual stores, and select PNPM 11/12 folder encoders by exact release version.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
       "comment": "Warn about ignored .npmrc policies and reject workspace settings for non-workspace installs. Require workspace installs for PNPM 11 and newer so install policies cannot be silently ignored.",
       "type": "patch"
     }

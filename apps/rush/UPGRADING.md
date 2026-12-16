@@ -35,6 +35,8 @@ the new field.
    Check where Node resolves a dependency **from its parent**, not just whether the expected package
    folder exists. Rush skips the resize check and the link cleanup for installs that use PNPM's
    global virtual store (`RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE`), which other checkouts share.
+   If you use the [resolver-cache plugin](../../rush-plugins/rush-resolver-cache-plugin/README.md),
+   use its supported isolated linker and upgrade its webpack consumer before using package-root links.
 4. Use `rush install --to <project>` to include workspace dependencies, or `--only <project>`
    to pass just the selected project to PNPM. When a filter excludes a linked workspace project,
    PNPM 12 (starting with 12.15) can reject a valid `workspace:` link as outdated. Rush checks
