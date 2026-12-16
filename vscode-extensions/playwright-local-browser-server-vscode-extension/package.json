@@ -34,6 +34,7 @@
     "build": "heft build --clean",
     "build:watch": "heft build-watch",
     "start": "heft start",
+    "test:vscode": "node ./lib/vscodeTest/runTest.js",
     "_phase:build": "heft run --only build -- --clean",
     "_phase:test": ""
   },
@@ -47,6 +48,11 @@
       {
         "command": "playwright-local-browser-server.stop",
         "title": "Stop Playwright Browser Tunnel",
+        "category": "Playwright"
+      },
+      {
+        "command": "playwright-local-browser-server.restart",
+        "title": "Restart Playwright Browser Tunnel",
         "category": "Playwright"
       },
       {
@@ -108,7 +114,8 @@
     "@rushstack/heft": "workspace:*",
     "@types/node": "catalog:",
     "@types/vscode": "1.103.0",
-    "@types/webpack-env": "catalog:"
+    "@types/webpack-env": "catalog:",
+    "@vscode/test-electron": "catalog:"
   },
   "sideEffects": false
 }

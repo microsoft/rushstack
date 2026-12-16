@@ -198,6 +198,7 @@ interface IExtractorConfigParameters {
   packageFolder: string | undefined;
   mainEntryPointFilePath: string;
   bundledPackages: string[];
+  trimUnusedImports: boolean;
   tsconfigFilePath: string;
   overrideTsconfig: {} | undefined;
   skipLibCheck: boolean;
@@ -283,6 +284,8 @@ export class ExtractorConfig {
 
   /** {@inheritDoc IConfigFile.bundledPackages} */
   public readonly bundledPackages: string[];
+  /** {@inheritDoc IConfigFile.trimUnusedImports} */
+  public readonly trimUnusedImports: boolean;
 
   /** {@inheritDoc IConfigCompiler.tsconfigFilePath} */
   public readonly tsconfigFilePath: string;
@@ -392,6 +395,7 @@ export class ExtractorConfig {
     packageFolder,
     mainEntryPointFilePath,
     bundledPackages,
+    trimUnusedImports,
     tsconfigFilePath,
     overrideTsconfig,
     skipLibCheck,
@@ -425,6 +429,7 @@ export class ExtractorConfig {
     this.packageFolder = packageFolder;
     this.mainEntryPointFilePath = mainEntryPointFilePath;
     this.bundledPackages = bundledPackages;
+    this.trimUnusedImports = trimUnusedImports;
     this.tsconfigFilePath = tsconfigFilePath;
     this.overrideTsconfig = overrideTsconfig;
     this.skipLibCheck = skipLibCheck;
@@ -1099,6 +1104,7 @@ export class ExtractorConfig {
         packageFolder,
         mainEntryPointFilePath,
         bundledPackages,
+        trimUnusedImports: configObject.trimUnusedImports ?? false,
         tsconfigFilePath,
         overrideTsconfig: configObject.compiler.overrideTsconfig,
         skipLibCheck: !!configObject.compiler.skipLibCheck,

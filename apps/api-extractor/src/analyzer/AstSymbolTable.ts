@@ -82,10 +82,7 @@ export class AstSymbolTable {
   /**
    * A mapping from ts.Declaration --> AstDeclaration
    */
-  readonly #astDeclarationsByDeclaration: Map<ts.Node, AstDeclaration> = new Map<
-    ts.Node,
-    AstDeclaration
-  >();
+  readonly #astDeclarationsByDeclaration: Map<ts.Node, AstDeclaration> = new Map<ts.Node, AstDeclaration>();
 
   // Note that this is a mapping from specific AST nodes that we analyzed, based on the underlying symbol
   // for that node.
@@ -351,7 +348,24 @@ export class AstSymbolTable {
       case ts.SyntaxKind.ExpressionWithTypeArguments: // special case for e.g. the "extends" keyword
       case ts.SyntaxKind.ComputedPropertyName: // used for EcmaScript "symbols", e.g. "[toPrimitive]".
       case ts.SyntaxKind.TypeQuery: // represents for "typeof X" as a type
+      case ts.SyntaxKind.PropertyAccessExpression:
+      case ts.SyntaxKind.ElementAccessExpression:
         {
+          if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+            // Declaration emit can retain an enum value as an initializer: `declare const mode = Alias.A;`.
+            const { parent } = node;
+            if (
+              !(
+                ts.isVariableDeclaration(parent) ||
+                ts.isPropertyDeclaration(parent) ||
+                ts.isEnumMember(parent)
+              ) ||
+              parent.initializer !== node
+            ) {
+              break;
+            }
+          }
+
           // Sometimes the type reference will involve multiple identifiers, e.g. "a.b.C".
           // In this case, we only need to worry about importing the first identifier,
           // so do a depth-first search for it:

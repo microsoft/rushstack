@@ -617,7 +617,7 @@
     "default": {
       "@aws-sdk/client-sso-oidc": "^3.567.0",
       "@aws-sdk/client-sts": "^3.567.0",
-      "@azure/identity": "~4.13.1",
+      "@azure/identity": "~4.14.1",
       "@azure/storage-blob": "~12.31.0",
       "@babel/core": "~7.20.0",
       "@fluentui/react": "~8.125.3",
@@ -768,9 +768,9 @@
       "long": "^4.0.0",
       "memfs": "4.12.0",
       "mini-css-extract-plugin": "~2.5.3",
-      "minimatch": "10.2.3",
+      "minimatch": "~11.0.9",
       "mocha": "^10.1.0",
-      "node-forge": "~1.4.0",
+      "node-forge": "~1.4.4",
       "npm-package-arg": "~6.1.0",
       "npm-packlist": "~5.1.3",
       "object-hash": "3.0.0",
@@ -815,7 +815,7 @@
       "typescript": "~5.8.2",
       "url-loader": "~4.1.1",
       "watchpack": "2.4.0",
-      "webpack": "~5.105.2",
+      "webpack": "~5.113.0",
       "webpack-bundle-analyzer": "~4.5.0",
       "webpack-dev-server": "^5.1.0",
       "webpack-merge": "~5.8.0",
@@ -846,5 +846,24 @@
     //   "do-something": "echo Also not a good practice"
     // },
     // "pnpm": { "futurePnpmFeature": true }
+  },
+
+  /**
+   * Additional PNPM settings that are written to the `pnpm-workspace.yaml` file that is generated
+   * by Rush during installation.  PNPM 11 and newer ignore most settings in `.npmrc` and read them
+   * only from `pnpm-workspace.yaml`, so use this setting for options such as `hoistPattern`,
+   * `publicHoistPattern`, or `nodeLinker`.  The setting names use camelCase.
+   *
+   * (SUPPORTED ONLY IN PNPM 10.6.0 AND NEWER)
+   *
+   * PNPM documentation: https://pnpm.io/settings
+   */
+  "pnpmWorkspaceSettings": {
+    // No phantom dependencies allowed in this repository
+    // Don't hoist in common/temp/node_modules
+    "publicHoistPattern": [],
+    // Don't hoist in common/temp/node_modules/.pnpm/node_modules
+    "hoist": false,
+    "hoistPattern": []
   }
 }

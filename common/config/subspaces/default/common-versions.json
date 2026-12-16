@@ -78,6 +78,9 @@
    * This design avoids unnecessary churn in this file.
    */
   "allowedAlternativeVersions": {
+    "minimatch": [
+      "~11.0.9" // Allowed while projects move from minimatch 10.2.3 to ~11.0.9
+    ],
     // Allow Lockfile Explorer to support PNPM 9.x
     // TODO: Remove this after Rush adds support for PNPM 9.x
     "@pnpm/lockfile.types": ["1002.0.1"],

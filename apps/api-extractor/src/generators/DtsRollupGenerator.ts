@@ -9,7 +9,6 @@ import { FileSystem, type NewlineKind, InternalError } from '@rushstack/node-cor
 import type { Collector } from '../collector/Collector';
 import { TypeScriptHelpers } from '../analyzer/TypeScriptHelpers';
 import { IndentDocCommentScope, Span, type SpanModification } from '../analyzer/Span';
-import { AstImport } from '../analyzer/AstImport';
 import type { CollectorEntity } from '../collector/CollectorEntity';
 import { AstDeclaration } from '../analyzer/AstDeclaration';
 import type { ApiItemMetadata } from '../collector/ApiItemMetadata';
@@ -21,7 +20,6 @@ import type { DeclarationMetadata } from '../collector/DeclarationMetadata';
 import { AstNamespaceImport } from '../analyzer/AstNamespaceImport';
 import type { IAstModuleExportInfo } from '../analyzer/AstModule';
 import { SourceFileLocationFormatter } from '../analyzer/SourceFileLocationFormatter';
-import { SyntaxHelpers } from '../analyzer/SyntaxHelpers';
 import type { AstEntity } from '../analyzer/AstEntity';
 
 /**
@@ -103,19 +101,30 @@ function _generateTypingsFileContent(
   }
   writer.ensureSkippedLine();
 
-  // Emit the imports
-  for (const entity of collector.entities) {
-    if (entity.astEntity instanceof AstImport) {
-      // Note: it isn't valid to trim imports based on their release tags.
-      // E.g. class Foo (`@public`) extends interface Bar (`@beta`) from some external library.
-      // API-Extractor cannot trim `import { Bar } from "external-library"` when generating its public rollup,
-      // or the export of `Foo` would include a broken reference to `Bar`.
-      const astImport: AstImport = entity.astEntity;
-      DtsEmitHelpers.emitImport(writer, entity, astImport);
-    }
+  if (collector.extractorConfig.trimUnusedImports && dtsKind !== DtsRollupKind.InternalRelease) {
+    const declarationsWriter: IndentedWriter = new IndentedWriter();
+    declarationsWriter.trimLeadingSpaces = true;
+    _generateDeclarations(collector, declarationsWriter, dtsKind);
+    const body: string = declarationsWriter.toString();
+    DtsEmitHelpers.emitImports(writer, collector, body);
+    writer.ensureSkippedLine();
+    writer.trimLeadingSpaces = false;
+    writer.write(body);
+  } else {
+    DtsEmitHelpers.emitImports(writer, collector);
+    writer.ensureSkippedLine();
+    _generateDeclarations(collector, writer, dtsKind);
   }
-  writer.ensureSkippedLine();
 
+  DtsEmitHelpers.emitStarExports(writer, collector);
+
+  // Emit "export { }" which is a special directive that prevents consumers from importing declarations
+  // that don't have an explicit "export" modifier.
+  writer.ensureSkippedLine();
+  writer.writeLine('export { }');
+}
+
+function _generateDeclarations(collector: Collector, writer: IndentedWriter, dtsKind: DtsRollupKind): void {
   // Emit the regular declarations
   for (const entity of collector.entities) {
     const astEntity: AstEntity = entity.astEntity;
@@ -214,14 +223,7 @@ function _generateTypingsFileContent(
           continue;
         }
 
-        if (collectorEntity.nameForEmit === exportedName) {
-          exportClauses.push(collectorEntity.nameForEmit);
-        } else {
-          const safeExportedName: string = SyntaxHelpers.isSafeUnquotedMemberIdentifier(exportedName)
-            ? exportedName
-            : JSON.stringify(exportedName);
-          exportClauses.push(`${collectorEntity.nameForEmit} as ${safeExportedName}`);
-        }
+        exportClauses.push(DtsEmitHelpers.getNamespaceExportClause(exportedName, collectorEntity));
       }
       writer.writeLine(exportClauses.join(',\n'));
 
@@ -239,13 +241,6 @@ function _generateTypingsFileContent(
 
     writer.ensureSkippedLine();
   }
-
-  DtsEmitHelpers.emitStarExports(writer, collector);
-
-  // Emit "export { }" which is a special directive that prevents consumers from importing declarations
-  // that don't have an explicit "export" modifier.
-  writer.ensureSkippedLine();
-  writer.writeLine('export { }');
 }
 
 /**
@@ -363,25 +358,7 @@ function _modifySpan(
       break;
 
     case ts.SyntaxKind.Identifier:
-      {
-        const referencedEntity: CollectorEntity | undefined = collector.tryGetEntityForNode(
-          span.node as ts.Identifier
-        );
-
-        if (referencedEntity) {
-          if (!referencedEntity.nameForEmit) {
-            // This should never happen
-            throw new InternalError('referencedEntry.nameForEmit is undefined');
-          }
-
-          span.modification.prefix = referencedEntity.nameForEmit;
-          // For debugging:
-          // span.modification.prefix += '/*R=FIX*/';
-        } else {
-          // For debugging:
-          // span.modification.prefix += '/*R=KEEP*/';
-        }
-      }
+      DtsEmitHelpers.modifyIdentifierSpan(collector, span);
       break;
 
     case ts.SyntaxKind.ImportType:

@@ -17,6 +17,6 @@
     "eslint": "~9.25.1",
     "html-webpack-plugin": "catalog:",
     "typescript": "catalog:",
-    "webpack": "~5.105.0"
+    "webpack": "catalog:"
   }
 }

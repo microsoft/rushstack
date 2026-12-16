@@ -1,6 +1,8 @@
 steps:
   - pwsh: |
-      $metadataFile = "$(Build.ArtifactStagingDirectory)/artifact-metadata.json"
+      $metadataDirectory = "$(Build.ArtifactStagingDirectory)/metadata"
+      New-Item -ItemType Directory -Path $metadataDirectory -Force | Out-Null
+      $metadataFile = "$metadataDirectory/artifact-metadata.json"
 
       $metadata = @{
         pipelineRunId = "$(Build.BuildId)"
