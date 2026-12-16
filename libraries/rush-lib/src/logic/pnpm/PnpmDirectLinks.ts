@@ -339,7 +339,8 @@ async function removeObsoleteBinsAsync(modules: string, link: string): Promise<v
         await FileSystem.deleteFileAsync(shim);
       }
     } else if (entry.isFile()) {
-      const contents: string = await FileSystem.readFileAsync(shim);
+      // On Windows, PNPM writes a UTF-8 BOM before PowerShell shims that contain non-ASCII text.
+      const contents: string = (await FileSystem.readFileAsync(shim)).replace(/^\uFEFF/, '');
       const target: string | undefined = /\n# cmd-shim-target=([^\r\n]+)\s*$/.exec(contents)?.[1];
       const relative: string = Path.convertToSlashes(path.relative(bin, link));
       // Older PNPM shims don't have a target footer. Require both generated Node dispatch arms.

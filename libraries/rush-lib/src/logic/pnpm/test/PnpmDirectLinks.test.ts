@@ -263,6 +263,10 @@ describe(PnpmDirectLinks.name, () => {
       '@SETLOCAL\r\nnode  "%~dp0\\..\\lib\\index.js" %*\r\n'
     );
     FileSystem.writeFile(path.join(bin, 'tool.ps1'), '#!/usr/bin/env pwsh\n& "$basedir/../lib/index.js"');
+    FileSystem.writeFile(
+      path.join(bin, 'unicode.ps1'),
+      '\uFEFF#!/usr/bin/env pwsh\n$new_node_path="C:\\\u00e9t\u00e9\\node_modules"\n& "$basedir/../lib/index.js"'
+    );
     const legacy: string =
       '#!/bin/sh\n  exec "$basedir/node"  "$basedir/../lib/index.js" "$@"\n' +
       '  exec node  "$basedir/../lib/index.js" "$@"\n';
