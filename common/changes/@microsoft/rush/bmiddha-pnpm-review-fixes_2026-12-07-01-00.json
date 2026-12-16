@@ -2,6 +2,11 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
+      "comment": "Preserve legacy PNPM configuration environment overrides, explicit user configuration files and URL-scoped settings on PNPM 11 and newer. Honor registry overrides when publishing and inherited registry settings when running autoinstallers.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
       "comment": "Use universal PNPM 12 configuration arguments for peer, store-integrity, cache, and workspace-link settings. Require PNPM 12.8.0 or newer because early PNPM 12 releases can create broken workspace links.",
       "type": "patch"
     },

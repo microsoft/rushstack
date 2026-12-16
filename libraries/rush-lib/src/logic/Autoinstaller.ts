@@ -16,7 +16,7 @@ import { Colorize } from '@rushstack/terminal';
 
 import { AsyncRecycler } from '../utilities/AsyncRecycler';
 import { Utilities } from '../utilities/Utilities';
-import { getNpmrcEnvironmentVariables } from '../utilities/npmrcUtilities';
+import { getNpmrcEnvironmentVariables, normalizePnpmEnvironmentVariables } from '../utilities/npmrcUtilities';
 import type { RushConfiguration } from '../api/RushConfiguration';
 import { PackageJsonEditor } from '../api/PackageJsonEditor';
 import { InstallHelpers } from './installManager/InstallHelpers';
@@ -80,6 +80,7 @@ export class Autoinstaller {
   }
 
   public async prepareAsync(): Promise<void> {
+    InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(this.#rushConfiguration);
     const autoinstallerFullPath: string = this.folderFullPath;
 
     if (!FileSystem.exists(autoinstallerFullPath)) {
@@ -160,7 +161,7 @@ export class Autoinstaller {
           workingDirectory: autoinstallerFullPath,
           environment: this.#getPackageManagerEnvironment(autoinstallerFullPath),
           keepEnvironment: true,
-          useShell: !InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(this.#rushConfiguration)
+          useShell: InstallHelpers.getPackageManagerExecutionOptions(this.#rushConfiguration).useShell
         });
 
         // Create file: ../common/autoinstallers/my-task/.rush/temp/last-install.flag
@@ -182,6 +183,7 @@ export class Autoinstaller {
   }
 
   public async updateAsync(): Promise<void> {
+    InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(this.#rushConfiguration);
     await InstallHelpers.ensureLocalPackageManagerAsync(
       this.#rushConfiguration,
       this.#rushGlobalFolder,
@@ -247,7 +249,7 @@ export class Autoinstaller {
       workingDirectory: this.folderFullPath,
       environment: this.#getPackageManagerEnvironment(this.folderFullPath),
       keepEnvironment: true,
-      useShell: !InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(this.#rushConfiguration)
+      useShell: InstallHelpers.getPackageManagerExecutionOptions(this.#rushConfiguration).useShell
     });
 
     this.#logIfConsoleOutputIsNotRestricted();
@@ -295,8 +297,12 @@ export class Autoinstaller {
    * process's environment. See the `provideNpmrcCredentialsViaEnvironment` experiment.
    */
   #getPackageManagerEnvironment(npmrcFolder: string): NodeJS.ProcessEnv | undefined {
+    const environment: NodeJS.ProcessEnv | undefined =
+      this.#rushConfiguration.isPnpm && parseInt(this.#rushConfiguration.packageManagerToolVersion, 10) >= 11
+        ? normalizePnpmEnvironmentVariables(process.env)
+        : undefined;
     if (!InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(this.#rushConfiguration)) {
-      return undefined;
+      return environment;
     }
 
     const npmrcEnvironmentVariables: Record<string, string> | undefined = getNpmrcEnvironmentVariables({
@@ -304,6 +310,8 @@ export class Autoinstaller {
       supportEnvVarFallbackSyntax: this.#rushConfiguration.isPnpm
     });
 
-    return npmrcEnvironmentVariables && { ...process.env, ...npmrcEnvironmentVariables };
+    return npmrcEnvironmentVariables
+      ? { ...(environment ?? process.env), ...npmrcEnvironmentVariables }
+      : environment;
   }
 }

@@ -122,6 +122,8 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
 
   it.each([
     ['8.14.0', 'NPM_CONFIG_'],
+    ['10.27.0', 'NPM_CONFIG_'],
+    ['11.24.0', 'PNPM_CONFIG_'],
     ['12.11.2', 'PNPM_CONFIG_']
   ])('sets the store and workspace for PNPM %s', async (pnpmVersion: string, prefix: string) => {
     const { environment, workingDirectory } = await executeAsync(pnpmVersion);
@@ -150,6 +152,24 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
       expect(environment?.[`${prefix}STATE_DIR`]).toBe('/custom/state');
     }
   );
+
+  it.each(['11.24.0', '12.24.0'])('migrates configured legacy overrides for PNPM %s', async (version) => {
+    const { environment, useShell } = await executeAsync(version, {
+      NPM_CONFIG_STORE_DIR: { value: '/custom/store', override: true },
+      ['npm_config_cache_dir']: { value: '/ignored/cache', override: false },
+      NPM_CONFIG_STATE_DIR: { value: '/legacy/state', override: true },
+      PNPM_CONFIG_STATE_DIR: { value: '/modern/state', override: true },
+      ['pnpm_config_//registry.example/Team/:always-auth']: { value: 'true', override: true },
+      NPM_CONFIG_USERCONFIG: { value: '/custom/npmrc', override: true }
+    });
+    expect(environment?.PNPM_CONFIG_STORE_DIR).toBe('/custom/store');
+    expect(environment?.PNPM_CONFIG_CACHE_DIR).toBe(storePath);
+    expect(environment?.PNPM_CONFIG_STATE_DIR).toBe('/modern/state');
+    expect(environment?.['PNPM_CONFIG_//registry.example/Team/:always-auth']).toBe('true');
+    expect(useShell).toBe(false);
+    expect(environment?.NPM_CONFIG_USERCONFIG).toBe('/custom/npmrc');
+    expect(environment?.NPM_CONFIG_WORKSPACE_DIR).toBe(SUBSPACE_TEMP_FOLDER);
+  });
 });
 
 describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {

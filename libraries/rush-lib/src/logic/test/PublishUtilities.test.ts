@@ -12,6 +12,32 @@ import { PublishUtilities, _updateCommitDetailsAsync, type IChangeRequests } fro
 import { ChangeFiles } from '../ChangeFiles';
 import { Git } from '../Git';
 
+describe('Publish environment compatibility', () => {
+  it.each([
+    ['10.34.9', 'NPM_CONFIG_REGISTRY'],
+    ['11.29.0', 'PNPM_CONFIG_REGISTRY'],
+    ['12.24.0', 'PNPM_CONFIG_REGISTRY']
+  ])('honors an explicit registry over inherited overrides with pnpm %s', (version, registryKey) => {
+    const environmentSpy = jest.replaceProperty(process, 'env', {
+      NPM_CONFIG_REGISTRY: 'https://legacy.example/',
+      ['npm_config_registry']: 'https://lowercase.example/',
+      PNPM_CONFIG_REGISTRY: 'https://native.example/'
+    });
+    try {
+      const environment = PublishUtilities.getEnvArgs(version, 'https://publish.example/');
+      expect(environment[registryKey]).toBe('https://publish.example/');
+      expect(process.env.PNPM_CONFIG_REGISTRY).toBe('https://native.example/');
+      // The existence lookup still invokes npm and must retain npm's own environment names.
+      expect(PublishUtilities.getEnvArgs().NPM_CONFIG_REGISTRY).toBe('https://legacy.example/');
+      const npmEnvironment = PublishUtilities.getEnvArgs(undefined, 'https://publish.example/');
+      expect(npmEnvironment.NPM_CONFIG_REGISTRY).toBe('https://publish.example/');
+      expect(npmEnvironment.npm_config_registry).toBeUndefined();
+    } finally {
+      environmentSpy.restore();
+    }
+  });
+});
+
 function createChangeFiles(changesFolder: string): ChangeFiles {
   return new ChangeFiles({ changesFolder } as unknown as RushConfiguration);
 }

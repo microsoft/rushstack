@@ -20,9 +20,9 @@ the new field.
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
 PNPM 11.5.3 stopped expanding environment variables in registry credentials and request destinations
-from a project or workspace `.npmrc`. The
-`provideNpmrcCredentialsViaEnvironment` Rush experiment provides a compatibility workaround for PNPM
-11.5.3 through versions earlier than 11.6.0, but PNPM 11.6.0 introduced a safer native replacement.
+from a project or workspace `.npmrc`. The `provideNpmrcCredentialsViaEnvironment` Rush experiment
+cannot work with PNPM 11.5.3 through versions earlier than 11.6.0 and must be disabled for those
+versions. Use trusted user-level `.npmrc` credentials instead, or upgrade to PNPM 11.6.0 or newer.
 
 Before upgrading to PNPM 11.6.0 or newer, replace committed credential settings such as:
 
@@ -54,10 +54,12 @@ approaches:
 
 - Write the credential to the user-level PNPM auth configuration before invoking Rush, for example
   `pnpm config set "//registry.npmjs.org/:_authToken" "$NPM_TOKEN"`.
-- Put the `${NPM_TOKEN}` setting in the user's `~/.npmrc` or a file selected by `npmrcAuthFile`.
-- In CI that exclusively builds trusted repositories, set `PNPM_CONFIG_NPMRC_AUTH_FILE=.npmrc` to
-  explicitly treat the generated project `.npmrc` as trusted. This disables PNPM's repository
-  protection for that checkout.
+- Put the `${NPM_TOKEN}` setting in the user's `~/.npmrc` or a trusted file selected by
+  `NPM_CONFIG_USERCONFIG`.
+- In CI, set `PNPM_CONFIG_NPMRC_AUTH_FILE` to the absolute path of a job-specific file outside
+  the checkout containing only the approved registry settings and credential placeholders.
+  This file replaces the `~/.npmrc` fallback, so include any other required registries.
+  Do not point it at a repository-controlled `.npmrc`.
 
 Dynamic registry and proxy URLs must also move out of the project `.npmrc` and into trusted user,
 global, CLI, or environment configuration.

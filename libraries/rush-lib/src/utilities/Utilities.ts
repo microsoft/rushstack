@@ -48,6 +48,8 @@ export interface IExecuteCommandOptions {
   environment?: IEnvironment;
   suppressOutput?: boolean;
   keepEnvironment?: boolean;
+  /** Exempt NPM_CONFIG_USERCONFIG from the NPM_CONFIG_ filter. */
+  preserveNpmUserConfig?: boolean;
   /**
    * Whether to use a shell on POSIX. Defaults to true.
    * Windows always uses a shell to support package manager .cmd shims.
@@ -180,6 +182,7 @@ interface ICreateEnvironmentForRushCommandPathOptions extends IEnvironmentPathOp
 }
 
 interface ICreateEnvironmentForRushCommandOptions {
+  preserveNpmUserConfig?: boolean;
   /**
    * The INIT_CWD environment variable
    */
@@ -386,6 +389,7 @@ export class Utilities {
       onStdoutStreamChunk,
       environment,
       keepEnvironment,
+      preserveNpmUserConfig,
       useShell,
       captureExitCodeAndSignal
     } = options;
@@ -407,6 +411,7 @@ export class Utilities {
             ['inherit', 'inherit', 'inherit'],
       environment,
       keepEnvironment,
+      preserveNpmUserConfig,
       useShell,
       onStdoutStreamChunk,
       captureOutput: false,
@@ -823,7 +828,10 @@ function _createEnvironmentForRushCommand(options: ICreateEnvironmentForRushComm
     //
     // NOTE: Longer term we should clean out the entire environment and use rush.json to bring
     // back specific environment variables that the repo maintainer has determined to be safe.
-    if (normalizedKey.match(/^NPM_CONFIG_/)) {
+    if (
+      normalizedKey.startsWith('NPM_CONFIG_') &&
+      !(options.preserveNpmUserConfig && normalizedKey === 'NPM_CONFIG_USERCONFIG')
+    ) {
       continue;
     }
 
@@ -907,6 +915,7 @@ async function _executeCommandInternalAsync({
   stdio,
   environment,
   keepEnvironment,
+  preserveNpmUserConfig,
   useShell = true,
   onStdoutStreamChunk,
   captureOutput,
@@ -918,7 +927,7 @@ async function _executeCommandInternalAsync({
     stdio: stdio,
     env: keepEnvironment
       ? environment
-      : _createEnvironmentForRushCommand({ initialEnvironment: environment }),
+      : _createEnvironmentForRushCommand({ initialEnvironment: environment, preserveNpmUserConfig }),
     maxBuffer: 10 * 1024 * 1024 // Set default max buffer size to 10MB
   };
 
