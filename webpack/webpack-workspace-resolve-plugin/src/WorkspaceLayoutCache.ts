@@ -11,14 +11,19 @@ import { LookupByPath, type IPrefixMatch } from '@rushstack/lookup-by-path';
  */
 export interface ISerializedResolveContext {
   /**
-   * The path to the root folder of this context.
+   * The package or link target root folder for this context.
    * This path is normalized to use `/` as the separator and should not end with a trailing `/`.
    */
   root: string;
   /**
-   * The name of this package. Used to inject a self-reference into the dependency map.
+   * The name of this package, if any. Used to inject a self-reference into the dependency map.
    */
-  name: string;
+  name?: string;
+  /**
+   * Whether the root has a package.json file. Defaults to true. If false, paths within this
+   * target inherit their description-file scope from the enclosing context.
+   */
+  hasDescriptionFile?: boolean;
   /**
    * Map of declared dependencies (if any) to the ordinal of the corresponding context.
    */
@@ -48,6 +53,25 @@ export interface IResolverCacheFile {
 }
 
 /**
+ * Resolver cache format for package-root links. Older consumers cannot interpret these contexts and must
+ * not treat them as the legacy array format.
+ * @beta
+ */
+export interface IResolverCacheFileV2 {
+  /**
+   * The base path. All paths in context entries are prefixed by this path.
+   */
+  basePath: string;
+  /**
+   * The versioned context collection.
+   */
+  contexts: {
+    version: 2;
+    entries: ISerializedResolveContext[];
+  };
+}
+
+/**
  * A context for resolving dependencies in a workspace.
  * @beta
  */
@@ -71,7 +95,7 @@ export interface IWorkspaceLayoutCacheOptions {
   /**
    * The parsed cache data. File reading is left as an exercise for the caller.
    */
-  cacheData: IResolverCacheFile;
+  cacheData: IResolverCacheFile | IResolverCacheFileV2;
   /**
    * The directory separator used in the `path` field of the resolver inputs.
    * Will usually be `path.sep`.
@@ -121,6 +145,14 @@ export class WorkspaceLayoutCache {
     }
 
     const { basePath } = cacheData;
+    let serializedContexts: ISerializedResolveContext[];
+    if (Array.isArray(cacheData.contexts)) {
+      serializedContexts = cacheData.contexts;
+    } else if (cacheData.contexts?.version === 2 && Array.isArray(cacheData.contexts.entries)) {
+      serializedContexts = cacheData.contexts.entries;
+    } else {
+      throw new Error('Unsupported resolver cache context format.');
+    }
     const resolveContexts: ResolveContext[] = [];
     const contextLookup: LookupByPath<IResolveContext> = new LookupByPath(undefined, resolverPathSeparator);
 
@@ -164,7 +196,9 @@ export class WorkspaceLayoutCache {
           const { name, deps } = this.#serialized;
 
           // Handle the self-reference scenario
-          dependencies.setItem(name, this);
+          if (name) {
+            dependencies.setItem(name, this);
+          }
           if (deps) {
             for (const [key, ordinal] of Object.entries(deps)) {
               // This calls into the array of instances that is owned by WorkpaceLayoutCache
@@ -178,9 +212,23 @@ export class WorkspaceLayoutCache {
       }
     }
 
-    for (const serialized of cacheData.contexts) {
-      const resolveContext: ResolveContext = new ResolveContext(serialized);
-      resolveContexts.push(resolveContext);
+    for (const serialized of serializedContexts) {
+      resolveContexts.push(new ResolveContext(serialized));
+    }
+
+    // A nested package root must take precedence over an enclosing context's nested file entry.
+    // Sort only lookup registration, not the ordinal-indexed dependency contexts.
+    const registrationOrder: number[] = Array.from(serializedContexts.keys()).sort(
+      (a, b) => serializedContexts[a].root.length - serializedContexts[b].root.length
+    );
+    for (const index of registrationOrder) {
+      const serialized: ISerializedResolveContext = serializedContexts[index];
+      const resolveContext: ResolveContext = resolveContexts[index];
+
+      if (serialized.hasDescriptionFile === false) {
+        // The enclosing context already describes this target and its nested package.json files.
+        continue;
+      }
 
       contextLookup.setItemFromSegments(
         concat<string>(
