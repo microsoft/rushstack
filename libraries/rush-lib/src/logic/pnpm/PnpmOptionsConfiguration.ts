@@ -565,7 +565,8 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    *
    * Settings that Rush generates or passes to PNPM itself, such as `packages`, `catalogs`, or `overrides`,
    * cannot be specified here; use the corresponding pnpm-config.json settings instead.
-   * Settings must not disable the shared lockfile or move it outside the generated workspace root.
+   * Rush requires a shared `pnpm-lock.yaml` at the generated workspace root. Branch lockfiles,
+   * automatic merging of branch lockfiles, and the v13 lockfile format are not supported.
    *
    * Requires `useWorkspaces` to be enabled.
    *

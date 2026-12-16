@@ -767,6 +767,10 @@ describe(InstallHelpers.name, () => {
     it.each([
       [{ lockfile: false }, 'cannot disable the shared PNPM lockfile'],
       [{ sharedWorkspaceLockfile: false }, 'cannot disable the shared PNPM lockfile'],
+      [{ gitBranchLockfile: true }, 'Rush only synchronizes pnpm-lock.yaml'],
+      [{ gitBranchLockfile: 'true' }, 'Rush only synchronizes pnpm-lock.yaml'],
+      [{ mergeGitBranchLockfilesBranchPattern: ['main'] }, 'Rush only synchronizes pnpm-lock.yaml'],
+      [{ lockfile: { format: 'v13' } }, 'Rush cannot read the PNPM v13 lockfile format'],
       [{ lockfileDir: 'other' }, 'must point to the PNPM workspace root']
     ])('rejects workspace settings that violate the shared lockfile invariant', (settings, message) => {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
@@ -785,6 +789,8 @@ describe(InstallHelpers.name, () => {
 
     it.each([
       { lockfile: true, sharedWorkspaceLockfile: true, lockfileDir: '.' },
+      { gitBranchLockfile: false, mergeGitBranchLockfilesBranchPattern: [] },
+      { lockfile: { format: 'v9' } },
       { lockfile: { includeResolutionSettings: true } }
     ])('allows workspace settings that preserve the shared lockfile', (settings) => {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(

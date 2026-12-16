@@ -12,7 +12,9 @@ the new field.
    camelCase names (`hoistPattern` and `virtualStoreDirMaxLength`). Use the dedicated
    `globalCatalogs` and `globalAllowBuilds` fields for catalogs and build-script approvals.
    See the credential migration below for private registries.
-2. Review the lockfile produced by `rush update` before adopting it. A format migration can also
+2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
+   `gitBranchLockfile`, or `mergeGitBranchLockfilesBranchPattern` in `pnpmWorkspaceSettings`.
+   Review the lockfile produced by `rush update` before adopting it. A format migration can also
    change resolved versions: compare importer references, peer dependencies, and patches, not just
    package counts. Autoinstallers have independent lockfiles; to update one, run
    `rush update-autoinstaller --name <name>` and review its changes separately. Keep the

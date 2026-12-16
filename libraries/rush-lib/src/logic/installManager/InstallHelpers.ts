@@ -360,12 +360,40 @@ export class InstallHelpers {
         )
       );
     } else if (hasPnpmWorkspaceSettings && pnpmWorkspaceSettings) {
-      if (pnpmWorkspaceSettings.lockfile === false || pnpmWorkspaceSettings.sharedWorkspaceLockfile === false) {
+      const {
+        lockfile,
+        lockfileDir,
+        sharedWorkspaceLockfile,
+        gitBranchLockfile,
+        mergeGitBranchLockfilesBranchPattern
+      } = pnpmWorkspaceSettings;
+      if (lockfile === false || sharedWorkspaceLockfile === false) {
         throw new Error(
           `The "pnpmWorkspaceSettings" field in ${pnpmConfigLocation} cannot disable the shared PNPM lockfile.`
         );
       }
-      const { lockfileDir } = pnpmWorkspaceSettings;
+      if (
+        gitBranchLockfile === true ||
+        gitBranchLockfile === 'true' ||
+        (Array.isArray(mergeGitBranchLockfilesBranchPattern) &&
+          mergeGitBranchLockfilesBranchPattern.length > 0)
+      ) {
+        throw new Error(
+          `Rush only synchronizes ${RushConstants.pnpmV3ShrinkwrapFilename}. Remove "gitBranchLockfile" and ` +
+            `"mergeGitBranchLockfilesBranchPattern" from "pnpmWorkspaceSettings" in ${pnpmConfigLocation}.`
+        );
+      }
+      if (
+        typeof lockfile === 'object' &&
+        lockfile !== null &&
+        'format' in lockfile &&
+        lockfile.format === 'v13'
+      ) {
+        throw new Error(
+          `Rush cannot read the PNPM v13 lockfile format. Remove "lockfile.format" from ` +
+            `"pnpmWorkspaceSettings" in ${pnpmConfigLocation} or set it to "v9".`
+        );
+      }
       if (typeof lockfileDir === 'string') {
         const workspaceDir: string = subspace.getSubspaceTempFolderPath();
         if (!Path.isEqual(workspaceDir, path.resolve(workspaceDir, lockfileDir))) {
