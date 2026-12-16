@@ -360,6 +360,12 @@ export class InstallHelpers {
         )
       );
     } else if (hasPnpmWorkspaceSettings && pnpmWorkspaceSettings) {
+      if (isPnpm11 && pnpmWorkspaceSettings.ignoredBuiltDependencies !== undefined) {
+        throw new Error(
+          `PNPM ${pnpmVersion} no longer supports "ignoredBuiltDependencies" in "pnpmWorkspaceSettings". ` +
+            `Set the corresponding packages to false in "globalAllowBuilds" in ${pnpmConfigLocation} instead.`
+        );
+      }
       const {
         lockfile,
         lockfileDir,

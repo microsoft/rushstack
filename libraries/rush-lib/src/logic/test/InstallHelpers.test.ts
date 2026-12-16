@@ -16,6 +16,7 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { Utilities } from '../../utilities/Utilities';
 import { copyTemplateFileAsync } from '../../utilities/templateUtilities';
+import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import type { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import type { Subspace } from '../../api/Subspace';
@@ -761,6 +762,50 @@ describe(InstallHelpers.name, () => {
         } finally {
           settingNamesSpy.mockRestore();
         }
+      }
+    );
+
+    it('preserves ignored builds alongside explicit approvals for PNPM 10', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: '10.27.0' });
+      const pnpmOptions: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonObject(
+        {
+          globalOnlyBuiltDependencies: ['esbuild'],
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['fsevents'] }
+        },
+        rushConfiguration.commonTempFolder
+      );
+      const subspace: Subspace = rushConfiguration.defaultSubspace;
+      jest.spyOn(subspace, 'getPnpmOptions').mockReturnValueOnce(pnpmOptions);
+      const resolved = InstallHelpers.resolvePnpmSettings(
+        rushConfiguration,
+        subspace,
+        new Terminal(new StringBufferTerminalProvider())
+      );
+      expect(resolved?.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['esbuild']);
+      expect(resolved?.workspaceFile.additionalSettings?.ignoredBuiltDependencies).toEqual(['fsevents']);
+    });
+
+    it.each(['11.19.0', '12.24.0'])(
+      'directs ignoredBuiltDependencies to globalAllowBuilds for PNPM %s',
+      (version: string) => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          `${__dirname}/pnpmWorkspaceSettings/rush.json`
+        );
+        Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: version });
+        const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+        Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', {
+          value: { ignoredBuiltDependencies: ['fsevents'] }
+        });
+        expect(() =>
+          InstallHelpers.resolvePnpmSettings(
+            rushConfiguration,
+            rushConfiguration.defaultSubspace,
+            new Terminal(new StringBufferTerminalProvider())
+          )
+        ).toThrow(/"ignoredBuiltDependencies".*false in "globalAllowBuilds"/);
       }
     );
 

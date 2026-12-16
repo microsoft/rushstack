@@ -171,6 +171,20 @@ describe(PnpmOptionsConfiguration.name, () => {
     }
   );
 
+  it.each(['allowBuilds', 'onlyBuiltDependencies', 'neverBuiltDependencies'])(
+    'explains the PNPM 10 and 11 alternatives for "%s" in pnpmWorkspaceSettings',
+    (settingName: string) => {
+      expect(() =>
+        PnpmOptionsConfiguration.loadFromJsonObject(
+          { pnpmWorkspaceSettings: { [settingName]: {} } },
+          fakeCommonTempFolder
+        )
+      ).toThrow(
+        /PNPM 10\.x.*"globalOnlyBuiltDependencies".*"globalNeverBuiltDependencies".*PNPM 11.*"globalAllowBuilds"/
+      );
+    }
+  );
+
   it('loads trustPolicy', () => {
     const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
       `${__dirname}/jsonFiles/pnpm-config-trustPolicy.json`,

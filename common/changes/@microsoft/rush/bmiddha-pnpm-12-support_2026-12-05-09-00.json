@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Add a \"pnpmWorkspaceSettings\" field to pnpm-config.json for PNPM settings such as \"hoistPattern\", \"publicHoistPattern\", or \"nodeLinker\", which Rush writes to the generated pnpm-workspace.yaml file. PNPM 11 and newer ignore these settings in .npmrc, and Rush now warns when .npmrc contains them. Rush rejects settings that enable branch lockfiles, merge branch lockfiles, or select the unsupported v13 lockfile format.",
+      "comment": "Add a \"pnpmWorkspaceSettings\" field to pnpm-config.json for PNPM settings such as \"hoistPattern\", \"publicHoistPattern\", or \"nodeLinker\", which Rush writes to the generated pnpm-workspace.yaml file. PNPM 11 and newer ignore these settings in .npmrc, and Rush now warns when .npmrc contains them. Rush rejects settings that enable branch lockfiles, merge branch lockfiles, or select the unsupported v13 lockfile format. PNPM 10 workspaces can specify \"ignoredBuiltDependencies\"; PNPM 11 and newer use \"globalAllowBuilds\" instead.",
       "type": "minor"
     }
   ],

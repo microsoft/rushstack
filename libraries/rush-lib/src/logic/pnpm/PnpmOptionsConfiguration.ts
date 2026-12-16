@@ -14,6 +14,10 @@ import {
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import schemaJson from '../../schemas/pnpm-config.schema.json';
 
+const BUILD_POLICY_GUIDANCE: string =
+  'For PNPM 10.x, use "globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them. ' +
+  'For PNPM 11 and newer, use "globalAllowBuilds".';
+
 /**
  * The `pnpm-workspace.yaml` settings that Rush generates or passes to PNPM on the command line,
  * mapped to guidance about the pnpm-config.json setting to use instead.
@@ -22,10 +26,9 @@ const RUSH_MANAGED_PNPM_WORKSPACE_SETTINGS: ReadonlyMap<string, string> = new Ma
   ['packages', 'Rush adds the projects from rush.json.'],
   ['catalog', 'Use "globalCatalogs" instead.'],
   ['catalogs', 'Use "globalCatalogs" instead.'],
-  ['allowBuilds', 'Use "globalAllowBuilds" instead.'],
-  ['onlyBuiltDependencies', 'Use "globalAllowBuilds" instead.'],
-  ['neverBuiltDependencies', 'Use "globalAllowBuilds" instead.'],
-  ['ignoredBuiltDependencies', 'Use "globalAllowBuilds" instead.'],
+  ['allowBuilds', BUILD_POLICY_GUIDANCE],
+  ['onlyBuiltDependencies', BUILD_POLICY_GUIDANCE],
+  ['neverBuiltDependencies', BUILD_POLICY_GUIDANCE],
   ['overrides', 'Use "globalOverrides" instead.'],
   ['packageExtensions', 'Use "globalPackageExtensions" instead.'],
   ['peerDependencyRules', 'Use "globalPeerDependencyRules" instead.'],
