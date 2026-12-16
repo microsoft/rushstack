@@ -15,6 +15,7 @@ import {
 import { PurgeManager } from '../PurgeManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
+import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 
 class TestWorkspaceInstallManager extends WorkspaceInstallManager {
   public async prepareCommonTempForTestAsync(subspace: Subspace): Promise<void> {
@@ -121,6 +122,7 @@ describe(WorkspaceInstallManager.name, () => {
 
     async function prepareFixtureRepoAsync(options: {
       pnpmStore?: PnpmStoreLocation;
+      pnpmVersion?: string;
     }): Promise<RushConfiguration> {
       const repoPath: string = `${tempFolderPath}/repo`;
       await FileSystem.copyFilesAsync({
@@ -130,7 +132,7 @@ describe(WorkspaceInstallManager.name, () => {
 
       const rushJsonPath: string = `${repoPath}/rush.json`;
       const rushJson: Record<string, unknown> = await JsonFile.loadAsync(rushJsonPath);
-      rushJson.pnpmVersion = '10.12.1';
+      rushJson.pnpmVersion = options.pnpmVersion ?? '10.12.1';
       await JsonFile.saveAsync(rushJson, rushJsonPath, { updateExistingFile: true });
 
       const commonPnpmConfigPath: string = `${repoPath}/common/config/rush/pnpm-config.json`;
@@ -191,6 +193,29 @@ describe(WorkspaceInstallManager.name, () => {
       expect(workspaceYaml).toContain('enableGlobalVirtualStore: true');
       expect(Path.convertToSlashes(workspaceYaml)).toContain('../../../a');
     });
+
+    it.each([false, true])(
+      'tracks direct links for PNPM 12 only without the global virtual store (enabled=%s)',
+      async (enabled) => {
+        if (enabled) {
+          process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE] = '1';
+          EnvironmentConfiguration.reset();
+        }
+        const rushConfiguration: RushConfiguration = await prepareFixtureRepoAsync({
+          pnpmStore: 'global',
+          pnpmVersion: '12.24.0'
+        });
+        const capture: jest.SpyInstance = jest
+          .spyOn(PnpmDirectLinks.prototype, 'capturePreviousInstallAsync')
+          .mockResolvedValue(undefined);
+
+        await createInstallManager(rushConfiguration).prepareCommonTempForTestAsync(
+          rushConfiguration.defaultSubspace
+        );
+
+        expect(capture).toHaveBeenCalledTimes(enabled ? 0 : 1);
+      }
+    );
 
     it('throws from the workspace install prepare path when using a worktree-local PNPM store', async () => {
       process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE] = '1';

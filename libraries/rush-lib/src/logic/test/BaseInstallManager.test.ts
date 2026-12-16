@@ -3,7 +3,7 @@
 
 import * as path from 'node:path';
 
-import { AlreadyReportedError, FileSystem } from '@rushstack/node-core-library';
+import { AlreadyReportedError, FileSystem, JsonFile } from '@rushstack/node-core-library';
 import {
   ConsoleTerminalProvider,
   type ITerminal,
@@ -25,6 +25,7 @@ import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import * as npmrcUtilities from '../../utilities/npmrcUtilities';
 import { HotlinkManager } from '../../utilities/HotlinkManager';
+import { Utilities } from '../../utilities/Utilities';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
 
 class FakeBaseInstallManager extends BaseInstallManager {
@@ -710,6 +711,149 @@ describe('Saving the shrinkwrap file after installation', () => {
       }
     }
   );
+
+  describe('Filtered PNPM workspace installs', () => {
+    class TestWorkspaceInstallManager extends WorkspaceInstallManager {
+      public runAsync(): Promise<void> {
+        return this.installAsync(false, this.options.subspace);
+      }
+    }
+
+    interface IFilteredInstallOptions {
+      frozen?: boolean;
+      injected?: boolean;
+      closure?: boolean;
+      pnpmVersion?: string;
+    }
+
+    function createManager({
+      frozen = false,
+      injected = false,
+      closure = false,
+      pnpmVersion = '12.15.0'
+    }: IFilteredInstallOptions = {}): TestWorkspaceInstallManager {
+      const projects = ['app', 'lib'].map((name) => ({ packageName: name, projectFolder: name }));
+      for (const { packageName } of projects) {
+        JsonFile.save({ name: packageName, version: '1.0.0' }, `${TEST_FOLDER}/${packageName}/package.json`, {
+          ensureFolderExists: true
+        });
+      }
+      const config: string = `${TEST_FOLDER}/common/config/rush`;
+      JsonFile.save({ useWorkspaces: true }, `${config}/pnpm-config.json`, { ensureFolderExists: true });
+      JsonFile.save({ usePnpmFrozenLockfileForRushInstall: frozen }, `${config}/experiments.json`);
+      const rushJson: string = `${TEST_FOLDER}/rush.json`;
+      JsonFile.save({ rushVersion: '5.0.0', pnpmVersion, projectFolderMinDepth: 1, projects }, rushJson);
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJson);
+      const subspace: Subspace = rushConfiguration.defaultSubspace;
+      jest
+        .spyOn(subspace, 'getPackageJsonInjectedDependenciesHash')
+        .mockReturnValue(injected ? 'hash' : undefined);
+      FileSystem.writeFile(
+        subspace.getTempShrinkwrapFilename(),
+        `lockfileVersion: '9.0'
+importers:
+  .: {}
+  ../../app:
+    dependencies:
+      lib: {specifier: 'workspace:*', version: 'link:../lib'}
+  ../../lib: {}
+`,
+        { ensureFolderExists: true }
+      );
+      const globalFolder: RushGlobalFolder = new RushGlobalFolder();
+      return new TestWorkspaceInstallManager(
+        rushConfiguration,
+        globalFolder,
+        new PurgeManager(rushConfiguration, globalFolder),
+        {
+          subspace,
+          terminal: new Terminal(new StringBufferTerminalProvider()),
+          selectedProjects: new Set(
+            closure ? rushConfiguration.projects : [rushConfiguration.getProjectByName('app')!]
+          ),
+          pnpmFilterArgumentValues: [closure ? 'app...' : 'app'],
+          allowShrinkwrapUpdates: false,
+          debug: false,
+          checkOnly: false,
+          bypassPolicy: false,
+          noLink: false,
+          fullUpgrade: false,
+          recheckShrinkwrap: false,
+          offline: true,
+          networkConcurrency: undefined,
+          collectLogFile: false,
+          variant: undefined,
+          maxInstallAttempts: 2
+        }
+      );
+    }
+
+    it.each([true, false])('validates before applying the exact filter with frozen=%s', async (frozen) => {
+      const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      await createManager({ frozen }).runAsync();
+      expect(run).toHaveBeenCalledTimes(2);
+      const [validation, install] = run.mock.calls.map(([{ args }]) => args);
+      expect(validation).toEqual(
+        expect.arrayContaining(['--frozen-lockfile', '--offline', '--lockfile-only', '--ignore-scripts'])
+      );
+      expect(validation).not.toContain('--filter');
+      expect(validation).not.toContain('--ignore-manifest-check');
+      expect(install).toEqual(
+        expect.arrayContaining(['--frozen-lockfile', '--offline', '--ignore-manifest-check'])
+      );
+      expect(install.slice(-2)).toEqual(['--filter', 'app']);
+      expect(install).not.toContain('--lockfile-only');
+      expect(install).not.toContain('--ignore-scripts');
+    });
+
+    it.each([true, false])('keeps the injected workspace fallback with frozen=%s', async (frozen) => {
+      const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      await createManager({ frozen, injected: true }).runAsync();
+      expect(run).toHaveBeenCalledTimes(1);
+      const { args } = run.mock.calls[0][0];
+      expect(args).toEqual(expect.arrayContaining(['--no-frozen-lockfile', '--prefer-frozen-lockfile']));
+      expect(args.slice(-2)).toEqual(['--filter', 'app']);
+      expect(args).not.toContain('--ignore-manifest-check');
+    });
+
+    it.each([{ closure: true }, { pnpmVersion: '12.14.0' }])(
+      'leaves unaffected filters alone: %j',
+      async (options) => {
+        const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        await createManager(options).runAsync();
+        expect(run).toHaveBeenCalledTimes(1);
+        const { args } = run.mock.calls[0][0];
+        expect(args).toContain('--prefer-frozen-lockfile');
+        expect(args).not.toContain('--ignore-manifest-check');
+      }
+    );
+
+    it('does not install after a failed validation', async () => {
+      const run = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockRejectedValue(new Error('stale manifest'));
+      await expect(createManager().runAsync()).rejects.toThrow('stale manifest');
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, true])(
+      'refuses lockfile drift before materialization or retry (retry=%s)',
+      async (retry) => {
+        const run = jest
+          .spyOn(Utilities, 'executeCommandWithRetryAsync')
+          .mockImplementation(async ({ args }, attempts, onRetry) => {
+            if (args.includes('--lockfile-only') !== retry) {
+              await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, RESOLVED_SHRINKWRAP);
+              if (retry) {
+                onRetry!();
+              }
+            }
+          });
+        await expect(createManager().runAsync()).rejects.toThrow('lockfile changed during frozen validation');
+        expect(run).toHaveBeenCalledTimes(retry ? 2 : 1);
+      }
+    );
+  });
 
   it.each([
     {

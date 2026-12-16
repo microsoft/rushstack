@@ -1,0 +1,344 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, readlink, realpath, rename, writeFile } from 'node:fs/promises';
+import * as path from 'node:path';
+
+import { Async, FileSystem, Import, Path } from '@rushstack/node-core-library';
+
+import { LastInstallFlag, type ILastInstallFlagJson } from '../../api/LastInstallFlag';
+import { PackageNameParsers } from '../../api/PackageNameParsers';
+import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
+import { RushConstants } from '../RushConstants';
+import { readIsolatedPnpmLayoutAsync, type IInstalledLayout } from './checkExternalVirtualStoreLayout';
+import {
+  normalizePnpmVersionSpecifier,
+  PnpmShrinkwrapFile,
+  ShrinkwrapFileMajorVersion,
+  type IPnpmShrinkwrapDependencyYaml,
+  type IPnpmShrinkwrapImporterYaml
+} from './PnpmShrinkwrapFile';
+
+const pnpmKitV8: typeof import('@rushstack/rush-pnpm-kit-v8') = Import.lazy(
+  '@rushstack/rush-pnpm-kit-v8',
+  require
+);
+const pnpmKitV9: typeof import('@rushstack/rush-pnpm-kit-v9') = Import.lazy(
+  '@rushstack/rush-pnpm-kit-v9',
+  require
+);
+
+interface IImporterLinks {
+  store: string;
+  // Legacy store targets are captured before the package metadata disappears on upgrade.
+  dependencies: Record<string, string | string[]>;
+}
+
+interface ILegacyLayout {
+  installed: PnpmShrinkwrapFile;
+  maxLength: number;
+}
+
+function getLegacyLayout(installed: PnpmShrinkwrapFile, layout: IInstalledLayout): ILegacyLayout | undefined {
+  return installed.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6 ||
+    layout.packageManager?.startsWith('pnpm@9.')
+    ? { installed, maxLength: layout.virtualStoreDirMaxLength }
+    : undefined;
+}
+
+function getLinks(
+  importer: IPnpmShrinkwrapImporterYaml,
+  store: string,
+  legacy?: ILegacyLayout
+): IImporterLinks {
+  const refs: Record<string, string> = {
+    ...importer.dependencies,
+    ...importer.devDependencies,
+    ...importer.optionalDependencies
+  };
+  if (!legacy) {
+    return { store, dependencies: refs };
+  }
+  const dependencies: IImporterLinks['dependencies'] = {};
+  for (const [name, ref] of Object.entries(refs)) {
+    const version: string = normalizePnpmVersionSpecifier(ref);
+    if (version.startsWith('link:')) {
+      dependencies[name] = version;
+    } else if (legacy.installed.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6) {
+      dependencies[name] = getPnpm8Targets(legacy.installed, name, version);
+    } else {
+      const id: string = PnpmShrinkwrapFile.getLockfileV9PackageId(name, version);
+      const folder: string = pnpmKitV9.dependencyPath.depPathToFilename(id, legacy.maxLength);
+      dependencies[name] = [`${folder}/node_modules/${id.slice(0, id.indexOf('@', 1))}`];
+    }
+  }
+  return { store, dependencies };
+}
+
+function getPnpm8Targets(installed: PnpmShrinkwrapFile, name: string, version: string): string[] {
+  const key: string = installed.packages.has(version) ? version : `/${name}@${version}`;
+  const snapshot: IPnpmShrinkwrapDependencyYaml | undefined = installed.packages.get(key);
+  const registry: boolean = key.startsWith('/');
+  const packageName: string | undefined =
+    snapshot?.name ?? (registry ? key.slice(1, key.indexOf('@', 2)) : undefined);
+  if (!snapshot || !packageName) {
+    return [];
+  }
+  // Serialized v6 registry keys already use @ instead of the v8 kit's internal slash.
+  // The v9 encoder has the same escaping and base32 digest for these keys.
+  const suffix: string = `/node_modules/${packageName}`;
+  if (registry || key.startsWith('file:')) {
+    return [pnpmKitV9.dependencyPath.depPathToFilename(key, 120) + suffix];
+  }
+  // Hosted tarballs with an @ in the filename differ on fresh and frozen installs.
+  const targets: string[] = [pnpmKitV8.dependencyPath.depPathToFilename(key) + suffix];
+  const locator: string = key.split('(', 1)[0];
+  if (locator.lastIndexOf('@') > locator.lastIndexOf('/')) {
+    targets.push(pnpmKitV9.dependencyPath.depPathToFilename(key, 120) + suffix);
+  }
+  return targets;
+}
+
+/**
+ * PNPM 12 confines stale link removal to the workspace root, but Rush projects live outside it.
+ * Keep only the last materialized direct references: a filtered install can recycle the entire
+ * virtual store (including lock.yaml) without updating unselected projects' node_modules.
+ */
+export class PnpmDirectLinks {
+  readonly #workspace: string;
+  readonly #stateFile: string;
+
+  public constructor(workspace: string) {
+    this.#workspace = workspace;
+    this.#stateFile = path.join(workspace, 'rush-pnpm-direct-links.json');
+  }
+
+  public async hasReceiptAsync(): Promise<boolean> {
+    return FileSystem.existsAsync(this.#stateFile);
+  }
+
+  public async capturePreviousInstallAsync(
+    projects: readonly Pick<RushConfigurationProject, 'packageName' | 'projectFolder'>[]
+  ): Promise<void> {
+    const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace);
+    if (!layout) {
+      return;
+    }
+    const { virtualStoreDir: store, packageManager } = layout;
+    const hasReceipt: boolean = await this.hasReceiptAsync();
+    if (hasReceipt && !/^pnpm@(?:8|9|10|11)\./.test(packageManager ?? '')) {
+      return;
+    }
+    // A filtered install on an older branch can write *all* wanted importers to lock.yaml.
+    // Only claim records for projects that Rush actually installed on that branch.
+    const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
+      this.#workspace
+    ).tryLoadStateAsync();
+    if (
+      flag?.packageManager !== 'pnpm' ||
+      `pnpm@${flag.packageManagerVersion}` !== packageManager ||
+      // The global virtual store is shared with other checkouts, so its records don't describe this one.
+      flag.pnpmGlobalVirtualStore
+    ) {
+      return;
+    }
+    const selected: Set<string> | undefined = flag.selectedProjectNames
+      ? new Set(flag.selectedProjectNames)
+      : undefined;
+    const installed: PnpmShrinkwrapFile | undefined = PnpmShrinkwrapFile.loadFromFile(
+      path.join(store, 'lock.yaml'),
+      { subspaceHasNoProjects: false }
+    );
+    if (
+      installed?.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V9 ||
+      installed?.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6
+    ) {
+      const legacy: ILegacyLayout | undefined = getLegacyLayout(installed, layout);
+      const importers: Record<string, IImporterLinks> = hasReceipt ? await this.#loadAsync() : {};
+      for (const project of projects) {
+        if (selected && !selected.has(project.packageName)) {
+          continue;
+        }
+        const id: string = installed.getImporterKeyByPath(this.#workspace, project.projectFolder);
+        const importer: IPnpmShrinkwrapImporterYaml | undefined = installed.getImporter(id);
+        if (importer) {
+          importers[id] = getLinks(importer, store, legacy);
+        }
+      }
+      // Preserve the old graph even if the first install after upgrading Rush fails.
+      await this.#saveAsync(importers);
+    }
+  }
+
+  public async reconcileAsync(
+    repoRoot: string,
+    projectFolders: string[],
+    wanted: PnpmShrinkwrapFile
+  ): Promise<void> {
+    const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace);
+    if (!layout) {
+      return;
+    }
+    const legacy: ILegacyLayout | undefined = getLegacyLayout(wanted, layout);
+    const importers: Record<string, IImporterLinks> = await this.#loadAsync();
+    const root: string = await realpath(repoRoot);
+    await Async.forEachAsync(
+      projectFolders,
+      async (projectFolder) => {
+        const id: string = wanted.getImporterKeyByPath(this.#workspace, projectFolder);
+        const importer: IPnpmShrinkwrapImporterYaml | undefined = wanted.getImporter(id);
+        if (!importer || !Path.isUnder(projectFolder, repoRoot)) {
+          return;
+        }
+        const previous: IImporterLinks | undefined = importers[id];
+        const current: IImporterLinks = getLinks(importer, layout.virtualStoreDir, legacy);
+        if (previous) {
+          const project: string = path.resolve(root, path.relative(repoRoot, projectFolder));
+          const names: string[] = Object.keys(current.dependencies);
+          for (const [name, version] of Object.entries(previous.dependencies)) {
+            if (
+              !Object.prototype.hasOwnProperty.call(current.dependencies, name) &&
+              !names.some((currentName) => currentName.toLowerCase() === name.toLowerCase())
+            ) {
+              await removeObsoleteLinkAsync(project, name, version, previous.store);
+            }
+          }
+        }
+        importers[id] = current;
+      },
+      { concurrency: 10 }
+    );
+
+    await this.#saveAsync(importers);
+  }
+
+  async #loadAsync(): Promise<Record<string, IImporterLinks>> {
+    try {
+      return JSON.parse(await FileSystem.readFileAsync(this.#stateFile));
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error)) {
+        throw error;
+      }
+      return {};
+    }
+  }
+
+  async #saveAsync(importers: Record<string, IImporterLinks>): Promise<void> {
+    const temporary: string = `${this.#stateFile}.${randomUUID()}.tmp`;
+    await writeFile(temporary, JSON.stringify(importers), { flag: 'wx' });
+    await rename(temporary, this.#stateFile);
+  }
+}
+
+async function matchesStoreFolderAsync(folder: string, packageId: string): Promise<boolean> {
+  const { dependencyPath } = await import('@rushstack/rush-pnpm-kit-v10');
+  // Undo v10's automatic case hash: PNPM 12 only treats ASCII capitals as uppercase.
+  const escaped: string = dependencyPath.depPathToFilename(packageId, Number.MAX_SAFE_INTEGER);
+  const filename: string = escaped !== escaped.toLowerCase() ? escaped.slice(0, -33) : escaped;
+  if (folder === filename && !/[A-Z]/.test(filename)) {
+    return true;
+  }
+  // PNPM 12 can hash the original locator for ambiguous URLs and file paths. Check the full
+  // digest suffix, not just a name or the visible part of a version.
+  const match: RegExpExecArray | null = /^(.*)_([0-9a-f]{32})$/.exec(folder);
+  if (!match) {
+    return false;
+  }
+  return (
+    filename.replace(/[. ]+$/, (end) => '+'.repeat(end.length)).startsWith(match[1]) &&
+    [filename, packageId].some(
+      (value) => createHash('sha256').update(value).digest('hex').slice(0, 32) === match[2]
+    )
+  );
+}
+
+async function removeObsoleteLinkAsync(
+  project: string,
+  name: string,
+  version: string | string[],
+  store: string
+): Promise<void> {
+  const { scope, unscopedName, error } = PackageNameParsers.permissive.tryParse(name);
+  if (error) {
+    return;
+  }
+  const modules: string = path.join(project, RushConstants.nodeModulesFolderName);
+  const parent: string = path.join(modules, scope);
+  const link: string = path.join(parent, unscopedName);
+  try {
+    // Do not follow a redirected project, node_modules or @scope, or remove a real directory.
+    if (!Path.isEqual(await realpath(parent), parent) || !(await lstat(link)).isSymbolicLink()) {
+      return;
+    }
+    const target: string = path.resolve(parent, await readlink(link));
+    if (Array.isArray(version)) {
+      if (
+        !Path.isUnder(target, store) ||
+        !version.includes(Path.convertToSlashes(path.relative(store, target)))
+      ) {
+        return;
+      }
+    } else if (version.startsWith('link:')) {
+      if (!Path.isEqual(target, path.resolve(project, version.slice('link:'.length)))) {
+        return;
+      }
+    } else {
+      const packageId: string = PnpmShrinkwrapFile.getLockfileV9PackageId(name, version);
+      const packageName: string = packageId.slice(0, packageId.indexOf('@', 1));
+      const [folder, ...rest] = Path.convertToSlashes(path.relative(store, target)).split('/');
+      if (
+        !Path.isUnder(target, store) ||
+        rest.join('/') !== `node_modules/${packageName}` ||
+        !(await matchesStoreFolderAsync(folder, packageId))
+      ) {
+        return;
+      }
+    }
+  } catch (e) {
+    if (FileSystem.isNotExistError(e)) {
+      return;
+    }
+    throw e;
+  }
+  await removeObsoleteBinsAsync(modules, link);
+  await FileSystem.deleteFileAsync(link);
+}
+
+// Early PNPM 12 releases also leave binary shims behind. Check each shim's own target:
+// a retained dependency may already have taken over the same command name.
+async function removeObsoleteBinsAsync(modules: string, link: string): Promise<void> {
+  const bin: string = path.join(modules, '.bin');
+  if (!(await FileSystem.existsAsync(bin)) || !(await lstat(bin)).isDirectory()) {
+    return;
+  }
+  for (const entry of await FileSystem.readFolderItemsAsync(bin)) {
+    const shim: string = path.join(bin, entry.name);
+    if (entry.isSymbolicLink()) {
+      if (Path.isUnder(path.resolve(bin, await readlink(shim)), link)) {
+        await FileSystem.deleteFileAsync(shim);
+      }
+    } else if (entry.isFile()) {
+      const contents: string = await FileSystem.readFileAsync(shim);
+      const target: string | undefined = /\n# cmd-shim-target=([^\r\n]+)\s*$/.exec(contents)?.[1];
+      const relative: string = Path.convertToSlashes(path.relative(bin, link));
+      // Older PNPM shims don't have a target footer. Require both generated Node dispatch arms.
+      const legacyCommand: string = `"$basedir/${relative}/`;
+      if (
+        (contents.startsWith('#!/bin/sh') &&
+          (target
+            ? path.isAbsolute(target) && Path.isUnder(target, link)
+            : contents.includes(`\n  exec "$basedir/node"  ${legacyCommand}`) &&
+              contents.includes(`\n  exec node  ${legacyCommand}`))) ||
+        (entry.name.toLowerCase().endsWith('.cmd') &&
+          contents.startsWith('@SETLOCAL') &&
+          contents.includes(`"%~dp0\\${Path.convertToBackslashes(relative)}\\`)) ||
+        (entry.name.endsWith('.ps1') &&
+          contents.startsWith('#!/usr/bin/env pwsh') &&
+          contents.includes(`"$basedir/${relative}/`))
+      ) {
+        await FileSystem.deleteFileAsync(shim);
+      }
+    }
+  }
+}
