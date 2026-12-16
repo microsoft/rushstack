@@ -1,13 +1,23 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-// Shared logic for pnpm 9+ depPathToFilename implementations.
-// The depPathToFilenameUnescaped function and overall depPathToFilename structure
-// are identical between pnpm 9 and 10; only the hash function, hash length, and
-// special-character regex differ.
+// Shared logic for the pnpm depPathToFilename implementations.
+// The overall structure is identical between pnpm versions; the hash function, hash length,
+// special-character regex, and (since pnpm 11) the rules for forcing a hash differ.
 
 const TRAILING_PAREN_REGEX: RegExp = /\)$/;
 const PARENS_REGEX: RegExp = /\)\(|\(|\)/g;
+
+/**
+ * Characters that pnpm 10 and newer replace with `+` in virtual store folder names.
+ */
+export const SPECIAL_CHARS_REGEX: RegExp = /[\\/:*?"<>|#]/g;
+
+/**
+ * The default value of pnpm's `virtualStoreDirMaxLength` setting on Linux and macOS, and the fixed
+ * length used by pnpm 8.
+ */
+export const DEFAULT_VIRTUAL_STORE_DIR_MAX_LENGTH: number = 120;
 
 export function depPathToFilenameUnescaped(depPath: string): string {
   if (depPath.indexOf('file:') !== 0) {
@@ -21,20 +31,43 @@ export function depPathToFilenameUnescaped(depPath: string): string {
   return depPath.replace(':', '+');
 }
 
+/**
+ * Replaces the characters that pnpm escapes in virtual store folder names, and flattens the peer suffix.
+ */
+export function escapeDepPath(depPath: string, specialCharsRegex: RegExp): string {
+  let filename: string = depPathToFilenameUnescaped(depPath).replace(specialCharsRegex, '+');
+  if (filename.includes('(')) {
+    filename = filename.replace(TRAILING_PAREN_REGEX, '').replace(PARENS_REGEX, '_');
+  }
+  return filename;
+}
+
 export interface IDepPathToFilenameOptions {
   specialCharsRegex: RegExp;
-  maxLengthWithoutHash: number;
+  /**
+   * The length of the strings returned by `hashFn`.
+   */
+  hashLength: number;
   hashFn: (input: string) => string;
 }
 
-export function createDepPathToFilename(options: IDepPathToFilenameOptions): (depPath: string) => string {
-  const { specialCharsRegex, maxLengthWithoutHash, hashFn } = options;
+/**
+ * Creates a depPathToFilename function with the behavior of pnpm 8, 9, and 10.
+ * @param options - The version-specific escaping and hashing options
+ * @param virtualStoreDirMaxLength - The value of pnpm's `virtualStoreDirMaxLength` setting
+ */
+export function createDepPathToFilename(
+  options: IDepPathToFilenameOptions,
+  virtualStoreDirMaxLength: number
+): (depPath: string) => string {
+  const { specialCharsRegex, hashLength, hashFn } = options;
+  const maxLengthWithoutHash: number = virtualStoreDirMaxLength - hashLength - 1;
   return (depPath: string): string => {
-    let filename: string = depPathToFilenameUnescaped(depPath).replace(specialCharsRegex, '+');
-    if (filename.includes('(')) {
-      filename = filename.replace(TRAILING_PAREN_REGEX, '').replace(PARENS_REGEX, '_');
-    }
-    if (filename.length > 120 || (filename !== filename.toLowerCase() && !filename.startsWith('file+'))) {
+    const filename: string = escapeDepPath(depPath, specialCharsRegex);
+    if (
+      filename.length > virtualStoreDirMaxLength ||
+      (filename !== filename.toLowerCase() && !filename.startsWith('file+'))
+    ) {
       return `${filename.substring(0, maxLengthWithoutHash)}_${hashFn(filename)}`;
     }
     return filename;
