@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/webpack-workspace-resolve-plugin",
-      "comment": "Support version 2 resolver caches for package-root links and preserve nested package scopes regardless of cache order. Targets without a package.json inherit the enclosing package's self-reference, but targets with an unnamed package.json do not. Upgrade the webpack plugin before generating version 2 caches.",
+      "comment": "Support version 2 resolver caches for package-root links and preserve nested package scopes regardless of cache order. An unnamed package.json blocks the enclosing package's implicit self-reference but still allows normal node_modules resolution. Upgrade the webpack plugin before generating version 2 caches.",
       "type": "minor"
     }
   ],

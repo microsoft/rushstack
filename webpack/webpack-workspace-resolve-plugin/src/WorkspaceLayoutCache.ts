@@ -215,9 +215,14 @@ export class WorkspaceLayoutCache {
         const match: IPrefixMatch<IResolveContext> | undefined =
           this.#dependencies.findLongestPrefixMatch(request);
         if (!includeSelf && match?.value === this) {
-          // An explicit dependency can also point back to this context.
-          const { deps } = this.#serialized;
-          if (!deps || !Object.hasOwn(deps, request.slice(0, match.index))) {
+          // An explicit alias or an ancestor node_modules/<name> can resolve the package
+          // independently of the manifest's implicit self-reference.
+          const { deps, root } = this.#serialized;
+          const packageName: string = request.slice(0, match.index);
+          if (
+            !(deps && Object.hasOwn(deps, packageName)) &&
+            !`/${basePath}${root}`.endsWith(`/node_modules/${packageName}`)
+          ) {
             return undefined;
           }
         }
