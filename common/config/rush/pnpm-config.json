@@ -808,5 +808,24 @@
     //   "do-something": "echo Also not a good practice"
     // },
     // "pnpm": { "futurePnpmFeature": true }
+  },
+
+  /**
+   * Additional PNPM settings that are written to the `pnpm-workspace.yaml` file that is generated
+   * by Rush during installation.  PNPM 11 and newer ignore most settings in `.npmrc` and read them
+   * only from `pnpm-workspace.yaml`, so use this setting for options such as `hoistPattern`,
+   * `publicHoistPattern`, or `nodeLinker`.  The setting names use camelCase.
+   *
+   * (SUPPORTED ONLY IN PNPM 10.6.0 AND NEWER)
+   *
+   * PNPM documentation: https://pnpm.io/settings
+   */
+  "pnpmWorkspaceSettings": {
+    // No phantom dependencies allowed in this repository
+    // Don't hoist in common/temp/node_modules
+    "publicHoistPattern": [],
+    // Don't hoist in common/temp/node_modules/.pnpm/node_modules
+    "hoist": false,
+    "hoistPattern": []
   }
 }
