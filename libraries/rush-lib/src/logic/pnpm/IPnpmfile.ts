@@ -43,6 +43,8 @@ export interface ISubspacePnpmfileShimSettings {
    * The effective catalogs of the other subspaces whose projects are injected into this subspace.
    */
   catalogsBySubspaceName?: Record<string, PnpmCatalogs>;
+  catalogRootsBySubspaceName?: Record<string, string>;
+  subspaceCatalogs?: PnpmCatalogs;
 }
 
 /**

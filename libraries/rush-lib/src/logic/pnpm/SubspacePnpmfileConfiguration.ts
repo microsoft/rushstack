@@ -14,6 +14,8 @@ import { RushConstants } from '../RushConstants';
 import type { Subspace } from '../../api/Subspace';
 import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import { getEffectivePnpmCatalogs, getEffectivePnpmOptions, type PnpmCatalogs } from './EffectivePnpmOptions';
+import { DependencySpecifierType } from '../DependencySpecifier';
+import { getProjectDependencySpecifier, tryGetProjectDependency } from './ProjectDependencySpecifier';
 
 /**
  * Loads PNPM's pnpmfile.js configuration, and invokes it to preprocess package.json files,
@@ -87,6 +89,16 @@ export class SubspacePnpmfileConfiguration {
       subspaceProjects,
       semverPath: Import.resolveModule({ modulePath: 'semver', baseFolderPath: __dirname })
     };
+    const subspaceCatalogs: PnpmCatalogs | undefined = getEffectivePnpmCatalogs(subspace, rushConfiguration);
+    if (subspaceCatalogs) {
+      settings.subspaceCatalogs = subspaceCatalogs;
+      settings.catalogRootsBySubspaceName = {
+        [subspace.subspaceName]: path.relative(
+          rushConfiguration.rushJsonFolder,
+          subspace.getSubspaceTempFolderPath()
+        )
+      };
+    }
 
     const catalogsBySubspaceName: Record<string, PnpmCatalogs> | undefined = _getInjectedProjectCatalogs(
       rushConfiguration,
@@ -95,6 +107,13 @@ export class SubspacePnpmfileConfiguration {
     );
     if (catalogsBySubspaceName) {
       settings.catalogsBySubspaceName = catalogsBySubspaceName;
+      settings.catalogRootsBySubspaceName ??= {};
+      for (const subspaceName of Object.keys(catalogsBySubspaceName)) {
+        settings.catalogRootsBySubspaceName[subspaceName] = path.relative(
+          rushConfiguration.rushJsonFolder,
+          rushConfiguration.getSubspace(subspaceName).getSubspaceTempFolderPath()
+        );
+      }
     }
 
     // common/config/subspaces/<subspace_name>/.pnpmfile.cjs
@@ -117,10 +136,16 @@ function _getInjectedProjectCatalogs(
 ): Record<string, PnpmCatalogs> | undefined {
   let result: Record<string, PnpmCatalogs> | undefined;
   const visitedSubspaceNames: Set<string> = new Set([subspace.subspaceName]);
-  for (const injectedDependencies of projectNameToInjectedDependenciesMap.values()) {
+  for (const [projectName, injectedDependencies] of projectNameToInjectedDependenciesMap) {
+    const project: RushConfigurationProject | undefined = rushConfiguration.getProjectByName(projectName);
+    if (!project) {
+      continue;
+    }
     for (const injectedDependencyName of injectedDependencies) {
-      const injectedProject: RushConfigurationProject | undefined =
-        rushConfiguration.getProjectByName(injectedDependencyName);
+      const injectedProject: RushConfigurationProject | undefined = _getDependencyProject(
+        project,
+        injectedDependencyName
+      );
       if (!injectedProject || visitedSubspaceNames.has(injectedProject.subspace.subspaceName)) {
         continue;
       }
@@ -171,8 +196,12 @@ function _getProjectNameToInjectedDependenciesMap(
           //if this dependency is in the same subspace, leave as it is, PNPM will handle it
           //if this dependency is in another subspace, then it is transitive injected installation
           //so, we need to let all the workspace dependencies along the dependency chain to use injected installation
-          if (!subspaceProjectsMap.has(dependencyName)) {
-            processTransitiveInjectedInstallQueue.push(workspaceProjectsMap.get(dependencyName)!);
+          const dependencyProject: RushConfigurationProject | undefined = _getDependencyProject(
+            subspaceProject,
+            dependencyName
+          );
+          if (dependencyProject && workspaceProjectsMap.has(dependencyProject.packageName)) {
+            processTransitiveInjectedInstallQueue.push(dependencyProject);
           }
         }
       }
@@ -188,32 +217,46 @@ function _getProjectNameToInjectedDependenciesMap(
     ).pnpmOptions;
     if (pnpmOptions.alwaysInjectDependenciesFromOtherSubspaces) {
       const dependencyProjects: ReadonlySet<RushConfigurationProject> = subspaceProject.dependencyProjects;
-      for (const dependencyProject of dependencyProjects) {
-        const dependencyName: string = dependencyProject.packageName;
-        if (!injectedDependencySet.has(dependencyName) && !subspaceProjectsMap.has(dependencyName)) {
-          projectNameToInjectedDependenciesMap.get(subspaceProject.packageName)?.add(dependencyName);
-          // process transitive injected installation
-          processTransitiveInjectedInstallQueue.push(workspaceProjectsMap.get(dependencyName)!);
+      for (const dependencies of [
+        subspaceProject.packageJson.dependencies,
+        subspaceProject.packageJson.devDependencies,
+        subspaceProject.packageJson.optionalDependencies
+      ]) {
+        for (const dependencyName of Object.keys(dependencies ?? {})) {
+          const dependencyProject: RushConfigurationProject | undefined = _getDependencyProject(
+            subspaceProject,
+            dependencyName
+          );
+          if (
+            dependencyProject &&
+            workspaceProjectsMap.has(dependencyProject.packageName) &&
+            dependencyProjects.has(dependencyProject) &&
+            !injectedDependencySet.has(dependencyName)
+          ) {
+            projectNameToInjectedDependenciesMap.get(subspaceProject.packageName)?.add(dependencyName);
+            processTransitiveInjectedInstallQueue.push(dependencyProject);
+          }
         }
       }
     }
   }
 
   // rewrite all workspace dependencies to injected install all for transitive injected installation case
+  const visitedProjects: Set<RushConfigurationProject> = new Set();
   while (processTransitiveInjectedInstallQueue.length > 0) {
     const currentProject: RushConfigurationProject | undefined =
       processTransitiveInjectedInstallQueue.shift();
     const dependencies: Record<string, string> | undefined = currentProject?.packageJson?.dependencies;
     const optionalDependencies: Record<string, string> | undefined =
       currentProject?.packageJson?.optionalDependencies;
-    if (currentProject) {
+    if (currentProject && !visitedProjects.has(currentProject)) {
+      visitedProjects.add(currentProject);
       if (dependencies) {
         _processDependenciesForTransitiveInjectedInstall(
           projectNameToInjectedDependenciesMap,
           processTransitiveInjectedInstallQueue,
           dependencies,
-          currentProject,
-          rushConfiguration
+          currentProject
         );
       }
       if (optionalDependencies) {
@@ -221,8 +264,7 @@ function _getProjectNameToInjectedDependenciesMap(
           projectNameToInjectedDependenciesMap,
           processTransitiveInjectedInstallQueue,
           optionalDependencies,
-          currentProject,
-          rushConfiguration
+          currentProject
         );
       }
     }
@@ -235,17 +277,33 @@ function _processDependenciesForTransitiveInjectedInstall(
   projectNameToInjectedDependencies: Map<string, Set<string>>,
   processTransitiveInjectedInstallQueue: Array<RushConfigurationProject>,
   dependencies: Record<string, string>,
-  currentProject: RushConfigurationProject,
-  rushConfiguration: RushConfiguration
+  currentProject: RushConfigurationProject
 ): void {
   for (const dependencyName in dependencies) {
-    if (dependencies[dependencyName].startsWith('workspace:')) {
+    if (
+      getProjectDependencySpecifier(currentProject, dependencyName, dependencies[dependencyName])
+        .specifierType ===
+      DependencySpecifierType.Workspace
+    ) {
       projectNameToInjectedDependencies.get(currentProject.packageName)?.add(dependencyName);
-      const nextProject: RushConfigurationProject | undefined =
-        rushConfiguration.getProjectByName(dependencyName);
+      const nextProject: RushConfigurationProject | undefined = _getDependencyProject(
+        currentProject,
+        dependencyName
+      );
       if (nextProject) {
         processTransitiveInjectedInstallQueue.push(nextProject);
       }
     }
   }
+}
+
+function _getDependencyProject(
+  project: RushConfigurationProject,
+  dependencyName: string
+): RushConfigurationProject | undefined {
+  const version: string | undefined =
+    project.packageJson.dependencies?.[dependencyName] ??
+    project.packageJson.optionalDependencies?.[dependencyName] ??
+    project.packageJson.devDependencies?.[dependencyName];
+  return version ? tryGetProjectDependency(project, dependencyName, version) : undefined;
 }

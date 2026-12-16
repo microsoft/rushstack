@@ -193,6 +193,22 @@ describe(Subspace.name, () => {
         expect(hashAfter).toBeDefined();
         expect(hashAfter).not.toBe(hashBefore);
       });
+
+      it('tracks catalog-backed workspace-named peers without changing the manifest', () => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          injectedSubspaceCatalogsRushJson
+        );
+        const consumerSubspace: Subspace = rushConfiguration.getSubspace('consumer-subspace');
+        const providerPackageJson: IPackageJson =
+          rushConfiguration.getProjectByName('catalog-provider')!.packageJson;
+        providerPackageJson.peerDependencies = { 'transitive-provider': 'catalog:' };
+        rushConfiguration.pnpmOptions.globalCatalogs!.default['transitive-provider'] = '^1.0.0';
+
+        const hashBefore: string | undefined = consumerSubspace.getPackageJsonInjectedDependenciesHash();
+        expect(providerPackageJson.peerDependencies['transitive-provider']).toBe('catalog:');
+        rushConfiguration.pnpmOptions.globalCatalogs!.default['transitive-provider'] = '^2.0.0';
+        expect(consumerSubspace.getPackageJsonInjectedDependenciesHash()).not.toBe(hashBefore);
+      });
     });
   });
 });

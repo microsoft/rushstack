@@ -42,5 +42,116 @@ describe(SubspacePnpmfileConfiguration.name, () => {
       expect(settings.subspaceProjects.consumer.injectedDependencies).toEqual(['provider']);
       expect(settings).not.toHaveProperty('catalogsBySubspaceName');
     });
+
+    it('follows catalog workspace aliases when collecting transitive injected projects', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        INJECTED_SUBSPACE_CATALOGS_RUSH_JSON
+      );
+      const provider = rushConfiguration.getProjectByName('catalog-provider')!;
+      provider.packageJson.dependencies = { alias: 'catalog:' };
+      rushConfiguration.pnpmOptions.globalCatalogs!.default.alias = 'workspace:transitive-provider@*';
+
+      expect(Array.from(provider.dependencyProjects, (project) => project.packageName)).toContain(
+        'transitive-provider'
+      );
+      const settings = SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
+        rushConfiguration,
+        rushConfiguration.getSubspace('consumer-subspace'),
+        undefined
+      );
+      expect(settings.workspaceProjects['catalog-provider'].injectedDependencies).toContain('alias');
+    });
+
+    it('follows the explicit catalog workspace target when the alias key is another project', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        INJECTED_SUBSPACE_CATALOGS_RUSH_JSON
+      );
+      const provider = rushConfiguration.getProjectByName('catalog-provider')!;
+      provider.packageJson.dependencies = { 'transitive-provider': 'catalog:' };
+      rushConfiguration.pnpmOptions.globalCatalogs!.default['transitive-provider'] = 'workspace:unrelated@*';
+
+      expect(provider.dependencyProjects.has(rushConfiguration.getProjectByName('unrelated')!)).toBe(true);
+      expect(provider.dependencyProjects.has(rushConfiguration.getProjectByName('transitive-provider')!)).toBe(
+        false
+      );
+      const settings = SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
+        rushConfiguration,
+        rushConfiguration.getSubspace('consumer-subspace'),
+        undefined
+      );
+      expect(settings.workspaceProjects['catalog-provider'].injectedDependencies).toContain(
+        'transitive-provider'
+      );
+      expect(settings.catalogsBySubspaceName?.['unrelated-subspace']).toBeDefined();
+    });
+
+    it('tracks a directly injected project referenced through a catalog workspace alias', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        INJECTED_SUBSPACE_CATALOGS_RUSH_JSON
+      );
+      const consumer = rushConfiguration.getProjectByName('catalog-consumer')!;
+      consumer.packageJson.dependencies = { alias: 'catalog:' };
+      consumer.packageJson.dependenciesMeta = { alias: { injected: true } };
+      rushConfiguration.getSubspace('consumer-subspace').getPnpmOptions()!.globalCatalogs!.default.alias =
+        'workspace:catalog-provider@*';
+
+      expect(Array.from(consumer.dependencyProjects, (project) => project.packageName)).toContain(
+        'catalog-provider'
+      );
+      const settings = SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
+        rushConfiguration,
+        rushConfiguration.getSubspace('consumer-subspace'),
+        undefined
+      );
+      expect(settings.subspaceProjects['catalog-consumer'].injectedDependencies).toContain('alias');
+      expect(settings.catalogsBySubspaceName?.default).toBeDefined();
+      expect(
+        rushConfiguration.getSubspace('consumer-subspace').getPackageJsonInjectedDependenciesHash()
+      ).toBeDefined();
+    });
+
+    it('follows a catalog workspace path to the target project instead of the dependency key', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        INJECTED_SUBSPACE_CATALOGS_RUSH_JSON
+      );
+      const consumer = rushConfiguration.getProjectByName('catalog-consumer')!;
+      consumer.packageJson.dependencies = { alias: 'catalog:' };
+      consumer.packageJson.dependenciesMeta = { alias: { injected: true } };
+      rushConfiguration.getSubspace('consumer-subspace').getPnpmOptions()!.globalCatalogs!.default.alias =
+        'workspace:../../../catalog-provider';
+
+      const provider = rushConfiguration.getProjectByName('catalog-provider')!;
+      provider.packageJson.dependencies = { other: 'catalog:' };
+      rushConfiguration.pnpmOptions.globalCatalogs!.default.other =
+        'workspace:../../../transitive-provider';
+      const transitive = rushConfiguration.getProjectByName('transitive-provider')!;
+
+      expect(consumer.dependencyProjects.has(provider)).toBe(true);
+      expect(provider.dependencyProjects.has(transitive)).toBe(true);
+      const subspace = rushConfiguration.getSubspace('consumer-subspace');
+      const settings = SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
+        rushConfiguration,
+        subspace,
+        undefined
+      );
+      expect(settings.workspaceProjects['catalog-provider'].injectedDependencies).toContain('other');
+      const hashBefore = subspace.getPackageJsonInjectedDependenciesHash();
+      expect(hashBefore).toBeDefined();
+      transitive.packageJson.dependencies = { lodash: '^4.0.0' };
+      expect(subspace.getPackageJsonInjectedDependenciesHash()).not.toBe(hashBefore);
+    });
+
+    it('does not use a matching package name when the workspace path targets a different directory', () => {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        INJECTED_SUBSPACE_CATALOGS_RUSH_JSON
+      );
+      const provider = rushConfiguration.getProjectByName('catalog-provider')!;
+      provider.packageJson.dependencies = { 'transitive-provider': 'catalog:' };
+      rushConfiguration.pnpmOptions.globalCatalogs!.default['transitive-provider'] =
+        'workspace:../../../missing-project';
+      expect(
+        provider.dependencyProjects.has(rushConfiguration.getProjectByName('transitive-provider')!)
+      ).toBe(false);
+    });
   });
 });

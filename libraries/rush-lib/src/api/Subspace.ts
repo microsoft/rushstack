@@ -17,6 +17,7 @@ import type { PnpmPackageManager } from './packageManager/PnpmPackageManager';
 import { PnpmOptionsConfiguration } from '../logic/pnpm/PnpmOptionsConfiguration';
 import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../logic/pnpm/EffectivePnpmOptions';
 import { tryGetPnpmCatalogVersion, tryParsePnpmCatalogName } from '../logic/pnpm/PnpmCatalogReference';
+import { tryGetProjectDependency } from '../logic/pnpm/ProjectDependencySpecifier';
 import { SubspacePnpmfileConfiguration } from '../logic/pnpm/SubspacePnpmfileConfiguration';
 import type { ISubspacePnpmfileShimSettings } from '../logic/pnpm/IPnpmfile';
 
@@ -449,10 +450,22 @@ export class Subspace {
         continue;
       }
 
-      const injectedDependencySet: Set<string> = new Set(injectedDependencies);
+      const injectedDependencySet: Set<RushConfigurationProject> = new Set();
+      for (const dependencyName of injectedDependencies) {
+        const version: string | undefined =
+          rushProject.packageJson.dependencies?.[dependencyName] ??
+          rushProject.packageJson.optionalDependencies?.[dependencyName] ??
+          rushProject.packageJson.devDependencies?.[dependencyName];
+        const dependencyProject: RushConfigurationProject | undefined = version
+          ? tryGetProjectDependency(rushProject, dependencyName, version)
+          : undefined;
+        if (dependencyProject) {
+          injectedDependencySet.add(dependencyProject);
+        }
+      }
 
       for (const dependencyProject of rushProject.dependencyProjects) {
-        if (injectedDependencySet.has(dependencyProject.packageName)) {
+        if (injectedDependencySet.has(dependencyProject)) {
           relatedProjects.push(dependencyProject);
         }
       }
@@ -504,10 +517,12 @@ export class Subspace {
 
       // special handing for peerDependencies
       // for workspace packages, the version range is meaningless here.
-      if (peerDependencies) {
-        for (const packageName of Object.keys(peerDependencies)) {
+      let hashedPeerDependencies: Record<string, string> | undefined = peerDependencies;
+      if (peerDependencies && this.contains(rushProject)) {
+        hashedPeerDependencies = { ...peerDependencies };
+        for (const packageName of Object.keys(hashedPeerDependencies)) {
           if (allWorkspaceProjectSet.has(packageName)) {
-            peerDependencies[packageName] = 'workspace:*';
+            hashedPeerDependencies[packageName] = 'workspace:*';
           }
         }
       }
@@ -518,7 +533,7 @@ export class Subspace {
         name,
         bin,
         dependencies: _resolveCatalogReferences(dependencies, catalogs),
-        peerDependencies: _resolveCatalogReferences(peerDependencies, catalogs),
+        peerDependencies: _resolveCatalogReferences(hashedPeerDependencies, catalogs),
         optionalDependencies: _resolveCatalogReferences(optionalDependencies, catalogs),
         dependenciesMeta,
         peerDependenciesMeta,
