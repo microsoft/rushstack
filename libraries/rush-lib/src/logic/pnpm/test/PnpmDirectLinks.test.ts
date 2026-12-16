@@ -282,6 +282,20 @@ describe(PnpmDirectLinks.name, () => {
     expect(FileSystem.readFolderItemNames(bin).sort()).toEqual(['custom', 'manual', 'other']);
   });
 
+  it('removes a differently cased obsolete link only if it is a separate file system entry', async () => {
+    link('OldTool');
+    const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
+    await links.reconcileAsync(root, [app], wanted({ dependencies: { OldTool: workspaceRef } }));
+    // PNPM creates a second link on a case-sensitive file system and reuses the first one otherwise.
+    const caseSensitive: boolean = !FileSystem.exists(path.join(modules, 'oldtool'));
+    if (caseSensitive) {
+      link('oldtool');
+    }
+    await links.reconcileAsync(root, [app], wanted({ dependencies: { oldtool: workspaceRef } }));
+    expect(fs.readdirSync(modules)).toEqual([caseSensitive ? 'oldtool' : 'OldTool']);
+    expect(isLinked('oldtool')).toBe(true);
+  });
+
   it('does not claim existing links from a wanted graph without a successful installation marker', async () => {
     link('unknown');
     FileSystem.writeFile(installed, lock({ dependencies: { unknown: workspaceRef } }));

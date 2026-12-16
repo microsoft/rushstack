@@ -197,11 +197,12 @@ export class PnpmDirectLinks {
           const project: string = path.resolve(root, path.relative(repoRoot, projectFolder));
           const names: string[] = Object.keys(current.dependencies);
           for (const [name, version] of Object.entries(previous.dependencies)) {
-            if (
-              !Object.prototype.hasOwnProperty.call(current.dependencies, name) &&
-              !names.some((currentName) => currentName.toLowerCase() === name.toLowerCase())
-            ) {
-              await removeObsoleteLinkAsync(project, name, version, previous.store);
+            if (!Object.prototype.hasOwnProperty.call(current.dependencies, name)) {
+              const lowerName: string = name.toLowerCase();
+              const caseVariants: string[] = names.filter(
+                (currentName) => currentName.toLowerCase() === lowerName
+              );
+              await removeObsoleteLinkAsync(project, name, version, previous.store, caseVariants);
             }
           }
         }
@@ -257,7 +258,8 @@ async function removeObsoleteLinkAsync(
   project: string,
   name: string,
   version: string | string[],
-  store: string
+  store: string,
+  caseVariants: string[]
 ): Promise<void> {
   const { scope, unscopedName, error } = PackageNameParsers.permissive.tryParse(name);
   if (error) {
@@ -270,6 +272,12 @@ async function removeObsoleteLinkAsync(
     // Do not follow a redirected project, node_modules or @scope, or remove a real directory.
     if (!Path.isEqual(await realpath(parent), parent) || !(await lstat(link)).isSymbolicLink()) {
       return;
+    }
+    // A differently cased wanted dependency is the same link on a case-insensitive file system.
+    for (const variant of caseVariants) {
+      if (await isSameEntryAsync(link, path.join(modules, variant))) {
+        return;
+      }
     }
     const target: string = path.resolve(parent, await readlink(link));
     if (Array.isArray(version)) {
@@ -303,6 +311,18 @@ async function removeObsoleteLinkAsync(
   }
   await removeObsoleteBinsAsync(modules, link);
   await FileSystem.deleteFileAsync(link);
+}
+
+async function isSameEntryAsync(first: string, second: string): Promise<boolean> {
+  try {
+    const [a, b] = await Promise.all([lstat(first, { bigint: true }), lstat(second, { bigint: true })]);
+    return a.dev === b.dev && a.ino === b.ino;
+  } catch (e) {
+    if (FileSystem.isNotExistError(e)) {
+      return false;
+    }
+    throw e;
+  }
 }
 
 // Early PNPM 12 releases also leave binary shims behind. Check each shim's own target:
