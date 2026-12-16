@@ -50,7 +50,7 @@
     "@rushstack/ts-command-line": "workspace:*",
     "ignore": "catalog:",
     "jszip": "catalog:",
-    "minimatch": "catalog:",
+    "minimatch": "10.2.3",
     "npm-packlist": "catalog:",
     "semver": "catalog:"
   },
