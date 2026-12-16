@@ -11,7 +11,8 @@ import {
   LockFile,
   NewlineKind,
   PackageName,
-  type IParsedPackageNameOrError
+  type IParsedPackageNameOrError,
+  Path
 } from '@rushstack/node-core-library';
 import { Colorize } from '@rushstack/terminal';
 
@@ -26,6 +27,7 @@ import { RushConstants } from './RushConstants';
 import { LastInstallFlag } from '../api/LastInstallFlag';
 import { RushCommandLineParser } from '../cli/RushCommandLineParser';
 import type { PnpmPackageManager } from '../api/packageManager/PnpmPackageManager';
+import { readPnpmModulesManifestAsync } from './pnpm/checkExternalVirtualStoreLayout';
 import { PNPM_WORKSPACE_YAML_FORMAT } from './pnpm/PnpmYamlCommon';
 
 interface IAutoinstallerPnpmSettings extends Record<string, unknown> {
@@ -197,14 +199,7 @@ export class Autoinstaller {
         !(await lastInstallFlag.isValidAsync()) || !FileSystem.exists(flagPath);
 
       if (isLastInstallFlagDirty || lock.dirtyWhenAcquired) {
-        if (FileSystem.exists(nodeModulesFolder)) {
-          this.#logIfConsoleOutputIsNotRestricted('Deleting old files from ' + nodeModulesFolder);
-          const recycler: AsyncRecycler = new AsyncRecycler(
-            `${this.#rushConfiguration.commonTempFolder}/${RushConstants.rushRecyclerFolderName}`
-          );
-          recycler.moveFolder(nodeModulesFolder);
-          await recycler.startDeleteAllAsync();
-        }
+        await this.#recycleNodeModulesAsync(nodeModulesFolder);
 
         // Copy: .../common/autoinstallers/my-task/.npmrc
         Utilities.syncNpmrc({
@@ -280,6 +275,22 @@ export class Autoinstaller {
     }
     await this.#syncPnpmWorkspaceFileAsync(packageJson);
 
+    if (this.#rushConfiguration.isPnpm) {
+      // PNPM can prompt to purge node_modules on a store change and abort without a TTY.
+      // Recycle only the local modules before deleting the lockfile, never the previous store.
+      const nodeModulesFolder: string = path.join(this.folderFullPath, RushConstants.nodeModulesFolderName);
+      const { virtualStoreDir } = (await readPnpmModulesManifestAsync(nodeModulesFolder)) ?? {};
+      if (
+        typeof virtualStoreDir === 'string' &&
+        !Path.isEqual(
+          path.resolve(nodeModulesFolder, virtualStoreDir),
+          path.join(this.folderFullPath, PNPM_VIRTUAL_STORE_DIR)
+        )
+      ) {
+        await this.#recycleNodeModulesAsync(nodeModulesFolder);
+      }
+    }
+
     let oldFileContents: string = '';
 
     if (await FileSystem.existsAsync(this.shrinkwrapFilePath)) {
@@ -351,6 +362,17 @@ export class Autoinstaller {
       this.#logIfConsoleOutputIsNotRestricted(`\n  ${this.shrinkwrapFilePath}`);
     } else {
       this.#logIfConsoleOutputIsNotRestricted(Colorize.green('Already up to date.'));
+    }
+  }
+
+  async #recycleNodeModulesAsync(nodeModulesFolder: string): Promise<void> {
+    if (FileSystem.exists(nodeModulesFolder)) {
+      this.#logIfConsoleOutputIsNotRestricted('Deleting old files from ' + nodeModulesFolder);
+      const recycler: AsyncRecycler = new AsyncRecycler(
+        `${this.#rushConfiguration.commonTempFolder}/${RushConstants.rushRecyclerFolderName}`
+      );
+      recycler.moveFolder(nodeModulesFolder);
+      await recycler.startDeleteAllAsync();
     }
   }
 

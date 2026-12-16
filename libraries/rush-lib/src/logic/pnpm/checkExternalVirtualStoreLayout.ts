@@ -52,14 +52,9 @@ async function usesGlobalVirtualStoreAsync(
   return state?.settings?.enableGlobalVirtualStore === true;
 }
 
-/**
- * Reads the layout of an isolated installation with its own virtual store. Returns undefined for other
- * node linkers and for the global virtual store, whose links Rush must not interpret.
- */
-export async function readIsolatedPnpmLayoutAsync(
-  workspaceFolder: string
-): Promise<IInstalledLayout | undefined> {
-  const modulesFolder: string = path.join(workspaceFolder, RushConstants.nodeModulesFolderName);
+export async function readPnpmModulesManifestAsync(
+  modulesFolder: string
+): Promise<IModulesManifest | undefined> {
   const manifest: string = path.join(modulesFolder, RushConstants.pnpmModulesFilename);
   let contents: string;
   try {
@@ -71,9 +66,18 @@ export async function readIsolatedPnpmLayoutAsync(
     throw error;
   }
   const yaml: typeof import('js-yaml') = await import('js-yaml');
-  const installed: IModulesManifest | undefined = yaml.load(contents, { filename: manifest }) as
-    | IModulesManifest
-    | undefined;
+  return yaml.load(contents, { filename: manifest }) as IModulesManifest | undefined;
+}
+
+/**
+ * Reads the layout of an isolated installation with its own virtual store. Returns undefined for other
+ * node linkers and for the global virtual store, whose links Rush must not interpret.
+ */
+export async function readIsolatedPnpmLayoutAsync(
+  workspaceFolder: string
+): Promise<IInstalledLayout | undefined> {
+  const modulesFolder: string = path.join(workspaceFolder, RushConstants.nodeModulesFolderName);
+  const installed: IModulesManifest | undefined = await readPnpmModulesManifestAsync(modulesFolder);
   if (installed?.nodeLinker !== 'isolated' || typeof installed.virtualStoreDir !== 'string') {
     return;
   }

@@ -13,6 +13,7 @@ import { LastInstallFlag } from '../../api/LastInstallFlag';
 import { InstallHelpers } from '../../logic/installManager/InstallHelpers';
 import { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { RushConstants } from '../../logic/RushConstants';
+import { AsyncRecycler } from '../../utilities/AsyncRecycler';
 import { Utilities } from '../../utilities/Utilities';
 import { PnpmWorkspaceFile } from '../../logic/pnpm/PnpmWorkspaceFile';
 import {
@@ -383,6 +384,59 @@ describe(Autoinstaller.name, () => {
         [workingDirectory, 'install', '--frozen-lockfile', '--virtual-store-dir', store],
         [workingDirectory, 'install', '--virtual-store-dir', store]
       ]);
+    }
+  );
+
+  it.each(['isolated', 'hoisted'])(
+    'recycles only local modules before replacing the lockfile when migrating a PNPM %s store',
+    async (nodeLinker) => {
+      const { parser, repoPath } = await getCommandLineParserInstanceAsync(
+        'pluginWithBuildCommandRepo',
+        'update'
+      );
+      Object.defineProperties(parser.rushConfiguration, {
+        packageManager: { value: 'pnpm' },
+        isPnpm: { value: true },
+        shrinkwrapFilename: { value: 'pnpm-lock.yaml' },
+        packageManagerToolVersion: { value: '10.34.9' },
+        packageManagerWrapper: { value: new PnpmPackageManager('10.34.9') }
+      });
+      const autoinstaller: Autoinstaller = new Autoinstaller({
+        autoinstallerName: 'plugins',
+        rushConfiguration: parser.rushConfiguration,
+        rushGlobalFolder: parser.rushGlobalFolder
+      });
+      const modules: string = path.join(autoinstaller.folderFullPath, 'node_modules');
+      const manifest: string = path.join(modules, '.modules.yaml');
+      const shared: string = path.join(repoPath, 'shared');
+      const sharedLock: string = path.join(shared, 'lock.yaml');
+      const virtualStoreDir: string = nodeLinker === 'isolated' ? path.relative(modules, shared) : shared;
+      await FileSystem.writeFileAsync(sharedLock, 'shared lock', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(autoinstaller.shrinkwrapFilePath, 'old lock');
+      await FileSystem.writeFileAsync(manifest, JSON.stringify({ nodeLinker, virtualStoreDir }), {
+        ensureFolderExists: true
+      });
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      jest.spyOn(Utilities, 'syncNpmrc').mockImplementation(() => undefined);
+      const install = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async () => {
+        await FileSystem.writeFileAsync(autoinstaller.shrinkwrapFilePath, 'new lock');
+      });
+
+      jest.spyOn(AsyncRecycler.prototype, 'moveFolder').mockImplementationOnce(() => {
+        throw new Error('Cannot recycle modules');
+      });
+      await expect(autoinstaller.updateAsync()).rejects.toThrow('Cannot recycle modules');
+      await expect(FileSystem.readFileAsync(autoinstaller.shrinkwrapFilePath)).resolves.toBe('old lock');
+      expect(install).not.toHaveBeenCalled();
+
+      await autoinstaller.updateAsync();
+      expect(await FileSystem.existsAsync(modules)).toBe(false);
+      await expect(FileSystem.readFileAsync(sharedLock)).resolves.toBe('shared lock');
+
+      await FileSystem.writeFileAsync(manifest, 'virtualStoreDir: .pnpm\n', { ensureFolderExists: true });
+      await autoinstaller.updateAsync();
+      expect(await FileSystem.existsAsync(manifest)).toBe(true);
+      expect(install).toHaveBeenCalledTimes(2);
     }
   );
 
