@@ -83,8 +83,9 @@ export interface IResolveContext {
   /**
    * Find the context that corresponds to a module specifier, when requested in the current context.
    * @param request - The module specifier to resolve
+   * @param includeSelf - Whether to include the implicit package self-reference. Defaults to true.
    */
-  findDependency(request: string): IPrefixMatch<IResolveContext> | undefined;
+  findDependency(request: string, includeSelf?: boolean): IPrefixMatch<IResolveContext> | undefined;
 }
 
 /**
@@ -188,7 +189,10 @@ export class WorkspaceLayoutCache {
         return this.#descriptionFileRoot;
       }
 
-      public findDependency(request: string): IPrefixMatch<IResolveContext> | undefined {
+      public findDependency(
+        request: string,
+        includeSelf: boolean = true
+      ): IPrefixMatch<IResolveContext> | undefined {
         if (!this.#dependencies) {
           // Lazy initialize this object since most packages won't be requested.
           const dependencies: LookupByPath<IResolveContext> = new LookupByPath(undefined, '/');
@@ -208,7 +212,16 @@ export class WorkspaceLayoutCache {
           this.#dependencies = dependencies;
         }
 
-        return this.#dependencies.findLongestPrefixMatch(request);
+        const match: IPrefixMatch<IResolveContext> | undefined =
+          this.#dependencies.findLongestPrefixMatch(request);
+        if (!includeSelf && match?.value === this) {
+          // An explicit dependency can also point back to this context.
+          const { deps } = this.#serialized;
+          if (!deps || !Object.hasOwn(deps, request.slice(0, match.index))) {
+            return undefined;
+          }
+        }
+        return match;
       }
     }
 

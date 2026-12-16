@@ -15,7 +15,7 @@ export type IPathNormalizationFunction = ((input: string) => string) | undefined
 // @beta
 export interface IResolveContext {
     descriptionFileRoot: string;
-    findDependency(request: string): IPrefixMatch<IResolveContext> | undefined;
+    findDependency(request: string, includeSelf?: boolean): IPrefixMatch<IResolveContext> | undefined;
 }
 
 // @beta

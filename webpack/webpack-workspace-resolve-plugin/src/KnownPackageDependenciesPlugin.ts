@@ -65,10 +65,11 @@ export class KnownPackageDependenciesPlugin {
           cache.contextForPackage.set(descriptionFileData, scope);
         }
 
-        let dependency: IPrefixMatch<IResolveContext> | undefined;
-        while (scope && !dependency) {
-          dependency = scope.value.findDependency(rawRequest);
+        let dependency: IPrefixMatch<IResolveContext> | undefined = scope.value.findDependency(rawRequest);
+        while (!dependency && scope.lastMatch) {
           scope = scope.lastMatch;
+          // An unnamed package inherits declared dependencies, not its parent's implicit self-reference.
+          dependency = scope.value.findDependency(rawRequest, !!descriptionFileData.name);
         }
 
         if (!dependency) {

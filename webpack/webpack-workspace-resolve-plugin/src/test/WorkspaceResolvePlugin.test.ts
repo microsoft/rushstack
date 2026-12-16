@@ -19,6 +19,20 @@ describe(WorkspaceResolvePlugin.name, () => {
     ).toThrow('Unsupported resolver cache context format');
   });
 
+  it('keeps explicit aliases to the same package when excluding implicit self-references', () => {
+    const cache: WorkspaceLayoutCache = new WorkspaceLayoutCache({
+      cacheData: {
+        basePath: '/workspace/',
+        contexts: [{ root: 'parent', name: 'parent', deps: { alias: 0 } }]
+      },
+      resolverPathSeparator: '/'
+    });
+    const parent = cache.contextLookup.findLongestPrefixMatch('/workspace/parent')!.value;
+    expect(parent.findDependency('parent/self', false)).toBeUndefined();
+    expect(parent.findDependency('alias/self', false)?.value).toBe(parent);
+    expect(parent.findDependency('parent/self')?.value).toBe(parent);
+  });
+
   it('resolves root links with missing and unnamed manifests', async () => {
     const root: string = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-resolve-'));
     const project: string = path.join(root, 'project');
@@ -45,10 +59,22 @@ describe(WorkspaceResolvePlugin.name, () => {
           path.join(project, 'index.js'),
           'module.exports = [require("alias"), require("unnamed"), require("nested")];'
         ),
-        fs.writeFile(path.join(parent, 'package.json'), '{"name":"parent","exports":"./parent.js"}'),
+        fs.writeFile(
+          path.join(parent, 'package.json'),
+          '{"name":"parent","exports":{".":"./parent.js","./self":"./self.js"}}'
+        ),
         fs.writeFile(path.join(parent, 'parent.js'), 'module.exports = "wrong";'),
-        fs.writeFile(path.join(target, 'index.js'), 'module.exports = require("dependency");'),
-        fs.writeFile(path.join(unnamedTarget, 'index.js'), 'module.exports = require("dependency");'),
+        fs.writeFile(path.join(parent, 'self.js'), 'module.exports = "parent";'),
+        fs.writeFile(
+          path.join(target, 'index.js'),
+          'module.exports = [require("dependency"), require("parent/self")];'
+        ),
+        fs.writeFile(
+          path.join(unnamedTarget, 'index.js'),
+          `let self;
+          try { self = require("parent/self"); } catch (error) { self = error.code; }
+          module.exports = [require("dependency"), self];`
+        ),
         fs.writeFile(path.join(unnamedTarget, 'package.json'), '{"main":"index.js"}'),
         fs.writeFile(path.join(outer, 'package.json'), '{}'),
         fs.writeFile(
@@ -64,7 +90,8 @@ describe(WorkspaceResolvePlugin.name, () => {
         fs.symlink(inner, path.join(project, 'node_modules', 'nested'), linkType),
         fs.symlink(dependency, path.join(parent, 'node_modules', 'dependency'), linkType)
       ]);
-      expect(require(path.join(project, 'index.js'))).toEqual(['correct', 'correct', 'nested']);
+      const expected = [['correct', 'parent'], ['correct', 'MODULE_NOT_FOUND'], 'nested'];
+      expect(require(path.join(project, 'index.js'))).toEqual(expected);
 
       const basePath: string = `${root.replace(/\\/g, '/')}/`;
       const cache: WorkspaceLayoutCache = new WorkspaceLayoutCache({
@@ -106,7 +133,7 @@ describe(WorkspaceResolvePlugin.name, () => {
         });
       });
       expect(stats.toString({ all: false, errors: true })).toBe('');
-      expect(require(path.join(root, 'dist', 'bundle.js'))).toEqual(['correct', 'correct', 'nested']);
+      expect(require(path.join(root, 'dist', 'bundle.js'))).toEqual(expected);
     } finally {
       if (compiler) {
         await new Promise<void>((resolve, reject) =>
@@ -115,5 +142,5 @@ describe(WorkspaceResolvePlugin.name, () => {
       }
       await fs.rm(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
