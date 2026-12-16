@@ -1,6 +1,45 @@
 # Change Log - @rushstack/heft-sass-plugin
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.6.4
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 1.6.3
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 1.6.2
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 1.6.1
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 1.6.0
+Fri, 30 Oct 2026 06:31:27 GMT
+
+### Minor changes
+
+- Support named exports when emitting CSS and CommonJS or ESM shims with `exportAsDefault` set to false.
+
+## 1.5.3
+Tue, 27 Oct 2026 15:19:39 GMT
+
+### Patches
+
+- Honor Sass package exports and sass/style entry points when resolving package imports.
+
+## 1.5.2
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 1.5.1
 Tue, 06 Oct 2026 00:04:37 GMT

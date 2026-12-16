@@ -1,6 +1,34 @@
 # Change Log - @rushstack/package-extractor
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.14.2
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.14.1
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.14.0
+Fri, 27 Nov 2026 02:53:51 GMT
+
+### Minor changes
+
+- Support `.tar`, `.tar.gz`, and `.tgz` deployment archives using native tar, staging archive-only assets in a temporary folder.
+- Expose shared, memoized native tar discovery and execution for use by Rush build caching.
+
+## 0.13.20
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 0.13.19
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 0.13.18
 Tue, 06 Oct 2026 00:04:37 GMT

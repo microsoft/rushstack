@@ -1,6 +1,38 @@
 # Change Log - @rushstack/rush-cli-client
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.3.4
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.3.3
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.3.2
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 0.3.1
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 0.3.0
+Wed, 28 Oct 2026 00:20:51 GMT
+
+### Minor changes
+
+- Add opt-in repository invocation receipts and asynchronous reporting with correlated launcher/fallback attempts, original attribution, real client-return timing, persisted original delivery targets for safe retries after reporter startup failures, and an optional environment override for telemetry initialization and reporting.
+
+## 0.2.3
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 0.2.2
 Tue, 06 Oct 2026 00:04:37 GMT

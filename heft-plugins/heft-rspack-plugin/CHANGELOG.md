@@ -1,6 +1,33 @@
 # Change Log - @rushstack/heft-rspack-plugin
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.3.36
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.3.35
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.3.34
+Fri, 27 Nov 2026 02:53:51 GMT
+
+### Patches
+
+- Bump the webpack dependency to ~5.113.0.
+
+## 0.3.33
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 0.3.32
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 0.3.31
 Tue, 06 Oct 2026 00:04:37 GMT

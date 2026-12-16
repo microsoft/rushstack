@@ -1,6 +1,38 @@
 # Change Log - @rushstack/module-minifier
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.9.38
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.9.37
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.9.36
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 0.9.35
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 0.9.34
+Fri, 30 Oct 2026 06:31:27 GMT
+
+### Patches
+
+- Upgrade serialize-javascript to ~7.1.3 to include the fix for GHSA-m5mm-p8h7-m29v.
+
+## 0.9.33
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 0.9.32
 Tue, 06 Oct 2026 00:04:37 GMT

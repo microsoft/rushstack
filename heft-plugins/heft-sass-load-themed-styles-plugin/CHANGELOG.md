@@ -1,6 +1,41 @@
 # Change Log - @rushstack/heft-sass-load-themed-styles-plugin
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.2.42
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 1.2.41
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 1.2.40
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 1.2.39
+Fri, 30 Oct 2026 21:34:20 GMT
+
+_Version update only_
+
+## 1.2.38
+Fri, 30 Oct 2026 06:31:27 GMT
+
+_Version update only_
+
+## 1.2.37
+Tue, 27 Oct 2026 15:19:39 GMT
+
+_Version update only_
+
+## 1.2.36
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 1.2.35
 Tue, 06 Oct 2026 00:04:37 GMT

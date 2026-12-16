@@ -1,13 +1,28 @@
 parameters:
-  - name: NodeMajorVersion
-    type: number
-    default: 24
+  - name: NodeVersion
+    type: string
+    default: '24.22.1'
 
 steps:
-  - task: NodeTool@0
+  # The publish-rushstack pool's ubuntu-24-minimal image leaves the agent tool cache owned by root,
+  # so the installer fails with EACCES when it caches a downloaded Node.js version. Make the node cache
+  # folder writable by the agent user before installing.
+  - bash: |
+      set -euo pipefail
+      NODE_CACHE_DIR="$(Agent.ToolsDirectory)/node"
+      if ! mkdir -p "$NODE_CACHE_DIR" 2>/dev/null || [ ! -w "$NODE_CACHE_DIR" ]; then
+        echo "Making $NODE_CACHE_DIR writable by $(id -un)"
+        sudo -n mkdir -p "$NODE_CACHE_DIR"
+        sudo -n chown "$(id -u):$(id -g)" "$NODE_CACHE_DIR"
+      fi
+    displayName: 'Ensure Node.js tool cache is writable'
+    condition: and(succeeded(), eq(variables['Agent.OS'], 'Linux'))
+
+  # UseNode supports Node 24 task runners on agents without the retired Node 20 runner.
+  - task: UseNode@1
     inputs:
-      versionSpec: '${{ parameters.NodeMajorVersion }}.x'
-    displayName: 'Install Node.js ${{ parameters.NodeMajorVersion }}'
+      version: '${{ parameters.NodeVersion }}'
+    displayName: 'Install Node.js ${{ parameters.NodeVersion }}'
 
   - bash: |
       cat > "$HOME/.npmrc" <<'EOF'

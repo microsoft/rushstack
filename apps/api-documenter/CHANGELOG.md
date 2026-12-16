@@ -1,6 +1,31 @@
 # Change Log - @microsoft/api-documenter
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 7.30.23
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 7.30.22
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 7.30.21
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 7.30.20
+Fri, 30 Oct 2026 21:34:20 GMT
+
+_Version update only_
+
+## 7.30.19
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 7.30.18
 Tue, 06 Oct 2026 00:04:37 GMT

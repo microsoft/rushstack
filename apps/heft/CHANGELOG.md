@@ -1,6 +1,34 @@
 # Change Log - @rushstack/heft
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.4.2
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 1.4.1
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 1.4.0
+Fri, 27 Nov 2026 02:53:51 GMT
+
+### Minor changes
+
+- Support an explicit defaultPluginName in heft-plugin.json so a package can add named plugins without breaking existing unnamed plugin references.
+- Add allowWithClean and allowInWatchMode plugin parameter metadata to reject incompatible active parameters before running lifecycle hooks, cleaning outputs, or entering watch mode.
+
+## 1.3.5
+Fri, 30 Oct 2026 21:34:20 GMT
+
+_Version update only_
+
+## 1.3.4
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 1.3.3
 Tue, 06 Oct 2026 00:04:37 GMT

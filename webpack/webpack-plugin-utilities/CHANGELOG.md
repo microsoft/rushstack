@@ -1,6 +1,31 @@
 # Change Log - @rushstack/webpack-plugin-utilities
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.7.16
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.7.15
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.7.14
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 0.7.13
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 0.7.12
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 0.7.11
 Tue, 06 Oct 2026 00:04:37 GMT

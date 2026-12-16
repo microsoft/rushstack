@@ -2,6 +2,93 @@
   "name": "@rushstack/cpu-profile-summarizer",
   "entries": [
     {
+      "version": "0.2.35",
+      "tag": "@rushstack/cpu-profile-summarizer_v0.2.35",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.21`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/worker-pool\" to `0.7.35`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.2.34",
+      "tag": "@rushstack/cpu-profile-summarizer_v0.2.34",
+      "date": "Wed, 09 Dec 2026 01:19:41 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.20`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/worker-pool\" to `0.7.34`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.2.33",
+      "tag": "@rushstack/cpu-profile-summarizer_v0.2.33",
+      "date": "Fri, 27 Nov 2026 02:53:51 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.19`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/worker-pool\" to `0.7.33`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.2.32",
+      "tag": "@rushstack/cpu-profile-summarizer_v0.2.32",
+      "date": "Fri, 30 Oct 2026 21:34:20 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.18`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/worker-pool\" to `0.7.32`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.5`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.2.31",
+      "tag": "@rushstack/cpu-profile-summarizer_v0.2.31",
+      "date": "Tue, 27 Oct 2026 00:20:25 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/worker-pool\" to `0.7.31`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.4`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.30",
       "tag": "@rushstack/cpu-profile-summarizer_v0.2.30",
       "date": "Tue, 06 Oct 2026 00:04:37 GMT",

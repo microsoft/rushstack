@@ -2,6 +2,117 @@
   "name": "@microsoft/api-extractor",
   "entries": [
     {
+      "version": "7.61.1",
+      "tag": "@microsoft/api-extractor_v7.61.1",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fix a crash (\"Target is a folder, not a file\") when a .d.ts.map contains a mapping segment with no source, such as those emitted by rolldown."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor-model\" to `7.33.19`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.11`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.21`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "7.61.0",
+      "tag": "@microsoft/api-extractor_v7.61.0",
+      "date": "Wed, 09 Dec 2026 01:19:41 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Upgrade minimatch to ~11.0.9, which fixes GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4. The range also allows 11.0.10, which fixes GHSA-3924-r96c-gp9w."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Add the opt-in trimUnusedImports setting to omit unused imports from alpha, beta, and public declaration rollups and API reports."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor-model\" to `7.33.18`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.10`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.20`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "7.60.2",
+      "tag": "@microsoft/api-extractor_v7.60.2",
+      "date": "Fri, 27 Nov 2026 02:53:51 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor-model\" to `7.33.17`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.9`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.19`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "7.60.1",
+      "tag": "@microsoft/api-extractor_v7.60.1",
+      "date": "Fri, 30 Oct 2026 21:34:20 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor-model\" to `7.33.16`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.8`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.18`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "7.60.0",
+      "tag": "@microsoft/api-extractor_v7.60.0",
+      "date": "Tue, 27 Oct 2026 00:20:25 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Upgrade the bundled compiler engine to TypeScript 6.0.3"
+          }
+        ]
+      }
+    },
+    {
       "version": "7.59.4",
       "tag": "@microsoft/api-extractor_v7.59.4",
       "date": "Tue, 06 Oct 2026 00:04:37 GMT",

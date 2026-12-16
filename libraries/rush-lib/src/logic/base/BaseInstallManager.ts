@@ -55,6 +55,7 @@ import type { IInstallManagerOptions } from './BaseInstallManagerTypes';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import type { PnpmResolutionMode } from '../pnpm/PnpmOptionsConfiguration';
 import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfiguration';
+import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import type { Subspace } from '../../api/Subspace';
 import { ProjectImpactGraphGenerator } from '../ProjectImpactGraphGenerator';
 import { FlagFile } from '../../api/FlagFile';
@@ -296,53 +297,68 @@ export abstract class BaseInstallManager {
       const pnpmLockfilePath: string = subspace.getTempShrinkwrapFilename();
       const dotPnpmFolder: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm`;
       const modulesFilePath: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.modules.yaml`;
+      const useInstalledInjectedDeps: boolean = semver.gte(
+        this.rushConfiguration.packageManagerToolVersion,
+        '12.0.0'
+      );
 
       // we have an edge case here
       // if a package.json has no dependencies, pnpm will still generate the pnpm-lock.yaml but not .pnpm folder
-      // so we need to make sure pnpm-lock.yaml and .pnpm exists before calling the pnpmSync APIs
+      // Native PNPM records its virtual-store location in .modules.yaml instead.
       if (
         (await FileSystem.existsAsync(pnpmLockfilePath)) &&
-        (await FileSystem.existsAsync(dotPnpmFolder)) &&
-        (await FileSystem.existsAsync(modulesFilePath))
+        (await FileSystem.existsAsync(modulesFilePath)) &&
+        (useInstalledInjectedDeps || (await FileSystem.existsAsync(dotPnpmFolder)))
       ) {
-        await pnpmSyncPrepareAsync({
-          lockfilePath: pnpmLockfilePath,
-          dotPnpmFolder,
-          lockfileId: subspace.subspaceName,
-          ensureFolderAsync: FileSystem.ensureFolderAsync.bind(FileSystem),
-          // eslint-disable-next-line @typescript-eslint/naming-convention
-          readPnpmLockfile: async (lockfilePath: string, options): Promise<ILockfile | undefined> => {
-            const pnpmLockFolder: string = path.dirname(lockfilePath);
+        if (useInstalledInjectedDeps) {
+          await PnpmSyncUtilities.prepareFromModulesAsync({
+            modulesFilePath,
+            lockfileFolder: path.dirname(pnpmLockfilePath),
+            lockfileId: subspace.subspaceName,
+            pnpmVersion: this.rushConfiguration.packageManagerToolVersion,
+            sourceProjectFolders: this.rushConfiguration.projects.map((project) => project.projectFolder),
+            terminal: this._terminal
+          });
+        } else {
+          await pnpmSyncPrepareAsync({
+            lockfilePath: pnpmLockfilePath,
+            dotPnpmFolder,
+            lockfileId: subspace.subspaceName,
+            ensureFolderAsync: FileSystem.ensureFolderAsync.bind(FileSystem),
+            // eslint-disable-next-line @typescript-eslint/naming-convention
+            readPnpmLockfile: async (lockfilePath: string, options): Promise<ILockfile | undefined> => {
+              const pnpmLockFolder: string = path.dirname(lockfilePath);
 
-            // TODO: Rework this to pre-parse out the version first, then load
-            // the relevant `@rushstack/rush-pnpm-kit-*` package.
-            const { lockfileFs: lockfileFsV9 } = await import('@rushstack/rush-pnpm-kit-v9');
-            const lockfileV9: ILockfile | null = (await lockfileFsV9.readWantedLockfile(
-              pnpmLockFolder,
-              options
-              // TODO: pnpm-sync-lib.d.ts was at some point generalized to support multiple lockfile formats,
-              // however its API still returns a single "ILockfile" that is incompatible with the newer interfaces
-            )) as ILockfile | null;
+              // TODO: Rework this to pre-parse out the version first, then load
+              // the relevant `@rushstack/rush-pnpm-kit-*` package.
+              const { lockfileFs: lockfileFsV9 } = await import('@rushstack/rush-pnpm-kit-v9');
+              const lockfileV9: ILockfile | null = (await lockfileFsV9.readWantedLockfile(
+                pnpmLockFolder,
+                options
+                // TODO: pnpm-sync-lib.d.ts was at some point generalized to support multiple lockfile formats,
+                // however its API still returns a single "ILockfile" that is incompatible with the newer interfaces
+              )) as ILockfile | null;
 
-            if (lockfileV9?.lockfileVersion.toString().startsWith('9')) {
-              return lockfileV9;
-            }
+              if (lockfileV9?.lockfileVersion.toString().startsWith('9')) {
+                return lockfileV9;
+              }
 
-            const { lockfileFs: lockfileFsV6 } = await import('@rushstack/rush-pnpm-kit-v8');
-            const lockfileV6: ILockfile | null = await lockfileFsV6.readWantedLockfile(
-              pnpmLockFolder,
-              options
-            );
+              const { lockfileFs: lockfileFsV6 } = await import('@rushstack/rush-pnpm-kit-v8');
+              const lockfileV6: ILockfile | null = await lockfileFsV6.readWantedLockfile(
+                pnpmLockFolder,
+                options
+              );
 
-            if (lockfileV6?.lockfileVersion.toString().startsWith('6')) {
-              return lockfileV6;
-            }
+              if (lockfileV6?.lockfileVersion.toString().startsWith('6')) {
+                return lockfileV6;
+              }
 
-            return undefined;
-          },
-          logMessageCallback: (logMessageOptions: ILogMessageCallbackOptions) =>
-            PnpmSyncUtilities.processLogMessage(logMessageOptions, this._terminal)
-        });
+              return undefined;
+            },
+            logMessageCallback: (logMessageOptions: ILogMessageCallbackOptions) =>
+              PnpmSyncUtilities.processLogMessage(logMessageOptions, this._terminal)
+          });
+        }
       }
 
       // clean up the out of date .pnpm-sync.json
@@ -412,7 +428,9 @@ export abstract class BaseInstallManager {
     potentiallyChangedFiles.push(subspace.getCommonVersionsFilePath(variant));
 
     // Add pnpm-config.json file to the potentially changed files list.
-    potentiallyChangedFiles.push(subspace.getPnpmConfigFilePath());
+    potentiallyChangedFiles.push(
+      getEffectivePnpmOptions(subspace, this.rushConfiguration).pnpmConfigFilePath
+    );
 
     if (this.rushConfiguration.isPnpm) {
       // If the repo is using pnpmfile.js, consider that also
@@ -909,7 +927,20 @@ ${gitLfsHookHandling}
       const { configuration: experiments } = this.rushConfiguration.experimentsConfiguration;
 
       if (experiments.usePnpmFrozenLockfileForRushInstall && !allowShrinkwrapUpdates) {
-        args.push('--frozen-lockfile');
+        if (
+          semver.gte(this.rushConfiguration.packageManagerToolVersion, '12.0.0') &&
+          subspace.getPackageJsonInjectedDependenciesHash(options.variant) !== undefined
+        ) {
+          // PNPM 12's frozen check rejects injected "workspace:" dependencies outside the workspace root,
+          // which is every Rush project. Rush has already checked the shrinkwrap against each package.json.
+          this._terminal.writeLine(
+            `PNPM ${this.rushConfiguration.packageManagerToolVersion} cannot verify injected workspace ` +
+              'dependencies with "--frozen-lockfile"; using "--prefer-frozen-lockfile" instead.'
+          );
+          args.push('--no-frozen-lockfile', '--prefer-frozen-lockfile');
+        } else {
+          args.push('--frozen-lockfile');
+        }
 
         if (
           pnpmFilterArgumentValues.length > 0 &&
@@ -953,10 +984,13 @@ ${gitLfsHookHandling}
         args.push('--resolution-only');
       }
 
+      const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
+      const supportsNpmrcSettings: boolean = semver.lt(pnpmVersion, '11.0.0');
+
       /*
         If user set auto-install-peers in pnpm-config.json only, use the value in pnpm-config.json
         If user set auto-install-peers in pnpm-config.json and .npmrc, use the value in pnpm-config.json
-        If user set auto-install-peers in .npmrc only, do nothing, let pnpm handle it
+        For PNPM 10 and earlier, if user set auto-install-peers in .npmrc only, let pnpm handle it
         If user does not set auto-install-peers in both pnpm-config.json and .npmrc, rush will default it to "false"
       */
       const isAutoInstallPeersInNpmrc: boolean = isVariableSetInNpmrcFile(
@@ -965,16 +999,23 @@ ${gitLfsHookHandling}
         this.rushConfiguration.isPnpm
       );
 
+      if (isAutoInstallPeersInNpmrc && !supportsNpmrcSettings) {
+        this._terminal.writeWarningLine(
+          `PNPM ${pnpmVersion} ignores "auto-install-peers" in .npmrc. ` +
+            'Set "autoInstallPeers" in pnpm-config.json instead.'
+        );
+      }
+
       let autoInstallPeers: boolean | undefined = this.rushConfiguration.pnpmOptions.autoInstallPeers;
       if (autoInstallPeers !== undefined) {
-        if (isAutoInstallPeersInNpmrc) {
+        if (isAutoInstallPeersInNpmrc && supportsNpmrcSettings) {
           this._terminal.writeWarningLine(
             `Warning: PNPM's auto-install-peers is specified in both .npmrc and pnpm-config.json. ` +
               `The value in pnpm-config.json will take precedence.`
           );
         }
-      } else if (!isAutoInstallPeersInNpmrc) {
-        // if auto-install-peers isn't specified in either .npmrc or pnpm-config.json,
+      } else if (!isAutoInstallPeersInNpmrc || !supportsNpmrcSettings) {
+        // If auto-install-peers isn't specified in a supported configuration,
         // then rush will default it to "false"
         autoInstallPeers = false;
       }
@@ -985,7 +1026,7 @@ ${gitLfsHookHandling}
       /*
         If user set resolution-mode in pnpm-config.json only, use the value in pnpm-config.json
         If user set resolution-mode in pnpm-config.json and .npmrc, use the value in pnpm-config.json
-        If user set resolution-mode in .npmrc only, do nothing, let pnpm handle it
+        For PNPM 10 and earlier, if user set resolution-mode in .npmrc only, let pnpm handle it
         If user does not set resolution-mode in pnpm-config.json and .npmrc, rush will default it to "highest"
       */
       const isResolutionModeInNpmrc: boolean = isVariableSetInNpmrcFile(
@@ -994,16 +1035,23 @@ ${gitLfsHookHandling}
         this.rushConfiguration.isPnpm
       );
 
+      if (isResolutionModeInNpmrc && !supportsNpmrcSettings) {
+        this._terminal.writeWarningLine(
+          `PNPM ${pnpmVersion} ignores "resolution-mode" in .npmrc. ` +
+            'Set "resolutionMode" in pnpm-config.json instead.'
+        );
+      }
+
       let resolutionMode: PnpmResolutionMode | undefined = this.rushConfiguration.pnpmOptions.resolutionMode;
       if (resolutionMode) {
-        if (isResolutionModeInNpmrc) {
+        if (isResolutionModeInNpmrc && supportsNpmrcSettings) {
           this._terminal.writeWarningLine(
             `Warning: PNPM's resolution-mode is specified in both .npmrc and pnpm-config.json. ` +
               `The value in pnpm-config.json will take precedence.`
           );
         }
-      } else if (!isResolutionModeInNpmrc) {
-        // if resolution-mode isn't specified in either .npmrc or pnpm-config.json,
+      } else if (!isResolutionModeInNpmrc || !supportsNpmrcSettings) {
+        // If resolution-mode isn't specified in a supported configuration,
         // then rush will default it to "highest"
         resolutionMode = 'highest';
       }
@@ -1028,7 +1076,12 @@ ${gitLfsHookHandling}
         semver.gte(this.rushConfiguration.packageManagerToolVersion, '7.9.0') ||
         semver.satisfies(this.rushConfiguration.packageManagerToolVersion, '^6.34.0')
       ) {
-        args.push(pnpmIgnoreCompatibilityDbParameter);
+        // Native PNPM does not interpret a custom config flag without a value as true.
+        args.push(
+          semver.gte(pnpmVersion, '12.0.0')
+            ? `${pnpmIgnoreCompatibilityDbParameter}=true`
+            : pnpmIgnoreCompatibilityDbParameter
+        );
       }
     } else if (this.rushConfiguration.packageManager === 'yarn') {
       args.push('--link-folder', 'yarn-link');

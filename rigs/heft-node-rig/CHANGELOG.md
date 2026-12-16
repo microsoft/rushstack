@@ -1,6 +1,36 @@
 # Change Log - @rushstack/heft-node-rig
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 2.11.59
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 2.11.58
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 2.11.57
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 2.11.56
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 2.11.55
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 2.11.54
+Wed, 14 Oct 2026 00:20:26 GMT
+
+_Version update only_
 
 ## 2.11.53
 Tue, 06 Oct 2026 00:04:37 GMT

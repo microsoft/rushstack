@@ -1,6 +1,31 @@
 # Change Log - @rushstack/heft-lint-plugin
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.4.5
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 1.4.4
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 1.4.3
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 1.4.2
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 1.4.1
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
 
 ## 1.4.0
 Tue, 06 Oct 2026 00:04:37 GMT

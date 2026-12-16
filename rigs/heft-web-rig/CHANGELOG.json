@@ -2,6 +2,242 @@
   "name": "@rushstack/heft-web-rig",
   "entries": [
     {
+      "version": "1.5.2",
+      "tag": "@rushstack/heft-web-rig_v1.5.2",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor\" to `7.61.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-api-extractor-plugin\" to `1.3.35`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-static-asset-typings-plugin\" to `0.1.32`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-jest-plugin\" to `2.0.25`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-lint-plugin\" to `1.4.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-sass-plugin\" to `1.6.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-typescript-plugin\" to `1.3.30`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-webpack5-plugin\" to `1.4.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `^1.4.1` to `1.4.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.5.1",
+      "tag": "@rushstack/heft-web-rig_v1.5.1",
+      "date": "Wed, 09 Dec 2026 01:19:41 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor\" to `7.61.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-api-extractor-plugin\" to `1.3.34`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-static-asset-typings-plugin\" to `0.1.31`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-jest-plugin\" to `2.0.24`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-lint-plugin\" to `1.4.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-sass-plugin\" to `1.6.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-typescript-plugin\" to `1.3.29`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-webpack5-plugin\" to `1.4.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `^1.4.0` to `1.4.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.5.0",
+      "tag": "@rushstack/heft-web-rig_v1.5.0",
+      "date": "Fri, 27 Nov 2026 02:53:51 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Bump the webpack dependency to ~5.113.0."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor\" to `7.60.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-api-extractor-plugin\" to `1.3.33`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-static-asset-typings-plugin\" to `0.1.30`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-jest-plugin\" to `2.0.23`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-lint-plugin\" to `1.4.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-sass-plugin\" to `1.6.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-typescript-plugin\" to `1.3.28`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-webpack5-plugin\" to `1.4.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `^1.3.5` to `1.4.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.4.42",
+      "tag": "@rushstack/heft-web-rig_v1.4.42",
+      "date": "Fri, 30 Oct 2026 21:34:21 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor\" to `7.60.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-api-extractor-plugin\" to `1.3.32`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-static-asset-typings-plugin\" to `0.1.29`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-jest-plugin\" to `2.0.22`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-lint-plugin\" to `1.4.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-sass-plugin\" to `1.6.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-typescript-plugin\" to `1.3.27`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-webpack5-plugin\" to `1.4.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `^1.3.4` to `1.3.5`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.4.41",
+      "tag": "@rushstack/heft-web-rig_v1.4.41",
+      "date": "Fri, 30 Oct 2026 06:31:27 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft-sass-plugin\" to `1.6.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.4.40",
+      "tag": "@rushstack/heft-web-rig_v1.4.40",
+      "date": "Tue, 27 Oct 2026 15:19:39 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft-sass-plugin\" to `1.5.3`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.4.39",
+      "tag": "@rushstack/heft-web-rig_v1.4.39",
+      "date": "Tue, 27 Oct 2026 00:20:25 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor\" to `7.60.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-api-extractor-plugin\" to `1.3.31`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-static-asset-typings-plugin\" to `0.1.28`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-jest-plugin\" to `2.0.21`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-lint-plugin\" to `1.4.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-sass-plugin\" to `1.5.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-typescript-plugin\" to `1.3.26`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-webpack5-plugin\" to `1.4.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `^1.3.3` to `1.3.4`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.4.38",
+      "tag": "@rushstack/heft-web-rig_v1.4.38",
+      "date": "Wed, 14 Oct 2026 00:20:26 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/eslint-config\" to `4.9.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.4.37",
       "tag": "@rushstack/heft-web-rig_v1.4.37",
       "date": "Tue, 06 Oct 2026 00:04:37 GMT",

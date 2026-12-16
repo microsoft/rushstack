@@ -1,6 +1,26 @@
 # Change Log - @rushstack/terminal
 
-This log was last generated on Tue, 06 Oct 2026 00:04:37 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.24.11
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.24.10
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.24.9
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 0.24.8
+Fri, 30 Oct 2026 21:34:20 GMT
+
+_Version update only_
 
 ## 0.24.7
 Tue, 06 Oct 2026 00:04:37 GMT

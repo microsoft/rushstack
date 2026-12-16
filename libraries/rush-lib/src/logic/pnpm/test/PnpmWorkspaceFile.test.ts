@@ -41,6 +41,28 @@ describe(PnpmWorkspaceFile.name, () => {
 
       expect(writtenContent).toContain('\\[app-with-brackets\\]');
     });
+
+    it('initializes settings passed to the constructor', async () => {
+      const workspaceFile: PnpmWorkspaceFile = new PnpmWorkspaceFile(workspaceFilePath, {
+        catalogs: {
+          default: {
+            react: '^18.0.0'
+          }
+        },
+        minimumReleaseAge: 1440
+      });
+
+      expect(workspaceFile.catalogs).toEqual({ default: { react: '^18.0.0' } });
+      expect(workspaceFile.minimumReleaseAge).toEqual(1440);
+
+      await workspaceFile.saveAsync(workspaceFilePath, { onlyIfChanged: true });
+
+      expect(writtenContent).toEqual(
+        ['catalogs:', '  default:', '    react: ^18.0.0', 'minimumReleaseAge: 1440', 'packages: []', ''].join(
+          '\n'
+        )
+      );
+    });
   });
 
   describe('catalog functionality', () => {
@@ -552,6 +574,47 @@ describe(PnpmWorkspaceFile.name, () => {
       await workspaceFile.saveAsync(workspaceFilePath, { onlyIfChanged: true });
 
       expect(writtenContent).not.toContain('minimumReleaseAgeExclude');
+    });
+  });
+
+  describe('global virtual store functionality', () => {
+    it('generates workspace file with enableGlobalVirtualStore', async () => {
+      const workspaceFile: PnpmWorkspaceFile = new PnpmWorkspaceFile(workspaceFilePath);
+      workspaceFile.addPackage(`${projectsDir}/app1`);
+      workspaceFile.enableGlobalVirtualStore = true;
+
+      await workspaceFile.saveAsync(workspaceFilePath, { onlyIfChanged: true });
+
+      expect(writtenContent).toMatchSnapshot();
+    });
+
+    it('generates workspace file with enableGlobalVirtualStore, allowBuilds, and catalogs', async () => {
+      const workspaceFile: PnpmWorkspaceFile = new PnpmWorkspaceFile(workspaceFilePath);
+      workspaceFile.addPackage(`${projectsDir}/app1`);
+
+      workspaceFile.catalogs = {
+        default: {
+          react: '^18.0.0'
+        }
+      };
+      workspaceFile.allowBuilds = {
+        esbuild: true
+      };
+      workspaceFile.enableGlobalVirtualStore = true;
+
+      await workspaceFile.saveAsync(workspaceFilePath, { onlyIfChanged: true });
+
+      expect(writtenContent).toMatchSnapshot();
+    });
+
+    it('omits enableGlobalVirtualStore when disabled', async () => {
+      const workspaceFile: PnpmWorkspaceFile = new PnpmWorkspaceFile(workspaceFilePath);
+      workspaceFile.addPackage(`${projectsDir}/app1`);
+      workspaceFile.enableGlobalVirtualStore = false;
+
+      await workspaceFile.saveAsync(workspaceFilePath, { onlyIfChanged: true });
+
+      expect(writtenContent).not.toContain('enableGlobalVirtualStore');
     });
   });
 });

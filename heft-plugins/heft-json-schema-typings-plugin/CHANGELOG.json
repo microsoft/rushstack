@@ -2,6 +2,125 @@
   "name": "@rushstack/heft-json-schema-typings-plugin",
   "entries": [
     {
+      "version": "1.2.36",
+      "tag": "@rushstack/heft-json-schema-typings-plugin_v1.2.36",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/typings-generator\" to `0.17.13`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.11`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `1.4.1` to `1.4.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.2.35",
+      "tag": "@rushstack/heft-json-schema-typings-plugin_v1.2.35",
+      "date": "Wed, 09 Dec 2026 01:19:41 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/typings-generator\" to `0.17.12`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.10`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `1.4.0` to `1.4.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.2.34",
+      "tag": "@rushstack/heft-json-schema-typings-plugin_v1.2.34",
+      "date": "Fri, 27 Nov 2026 02:53:51 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/typings-generator\" to `0.17.11`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.9`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `1.3.5` to `1.4.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.2.33",
+      "tag": "@rushstack/heft-json-schema-typings-plugin_v1.2.33",
+      "date": "Fri, 30 Oct 2026 21:34:21 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/typings-generator\" to `0.17.10`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.8`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `1.3.4` to `1.3.5`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.2.32",
+      "tag": "@rushstack/heft-json-schema-typings-plugin_v1.2.32",
+      "date": "Tue, 27 Oct 2026 00:20:25 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Use ECMAScript private syntax for internal class members."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/typings-generator\" to `0.17.9`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `1.3.3` to `1.3.4`"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.2.31",
       "tag": "@rushstack/heft-json-schema-typings-plugin_v1.2.31",
       "date": "Tue, 06 Oct 2026 00:04:37 GMT",

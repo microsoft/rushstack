@@ -12,22 +12,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - NodeVersion: 20.18.x
-            NodeVersionDisplayName: 20
-            OS: ubuntu-latest
-          - NodeVersion: 22.19.x
+          - NodeVersion: 22.23.4
             NodeVersionDisplayName: 22
             OS: ubuntu-latest
-          - NodeVersion: 24.11.x
+          - NodeVersion: 24.22.1
             NodeVersionDisplayName: 24
             OS: ubuntu-latest
-          - NodeVersion: 24.11.x
-            NodeVersionDisplayName: 24
-            OS: windows-latest
-          - NodeVersion: 26.7.x
+          - NodeVersion: 26.12.1
             NodeVersionDisplayName: 26
             OS: ubuntu-latest
-          - NodeVersion: 26.7.x
+          - NodeVersion: 26.12.1
             NodeVersionDisplayName: 26
             OS: windows-latest
     name: Node.js v${{ matrix.NodeVersionDisplayName }} (${{ matrix.OS }})
@@ -59,7 +53,7 @@ jobs:
           git config --local user.email "rushbot@users.noreply.github.com"
         working-directory: repo-a
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.NodeVersion }}
 

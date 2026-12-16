@@ -34,6 +34,12 @@ import { getNpmrcEnvironmentVariables } from '../utilities/npmrcUtilities';
 import { InstallHelpers } from '../logic/installManager/InstallHelpers';
 import type { Subspace } from '../api/Subspace';
 import type { PnpmOptionsConfiguration } from '../logic/pnpm/PnpmOptionsConfiguration';
+import {
+  getEffectivePnpmOptions,
+  getOtherSubspacesSharingPnpmConfig,
+  mergePnpmCatalogs,
+  type PnpmCatalogs
+} from '../logic/pnpm/EffectivePnpmOptions';
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import { EnvironmentVariableNames } from '../api/EnvironmentConfiguration';
 import { initializeDotEnv } from '../logic/dotenv';
@@ -69,7 +75,7 @@ export interface IRushPnpmCommandLineParserOptions {
 }
 
 /**
- * Controlled dependencies for exercising post-execution behavior in unit tests.
+ * Controlled dependencies for exercising execution and synchronization in unit tests.
  * @internal
  */
 export interface IRushPnpmCommandLineParserTestOptions {
@@ -264,6 +270,22 @@ export class RushPnpmCommandLineParser {
       testOptions
     );
     await parser.#postExecuteAsync();
+  }
+
+  /**
+   * Exercises package-manager execution with controlled dependencies.
+   * @internal
+   */
+  public static async _executeForTestingAsync(
+    testOptions: IRushPnpmCommandLineParserTestOptions
+  ): Promise<void> {
+    const parser: RushPnpmCommandLineParser = new RushPnpmCommandLineParser(
+      {},
+      testOptions.terminal,
+      false,
+      testOptions
+    );
+    await parser.#executeAsync();
   }
 
   public async executeAsync(): Promise<void> {
@@ -515,9 +537,11 @@ export class RushPnpmCommandLineParser {
     pnpmEnvironmentMap.set('NPM_CONFIG_WORKSPACE_DIR', workspaceFolder);
 
     if (rushConfiguration.pnpmOptions.pnpmStorePath) {
-      pnpmEnvironmentMap.set('NPM_CONFIG_STORE_DIR', rushConfiguration.pnpmOptions.pnpmStorePath);
-      pnpmEnvironmentMap.set('NPM_CONFIG_CACHE_DIR', rushConfiguration.pnpmOptions.pnpmStorePath);
-      pnpmEnvironmentMap.set('NPM_CONFIG_STATE_DIR', rushConfiguration.pnpmOptions.pnpmStorePath);
+      const pnpmConfigPrefix: string =
+        parseInt(rushConfiguration.packageManagerToolVersion, 10) >= 12 ? 'PNPM_CONFIG_' : 'NPM_CONFIG_';
+      pnpmEnvironmentMap.set(`${pnpmConfigPrefix}STORE_DIR`, rushConfiguration.pnpmOptions.pnpmStorePath);
+      pnpmEnvironmentMap.set(`${pnpmConfigPrefix}CACHE_DIR`, rushConfiguration.pnpmOptions.pnpmStorePath);
+      pnpmEnvironmentMap.set(`${pnpmConfigPrefix}STATE_DIR`, rushConfiguration.pnpmOptions.pnpmStorePath);
     }
 
     if (rushConfiguration.pnpmOptions.environmentVariables) {
@@ -734,20 +758,32 @@ export class RushPnpmCommandLineParser {
         // generated "catalogs" section of common/temp/<subspace>/pnpm-workspace.yaml. That file is
         // regenerated on every install, so the updated versions must be synced back to the
         // "globalCatalogs" field of pnpm-config.json for the change to be persisted.
-        const pnpmOptions: PnpmOptionsConfiguration | undefined = this.#subspace.getPnpmOptions();
-        if (pnpmOptions === undefined) {
+        const { pnpmOptions, pnpmConfigFilePath } = getEffectivePnpmOptions(
+          this.#subspace,
+          this.#rushConfiguration
+        );
+        if (pnpmOptions.jsonFilename === undefined) {
+          // The legacy "pnpmOptions" field in rush.json does not support catalogs
           break;
         }
 
         const workspaceYamlFilename: string = `${subspaceTempFolder}/pnpm-workspace.yaml`;
         const yamlModule: typeof import('js-yaml') = await import('js-yaml');
         const workspaceYamlContent: string = await FileSystem.readFileAsync(workspaceYamlFilename);
-        const workspaceYaml: { catalogs?: Record<string, Record<string, string>> } = (yamlModule.load(
-          workspaceYamlContent
-        ) ?? {}) as { catalogs?: Record<string, Record<string, string>> };
-        const newGlobalCatalogs: Record<string, Record<string, string>> | undefined = workspaceYaml?.catalogs;
-        const currentGlobalCatalogs: Record<string, Record<string, string>> | undefined =
-          pnpmOptions.globalCatalogs;
+        const workspaceYaml: IPnpmWorkspaceYamlCatalogs = (yamlModule.load(workspaceYamlContent) ??
+          {}) as IPnpmWorkspaceYamlCatalogs;
+        const currentGlobalCatalogs: PnpmCatalogs | undefined = pnpmOptions.globalCatalogs;
+        let newGlobalCatalogs: PnpmCatalogs | undefined = getCatalogsFromWorkspaceYaml(workspaceYaml);
+
+        // This subspace's workspace can't show which entries other subspaces sharing the file use,
+        // so never remove any
+        const subspacesSharingPnpmConfig: Subspace[] = getOtherSubspacesSharingPnpmConfig(
+          this.#subspace,
+          this.#rushConfiguration
+        );
+        if (subspacesSharingPnpmConfig.length > 0) {
+          newGlobalCatalogs = mergePnpmCatalogs(currentGlobalCatalogs, newGlobalCatalogs);
+        }
 
         if (!Objects.areDeepEqual(currentGlobalCatalogs, newGlobalCatalogs)) {
           await pnpmOptions.updateGlobalCatalogsAsync(newGlobalCatalogs);
@@ -757,6 +793,18 @@ export class RushPnpmCommandLineParser {
             `Rush refreshed the ${RushConstants.pnpmConfigFilename} and shrinkwrap file.\n` +
               '  Please commit this change to Git.'
           );
+
+          if (subspacesSharingPnpmConfig.length > 0) {
+            // Their lockfiles still have the old catalogs, so their next "rush install" would fail
+            const updateCommands: string[] = subspacesSharingPnpmConfig.map(
+              (subspace: Subspace) => `    rush update --subspace ${subspace.subspaceName}`
+            );
+            this.#terminal.writeWarningLine(
+              `The catalogs were updated in ${pnpmConfigFilePath}, which is also used by other subspaces.\n` +
+                '  Run these commands to update their shrinkwrap files, then commit those changes to Git:\n' +
+                updateCommands.join('\n')
+            );
+          }
         }
         break;
       }
@@ -811,4 +859,21 @@ export class RushPnpmCommandLineParser {
       await purgeManager.startDeleteAllAsync();
     }
   }
+}
+
+interface IPnpmWorkspaceYamlCatalogs {
+  catalog?: Record<string, string>;
+  catalogs?: PnpmCatalogs;
+}
+
+/**
+ * Rush writes "catalogs", but PNPM may add default catalog entries to the top-level "catalog" field.
+ */
+function getCatalogsFromWorkspaceYaml(workspaceYaml: IPnpmWorkspaceYamlCatalogs): PnpmCatalogs | undefined {
+  const { catalog, catalogs } = workspaceYaml;
+  if (!catalog) {
+    return catalogs;
+  }
+
+  return { ...catalogs, default: { ...catalogs?.default, ...catalog } };
 }
