@@ -1202,7 +1202,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             // Local overrides start at the workspace root, not at the package declaring the dependency.
             const protocol: string = override.slice(0, 5);
             const target: string = override.slice(protocol.length);
-            if (!path.isAbsolute(target)) {
+            if (!path.isAbsolute(target) && !target.startsWith('~/')) {
               const absoluteTarget: string = path.resolve(workspaceRoot, target);
               // PNPM 8 records an absolute native path for file: overrides, unlike PNPM 9+.
               expected =

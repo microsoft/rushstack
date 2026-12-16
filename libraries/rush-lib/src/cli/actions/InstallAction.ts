@@ -61,9 +61,11 @@ export class InstallAction extends BaseInstallAction {
   protected async buildInstallOptionsAsync(): Promise<Omit<IInstallManagerOptions, 'subspace'>> {
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
     if (this.#resolutionOnlyParameter?.value && parseInt(pnpmVersion, 10) >= 12) {
+      const guidance: string = this.rushConfiguration.pnpmOptions.useWorkspaces
+        ? 'Use "rush-pnpm peers check" to check peers in the current lockfile, or run "rush update" to update the lockfile.'
+        : 'Run "rush update" to update the lockfile.';
       throw new Error(
-        `The "--resolution-only" parameter is not supported with PNPM ${pnpmVersion}. ` +
-          'Use "rush-pnpm peers check" to check peers in the current lockfile, or run "rush update" to update the lockfile.'
+        `The "--resolution-only" parameter is not supported with PNPM ${pnpmVersion}. ${guidance}`
       );
     }
 

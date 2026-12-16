@@ -45,6 +45,16 @@ function createPostExecuteOptions(options: {
 }
 
 describe(RushPnpmCommandLineParser.name, () => {
+  it('accepts peers check without an unknown command diagnostic', async () => {
+    const writeErrorLine: jest.SpyInstance = jest.spyOn(Terminal.prototype, 'writeErrorLine');
+    try {
+      await expect(validatePnpmArgsAsync(['peers', 'check'])).resolves.toEqual(['peers', 'check']);
+      expect(writeErrorLine).not.toHaveBeenCalled();
+    } finally {
+      writeErrorLine.mockRestore();
+    }
+  });
+
   it('adds recursive mode to workspace query commands by default', async () => {
     await expect(validatePnpmArgsAsync(['outdated'])).resolves.toEqual(['outdated', '--recursive']);
     await expect(validatePnpmArgsAsync(['why', '@rushstack/node-core-library'])).resolves.toEqual([
