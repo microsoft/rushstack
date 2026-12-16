@@ -16,6 +16,7 @@ import { BaseInstallManager, pnpmIgnoreCompatibilityDbParameter } from '../base/
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
+import { getCommonTempFlag } from '../../api/LastInstallFlag';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
@@ -712,6 +713,14 @@ describe('Saving the shrinkwrap file after installation', () => {
 
   it.each([
     {
+      description: 'full install marked current by a Rush version that did not check lockfile drift',
+      installLockfile: RESOLVED_SHRINKWRAP,
+      filtered: false,
+      legacyMarker: true,
+      markerExists: true,
+      reruns: true
+    },
+    {
       description: 'changed full install',
       installLockfile: RESOLVED_SHRINKWRAP,
       filtered: false,
@@ -734,7 +743,7 @@ describe('Saving the shrinkwrap file after installation', () => {
     }
   ])(
     'handles the next update after a $description',
-    async ({ installLockfile, filtered, markerExists, reruns }) => {
+    async ({ installLockfile, filtered, legacyMarker, markerExists, reruns }) => {
       await FileSystem.writeFileAsync(COMMITTED_SHRINKWRAP_PATH, COMMITTED_SHRINKWRAP, {
         ensureFolderExists: true
       });
@@ -799,10 +808,15 @@ describe('Saving the shrinkwrap file after installation', () => {
             pnpmFilterArgumentValues: isFiltered ? ['project'] : []
           }
         );
-      const install: LifecycleInstallManager = createManager(false, filtered);
-      install.nextShrinkwrap = installLockfile;
-      await install.doInstallAsync();
-      expect(install.installCount).toBe(1);
+      if (legacyMarker) {
+        await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, installLockfile);
+        await getCommonTempFlag(rushConfiguration, subspace, { npmrcHash: '<NO NPMRC>' }).createAsync();
+      } else {
+        const install: LifecycleInstallManager = createManager(false, filtered);
+        install.nextShrinkwrap = installLockfile;
+        await install.doInstallAsync();
+        expect(install.installCount).toBe(1);
+      }
       expect(await FileSystem.existsAsync(`${path.dirname(TEMP_SHRINKWRAP_PATH)}/last-install.flag`)).toBe(
         markerExists
       );
