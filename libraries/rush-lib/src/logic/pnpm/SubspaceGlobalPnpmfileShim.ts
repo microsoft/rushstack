@@ -8,8 +8,8 @@
 
 import path from 'node:path';
 
-// This file can use "import type" but otherwise should not reference any other modules, since it will
-// be run from the "common/temp" directory
+// This file runs from the "common/temp" directory, so besides "import type" it may only import local modules
+// without runtime dependencies, which webpack bundles into the shim
 import type * as TSemver from 'semver';
 
 import type { IPackageJson } from '@rushstack/node-core-library';
@@ -22,10 +22,26 @@ import type {
   IWorkspaceProjectInfo
 } from './IPnpmfile';
 import type { IPnpmShrinkwrapYaml } from './PnpmShrinkwrapFile';
+import type { PnpmCatalogs } from './EffectivePnpmOptions';
+import {
+  resolveCatalogLocalPath,
+  tryGetPnpmCatalogVersion,
+  tryParsePnpmCatalogName
+} from './PnpmCatalogReference';
 
-let settings: ISubspacePnpmfileShimSettings;
+let settings: ISubspacePnpmfileShimSettings | undefined;
 let userPnpmfile: IPnpmfile | undefined;
 let semver: typeof TSemver | undefined;
+
+const INSTALLED_PACKAGE_DEPENDENCY_FIELDS: ReadonlyArray<
+  'dependencies' | 'devDependencies' | 'optionalDependencies' | 'peerDependencies'
+> = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+
+export function reset(): void {
+  settings = undefined;
+  userPnpmfile = undefined;
+  semver = undefined;
+}
 
 // Initialize all external aspects of the pnpmfile shim. When using the shim, settings
 // are always expected to be available. Init must be called before running any hook that
@@ -52,23 +68,163 @@ function init(context: IPnpmfileContext | any): IPnpmfileContext {
     // Reuse the already initialized settings
     context.splitWorkspacePnpmfileShimSettings = settings;
   }
+  const definedSettings: ISubspacePnpmfileShimSettings = settings!;
   // If a userPnpmfilePath is provided, we expect it to exist
-  if (!userPnpmfile && settings.userPnpmfilePath) {
-    userPnpmfile = require(settings.userPnpmfilePath);
+  if (!userPnpmfile && definedSettings.userPnpmfilePath) {
+    userPnpmfile = require(definedSettings.userPnpmfilePath);
   }
   // If a semverPath is provided, we expect it to exist
-  if (!semver && settings.semverPath) {
-    semver = require(settings.semverPath);
+  if (!semver && definedSettings.semverPath) {
+    semver = require(definedSettings.semverPath);
   }
   // Return the normalized context
   return context as IPnpmfileContext;
+}
+
+// PNPM resolves "catalog:" only for its own workspace projects. Projects from other subspaces are installed as
+// external "file:" packages, so resolve their references with the catalogs of their own subspace.
+function resolveOtherSubspaceCatalogReferences(pkg: IPackageJson): Set<string> {
+  if (!settings) {
+    throw new Error(`splitWorkspaceGlobalPnpmfileShimSettings not initialized`);
+  }
+
+  const isOtherSubspace: boolean = Object.prototype.hasOwnProperty.call(settings.workspaceProjects, pkg.name);
+  const workspaceProject: IWorkspaceProjectInfo | undefined = isOtherSubspace
+    ? settings.workspaceProjects[pkg.name]
+    : Object.prototype.hasOwnProperty.call(settings.subspaceProjects, pkg.name)
+      ? settings.subspaceProjects[pkg.name]
+      : undefined;
+  if (!workspaceProject) {
+    return new Set();
+  }
+
+  const { subspaceName, projectRelativeFolder } = workspaceProject;
+  const catalogRoot: string | undefined =
+    subspaceName === undefined ? undefined : settings.catalogRootsBySubspaceName?.[subspaceName];
+  const registryAliases: Set<string> = new Set();
+  for (const dependencyField of INSTALLED_PACKAGE_DEPENDENCY_FIELDS) {
+    if (
+      (isOtherSubspace && dependencyField === 'devDependencies') ||
+      (!isOtherSubspace && dependencyField === 'peerDependencies')
+    ) {
+      continue;
+    }
+    const dependencies: Record<string, string> | undefined = pkg[dependencyField];
+    if (!dependencies) {
+      continue;
+    }
+
+    for (const [dependencyName, versionSpecifier] of Object.entries(dependencies)) {
+      const catalogName: string | undefined = tryParsePnpmCatalogName(versionSpecifier);
+      if (catalogName !== undefined) {
+        if (!isOtherSubspace) {
+          const ownVersion: string | undefined = tryGetPnpmCatalogVersion(
+            settings.subspaceCatalogs,
+            catalogName,
+            dependencyName
+          );
+          if (!ownVersion?.startsWith('workspace:')) {
+            continue;
+          }
+          const packageSpec: string = ownVersion.slice('workspace:'.length);
+          if (isRelativeWorkspacePath(packageSpec)) {
+            if (catalogRoot && findOtherSubspaceProjectByPath(catalogRoot, packageSpec)) {
+              dependencies[dependencyName] = resolveCatalogLocalPath(
+                ownVersion,
+                catalogRoot,
+                projectRelativeFolder
+              );
+            }
+            continue;
+          }
+          const nameEndsAt: number =
+            packageSpec[0] === '@' ? packageSpec.slice(1).indexOf('@') + 1 : packageSpec.indexOf('@');
+          const targetName: string = nameEndsAt > 0 ? packageSpec.slice(0, nameEndsAt) : dependencyName;
+          if (!Object.prototype.hasOwnProperty.call(settings.workspaceProjects, targetName)) {
+            continue;
+          }
+          dependencies[dependencyName] = ownVersion;
+          continue;
+        }
+        const catalogVersion: string = getCatalogVersion(
+          workspaceProject,
+          dependencyName,
+          versionSpecifier,
+          catalogName
+        );
+        if (
+          (dependencyField === 'dependencies' || dependencyField === 'optionalDependencies') &&
+          catalogVersion.startsWith('npm:')
+        ) {
+          registryAliases.add(dependencyName);
+        }
+        dependencies[dependencyName] = resolveCatalogLocalPath(
+          catalogVersion,
+          catalogRoot,
+          projectRelativeFolder
+        );
+      }
+    }
+  }
+  return registryAliases;
+}
+
+function isRelativeWorkspacePath(packageSpec: string): boolean {
+  return packageSpec.startsWith('./') || packageSpec.startsWith('../');
+}
+
+function findOtherSubspaceProjectByPath(
+  baseFolder: string,
+  relativePath: string
+): IWorkspaceProjectInfo | undefined {
+  const targetPath: string = path.resolve(baseFolder, relativePath);
+  return Object.values(settings!.workspaceProjects).find(
+    (project) => path.relative(project.projectRelativeFolder, targetPath) === ''
+  );
+}
+
+function getCatalogVersion(
+  workspaceProject: IWorkspaceProjectInfo,
+  dependencyName: string,
+  versionSpecifier: string,
+  catalogName: string
+): string {
+  const { packageName, subspaceName } = workspaceProject;
+  const subspaceCatalogs: PnpmCatalogs | undefined =
+    subspaceName !== undefined &&
+    settings?.catalogsBySubspaceName &&
+    Object.prototype.hasOwnProperty.call(settings.catalogsBySubspaceName, subspaceName)
+      ? settings.catalogsBySubspaceName[subspaceName]
+      : undefined;
+
+  const catalogVersion: string | undefined = tryGetPnpmCatalogVersion(
+    subspaceCatalogs,
+    catalogName,
+    dependencyName
+  );
+  if (catalogVersion !== undefined) {
+    return catalogVersion;
+  }
+
+  const prefix: string = `The "${packageName}" project depends on "${dependencyName}@${versionSpecifier}", but`;
+  if (!subspaceCatalogs) {
+    throw new Error(`${prefix} no catalogs were found for the "${subspaceName}" subspace.`);
+  } else if (!Object.prototype.hasOwnProperty.call(subspaceCatalogs, catalogName)) {
+    throw new Error(`${prefix} the "${subspaceName}" subspace does not define a "${catalogName}" catalog.`);
+  } else {
+    throw new Error(
+      `${prefix} the "${catalogName}" catalog of the "${subspaceName}" subspace has no "${dependencyName}" entry.`
+    );
+  }
 }
 
 // Rewrite rush project referenced in split workspace.
 // For example: "project-a": "workspace:*" --> "project-a": "link:../../project-a"
 function rewriteRushProjectVersions(
   packageName: string,
-  dependencies: { [dependencyName: string]: string } | undefined
+  dependencies: { [dependencyName: string]: string } | undefined,
+  registryAliases?: ReadonlySet<string>,
+  rewriteNpmAliases: boolean = true
 ): void {
   if (!dependencies) {
     return;
@@ -88,10 +244,29 @@ function rewriteRushProjectVersions(
     const currentVersion: string = dependencies[dependencyName];
 
     if (currentVersion.startsWith('workspace:')) {
-      const workspaceProjectInfo: IWorkspaceProjectInfo | undefined =
-        settings.workspaceProjects[dependencyName];
+      const packageSpec: string = currentVersion.slice('workspace:'.length);
+      if (isRelativeWorkspacePath(packageSpec)) {
+        const targetProject: IWorkspaceProjectInfo | undefined = findOtherSubspaceProjectByPath(
+          workspaceProject.projectRelativeFolder,
+          packageSpec
+        );
+        if (targetProject) {
+          const relativePath: string = path
+            .relative(workspaceProject.projectRelativeFolder, targetProject.projectRelativeFolder)
+            .split(path.sep)
+            .join(path.posix.sep);
+          const protocol: string = workspaceProject.injectedDependencies.includes(dependencyName)
+            ? 'file:'
+            : 'link:';
+          dependencies[dependencyName] = protocol + relativePath;
+        }
+        continue;
+      }
+      const nameEndsAt: number =
+        packageSpec[0] === '@' ? packageSpec.slice(1).indexOf('@') + 1 : packageSpec.indexOf('@');
+      const targetName: string = nameEndsAt > 0 ? packageSpec.slice(0, nameEndsAt) : dependencyName;
+      const workspaceProjectInfo: IWorkspaceProjectInfo | undefined = settings.workspaceProjects[targetName];
       if (workspaceProjectInfo) {
-        // Case 1. "<package_name>": "workspace:*"
         let workspaceVersionProtocol: string = 'link:';
 
         const injectedDependenciesSet: ReadonlySet<string> = new Set(workspaceProject.injectedDependencies);
@@ -105,13 +280,8 @@ function rewriteRushProjectVersions(
         relativePath = relativePath.split(path.sep).join(path.posix.sep);
         const newVersion: string = workspaceVersionProtocol + relativePath;
         dependencies[dependencyName] = newVersion;
-      } else {
-        // Case 2. "<alias>": "workspace:<aliased_package_name>@<version>"
-        const packageSpec: string = currentVersion.slice('workspace:'.length);
-        const nameEndsAt: number =
-          packageSpec[0] === '@' ? packageSpec.slice(1).indexOf('@') + 1 : packageSpec.indexOf('@');
-        const aliasedPackageName: string = nameEndsAt > 0 ? packageSpec.slice(0, nameEndsAt) : packageSpec;
-        // const depVersion: string = nameEndsAt > 0 ? packageSpec.slice(nameEndsAt + 1) : '';
+      } else if (nameEndsAt <= 0) {
+        const aliasedPackageName: string = packageSpec;
         const aliasedWorkspaceProjectInfo: IWorkspaceProjectInfo | undefined =
           settings.workspaceProjects[aliasedPackageName];
         if (aliasedWorkspaceProjectInfo) {
@@ -121,11 +291,18 @@ function rewriteRushProjectVersions(
               aliasedWorkspaceProjectInfo.projectRelativeFolder
             )
           );
-          const newVersion: string = 'link:' + relativePath;
+          const protocol: string = workspaceProject.injectedDependencies.includes(dependencyName)
+            ? 'file:'
+            : 'link:';
+          const newVersion: string = protocol + relativePath.split(path.sep).join(path.posix.sep);
           dependencies[dependencyName] = newVersion;
         }
       }
-    } else if (currentVersion.startsWith('npm:')) {
+    } else if (
+      rewriteNpmAliases &&
+      currentVersion.startsWith('npm:') &&
+      !registryAliases?.has(dependencyName)
+    ) {
       // Case 3. "<alias>": "npm:<package_name>@<dep_version>"
       const packageSpec: string = currentVersion.slice('npm:'.length);
       const nameEndsAt: number =
@@ -160,8 +337,10 @@ export const hooks: IPnpmfileHooks = {
   // Rewrite workspace protocol to link protocol for non split workspace projects
   readPackage: (pkg: IPackageJson, context: IPnpmfileContext) => {
     context = init(context);
-    rewriteRushProjectVersions(pkg.name, pkg.dependencies);
+    const registryAliases: Set<string> = resolveOtherSubspaceCatalogReferences(pkg);
+    rewriteRushProjectVersions(pkg.name, pkg.dependencies, registryAliases);
     rewriteRushProjectVersions(pkg.name, pkg.devDependencies);
+    rewriteRushProjectVersions(pkg.name, pkg.optionalDependencies, registryAliases, false);
     return userPnpmfile?.hooks?.readPackage ? userPnpmfile.hooks.readPackage(pkg, context) : pkg;
   },
 
