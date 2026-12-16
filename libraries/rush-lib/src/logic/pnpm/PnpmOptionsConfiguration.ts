@@ -53,6 +53,10 @@ const RUSH_MANAGED_PNPM_WORKSPACE_SETTINGS: ReadonlyMap<string, string> = new Ma
   ['globalPnpmfile', 'Use the .pnpmfile.cjs file in the Rush configuration folder instead.']
 ]);
 
+// Each options instance belongs to a single Rush configuration, possibly shared by several subspaces.
+export const invalidateProjectGraphByPnpmOptions: WeakMap<PnpmOptionsConfiguration, () => void> =
+  new WeakMap();
+
 /**
  * This represents the available PNPM store options
  * @public
@@ -790,6 +794,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     // The "rush update" that follows "rush-pnpm up" runs in this process and must see the new catalogs
     this.#globalCatalogs = catalogs;
     this.#json.globalCatalogs = catalogs;
+    invalidateProjectGraphByPnpmOptions.get(this)?.();
     await JsonFile.saveAsync(this.#json, this.#getJsonFilenameOrThrow(), {
       updateExistingFile: true,
       ignoreUndefinedValues: true

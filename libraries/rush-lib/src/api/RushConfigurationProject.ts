@@ -12,7 +12,14 @@ import type { VersionPolicy, LockStepVersionPolicy } from './VersionPolicy';
 import type { PackageJsonEditor } from './PackageJsonEditor';
 import { RushConstants } from '../logic/RushConstants';
 import { PackageNameParsers } from './PackageNameParsers';
-import { DependencySpecifier, DependencySpecifierType } from '../logic/DependencySpecifier';
+import { type DependencySpecifier, DependencySpecifierType } from '../logic/DependencySpecifier';
+import { getEffectivePnpmOptions } from '../logic/pnpm/EffectivePnpmOptions';
+import { invalidateProjectGraphByPnpmOptions } from '../logic/pnpm/PnpmOptionsConfiguration';
+import { PNPM_CATALOG_PROTOCOL } from '../logic/pnpm/PnpmCatalogReference';
+import {
+  getProjectDependencySpecifier,
+  tryGetProjectDependency
+} from '../logic/pnpm/ProjectDependencySpecifier';
 import { SaveCallbackPackageJsonEditor } from './SaveCallbackPackageJsonEditor';
 import type { Subspace } from './Subspace';
 
@@ -405,7 +412,8 @@ export class RushConfigurationProject {
     let dependencyProjects: Set<RushConfigurationProject> | undefined = this.#dependencyProjects;
     if (!dependencyProjects) {
       this.#dependencyProjects = dependencyProjects = new Set();
-      const { packageJson } = this;
+      const { packageJson, rushConfiguration } = this;
+      let usesCatalogs: boolean = false;
       for (const dependencySet of [
         packageJson.dependencies,
         packageJson.devDependencies,
@@ -413,15 +421,25 @@ export class RushConfigurationProject {
       ]) {
         if (dependencySet) {
           for (const [dependency, version] of Object.entries(dependencySet)) {
-            const dependencySpecifier: DependencySpecifier = DependencySpecifier.parseWithCache(
+            if (
+              dependencySet === packageJson.dependencies &&
+              packageJson.optionalDependencies &&
+              Object.prototype.hasOwnProperty.call(packageJson.optionalDependencies, dependency)
+            ) {
+              continue;
+            }
+            usesCatalogs ||= version.startsWith(PNPM_CATALOG_PROTOCOL);
+            const dependencySpecifier: DependencySpecifier = getProjectDependencySpecifier(
+              this,
               dependency,
               version
             );
-            const dependencyName: string =
-              dependencySpecifier.aliasTarget?.packageName ?? dependencySpecifier.packageName;
             // Skip if we can't find the local project or it's a cyclic dependency
-            const localProject: RushConfigurationProject | undefined =
-              this.rushConfiguration.getProjectByName(dependencyName);
+            const localProject: RushConfigurationProject | undefined = tryGetProjectDependency(
+              this,
+              dependency,
+              version
+            );
             if (localProject && !this.decoupledLocalDependencies.has(dependency)) {
               // Set the value if it's a workspace project, or if we have a local project and the semver is satisfied
               switch (dependencySpecifier.specifierType) {
@@ -439,6 +457,18 @@ export class RushConfigurationProject {
               }
             }
           }
+        }
+      }
+
+      if (usesCatalogs && rushConfiguration.isPnpm) {
+        const { pnpmOptions } = getEffectivePnpmOptions(this.subspace, rushConfiguration);
+        if (!invalidateProjectGraphByPnpmOptions.has(pnpmOptions)) {
+          invalidateProjectGraphByPnpmOptions.set(pnpmOptions, () => {
+            for (const project of rushConfiguration.projects) {
+              project.#dependencyProjects = undefined;
+              project.#consumingProjects = undefined;
+            }
+          });
         }
       }
     }

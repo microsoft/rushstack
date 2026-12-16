@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import type { PnpmCatalogs } from './EffectivePnpmOptions';
 
 export const PNPM_CATALOG_PROTOCOL: 'catalog:' = 'catalog:';
@@ -39,6 +41,36 @@ export function formatPnpmCatalogSpecifier(catalogName: string): string {
   return catalogName === DEFAULT_PNPM_CATALOG_NAME
     ? PNPM_CATALOG_PROTOCOL
     : `${PNPM_CATALOG_PROTOCOL}${catalogName}`;
+}
+
+/** Rebase local catalog entries from the owning workspace to the package that declares the dependency. */
+export function resolveCatalogLocalPath(
+  version: string,
+  catalogRoot: string | undefined,
+  projectFolder: string
+): string {
+  if (!catalogRoot) {
+    return version;
+  }
+
+  const protocolMatch: RegExpMatchArray | null = /^(file:|link:|workspace:)(.*)$/.exec(version);
+  const protocol: string = protocolMatch?.[1] ?? '';
+  const localPath: string = protocolMatch?.[2] ?? version;
+  if (
+    ((!protocol || protocol === 'workspace:') &&
+      !localPath.startsWith('./') &&
+      !localPath.startsWith('../')) ||
+    localPath.startsWith('//') ||
+    path.isAbsolute(localPath)
+  ) {
+    return version;
+  }
+
+  const relativePath: string = path
+    .relative(projectFolder, path.join(catalogRoot, localPath))
+    .split(path.sep)
+    .join(path.posix.sep);
+  return protocol + (relativePath.startsWith('.') ? relativePath : `./${relativePath}`);
 }
 
 export function tryGetPnpmCatalogVersion(
