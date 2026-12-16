@@ -10,7 +10,11 @@ export class UpdateAutoinstallerAction extends BaseAutoinstallerAction {
     super({
       actionName: 'update-autoinstaller',
       summary: 'Updates autoinstaller package dependencies',
-      documentation: 'Use this command to regenerate the shrinkwrap file for an autoinstaller folder.',
+      documentation:
+        'Use this command to regenerate the shrinkwrap file for an autoinstaller folder. ' +
+        'With PNPM 11 or newer, configure the autoinstaller in its own pnpm-workspace.yaml. ' +
+        'If package.json still contains supported pnpm settings, Rush generates that YAML instead. ' +
+        'To manage it yourself, remove the pnpm field and replace the generated file.',
       parser
     });
   }
