@@ -703,6 +703,36 @@ export function isVariableSetInNpmrcFile(
 }
 
 /**
+ * Returns the names of the settings in the `.npmrc` file in the specified folder, excluding comments and
+ * settings that reference undefined environment variables.  The `[]` suffix of array settings is removed.
+ */
+export function getNpmrcSettingNames(
+  sourceNpmrcFolder: string,
+  supportEnvVarFallbackSyntax: boolean
+): Set<string> {
+  const settingNames: Set<string> = new Set();
+  const sourceNpmrcPath: string = `${sourceNpmrcFolder}/.npmrc`;
+  if (!fs.existsSync(sourceNpmrcPath)) {
+    return settingNames;
+  }
+
+  const trimmedNpmrcFile: string = _trimNpmrcFile({
+    sourceNpmrcPath,
+    supportEnvVarFallbackSyntax,
+    filterNpmIncompatibleProperties: false
+  });
+
+  for (const line of trimmedNpmrcFile.split('\n')) {
+    const match: RegExpMatchArray | null = line.match(/^([^#;=\[\s][^=\[\s]*)(?:\[\])?\s*=/);
+    if (match) {
+      settingNames.add(match[1]);
+    }
+  }
+
+  return settingNames;
+}
+
+/**
  * Options for {@link getNpmrcEnvironmentVariables}.
  */
 export interface IGetNpmrcEnvironmentVariablesOptions {

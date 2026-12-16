@@ -16,3 +16,9 @@ export const PNPM_SHRINKWRAP_YAML_FORMAT: IYamlDumpOptions = {
   noRefs: true,
   sortKeys: true
 };
+
+// Unlike lockfile metadata, the order of nested settings such as packageExtensions is significant.
+export const PNPM_WORKSPACE_YAML_FORMAT: IYamlDumpOptions = {
+  ...PNPM_SHRINKWRAP_YAML_FORMAT,
+  sortKeys: false
+};

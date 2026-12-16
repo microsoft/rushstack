@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Add a \"pnpmWorkspaceSettings\" field to pnpm-config.json for PNPM settings such as \"hoistPattern\", \"publicHoistPattern\", or \"nodeLinker\", which Rush writes to the generated pnpm-workspace.yaml file. PNPM 11 and newer ignore these settings in .npmrc, and Rush now warns when .npmrc contains them.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "223556219+Copilot@users.noreply.github.com"
+}

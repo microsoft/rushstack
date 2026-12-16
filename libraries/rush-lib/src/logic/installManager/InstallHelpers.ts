@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import * as semver from 'semver';
 
 import {
@@ -8,7 +10,8 @@ import {
   FileSystem,
   type IPackageJson,
   JsonFile,
-  LockFile
+  LockFile,
+  Path
 } from '@rushstack/node-core-library';
 import { Colorize, type ITerminal } from '@rushstack/terminal';
 
@@ -22,7 +25,7 @@ import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration'
 import { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import { merge } from '../../utilities/objectUtilities';
-import { getNpmrcEnvironmentVariables } from '../../utilities/npmrcUtilities';
+import { getNpmrcEnvironmentVariables, getNpmrcSettingNames } from '../../utilities/npmrcUtilities';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
 
@@ -139,6 +142,19 @@ export class InstallHelpers {
       return undefined;
     }
 
+    const pnpmVersion: string = rushConfiguration.packageManagerToolVersion;
+    const isPnpm11: boolean = semver.gte(pnpmVersion, '11.0.0');
+    if (isPnpm11 && !rushConfiguration.pnpmOptions.useWorkspaces) {
+      throw new Error(
+        `PNPM ${pnpmVersion} requires "useWorkspaces": true in ` +
+          `pnpm-config.json. PNPM 11 and newer read install settings from pnpm-workspace.yaml.`
+      );
+    }
+
+    const { pnpmOptions, pnpmConfigFilePath: pnpmConfigLocation } = getEffectivePnpmOptions(
+      subspace,
+      rushConfiguration
+    );
     const {
       globalOverrides = {},
       globalPackageExtensions,
@@ -156,13 +172,9 @@ export class InstallHelpers {
       trustPolicyExclude,
       // NOTE: the pnpm setting is `trustPolicyIgnoreAfter`, but the rush pnpm setting is `trustPolicyIgnoreAfterMinutes`
       trustPolicyIgnoreAfterMinutes: trustPolicyIgnoreAfter,
-      unsupportedPackageJsonSettings
-    } = getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions;
-
-    const pnpmVersion: string = rushConfiguration.packageManagerToolVersion;
-    const isPnpm11: boolean = semver.gte(pnpmVersion, '11.0.0');
-    // Example: "C:\MyRepo\common\config\rush\pnpm-config.json"
-    const pnpmConfigLocation: string = `${rushConfiguration.commonRushConfigFolder}/${RushConstants.pnpmConfigFilename}`;
+      unsupportedPackageJsonSettings,
+      pnpmWorkspaceSettings
+    } = pnpmOptions;
 
     //
     // Derive the "pnpm" field of common/temp/package.json
@@ -326,12 +338,47 @@ export class InstallHelpers {
     workspaceFile.minimumReleaseAge = minimumReleaseAgeMinutes;
     workspaceFile.minimumReleaseAgeExclude = minimumReleaseAgeExclude;
 
+    const hasPnpmWorkspaceSettings: boolean =
+      !!pnpmWorkspaceSettings && Object.keys(pnpmWorkspaceSettings).length > 0;
+    if (hasPnpmWorkspaceSettings && !rushConfiguration.pnpmOptions.useWorkspaces) {
+      throw new Error(
+        `The "pnpmWorkspaceSettings" field in ${pnpmConfigLocation} requires "useWorkspaces": true.`
+      );
+    }
+    if (hasPnpmWorkspaceSettings && semver.lt(pnpmVersion, '10.6.0')) {
+      terminal.writeWarningLine(
+        Colorize.yellow(
+          `Your version of pnpm (${pnpmVersion}) ` +
+            `doesn't support the "pnpmWorkspaceSettings" field in ` +
+            `${pnpmConfigLocation}. ` +
+            'Remove this field or upgrade to pnpm 10.6.0 or newer.'
+        )
+      );
+    } else if (hasPnpmWorkspaceSettings && pnpmWorkspaceSettings) {
+      if (pnpmWorkspaceSettings.lockfile === false || pnpmWorkspaceSettings.sharedWorkspaceLockfile === false) {
+        throw new Error(
+          `The "pnpmWorkspaceSettings" field in ${pnpmConfigLocation} cannot disable the shared PNPM lockfile.`
+        );
+      }
+      const { lockfileDir } = pnpmWorkspaceSettings;
+      if (typeof lockfileDir === 'string') {
+        const workspaceDir: string = subspace.getSubspaceTempFolderPath();
+        if (!Path.isEqual(workspaceDir, path.resolve(workspaceDir, lockfileDir))) {
+          throw new Error(
+            `The "lockfileDir" setting in ${pnpmConfigLocation} must point to the PNPM workspace root.`
+          );
+        }
+      }
+      workspaceFile.additionalSettings = pnpmWorkspaceSettings;
+    }
+
     // pnpm 11 no longer reads the "pnpm" field of package.json, so for pnpm 11+ we don't generate
     // it at all; every setting is written to common/temp/pnpm-workspace.yaml instead.
     // See https://github.com/microsoft/rushstack/issues/5837
     let packageJsonPnpmSection: ICommonPackageJsonPnpmSection | undefined;
 
     if (isPnpm11) {
+      warnAboutIgnoredNpmrcSettings(rushConfiguration, subspace, pnpmOptions, terminal);
       workspaceFile.overrides = globalOverrides;
       workspaceFile.packageExtensions = globalPackageExtensions;
       workspaceFile.peerDependencyRules = globalPeerDependencyRules;
@@ -571,6 +618,91 @@ export class InstallHelpers {
       lock.release();
     }
   }
+}
+
+/**
+ * PNPM settings that PNPM 10 and earlier read from `.npmrc`, but PNPM 11 and newer read only from
+ * `pnpm-workspace.yaml`. ("auto-install-peers" and "resolution-mode" are reported separately, since
+ * Rush provides them using its own pnpm-config.json settings.)
+ */
+const NPMRC_SETTINGS_MOVED_TO_PNPM_WORKSPACE: ReadonlySet<string> = new Set([
+  'block-exotic-subdeps',
+  'dedupe-direct-deps',
+  'dedupe-injected-deps',
+  'dedupe-peer-dependents',
+  'enable-pre-post-scripts',
+  'engine-strict',
+  'hoist',
+  'hoist-pattern',
+  'hoist-workspace-packages',
+  'ignore-scripts',
+  'inject-workspace-packages',
+  'node-linker',
+  'package-import-method',
+  'peers-suffix-max-length',
+  'prefer-workspace-packages',
+  'public-hoist-pattern',
+  'shamefully-hoist',
+  'side-effects-cache',
+  'side-effects-cache-readonly',
+  'strict-dep-builds',
+  'symlink',
+  'verify-store-integrity',
+  'virtual-store-dir',
+  'virtual-store-dir-max-length'
+]);
+
+const NPMRC_POLICY_SETTINGS: ReadonlyMap<string, keyof PnpmOptionsConfiguration> = new Map([
+  ['trust-policy', 'trustPolicy'],
+  ['trust-policy-exclude', 'trustPolicyExclude'],
+  ['trust-policy-ignore-after', 'trustPolicyIgnoreAfterMinutes'],
+  ['minimum-release-age', 'minimumReleaseAgeMinutes'],
+  ['minimum-release-age-exclude', 'minimumReleaseAgeExclude']
+]);
+
+function warnAboutIgnoredNpmrcSettings(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  pnpmOptions: PnpmOptionsConfiguration,
+  terminal: ITerminal
+): void {
+  const settingNames: Set<string> = getNpmrcSettingNames(subspace.getSubspaceConfigFolderPath(), true);
+  if (rushConfiguration.subspacesFeatureEnabled) {
+    // Rush merges the common .npmrc into the file that it generates for each subspace.
+    for (const settingName of getNpmrcSettingNames(rushConfiguration.commonRushConfigFolder, true)) {
+      settingNames.add(settingName);
+    }
+  }
+
+  const ignoredSettingNames: string[] = [];
+  for (const settingName of settingNames) {
+    const policyField: keyof PnpmOptionsConfiguration | undefined = NPMRC_POLICY_SETTINGS.get(settingName);
+    if (policyField && pnpmOptions[policyField] === undefined) {
+      terminal.writeWarningLine(
+        `PNPM ${rushConfiguration.packageManagerToolVersion} ignores "${settingName}" in .npmrc. ` +
+          `Set "${policyField}" in pnpm-config.json instead.`
+      );
+    } else if (
+      NPMRC_SETTINGS_MOVED_TO_PNPM_WORKSPACE.has(settingName) &&
+      !Object.prototype.hasOwnProperty.call(pnpmOptions.pnpmWorkspaceSettings ?? {}, toCamelCase(settingName))
+    ) {
+      ignoredSettingNames.push(settingName);
+    }
+  }
+
+  if (ignoredSettingNames.length > 0) {
+    ignoredSettingNames.sort();
+    terminal.writeWarningLine(
+      `PNPM ${rushConfiguration.packageManagerToolVersion} ignores these .npmrc settings: ` +
+        `${ignoredSettingNames.map((settingName) => `"${settingName}"`).join(', ')}. Specify them in the ` +
+        `"pnpmWorkspaceSettings" field of pnpm-config.json instead, using camelCase names such as ` +
+        `"${toCamelCase(ignoredSettingNames[0])}".`
+    );
+  }
+}
+
+function toCamelCase(settingName: string): string {
+  return settingName.replace(/-([a-z])/g, (match: string, letter: string) => letter.toUpperCase());
 }
 
 // Helper for getPackageManagerEnvironment
