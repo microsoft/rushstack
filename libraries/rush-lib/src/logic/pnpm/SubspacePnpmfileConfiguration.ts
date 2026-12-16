@@ -13,7 +13,7 @@ import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageMan
 import { RushConstants } from '../RushConstants';
 import type { Subspace } from '../../api/Subspace';
 import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
-import { getEffectivePnpmCatalogs, getEffectivePnpmOptions, type PnpmCatalogs } from './EffectivePnpmOptions';
+import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
 
 /**
  * Loads PNPM's pnpmfile.js configuration, and invokes it to preprocess package.json files,
@@ -76,8 +76,7 @@ export class SubspacePnpmfileConfiguration {
         packageName,
         projectRelativeFolder,
         packageVersion: packageJson.version,
-        injectedDependencies: Array.from(projectNameToInjectedDependenciesMap.get(packageName) || []),
-        subspaceName: project.subspace.subspaceName
+        injectedDependencies: Array.from(projectNameToInjectedDependenciesMap.get(packageName) || [])
       };
       (subspace.contains(project) ? subspaceProjects : workspaceProjects)[packageName] = workspaceProjectInfo;
     }
@@ -87,15 +86,6 @@ export class SubspacePnpmfileConfiguration {
       subspaceProjects,
       semverPath: Import.resolveModule({ modulePath: 'semver', baseFolderPath: __dirname })
     };
-
-    const catalogsBySubspaceName: Record<string, PnpmCatalogs> | undefined = _getInjectedProjectCatalogs(
-      rushConfiguration,
-      subspace,
-      projectNameToInjectedDependenciesMap
-    );
-    if (catalogsBySubspaceName) {
-      settings.catalogsBySubspaceName = catalogsBySubspaceName;
-    }
 
     // common/config/subspaces/<subspace_name>/.pnpmfile.cjs
     const userPnpmfilePath: string = path.join(
@@ -108,35 +98,6 @@ export class SubspacePnpmfileConfiguration {
 
     return settings;
   }
-}
-
-function _getInjectedProjectCatalogs(
-  rushConfiguration: RushConfiguration,
-  subspace: Subspace,
-  projectNameToInjectedDependenciesMap: Map<string, Set<string>>
-): Record<string, PnpmCatalogs> | undefined {
-  let result: Record<string, PnpmCatalogs> | undefined;
-  const visitedSubspaceNames: Set<string> = new Set([subspace.subspaceName]);
-  for (const injectedDependencies of projectNameToInjectedDependenciesMap.values()) {
-    for (const injectedDependencyName of injectedDependencies) {
-      const injectedProject: RushConfigurationProject | undefined =
-        rushConfiguration.getProjectByName(injectedDependencyName);
-      if (!injectedProject || visitedSubspaceNames.has(injectedProject.subspace.subspaceName)) {
-        continue;
-      }
-
-      visitedSubspaceNames.add(injectedProject.subspace.subspaceName);
-      const catalogs: PnpmCatalogs | undefined = getEffectivePnpmCatalogs(
-        injectedProject.subspace,
-        rushConfiguration
-      );
-      if (catalogs) {
-        (result ??= {})[injectedProject.subspace.subspaceName] = catalogs;
-      }
-    }
-  }
-
-  return result;
 }
 
 function _getProjectNameToInjectedDependenciesMap(

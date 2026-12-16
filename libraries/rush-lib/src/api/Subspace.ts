@@ -15,8 +15,7 @@ import { CommonVersionsConfiguration } from './CommonVersionsConfiguration';
 import { RepoStateFile } from '../logic/RepoStateFile';
 import type { PnpmPackageManager } from './packageManager/PnpmPackageManager';
 import { PnpmOptionsConfiguration } from '../logic/pnpm/PnpmOptionsConfiguration';
-import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../logic/pnpm/EffectivePnpmOptions';
-import { tryGetPnpmCatalogVersion, tryParsePnpmCatalogName } from '../logic/pnpm/PnpmCatalogReference';
+import { getEffectivePnpmCatalogs } from '../logic/pnpm/EffectivePnpmOptions';
 import { SubspacePnpmfileConfiguration } from '../logic/pnpm/SubspacePnpmfileConfiguration';
 import type { ISubspacePnpmfileShimSettings } from '../logic/pnpm/IPnpmfile';
 
@@ -467,26 +466,6 @@ export class Subspace {
       this.#rushConfiguration.projects.map((rushProject) => rushProject.packageName)
     );
 
-    const catalogsBySubspaceName: Map<string, PnpmCatalogs | undefined> = new Map();
-    const getOtherSubspaceCatalogs: (rushProject: RushConfigurationProject) => PnpmCatalogs | undefined = (
-      rushProject: RushConfigurationProject
-    ) => {
-      // PNPM resolves the catalog references of this subspace's own projects
-      if (this.contains(rushProject)) {
-        return undefined;
-      }
-
-      const { subspace } = rushProject;
-      if (!catalogsBySubspaceName.has(subspace.subspaceName)) {
-        catalogsBySubspaceName.set(
-          subspace.subspaceName,
-          getEffectivePnpmCatalogs(subspace, this.#rushConfiguration)
-        );
-      }
-
-      return catalogsBySubspaceName.get(subspace.subspaceName);
-    };
-
     // get all related package.json
     while (relatedProjects.length > 0) {
       const rushProject: RushConfigurationProject = relatedProjects.pop()!;
@@ -512,14 +491,12 @@ export class Subspace {
         }
       }
 
-      // Hash the resolved versions so that editing a catalog entry triggers a reinstall
-      const catalogs: PnpmCatalogs | undefined = getOtherSubspaceCatalogs(rushProject);
       allPackageJson.push({
         name,
         bin,
-        dependencies: _resolveCatalogReferences(dependencies, catalogs),
-        peerDependencies: _resolveCatalogReferences(peerDependencies, catalogs),
-        optionalDependencies: _resolveCatalogReferences(optionalDependencies, catalogs),
+        dependencies,
+        peerDependencies,
+        optionalDependencies,
         dependenciesMeta,
         peerDependenciesMeta,
         resolutions
@@ -539,30 +516,4 @@ export class Subspace {
 
     return packageJsonInjectedDependenciesHash;
   }
-}
-
-function _resolveCatalogReferences(
-  dependencies: Record<string, string> | undefined,
-  catalogs: PnpmCatalogs | undefined
-): Record<string, string> | undefined {
-  if (!dependencies || !catalogs) {
-    return dependencies;
-  }
-
-  let result: Record<string, string> | undefined;
-  for (const [dependencyName, versionSpecifier] of Object.entries(dependencies)) {
-    const catalogName: string | undefined = tryParsePnpmCatalogName(versionSpecifier);
-    if (catalogName !== undefined) {
-      const catalogVersion: string | undefined = tryGetPnpmCatalogVersion(
-        catalogs,
-        catalogName,
-        dependencyName
-      );
-      if (catalogVersion !== undefined) {
-        (result ??= { ...dependencies })[dependencyName] = catalogVersion;
-      }
-    }
-  }
-
-  return result ?? dependencies;
 }
