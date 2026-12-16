@@ -899,6 +899,27 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return this.importers.get(importerKey);
   }
 
+  public hasUnselectedWorkspaceLinks(selectedImporters: ReadonlySet<string>): boolean {
+    for (const key of selectedImporters) {
+      const importer: IPnpmShrinkwrapImporterYaml | undefined = this.getImporter(key);
+      if (!importer) {
+        continue;
+      }
+      for (const group of [importer.dependencies, importer.devDependencies, importer.optionalDependencies]) {
+        for (const ref of Object.values(group ?? {})) {
+          const version: string = normalizePnpmVersionSpecifier(ref);
+          if (version.startsWith('link:')) {
+            const target: string = path.posix.join(key, version.slice('link:'.length));
+            if (!selectedImporters.has(target) && this.importers.has(target)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   public getIntegrityForImporter(importerKey: string): Map<string, string> | undefined {
     // This logic formerly lived in PnpmProjectShrinkwrapFile. Moving it here allows caching of the external
     // dependency integrity relationships across projects
@@ -1296,8 +1317,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         // In a package snapshot, link: paths are resolved relative to the pnpm workspace root,
         // which means they are already direct keys into the importer map.
         const targetKey: string = normalizedVersion.slice('link:'.length);
-        const linkedIntegrities: Map<string, string> | undefined =
-          this.getIntegrityForImporter(targetKey);
+        const linkedIntegrities: Map<string, string> | undefined = this.getIntegrityForImporter(targetKey);
         if (linkedIntegrities) {
           for (const [dep, integrity] of linkedIntegrities) {
             integrityMap.set(dep, integrity);
@@ -1321,9 +1341,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   /**
    * Gets the package description for a tempProject from the shrinkwrap file.
    */
-  #getPackageDescription(
-    tempProjectDependencyKey: string
-  ): IPnpmShrinkwrapDependencyYaml | undefined {
+  #getPackageDescription(tempProjectDependencyKey: string): IPnpmShrinkwrapDependencyYaml | undefined {
     const packageDescription: IPnpmShrinkwrapDependencyYaml | undefined =
       this.packages.get(tempProjectDependencyKey);
 

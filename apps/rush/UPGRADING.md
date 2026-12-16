@@ -20,6 +20,48 @@ the new field.
    on frozen installs. Rush rechecks the installation when the default hook changes. PNPM 11+
    prefers `.pnpmfile.mjs` over `.pnpmfile.cjs` when both are present.
 3. Use a clean checkout and run `rush install` followed by a representative production build.
+   If `virtualStoreDir` is outside the subspace's `node_modules`, give the checkout a **new, empty
+   virtual store** when changing PNPM layout settings such as `virtualStoreDirMaxLength`. Keep the old
+   store for rollback. The content-addressable store (`storeDir` or `RUSH_PNPM_STORE_PATH`) can be
+   reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
+   Rush checks for an in-place external store resize before invoking PNPM 12. Do not rely on this
+   check after removing the install metadata. PNPM 12 can report a successful frozen install and create
+   the new folders while dependencies still point at the old ones. Recreating only the subspace's
+   `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
+   links in selected projects using the previous install records, including PNPM 8's v6 lockfile.
+   For an in-place upgrade, preserve `last-install.flag`, `.modules.yaml` and the old virtual
+   store's `lock.yaml`. Older Rush versions do not track every project's installation across
+   successive filtered installs. Once those records are gone, Rush cannot identify leftover links.
+   Check where Node resolves a dependency **from its parent**, not just whether the expected package
+   folder exists. Rush skips the resize check and the link cleanup for installs that use PNPM's
+   global virtual store (`RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE`), which other checkouts share.
+4. Use `rush install --to <project>` to include workspace dependencies, or `--only <project>`
+   to pass just the selected project to PNPM. When a filter excludes a linked workspace project,
+   PNPM 12 (starting with 12.15) can reject a valid `workspace:` link as outdated. Rush checks
+   the frozen lockfile with all workspace manifests visible, then installs with the original
+   filters. Subspaces with injected dependencies instead use `--no-frozen-lockfile` with
+   `--prefer-frozen-lockfile` after Rush's own validation, since PNPM can reject those dependencies
+   even with all the manifests present.
+
+   If a `.pnpmfile.cjs` hook redirects a **published package's** dependency to a workspace project,
+   PNPM may report `ERR_PNPM_LOCAL_SUBDEP_NOT_ALLOWED` during the filtered install. The second
+   invocation verifies the lockfile without the live manifests used in the first check. Declare
+   each intended redirect explicitly in `pnpm-config.json`, for example:
+
+   ```json
+   {
+     "globalOverrides": {
+       "published-parent@1.2.3>child-alias": "link:../../libraries/local-child"
+     }
+   }
+   ```
+
+   Resolve the path from the subspace's generated `pnpm-workspace.yaml` directory (`common/temp`
+   in this example). Verify the parent version, dependency name and target against the intended
+   hook behavior, not just the lockfile. Review the resulting lockfile and retest both a full
+   install and `--only` when upgrading the parent or moving the project. If a selected project
+   depends on that published parent, PNPM can also install dependencies of the redirected
+   workspace project, even though Rush did not add it to the filter.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

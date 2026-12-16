@@ -126,14 +126,21 @@ export class LastInstallFlag extends FlagFile<Partial<ILastInstallFlagJson>> {
     return this.#isValidAsync(true, options);
   }
 
+  public async tryLoadStateAsync(): Promise<Partial<ILastInstallFlagJson> | undefined> {
+    try {
+      return await JsonFile.loadAsync(this.path);
+    } catch (err) {
+      // A missing or corrupt marker cannot establish a successful prior install.
+      return undefined;
+    }
+  }
+
   async #isValidAsync(
     checkValidAndReportStoreIssues: boolean,
     { rushVerb = 'update', statePropertiesToIgnore }: ILockfileValidityCheckOptions = {}
   ): Promise<boolean> {
-    let oldState: JsonObject;
-    try {
-      oldState = await JsonFile.loadAsync(this.path);
-    } catch (err) {
+    const oldState: Partial<ILastInstallFlagJson> | undefined = await this.tryLoadStateAsync();
+    if (!oldState) {
       return false;
     }
 
@@ -177,18 +184,12 @@ export class LastInstallFlag extends FlagFile<Partial<ILastInstallFlagJson>> {
               return false;
             }
           }
-          // check whether new selected projects are installed
-          if (newState.selectedProjectNames) {
-            if (!oldState.selectedProjectNames) {
-              // used to be a full install
-              return true;
-            } else if (
-              Selection.union(newState.selectedProjectNames, oldState.selectedProjectNames).size ===
-              oldState.selectedProjectNames.length
-            ) {
-              // current selected projects are included in old selected projects
-              return true;
-            }
+          // A subset is reusable only if the rest of the installation state still matches.
+          // In particular, switching PNPM versions must recycle the incompatible modules layout.
+          const { selectedProjectNames: previous, ...oldSettings } = oldState;
+          const { selectedProjectNames: selected, ...newSettings } = newState;
+          if (selected && Objects.areDeepEqual(oldSettings, newSettings)) {
+            return !previous || Selection.union(selected, previous).size === previous.length;
           }
         }
       }

@@ -861,7 +861,12 @@ ${gitLfsHookHandling}
    * Used when invoking the NPM tool.  Appends the common configuration options
    * to the command-line.
    */
-  protected pushConfigurationArgs(args: string[], options: IInstallManagerOptions, subspace: Subspace): void {
+  protected pushConfigurationArgs(
+    args: string[],
+    options: IInstallManagerOptions,
+    subspace: Subspace,
+    validateFilteredLockfile: boolean = false
+  ): void {
     const {
       offline,
       collectLogFile,
@@ -936,7 +941,10 @@ ${gitLfsHookHandling}
 
       const { configuration: experiments } = this.rushConfiguration.experimentsConfiguration;
 
-      if (experiments.usePnpmFrozenLockfileForRushInstall && !allowShrinkwrapUpdates) {
+      if (
+        (experiments.usePnpmFrozenLockfileForRushInstall || validateFilteredLockfile) &&
+        !allowShrinkwrapUpdates
+      ) {
         if (
           semver.gte(this.rushConfiguration.packageManagerToolVersion, '12.0.0') &&
           subspace.getPackageJsonInjectedDependenciesHash(options.variant) !== undefined

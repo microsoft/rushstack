@@ -18,6 +18,31 @@ const PRERELEASE_VERSION: string = '1.4.0-prerelease.0';
 
 describe(PnpmShrinkwrapFile.name, () => {
   describe('lockfiles without package snapshots', () => {
+    it('detects excluded workspace targets by path, including aliases but not external links', () => {
+      const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+        `
+lockfileVersion: '9.0'
+importers:
+  .: {}
+  ../../apps/app:
+    optionalDependencies:
+      alias:
+        specifier: workspace:library@^1
+        version: link:../../packages/library
+  ../../packages/library:
+    devDependencies:
+      external:
+        specifier: link:../external
+        version: link:../external
+`,
+        { subspaceHasNoProjects: false }
+      );
+      const selected: Set<string> = new Set(['../../apps/app']);
+      expect(lockfile.hasUnselectedWorkspaceLinks(selected)).toBe(true);
+      selected.add('../../packages/library');
+      expect(lockfile.hasUnselectedWorkspaceLinks(selected)).toBe(false);
+    });
+
     it.each(["'9.0'", '9.0'])(
       'normalizes workspace-only v9 importers with lockfileVersion %s',
       (lockfileVersion: string) => {
