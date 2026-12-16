@@ -25,16 +25,26 @@ export interface IResolverCacheFile {
 }
 
 // @beta
+export interface IResolverCacheFileV2 {
+    basePath: string;
+    contexts: {
+        version: 2;
+        entries: ISerializedResolveContext[];
+    };
+}
+
+// @beta
 export interface ISerializedResolveContext {
     deps?: Record<string, number>;
     dirInfoFiles?: string[];
-    name: string;
+    hasDescriptionFile?: boolean;
+    name?: string;
     root: string;
 }
 
 // @beta
 export interface IWorkspaceLayoutCacheOptions {
-    cacheData: IResolverCacheFile;
+    cacheData: IResolverCacheFile | IResolverCacheFileV2;
     resolverPathSeparator?: '/' | '\\';
 }
 
