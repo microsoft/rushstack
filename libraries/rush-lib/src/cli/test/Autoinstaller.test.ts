@@ -7,6 +7,7 @@ import { FileSystem } from '@rushstack/node-core-library';
 
 import { Autoinstaller } from '../../logic/Autoinstaller';
 import { InstallHelpers } from '../../logic/installManager/InstallHelpers';
+import { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { RushConstants } from '../../logic/RushConstants';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -25,6 +26,87 @@ describe(Autoinstaller.name, () => {
   afterEach(() => {
     _envIsolation.restore();
     jest.restoreAllMocks();
+  });
+
+  it.each(['prepareAsync', 'updateAsync'] as const)(
+    'rejects unsupported credentials before %s changes autoinstaller files',
+    async (operation) => {
+      const { parser, repoPath } = await getCommandLineParserInstanceAsync(
+        'pluginWithBuildCommandRepo',
+        'update'
+      );
+      Object.defineProperties(parser.rushConfiguration, {
+        packageManager: { value: 'pnpm' },
+        isPnpm: { value: true },
+        shrinkwrapFilename: { value: 'pnpm-lock.yaml' },
+        packageManagerToolVersion: { value: '11.5.3' },
+        packageManagerWrapper: { value: new PnpmPackageManager('11.5.3') }
+      });
+      jest.replaceProperty(parser.rushConfiguration.experimentsConfiguration, 'configuration', {
+        provideNpmrcCredentialsViaEnvironment: true
+      });
+      const ensureSpy = jest
+        .spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync')
+        .mockResolvedValue(undefined);
+      const autoinstallerPath: string = `${repoPath}/common/autoinstallers/plugins`;
+      const files: Record<string, string> = {
+        [`${autoinstallerPath}/pnpm-lock.yaml`]: 'original-lockfile',
+        [`${autoinstallerPath}/node_modules/.pnpm/lock.yaml`]: 'original-internal-lockfile',
+        [`${autoinstallerPath}/node_modules/test-package/index.js`]: 'original-package',
+        [`${autoinstallerPath}/.npmrc`]: 'original-npmrc'
+      };
+      for (const [filePath, content] of Object.entries(files)) {
+        await FileSystem.writeFileAsync(filePath, content, { ensureFolderExists: true });
+      }
+
+      const autoinstaller: Autoinstaller = new Autoinstaller({
+        autoinstallerName: 'plugins',
+        rushConfiguration: parser.rushConfiguration,
+        rushGlobalFolder: parser.rushGlobalFolder
+      });
+      await expect(autoinstaller[operation]()).rejects.toThrow(
+        /provideNpmrcCredentialsViaEnvironment.*not supported/
+      );
+      expect(ensureSpy).not.toHaveBeenCalled();
+      for (const [filePath, content] of Object.entries(files)) {
+        await expect(FileSystem.readFileAsync(filePath)).resolves.toBe(content);
+      }
+    }
+  );
+
+  it('migrates inherited registry settings for both pnpm 11 autoinstaller paths', async () => {
+    const { parser } = await getCommandLineParserInstanceAsync('pluginWithBuildCommandRepo', 'update');
+    Object.defineProperties(parser.rushConfiguration, {
+      packageManager: { value: 'pnpm' },
+      isPnpm: { value: true },
+      shrinkwrapFilename: { value: 'pnpm-lock.yaml' },
+      packageManagerToolVersion: { value: '11.29.0' },
+      packageManagerWrapper: { value: new PnpmPackageManager('11.29.0') }
+    });
+    const environmentSpy = jest.replaceProperty(process, 'env', {
+      NPM_CONFIG_REGISTRY: 'https://autoinstaller.example/'
+    });
+    jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+    jest.spyOn(Utilities, 'syncNpmrc').mockImplementation(() => undefined);
+    const executeSpy = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async (options) => {
+      await FileSystem.ensureFolderAsync(`${options.workingDirectory}/node_modules`);
+      await FileSystem.writeFileAsync(`${options.workingDirectory}/pnpm-lock.yaml`, 'lockfileVersion: 9.0');
+    });
+    const autoinstaller: Autoinstaller = new Autoinstaller({
+      autoinstallerName: 'plugins',
+      rushConfiguration: parser.rushConfiguration,
+      rushGlobalFolder: parser.rushGlobalFolder
+    });
+    try {
+      await autoinstaller.prepareAsync();
+      await autoinstaller.updateAsync();
+      expect(executeSpy).toHaveBeenCalledTimes(2);
+      for (const [options] of executeSpy.mock.calls) {
+        expect(options.environment?.PNPM_CONFIG_REGISTRY).toBe('https://autoinstaller.example/');
+      }
+    } finally {
+      environmentSpy.restore();
+    }
   });
 
   it('moves an existing node_modules folder into the Rush recycler before reinstalling', async () => {

@@ -171,8 +171,9 @@ export interface IExperimentsJson {
    * `.npmrc` file.
    *
    * @remarks
-   * This compatibility workaround applies to PNPM 10.34.2 through 10.x and PNPM 11.5.3 through
-   * versions earlier than 11.6.0. PNPM 11.6.0 and newer support URL-scoped `pnpm_config_//...`
+   * This compatibility workaround applies to PNPM 10.34.2 through 10.x. It is rejected for PNPM
+   * 11.5.3 through versions earlier than 11.6.0, which cannot consume URL-scoped environment
+   * credentials. PNPM 11.6.0 and newer support URL-scoped `pnpm_config_//...`
    * environment variables, which should be supplied directly by CI so the trusted environment binds
    * each credential to its registry. Dynamic registry and proxy settings must likewise be supplied
    * through trusted user, global, CLI, or environment configuration rather than a project `.npmrc`.

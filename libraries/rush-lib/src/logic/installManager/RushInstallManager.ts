@@ -512,9 +512,6 @@ export class RushInstallManager extends BaseInstallManager {
       this.rushConfiguration,
       { ...this.options, npmrcFolder: subspace.getSubspaceTempFolderPath() }
     );
-    const keepEnvironment: boolean = InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(
-      this.rushConfiguration
-    );
 
     const commonNodeModulesFolder: string = path.join(
       this.rushConfiguration.commonTempFolder,
@@ -632,8 +629,7 @@ export class RushInstallManager extends BaseInstallManager {
         args: installArgs,
         workingDirectory: this.rushConfiguration.commonTempFolder,
         environment: packageManagerEnv,
-        keepEnvironment,
-        useShell: !keepEnvironment,
+        ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration),
         suppressOutput: false
       },
       this.options.maxInstallAttempts,

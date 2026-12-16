@@ -19,13 +19,18 @@ import { LastInstallFlag } from '../../api/LastInstallFlag';
 import type { PackageManagerName } from '../../api/packageManager/PackageManager';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
-import { Utilities } from '../../utilities/Utilities';
+import { type IExecuteCommandOptions, Utilities } from '../../utilities/Utilities';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
 import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import { merge } from '../../utilities/objectUtilities';
-import { getNpmrcEnvironmentVariables, getNpmrcSettingNames } from '../../utilities/npmrcUtilities';
+import {
+  getNpmrcEnvironmentVariables,
+  getNpmrcSettingNames,
+  isSensitiveNpmConfigEnvironmentVariable,
+  normalizePnpmEnvironmentVariables
+} from '../../utilities/npmrcUtilities';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
 
@@ -443,13 +448,34 @@ export class InstallHelpers {
       return false;
     }
 
-    // PNPM 11.6.0 added URL-scoped `pnpm_config_//...` credentials, which let CI bind a token to
-    // a registry without deriving that trusted binding from repository-controlled configuration.
-    // Keep this compatibility workaround only for patched versions that lack that native path.
-    return (
-      (semver.gte(packageManagerToolVersion, '10.34.2') && semver.lt(packageManagerToolVersion, '11.0.0')) ||
-      (semver.gte(packageManagerToolVersion, '11.5.3') && semver.lt(packageManagerToolVersion, '11.6.0'))
-    );
+    if (semver.gte(packageManagerToolVersion, '11.5.3') && semver.lt(packageManagerToolVersion, '11.6.0')) {
+      throw new Error(
+        `The "provideNpmrcCredentialsViaEnvironment" experiment is not supported with PNPM ` +
+          `${packageManagerToolVersion}: this version cannot consume URL-scoped environment credentials. ` +
+          `Disable the experiment and use trusted user-level .npmrc credentials, or upgrade to PNPM 11.6.0 ` +
+          `or newer and provide URL-scoped pnpm_config_//... credentials. See the Rush upgrade notes.`
+      );
+    }
+
+    return semver.gte(packageManagerToolVersion, '10.34.2') && semver.lt(packageManagerToolVersion, '11.0.0');
+  }
+
+  /**
+   * POSIX shells can discard URL-scoped configuration names. PNPM 11+ accepts them directly,
+   * independently of the earlier experiment that extracts credentials from .npmrc.
+   */
+  public static getPackageManagerExecutionOptions(
+    rushConfiguration: RushConfiguration
+  ): Pick<IExecuteCommandOptions, 'keepEnvironment' | 'preserveNpmUserConfig' | 'useShell'> {
+    const isPnpm11OrNewer: boolean =
+      rushConfiguration.isPnpm && semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0');
+    const keepEnvironment: boolean =
+      !isPnpm11OrNewer && InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(rushConfiguration);
+    return {
+      keepEnvironment,
+      preserveNpmUserConfig: isPnpm11OrNewer,
+      useShell: !isPnpm11OrNewer && !keepEnvironment
+    };
   }
 
   /**
@@ -473,8 +499,15 @@ export class InstallHelpers {
       configurationEnvironment = rushConfiguration.yarnOptions?.environmentVariables;
     }
 
+    let baseEnvironment: NodeJS.ProcessEnv = process.env;
+    if (rushConfiguration.isPnpm && semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0')) {
+      baseEnvironment = normalizePnpmEnvironmentVariables(baseEnvironment);
+      if (configurationEnvironment) {
+        configurationEnvironment = normalizePnpmEnvironmentVariables(configurationEnvironment);
+      }
+    }
     const packageManagerEnvironment: NodeJS.ProcessEnv = _mergeEnvironmentVariables(
-      process.env,
+      baseEnvironment,
       configurationEnvironment,
       options
     );
@@ -705,6 +738,15 @@ function toCamelCase(settingName: string): string {
   return settingName.replace(/-([a-z])/g, (match: string, letter: string) => letter.toUpperCase());
 }
 
+function formatEnvironmentValue(name: string, value: string | undefined): string | undefined {
+  const sensitiveName: boolean =
+    isSensitiveNpmConfigEnvironmentVariable(name) ||
+    /token|password|passwd|secret|credential|auth|(?:api|access|private)[_-]?key/i.test(name);
+  const containsUrl: boolean =
+    value !== undefined && /(?:\b[a-z][a-z0-9+.-]*:\/\/|(?:^|\s)\/\/)/i.test(value);
+  return sensitiveName || containsUrl ? '<redacted>' : value;
+}
+
 // Helper for getPackageManagerEnvironment
 function _mergeEnvironmentVariables(
   baseEnv: NodeJS.ProcessEnv,
@@ -714,26 +756,38 @@ function _mergeEnvironmentVariables(
   } = {}
 ): NodeJS.ProcessEnv {
   const packageManagerEnv: NodeJS.ProcessEnv = { ...baseEnv };
+  const environmentKeys: Map<string, string> = new Map(
+    Object.keys(packageManagerEnv).map((name) => [
+      process.platform === 'win32' ? name.toUpperCase() : name,
+      name
+    ])
+  );
 
   if (environmentVariables) {
     // eslint-disable-next-line guard-for-in
     for (const envVar in environmentVariables) {
       let setEnvironmentVariable: boolean = true;
+      const lookupKey: string = process.platform === 'win32' ? envVar.toUpperCase() : envVar;
+      const existingName: string | undefined = environmentKeys.get(lookupKey);
+      const configuredValue: string | undefined = formatEnvironmentValue(
+        envVar,
+        environmentVariables[envVar].value
+      );
       // eslint-disable-next-line no-console
       console.log(`\nProcessing definition for environment variable: ${envVar}`);
 
-      if (baseEnv.hasOwnProperty(envVar)) {
+      if (existingName !== undefined) {
         setEnvironmentVariable = false;
         // eslint-disable-next-line no-console
         console.log(`Environment variable already defined:`);
         // eslint-disable-next-line no-console
         console.log(`  Name: ${envVar}`);
         // eslint-disable-next-line no-console
-        console.log(`  Existing value: ${baseEnv[envVar]}`);
-        // eslint-disable-next-line no-console
         console.log(
-          `  Value set in ${RushConstants.rushJsonFilename}: ${environmentVariables[envVar].value}`
+          `  Existing value: ${formatEnvironmentValue(existingName, packageManagerEnv[existingName])}`
         );
+        // eslint-disable-next-line no-console
+        console.log(`  Value set in ${RushConstants.rushJsonFilename}: ${configuredValue}`);
 
         if (environmentVariables[envVar].override) {
           setEnvironmentVariable = true;
@@ -754,9 +808,13 @@ function _mergeEnvironmentVariables(
           // eslint-disable-next-line no-console
           console.log(`  Name: ${envVar}`);
           // eslint-disable-next-line no-console
-          console.log(`  Value: ${environmentVariables[envVar].value}`);
+          console.log(`  Value: ${configuredValue}`);
+        }
+        if (existingName !== undefined && existingName !== envVar) {
+          delete packageManagerEnv[existingName];
         }
         packageManagerEnv[envVar] = environmentVariables[envVar].value;
+        environmentKeys.set(lookupKey, envVar);
       }
     }
   }
