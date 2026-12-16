@@ -605,6 +605,8 @@ snapshots:
       ['9.0', 'file:../vendor/tool.tgz', 'file:../vendor/tool.tgz', true],
       ['9.0', 'link:../../apps/foo/child', 'link:child', false],
       ['9.0', 'file:/vendor/tool.tgz', 'file:/vendor/tool.tgz', false],
+      ['9.0', 'file:~/vendor/tool.tgz', 'file:~/vendor/tool.tgz', false],
+      ['9.0', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
       ['6.0', 'link:../vendor/tool', 'link:../../common/vendor/tool', false]
     ] as const)(
       'checks lockfile %s override %s against importer specifier %s',

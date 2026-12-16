@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "With PNPM 12, make \"rush update\" save the pnpm-lock.yaml changes that PNPM makes when it resolves peer dependencies again, make \"rush install\" pass \"--prefer-frozen-lockfile\" by default so that the installed packages match the committed shrinkwrap file, and warn if \"rush install\" changes the shrinkwrap file. Ensure a subsequent \"rush update\" does not skip installation after such a change, and validate the newly generated lockfile before saving it.",
+      "comment": "With PNPM 12, make \"rush update\" save the pnpm-lock.yaml changes that PNPM makes when it resolves peer dependencies again, make \"rush install\" pass \"--prefer-frozen-lockfile\" by default so that the installed packages match the committed shrinkwrap file, and warn if \"rush install\" changes the shrinkwrap file. Ensure a subsequent \"rush update\" does not skip installation after such a change, and validate the newly generated lockfile before saving it. PNPM 12 workspaces perform a one-time clean install to refresh installations marked current by older Rush versions.",
       "type": "patch"
     },
     {

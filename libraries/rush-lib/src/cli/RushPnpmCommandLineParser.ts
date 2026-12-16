@@ -500,6 +500,7 @@ export class RushPnpmCommandLineParser {
         case 'ls':
         case 'outdated':
         case 'pack':
+        case 'peers':
         case 'prune':
         case 'publish':
         case 'rebuild':

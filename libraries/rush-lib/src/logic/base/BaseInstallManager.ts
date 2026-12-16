@@ -182,7 +182,9 @@ export abstract class BaseInstallManager {
     // "--purge" was specified, or if the last install was interrupted, then we will
     // need to perform a clean install.  Otherwise, we can do an incremental install.
     const commonTempInstallFlag: LastInstallFlag = getCommonTempFlag(this.rushConfiguration, subspace, {
-      npmrcHash: npmrcHash || '<NO NPMRC>'
+      npmrcHash: npmrcHash || '<NO NPMRC>',
+      // Older Rush versions marked installs current even when PNPM resolved different peer variants.
+      ...(isPnpmLockfileDeterministic(this.rushConfiguration) && { pnpmLockfileTrackingVersion: '1' })
     });
     if (isFilteredInstall && selectedProjects) {
       const selectedProjectNames: string[] = [];
