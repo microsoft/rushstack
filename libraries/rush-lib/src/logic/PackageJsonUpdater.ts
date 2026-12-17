@@ -1330,11 +1330,7 @@ export class PackageJsonUpdater {
           args = ['view', packageName, 'versions', '--json'];
         }
 
-        const allVersions: string = await Utilities.executeCommandAndCaptureOutputAsync({
-          command: this.#rushConfiguration.packageManagerToolFilename,
-          args,
-          workingDirectory: this.#rushConfiguration.commonTempFolder
-        });
+        const allVersions: string = await this.#queryRegistryAsync(args);
 
         let versionList: string[];
         if (this.#rushConfiguration.packageManager === 'yarn') {
@@ -1391,13 +1387,7 @@ export class PackageJsonUpdater {
           args = ['view', `${packageName}@latest`, 'version'];
         }
 
-        selectedVersion = (
-          await Utilities.executeCommandAndCaptureOutputAsync({
-            command: this.#rushConfiguration.packageManagerToolFilename,
-            args,
-            workingDirectory: this.#rushConfiguration.commonTempFolder
-          })
-        ).trim();
+        selectedVersion = (await this.#queryRegistryAsync(args)).trim();
       }
 
       this.#terminal.writeLine();
@@ -1441,6 +1431,21 @@ export class PackageJsonUpdater {
       Colorize.gray(`Assigning version "${normalizedVersion}" for "${packageName}"${reasonForModification}.`)
     );
     return normalizedVersion;
+  }
+
+  #queryRegistryAsync(args: string[]): Promise<string> {
+    const rushConfiguration: RushConfiguration = this.#rushConfiguration;
+    const isPnpm11OrNewer: boolean =
+      rushConfiguration.isPnpm && semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0');
+    return Utilities.executeCommandAndCaptureOutputAsync({
+      command: rushConfiguration.packageManagerToolFilename,
+      args,
+      workingDirectory: rushConfiguration.commonTempFolder,
+      ...(isPnpm11OrNewer && {
+        environment: InstallHelpers.getPackageManagerEnvironment(rushConfiguration),
+        ...InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
+      })
+    });
   }
 
   #collectAllDownstreamDependencies(project: RushConfigurationProject): Set<RushConfigurationProject> {

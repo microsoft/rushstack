@@ -9,6 +9,7 @@ import type { ApprovedPackagesPolicy } from '../ApprovedPackagesPolicy';
 import { RushConfigurationProject } from '../RushConfigurationProject';
 import { EnvironmentConfiguration } from '../EnvironmentConfiguration';
 import { DependencyType } from '../PackageJsonEditor';
+import { PnpmPackageManager } from '../packageManager/PnpmPackageManager';
 
 function normalizePathForComparison(pathToNormalize: string): string {
   return Path.convertToSlashes(pathToNormalize).toUpperCase();
@@ -20,6 +21,19 @@ function assertPathProperty(validatedPropertyName: string, absolutePath: string,
 }
 
 describe(RushConfiguration.name, () => {
+  it.each(['12.0.0', '12.1.0', '12.7.0'])(
+    'rejects PNPM %s before creating an install with unreliable workspace links',
+    (version: string) => {
+      expect(() => new PnpmPackageManager(version)).toThrow('requires PNPM 12.8.0 or newer');
+    }
+  );
+  it.each(['9.15.9', '10.34.9', '11.29.0', '12.8.0', '12.24.0'])(
+    'accepts supported PNPM %s',
+    (version: string) => {
+      expect(() => new PnpmPackageManager(version)).not.toThrow();
+    }
+  );
+
   let _oldEnv: typeof process.env;
 
   beforeEach(() => {

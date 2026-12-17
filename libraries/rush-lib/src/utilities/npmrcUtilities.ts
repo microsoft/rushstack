@@ -8,6 +8,51 @@ import * as path from 'node:path';
 
 export type LogPrivacyClassification = 'public' | 'local-sensitive';
 
+/**
+ * Migrates legacy npm configuration names for PNPM 11+, keeping the workspace and userconfig names.
+ * Explicit pnpm configuration names take precedence over legacy aliases.
+ * Optionally record original spellings for tools launched by rush-pnpm.
+ */
+export function normalizePnpmEnvironmentVariables<T>(
+  environment: Record<string, T>,
+  npmConfigAliases?: Map<string, string>
+): Record<string, T> {
+  const result: Record<string, T> = {};
+  const keys: Map<string, string> = new Map();
+  const set = (key: string, value: T): void => {
+    const lookupKey: string = process.platform === 'win32' ? key.toUpperCase() : key;
+    const previousKey: string | undefined = keys.get(lookupKey);
+    if (previousKey !== undefined && previousKey !== key) {
+      delete result[previousKey];
+    }
+    keys.set(lookupKey, key);
+    result[key] = value;
+  };
+  for (const [key, value] of Object.entries(environment)) {
+    const uppercaseKey: string = key.toUpperCase();
+    if (uppercaseKey === 'NPM_CONFIG_USERCONFIG') {
+      // PNPM reads the lowercase spelling first on POSIX. Merge both spellings under one name.
+      set(uppercaseKey, environment.npm_config_userconfig ?? value);
+    } else if (uppercaseKey === 'NPM_CONFIG_WORKSPACE_DIR') {
+      set(uppercaseKey, environment.NPM_CONFIG_WORKSPACE_DIR ?? value);
+    } else if (uppercaseKey.startsWith('NPM_CONFIG_')) {
+      const suffix: string = key.slice('NPM_CONFIG_'.length);
+      const pnpmName: string = `PNPM_CONFIG_${suffix.startsWith('//') ? suffix : suffix.toUpperCase()}`;
+      npmConfigAliases?.set(key, pnpmName);
+      set(pnpmName, value);
+    } else if (!uppercaseKey.startsWith('PNPM_CONFIG_')) {
+      set(key, value);
+    }
+  }
+  for (const [key, value] of Object.entries(environment)) {
+    if (key.toUpperCase().startsWith('PNPM_CONFIG_')) {
+      const suffix: string = key.slice('PNPM_CONFIG_'.length);
+      set(`PNPM_CONFIG_${suffix.startsWith('//') ? suffix : suffix.toUpperCase()}`, value);
+    }
+  }
+  return result;
+}
+
 export interface ILogger {
   info: (text: string, privacy?: LogPrivacyClassification) => void;
   error: (text: string, privacy?: LogPrivacyClassification) => void;
@@ -151,6 +196,26 @@ const AUTH_VALUE_SETTING_NAMES: Set<string> = new Set([
   'cert',
   'key'
 ]);
+
+const AUTH_ENVIRONMENT_SETTING_NAMES: Set<string> = new Set([
+  ...Array.from(AUTH_VALUE_SETTING_NAMES, (name) => name.toLowerCase()),
+  'urltokenhelper'
+]);
+
+/**
+ * Returns whether an npm or pnpm configuration environment variable contains credential material.
+ */
+export function isSensitiveNpmConfigEnvironmentVariable(name: string): boolean {
+  const match: RegExpMatchArray | null = name.match(/^(?:npm|pnpm)_config_(.*)$/i);
+  if (!match) {
+    return false;
+  }
+
+  const settingName: string = match[1];
+  return AUTH_ENVIRONMENT_SETTING_NAMES.has(
+    settingName.substring(settingName.lastIndexOf(':') + 1).toLowerCase()
+  );
+}
 
 /**
  * The names of .npmrc settings that determine where PNPM sends a request. PNPM 10.34.2 and newer
@@ -700,6 +765,36 @@ export function isVariableSetInNpmrcFile(
 
   const variableKeyRegExp: RegExp = new RegExp(`^${variableKey}=`, 'm');
   return trimmedNpmrcFile.match(variableKeyRegExp) !== null;
+}
+
+/**
+ * Returns the names of the settings in the `.npmrc` file in the specified folder, excluding comments and
+ * settings that reference undefined environment variables.  The `[]` suffix of array settings is removed.
+ */
+export function getNpmrcSettingNames(
+  sourceNpmrcFolder: string,
+  supportEnvVarFallbackSyntax: boolean
+): Set<string> {
+  const settingNames: Set<string> = new Set();
+  const sourceNpmrcPath: string = `${sourceNpmrcFolder}/.npmrc`;
+  if (!fs.existsSync(sourceNpmrcPath)) {
+    return settingNames;
+  }
+
+  const trimmedNpmrcFile: string = _trimNpmrcFile({
+    sourceNpmrcPath,
+    supportEnvVarFallbackSyntax,
+    filterNpmIncompatibleProperties: false
+  });
+
+  for (const line of trimmedNpmrcFile.split('\n')) {
+    const match: RegExpMatchArray | null = line.match(/^([^#;=\[\s][^=\[\s]*)(?:\[\])?\s*=/);
+    if (match) {
+      settingNames.add(match[1]);
+    }
+  }
+
+  return settingNames;
 }
 
 /**

@@ -51,6 +51,7 @@ import * as PolicyValidator from '../policy/PolicyValidator';
 import type { WebClient as WebClientType, IWebClientResponse } from '../../utilities/WebClient';
 import { SetupPackageRegistry } from '../setup/SetupPackageRegistry';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
+import { type ILoadFromStringOptions, PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import type { IInstallManagerOptions } from './BaseInstallManagerTypes';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import type { PnpmResolutionMode } from '../pnpm/PnpmOptionsConfiguration';
@@ -71,6 +72,15 @@ const pnpmCacheDirParameter: string = '--config.cacheDir';
 const pnpmStateDirParameter: string = '--config.stateDir';
 
 const gitLfsHooks: ReadonlySet<string> = new Set(['post-checkout', 'post-commit', 'post-merge', 'pre-push']);
+
+/**
+ * PNPM 12 writes the same lockfile for the same dependency graph, and it leaves an up-to-date lockfile
+ * unchanged unless it resolves dependencies again. When it changes the lockfile, the resolution changed.
+ */
+function isPnpmLockfileDeterministic(rushConfiguration: RushConfiguration): boolean {
+  const { isPnpm, pnpmOptions, packageManagerToolVersion } = rushConfiguration;
+  return isPnpm && !!pnpmOptions?.useWorkspaces && semver.gte(packageManagerToolVersion, '12.0.0');
+}
 
 /**
  * This class implements common logic between "rush install" and "rush update".
@@ -173,7 +183,9 @@ export abstract class BaseInstallManager {
     // "--purge" was specified, or if the last install was interrupted, then we will
     // need to perform a clean install.  Otherwise, we can do an incremental install.
     const commonTempInstallFlag: LastInstallFlag = getCommonTempFlag(this.rushConfiguration, subspace, {
-      npmrcHash: npmrcHash || '<NO NPMRC>'
+      npmrcHash: npmrcHash || '<NO NPMRC>',
+      // Older Rush versions marked installs current even when PNPM resolved different peer variants.
+      ...(isPnpmLockfileDeterministic(this.rushConfiguration) && { pnpmLockfileTrackingVersion: '1' })
     });
     if (isFilteredInstall && selectedProjects) {
       const selectedProjectNames: string[] = [];
@@ -209,6 +221,7 @@ export abstract class BaseInstallManager {
       return this.canSkipInstallAsync(outputStats.mtime, subspace, variant);
     };
 
+    let shouldCreateInstallFlag: boolean = true;
     if (
       resolutionOnly ||
       cleanInstall ||
@@ -260,19 +273,11 @@ export abstract class BaseInstallManager {
         allowShrinkwrapUpdates ? projectImpactGraphGenerator?.generateAsync() : undefined
       ]);
 
-      if (this.options.allowShrinkwrapUpdates && !shrinkwrapIsUpToDate) {
-        const shrinkwrapFilePath: string = subspace.getCommittedShrinkwrapFilePath(variant);
-        const shrinkwrapFile: BaseShrinkwrapFile | undefined = ShrinkwrapFileFactory.getShrinkwrapFile({
-          packageManager: this.rushConfiguration.packageManager,
-          shrinkwrapFilePath,
-          subspaceHasNoProjects: subspace.getProjects().length === 0
-        });
-        shrinkwrapFile?.validateShrinkwrapAfterUpdate(this.rushConfiguration, subspace, this._terminal);
-        // Copy (or delete) common\temp\pnpm-lock.yaml --> common\config\rush\pnpm-lock.yaml
-        Utilities.syncFile(subspace.getTempShrinkwrapFilename(), shrinkwrapFilePath);
-      } else {
-        // TODO: Validate whether the package manager updated it in a nontrivial way
-      }
+      shouldCreateInstallFlag = await this.saveShrinkwrapAfterInstallAsync(
+        subspace,
+        variant,
+        shrinkwrapIsUpToDate
+      );
 
       // Always update the state file if running "rush update"
       if (this.options.allowShrinkwrapUpdates) {
@@ -383,7 +388,7 @@ export abstract class BaseInstallManager {
     // Perform any post-install work the install manager requires
     await this.postInstallAsync(subspace);
 
-    if (!resolutionOnly) {
+    if (!resolutionOnly && shouldCreateInstallFlag) {
       // Create the marker file to indicate a successful install
       await commonTempInstallFlag.createAsync();
     }
@@ -857,7 +862,12 @@ ${gitLfsHookHandling}
    * Used when invoking the NPM tool.  Appends the common configuration options
    * to the command-line.
    */
-  protected pushConfigurationArgs(args: string[], options: IInstallManagerOptions, subspace: Subspace): void {
+  protected pushConfigurationArgs(
+    args: string[],
+    options: IInstallManagerOptions,
+    subspace: Subspace,
+    validateFilteredLockfile: boolean = false
+  ): void {
     const {
       offline,
       collectLogFile,
@@ -905,6 +915,8 @@ ${gitLfsHookHandling}
         args.push('--verbose');
       }
     } else if (this.rushConfiguration.isPnpm) {
+      const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
+      const isPnpm12OrNewer: boolean = semver.gte(pnpmVersion, '12.0.0');
       // Only explicitly define the store path if `pnpmStore` is using the default, or has been set to
       // 'local'.  If `pnpmStore` = 'global', then allow PNPM to use the system's default
       // path.  In all cases, this will be overridden by RUSH_PNPM_STORE_PATH
@@ -914,19 +926,26 @@ ${gitLfsHookHandling}
       ) {
         args.push('--store', this.rushConfiguration.pnpmOptions.pnpmStorePath);
         if (semver.gte(this.rushConfiguration.packageManagerToolVersion, '6.10.0')) {
-          args.push(`${pnpmCacheDirParameter}=${this.rushConfiguration.pnpmOptions.pnpmStorePath}`);
+          args.push(
+            `${isPnpm12OrNewer ? '--config.cache-dir' : pnpmCacheDirParameter}=${this.rushConfiguration.pnpmOptions.pnpmStorePath}`
+          );
           args.push(`${pnpmStateDirParameter}=${this.rushConfiguration.pnpmOptions.pnpmStorePath}`);
         }
       }
 
       const { pnpmVerifyStoreIntegrity } = EnvironmentConfiguration;
       if (pnpmVerifyStoreIntegrity !== undefined) {
-        args.push(`--verify-store-integrity`, `${pnpmVerifyStoreIntegrity}`);
+        args.push(
+          `${isPnpm12OrNewer ? '--config.verify-store-integrity' : '--verify-store-integrity'}=${pnpmVerifyStoreIntegrity}`
+        );
       }
 
       const { configuration: experiments } = this.rushConfiguration.experimentsConfiguration;
 
-      if (experiments.usePnpmFrozenLockfileForRushInstall && !allowShrinkwrapUpdates) {
+      if (
+        (experiments.usePnpmFrozenLockfileForRushInstall || validateFilteredLockfile) &&
+        !allowShrinkwrapUpdates
+      ) {
         if (
           semver.gte(this.rushConfiguration.packageManagerToolVersion, '12.0.0') &&
           subspace.getPackageJsonInjectedDependenciesHash(options.variant) !== undefined
@@ -952,6 +971,12 @@ ${gitLfsHookHandling}
       } else if (experiments.usePnpmPreferFrozenLockfileForRushUpdate) {
         // In workspaces, we want to avoid unnecessary lockfile churn
         args.push('--prefer-frozen-lockfile');
+      } else if (!allowShrinkwrapUpdates && isPnpmLockfileDeterministic(this.rushConfiguration)) {
+        // "rush install" has already verified that the shrinkwrap file is up to date. With
+        // "--no-prefer-frozen-lockfile", PNPM 12 resolves peer dependencies again, so the installed
+        // packages could differ from the shrinkwrap file.
+        // See https://github.com/microsoft/rushstack/issues/6117
+        args.push('--prefer-frozen-lockfile');
       } else {
         // Ensure that Rush's tarball dependencies get synchronized properly with the pnpm-lock.yaml file.
         // See this GitHub issue: https://github.com/pnpm/pnpm/issues/1342
@@ -974,7 +999,12 @@ ${gitLfsHookHandling}
         args.push('--offline');
       }
 
-      if (this.rushConfiguration.pnpmOptions.strictPeerDependencies === false) {
+      if (isPnpm12OrNewer) {
+        // Early PNPM 12 releases only accept this setting via the universal configuration option.
+        args.push(
+          `--config.strict-peer-dependencies=${this.rushConfiguration.pnpmOptions.strictPeerDependencies !== false}`
+        );
+      } else if (this.rushConfiguration.pnpmOptions.strictPeerDependencies === false) {
         args.push('--no-strict-peer-dependencies');
       } else {
         args.push('--strict-peer-dependencies');
@@ -984,7 +1014,6 @@ ${gitLfsHookHandling}
         args.push('--resolution-only');
       }
 
-      const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
       const supportsNpmrcSettings: boolean = semver.lt(pnpmVersion, '11.0.0');
 
       /*
@@ -1206,6 +1235,117 @@ ${gitLfsHookHandling}
     }
 
     return true;
+  }
+
+  /**
+   * After the package manager runs, saves its shrinkwrap file for "rush update", or warns if
+   * "rush install" changed it. Returns whether to mark the installation as current.
+   */
+  protected async saveShrinkwrapAfterInstallAsync(
+    subspace: Subspace,
+    variant: string | undefined,
+    shrinkwrapIsUpToDate: boolean
+  ): Promise<boolean> {
+    const { allowShrinkwrapUpdates } = this.options;
+    if (allowShrinkwrapUpdates && !shrinkwrapIsUpToDate) {
+      this.#saveTempShrinkwrap(subspace, variant);
+    } else if (
+      isPnpmLockfileDeterministic(this.rushConfiguration) &&
+      (await this.#isTempShrinkwrapModifiedAsync(subspace, variant))
+    ) {
+      const { packageManagerToolVersion, shrinkwrapFilePhrase } = this.rushConfiguration;
+      if (allowShrinkwrapUpdates) {
+        // Even when Rush finds the shrinkwrap file up to date, PNPM 12 may resolve peer dependencies
+        // again and record different peer variants. Save the result so that the committed shrinkwrap
+        // file matches the installed packages.
+        // See https://github.com/microsoft/rushstack/issues/6117
+        this._terminal.writeLine(
+          Colorize.yellow(
+            `PNPM ${packageManagerToolVersion} updated the ${shrinkwrapFilePhrase} even though no ` +
+              'package.json file changed. The changes will be saved and must be committed to source control.'
+          )
+        );
+        this.#saveTempShrinkwrap(subspace, variant);
+      } else {
+        this._terminal.writeWarningLine(
+          `PNPM ${packageManagerToolVersion} changed the ${shrinkwrapFilePhrase} during installation, ` +
+            `so the installed packages might not match ${subspace.getCommittedShrinkwrapFilePath(variant)}. ` +
+            'Run "rush update" to save the changes.'
+        );
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Copies (or deletes) common/temp/pnpm-lock.yaml --> common/config/rush/pnpm-lock.yaml
+   */
+  #saveTempShrinkwrap(subspace: Subspace, variant: string | undefined): void {
+    const shrinkwrapFilePath: string = subspace.getCommittedShrinkwrapFilePath(variant);
+    const tempShrinkwrapFilePath: string = subspace.getTempShrinkwrapFilename();
+    const subspaceHasNoProjects: boolean = subspace.getProjects().length === 0;
+    const shrinkwrapFile: BaseShrinkwrapFile | undefined = ShrinkwrapFileFactory.getShrinkwrapFile({
+      packageManager: this.rushConfiguration.packageManager,
+      shrinkwrapFilePath: tempShrinkwrapFilePath,
+      subspaceHasNoProjects
+    });
+    if (!shrinkwrapFile && !subspaceHasNoProjects && isPnpmLockfileDeterministic(this.rushConfiguration)) {
+      throw new Error(
+        `PNPM did not generate the shared workspace lockfile at "${tempShrinkwrapFilePath}". ` +
+          `Rush will not overwrite "${shrinkwrapFilePath}".`
+      );
+    }
+    shrinkwrapFile?.validateShrinkwrapAfterUpdate(this.rushConfiguration, subspace, this._terminal);
+    Utilities.syncFile(tempShrinkwrapFilePath, shrinkwrapFilePath);
+  }
+
+  async #isTempShrinkwrapModifiedAsync(subspace: Subspace, variant: string | undefined): Promise<boolean> {
+    let tempShrinkwrapContent: string;
+    let committedShrinkwrapContent: string;
+    try {
+      [tempShrinkwrapContent, committedShrinkwrapContent] = await Promise.all([
+        FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename(), {
+          convertLineEndings: NewlineKind.Lf
+        }),
+        FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath(variant), {
+          convertLineEndings: NewlineKind.Lf
+        })
+      ]);
+    } catch (error) {
+      if (FileSystem.isNotExistError(error as Error)) {
+        return false;
+      }
+
+      throw error;
+    }
+
+    if (tempShrinkwrapContent === committedShrinkwrapContent) {
+      return false;
+    }
+
+    const { allowShrinkwrapUpdates, pnpmFilterArgumentValues, selectedProjects } = this.options;
+    if (allowShrinkwrapUpdates || !pnpmFilterArgumentValues.length) {
+      return true;
+    }
+
+    // A filtered install can prune unrelated entries. Only compare the selected projects and
+    // their dependency graphs, including workspace links that PNPM may have replaced with copies.
+    const options: ILoadFromStringOptions = { subspaceHasNoProjects: subspace.getProjects().length === 0 };
+    const installed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(tempShrinkwrapContent, options);
+    const committed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+      committedShrinkwrapContent,
+      options
+    );
+    if (!installed.isWorkspaceCompatible || !committed.isWorkspaceCompatible) {
+      return true;
+    }
+    for (const project of selectedProjects) {
+      if (installed.getProjectShrinkwrap(project).hasChanges(committed.getProjectShrinkwrap(project))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   #syncTempShrinkwrap(

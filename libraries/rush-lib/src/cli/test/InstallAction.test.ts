@@ -18,12 +18,14 @@ class TestInstallAction extends InstallAction {
 describe(InstallAction.name, () => {
   function createAction(
     pnpmVersion: string,
-    resolutionOnly: boolean
+    resolutionOnly: boolean,
+    useWorkspaces: boolean = true
   ): { action: TestInstallAction; selectProjects: jest.Mock } {
     const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       `${__dirname}/catalogSyncTestRepo/rush.json`
     );
     Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: pnpmVersion });
+    Object.defineProperty(rushConfiguration.pnpmOptions, 'useWorkspaces', { value: useWorkspaces });
     const action: TestInstallAction = new TestInstallAction({
       rushConfiguration,
       cwd: rushConfiguration.rushJsonFolder,
@@ -47,9 +49,17 @@ describe(InstallAction.name, () => {
 
     await expect(action.buildInstallOptionsAsync()).rejects.toThrow(
       'The "--resolution-only" parameter is not supported with PNPM 12.11.2. ' +
-        'Use "rush-pnpm why <package>" to inspect dependencies, or run "rush update" to update the lockfile.'
+        'Use "rush-pnpm peers check" to check peers in the current lockfile, or run "rush update" to update the lockfile.'
     );
     expect(selectProjects).not.toHaveBeenCalled();
+  });
+
+  it('does not recommend rush-pnpm when workspaces are disabled', async () => {
+    const { action } = createAction('12.11.2', true, false);
+    await expect(action.buildInstallOptionsAsync()).rejects.toThrow(
+      'The "--resolution-only" parameter is not supported with PNPM 12.11.2. ' +
+        'Run "rush update" to update the lockfile.'
+    );
   });
 
   it('preserves PNPM 8 resolution-only behavior', async () => {
