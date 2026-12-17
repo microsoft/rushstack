@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 
 import {
+  EnvironmentMap,
   FileSystem,
   type IPackageJson,
   JsonFile,
@@ -289,9 +290,11 @@ export class Autoinstaller {
     }
     const oldFileContents: string | undefined = await readOptionalFileAsync(this.shrinkwrapFilePath);
     if (preserveLockfile && oldFileContents === undefined) {
-      throw new Error('The --preserve-lockfile option requires an existing lockfile: ' + this.shrinkwrapFilePath);
+      throw new Error(
+        'The --preserve-lockfile option requires an existing lockfile: ' + this.shrinkwrapFilePath
+      );
     }
-    await this.#syncPnpmWorkspaceFileAsync(packageJson);
+    const pnpmWorkspaceHash: string | undefined = await this.#syncPnpmWorkspaceFileAsync(packageJson);
 
     if (this.#rushConfiguration.isPnpm) {
       // PNPM can prompt to purge node_modules on a store change and abort without a TTY.
@@ -338,11 +341,38 @@ export class Autoinstaller {
       )
     });
 
+    const installArgs: string[] = ['install'];
+    let environment: NodeJS.ProcessEnv | undefined = this.#getPackageManagerEnvironment(this.folderFullPath);
+    if (preserveLockfile) {
+      // The existing file would still pass the existence check if PNPM installed an ancestor workspace.
+      if (pnpmWorkspaceHash === undefined) {
+        installArgs.push('--ignore-workspace');
+      } else {
+        const pnpmEnvironment: EnvironmentMap = new EnvironmentMap(environment ?? process.env);
+        pnpmEnvironment.set('NPM_CONFIG_WORKSPACE_DIR', this.folderFullPath);
+        pnpmEnvironment.set('PNPM_CONFIG_WORKSPACE_DIR', this.folderFullPath);
+        environment = pnpmEnvironment.toObject();
+      }
+
+      // Override inherited settings as well as local ones. PNPM 10 can also take useLockfile and
+      // saveLockfile directly from pnpm-workspace.yaml, independently of the lockfile option.
+      installArgs.push(
+        '--no-frozen-lockfile',
+        '--lockfile',
+        '--lockfile-dir',
+        '.',
+        '--config.use-lockfile=true',
+        '--config.save-lockfile=true',
+        '--config.git-branch-lockfile=false',
+        '--config.merge-git-branch-lockfiles=false'
+      );
+    }
+
     await Utilities.executeCommandAsync({
       command: this.#rushConfiguration.packageManagerToolFilename,
-      args: ['install', ...(preserveLockfile ? ['--no-frozen-lockfile'] : []), ...this.#getVirtualStoreArgs()],
+      args: [...installArgs, ...this.#getVirtualStoreArgs()],
       workingDirectory: this.folderFullPath,
-      environment: this.#getPackageManagerEnvironment(this.folderFullPath),
+      environment,
       keepEnvironment: true,
       useShell: InstallHelpers.getPackageManagerExecutionOptions(this.#rushConfiguration).useShell
     });

@@ -24,10 +24,13 @@ a full update, as before. For PNPM, opt into using the existing lockfile instead
 rush update-autoinstaller --name tools --preserve-lockfile
 ```
 
-This requires an existing lockfile and runs `pnpm install --no-frozen-lockfile`,
-allowing manifest changes to be resolved even in CI. It does not freeze dependency
-versions: PNPM can still change resolutions, including transitive dependencies,
-when reconciling the dependency graph. Review the resulting lockfile diff.
+This requires an existing `pnpm-lock.yaml` in the autoinstaller folder and runs
+`pnpm install --no-frozen-lockfile`, allowing manifest changes to be resolved even
+in CI. For this update, Rush overrides local and inherited PNPM settings that
+would disable or redirect the lockfile, including branch-specific lockfiles and
+automatic branch lockfile merges. This does not freeze dependency versions:
+PNPM can still change resolutions, including transitive dependencies, when
+reconciling the dependency graph. Review the resulting lockfile diff.
 The option does not change lifecycle-script, hook, or registry configuration.
 NPM and Yarn are not supported by this option.
 

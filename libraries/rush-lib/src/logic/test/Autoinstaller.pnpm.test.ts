@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { execFileSync } from 'node:child_process';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -41,25 +42,27 @@ const LIFECYCLE_SCRIPT: string =
   "node -e \"require('fs').writeFileSync(process.env.AUTOINSTALLER_LIFECYCLE_SENTINEL, 'ran')\"";
 
 describe('Autoinstaller with real PNPM', () => {
-  it('reconciles an existing lockfile without opting into a full update', async () => {
-    // By default, use the tool installed by Rush. An explicit path also permits testing older
-    // PNPM releases and native executables without changing this repository's package-manager pin.
-    const pnpmPath: string =
-      process.env.PNPM_TEST_EXECUTABLE ??
-      path.resolve(PROJECT_FOLDER, '../../common/temp/pnpm-local/node_modules/.bin/pnpm');
-    const originalEnvironment: NodeJS.ProcessEnv = process.env;
-    let server: Server | undefined;
-    let newerVersionsAvailable: boolean = false;
-    let tarballRequests: number = 0;
-    const unexpectedRequests: string[] = [];
-    const metadataRequests: Set<string> = new Set();
-    const requestedTarballs: string[] = [];
+  // By default, use the tool installed by Rush. An explicit path also permits testing older
+  // PNPM releases and native executables without changing this repository's package-manager pin.
+  const pnpmPath: string =
+    process.env.PNPM_TEST_EXECUTABLE ??
+    path.resolve(PROJECT_FOLDER, '../../common/temp/pnpm-local/node_modules/.bin/pnpm');
+  let fixtureEnvironment: NodeJS.ProcessEnv;
+  let rushConfiguration: RushConfiguration;
 
+  function setPackageManagerSetting(name: string, value: string): void {
+    for (const prefix of ['npm_config_', 'pnpm_config_']) {
+      fixtureEnvironment[`${prefix}${name}`] = value;
+    }
+  }
+
+  beforeEach(async () => {
+    const originalEnvironment: NodeJS.ProcessEnv = process.env;
     await FileSystem.ensureEmptyFolderAsync(TEST_FOLDER);
     await FileSystem.ensureFolderAsync(`${TEST_FOLDER}/home`);
     await FileSystem.writeFileAsync(`${TEST_FOLDER}/empty.npmrc`, '');
     await FileSystem.writeFileAsync(`${TEST_FOLDER}/empty-global.npmrc`, '');
-    const fixtureEnvironment: NodeJS.ProcessEnv = {
+    fixtureEnvironment = {
       CI: 'true',
       HOME: `${TEST_FOLDER}/home`,
       USERPROFILE: `${TEST_FOLDER}/home`,
@@ -89,11 +92,6 @@ describe('Autoinstaller with real PNPM', () => {
         fixtureEnvironment[normalizedName] = originalEnvironment[name];
       }
     }
-    function setPackageManagerSetting(name: string, value: string): void {
-      for (const prefix of ['npm_config_', 'pnpm_config_']) {
-        fixtureEnvironment[`${prefix}${name}`] = value;
-      }
-    }
     setPackageManagerSetting('userconfig', `${TEST_FOLDER}/empty.npmrc`);
     setPackageManagerSetting('globalconfig', `${TEST_FOLDER}/empty-global.npmrc`);
     setPackageManagerSetting('cache', `${TEST_FOLDER}/cache`);
@@ -101,16 +99,126 @@ describe('Autoinstaller with real PNPM', () => {
     setPackageManagerSetting('ignore_scripts', 'true');
     setPackageManagerSetting('prefer_online', 'true');
 
+    const version: string = (
+      await Utilities.executeCommandAndCaptureOutputAsync({
+        command: pnpmPath,
+        args: ['--version'],
+        workingDirectory: TEST_FOLDER,
+        environment: fixtureEnvironment,
+        keepEnvironment: true
+      })
+    ).trim();
+    await JsonFile.saveAsync(
+      { rushVersion: '5.0.0', pnpmVersion: version, projects: [] },
+      `${TEST_FOLDER}/rush.json`
+    );
+    rushConfiguration = RushConfiguration.loadFromConfigurationFile(`${TEST_FOLDER}/rush.json`);
+    Object.defineProperty(rushConfiguration, 'packageManagerToolFilename', { value: pnpmPath });
+    jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+    // Exercise Rush's environment overrides, but never inherit the CI host's environment in child_process.
+    jest.replaceProperty(process, 'env', fixtureEnvironment);
+    const executeCommandAsync: typeof Utilities.executeCommandAsync = Utilities.executeCommandAsync;
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async (options) => {
+      expect(options.command).toBe(pnpmPath);
+      await executeCommandAsync({ ...options, environment: options.environment ?? fixtureEnvironment });
+    });
+  }, 60_000);
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await FileSystem.deleteFolderAsync(TEST_FOLDER);
+  });
+
+  it.each(['branch lockfiles', 'inherited settings'])(
+    'updates the canonical lockfile despite %s',
+    async (scenario) => {
+      setPackageManagerSetting('offline', 'true');
+      const cleanEnvironment: NodeJS.ProcessEnv = { ...fixtureEnvironment };
+      execFileSync('git', ['init', '--quiet', '--initial-branch=topic'], {
+        cwd: TEST_FOLDER,
+        env: fixtureEnvironment
+      });
+      const autoinstaller: Autoinstaller = new Autoinstaller({
+        autoinstallerName: 'tools',
+        rushConfiguration,
+        rushGlobalFolder: {} as RushGlobalFolder,
+        restrictConsoleOutput: true
+      });
+      const { folderFullPath, packageJsonPath, shrinkwrapFilePath } = autoinstaller;
+      const parent: string = rushConfiguration.commonAutoinstallersFolder;
+      for (const version of [1, 2]) {
+        await JsonFile.saveAsync(
+          { name: 'fixture', version: `${version}.0.0` },
+          `${parent}/v${version}/package.json`,
+          { ensureFolderExists: true }
+        );
+      }
+      const manifest: IPackageJson = {
+        name: 'tools',
+        version: '1.0.0',
+        dependencies: { fixture: 'link:../v1' }
+      };
+      await JsonFile.saveAsync(manifest, packageJsonPath, { ensureFolderExists: true });
+      await autoinstaller.updateAsync();
+      const original: string = await FileSystem.readFileAsync(shrinkwrapFilePath);
+      const otherBranch: string = `${folderFullPath}/pnpm-lock.other.yaml`;
+      await FileSystem.writeFileAsync(otherBranch, original);
+
+      if (scenario === 'branch lockfiles') {
+        await FileSystem.writeFileAsync(
+          `${folderFullPath}/pnpm-workspace.yaml`,
+          'packages: []\ngitBranchLockfile: true\n'
+        );
+      } else {
+        // An enclosing workspace that excludes tools can make PNPM install the parent instead.
+        await JsonFile.saveAsync({ name: 'parent', version: '1.0.0' }, `${parent}/package.json`);
+        await FileSystem.writeFileAsync(`${parent}/pnpm-workspace.yaml`, 'packages: []\n');
+        setPackageManagerSetting('workspace_dir', parent);
+        setPackageManagerSetting('lockfile_dir', '..');
+        setPackageManagerSetting('lockfile', 'false');
+        setPackageManagerSetting('merge_git_branch_lockfiles', 'true');
+      }
+      await JsonFile.saveAsync({ ...manifest, dependencies: { fixture: 'link:../v2' } }, packageJsonPath);
+      await autoinstaller.updateAsync({ preserveLockfile: true });
+
+      expect(await FileSystem.readFileAsync(shrinkwrapFilePath)).toContain('link:../v2');
+      expect(await FileSystem.existsAsync(`${folderFullPath}/pnpm-lock.topic.yaml`)).toBe(false);
+      expect(await FileSystem.readFileAsync(otherBranch)).toBe(original);
+
+      // Install from just the files that would be committed, without any branch or internal lockfile.
+      const freshFolder: string = `${parent}/fresh`;
+      await FileSystem.ensureFolderAsync(freshFolder);
+      for (const filename of ['package.json', 'pnpm-lock.yaml']) {
+        await FileSystem.copyFileAsync({
+          sourcePath: `${folderFullPath}/${filename}`,
+          destinationPath: `${freshFolder}/${filename}`
+        });
+      }
+      await Utilities.executeCommandAsync({
+        command: pnpmPath,
+        args: ['install', '--offline', '--ignore-workspace', '--frozen-lockfile'],
+        workingDirectory: freshFolder,
+        environment: cleanEnvironment,
+        keepEnvironment: true
+      });
+      const installed: IPackageJson = await JsonFile.loadAsync(
+        `${freshFolder}/node_modules/fixture/package.json`
+      );
+      expect(installed.version).toBe('2.0.0');
+    },
+    60_000
+  );
+
+  it('reconciles an existing lockfile without opting into a full update', async () => {
+    const version: string = rushConfiguration.packageManagerToolVersion;
+    let server: Server | undefined;
+    let newerVersionsAvailable: boolean = false;
+    let tarballRequests: number = 0;
+    const unexpectedRequests: string[] = [];
+    const metadataRequests: Set<string> = new Set();
+    const requestedTarballs: string[] = [];
+
     try {
-      const version: string = (
-        await Utilities.executeCommandAndCaptureOutputAsync({
-          command: pnpmPath,
-          args: ['--version'],
-          workingDirectory: TEST_FOLDER,
-          environment: fixtureEnvironment,
-          keepEnvironment: true
-        })
-      ).trim();
       const registryPackages: IRegistryPackage[] = [];
       async function addPackageAsync(
         name: string,
@@ -168,15 +276,19 @@ describe('Autoinstaller with real PNPM', () => {
       const expectedMetadataPaths: Set<string> = new Set(
         registryPackages.map(({ manifest }) => `/${manifest.name}`)
       );
-      const expectedTarballPaths: Set<string> = new Set(
-        registryPackages.map(({ manifest }) => `/${manifest.name}/-/${manifest.version}.tgz`)
+      const expectedPackagePaths: Set<string> = new Set(
+        registryPackages.flatMap(({ manifest }) => [
+          `/${manifest.name}/-/${manifest.version}.tgz`,
+          // Some PNPM releases check attestations for locked packages. The fixture has none (404).
+          `/-/npm/v1/attestations/${manifest.name}@${manifest.version}`
+        ])
       );
       server.on('request', (request, response) => {
         const requestPath: string = request.url ?? '';
         if (
           request.method !== 'GET' ||
           request.headers.host !== `127.0.0.1:${address.port}` ||
-          (!expectedMetadataPaths.has(requestPath) && !expectedTarballPaths.has(requestPath))
+          (!expectedMetadataPaths.has(requestPath) && !expectedPackagePaths.has(requestPath))
         ) {
           unexpectedRequests.push(`${request.method} ${request.headers.host}${requestPath}`);
           response.writeHead(404);
@@ -226,22 +338,6 @@ describe('Autoinstaller with real PNPM', () => {
       });
       setPackageManagerSetting('registry', registryUrl);
 
-      await JsonFile.saveAsync(
-        { rushVersion: '5.0.0', pnpmVersion: version, projects: [] },
-        `${TEST_FOLDER}/rush.json`
-      );
-      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
-        `${TEST_FOLDER}/rush.json`
-      );
-      Object.defineProperty(rushConfiguration, 'packageManagerToolFilename', { value: pnpmPath });
-      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
-      // Without an explicit environment, child_process inherits the CI host's environment.
-      // Keep real execution and all command options, supplying only the fixture's isolated environment.
-      const executeCommandAsync: typeof Utilities.executeCommandAsync = Utilities.executeCommandAsync;
-      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async (options) => {
-        expect(options.command).toBe(pnpmPath);
-        await executeCommandAsync({ ...options, environment: fixtureEnvironment });
-      });
       await FileSystem.writeFileAsync(
         `${rushConfiguration.commonRushConfigFolder}/.npmrc`,
         `registry=${registryUrl}\n`,
@@ -407,13 +503,11 @@ describe('Autoinstaller with real PNPM', () => {
       }
       expect(await FileSystem.existsAsync(`${TEST_FOLDER}/lifecycle-ran`)).toBe(false);
     } finally {
-      jest.restoreAllMocks();
       if (server) {
         await new Promise<void>((resolve, reject) => {
           server!.close((error) => (error ? reject(error) : resolve()));
         });
       }
-      await FileSystem.deleteFolderAsync(TEST_FOLDER);
     }
   }, 120_000);
 });

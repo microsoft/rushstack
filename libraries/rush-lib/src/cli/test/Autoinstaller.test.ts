@@ -654,22 +654,29 @@ describe(Autoinstaller.name, () => {
           ensureFolderExists: true
         });
 
-        const executeSpy = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async (command) => {
+        const executeSpy = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async (cmd) => {
+          const expectedArgs: string[] = ['install'];
           if (options?.preserveLockfile) {
             expect(await FileSystem.readFileAsync(autoinstaller.shrinkwrapFilePath)).toBe('old lockfile\r\n');
             expect(await FileSystem.readFileAsync(internalLockfilePath)).toBe('old internal lockfile\r\n');
+            expectedArgs.push(
+              '--ignore-workspace',
+              '--no-frozen-lockfile',
+              '--lockfile',
+              '--lockfile-dir',
+              '.',
+              '--config.use-lockfile=true',
+              '--config.save-lockfile=true',
+              '--config.git-branch-lockfile=false',
+              '--config.merge-git-branch-lockfiles=false'
+            );
           } else {
             expect(await FileSystem.existsAsync(autoinstaller.shrinkwrapFilePath)).toBe(false);
             expect(await FileSystem.existsAsync(internalLockfilePath)).toBe(false);
           }
-          expect(command).toEqual(
+          expect(cmd).toEqual(
             expect.objectContaining({
-              args: [
-                'install',
-                ...(options?.preserveLockfile ? ['--no-frozen-lockfile'] : []),
-                '--virtual-store-dir',
-                path.join('node_modules', '.pnpm')
-              ],
+              args: [...expectedArgs, '--virtual-store-dir', path.join('node_modules', '.pnpm')],
               workingDirectory: autoinstaller.folderFullPath,
               keepEnvironment: true,
               useShell: true
@@ -713,21 +720,24 @@ describe(Autoinstaller.name, () => {
       expect(await FileSystem.readFileAsync(autoinstaller.shrinkwrapFilePath)).toBe('old lockfile\n');
     });
 
-    it.each(['npm', 'yarn'])('rejects preservation with %s before installing anything', async (packageManager) => {
-      const { parser } = await getCommandLineParserInstanceAsync('repo', 'update-autoinstaller');
-      Object.assign(parser.rushConfiguration, { isPnpm: false, packageManager });
-      const ensureSpy = jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync');
-      const autoinstaller: Autoinstaller = new Autoinstaller({
-        autoinstallerName: 'tools',
-        rushConfiguration: parser.rushConfiguration,
-        rushGlobalFolder: parser.rushGlobalFolder
-      });
+    it.each(['npm', 'yarn'])(
+      'rejects preservation with %s before installing anything',
+      async (packageManager) => {
+        const { parser } = await getCommandLineParserInstanceAsync('repo', 'update-autoinstaller');
+        Object.assign(parser.rushConfiguration, { isPnpm: false, packageManager });
+        const ensureSpy = jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync');
+        const autoinstaller: Autoinstaller = new Autoinstaller({
+          autoinstallerName: 'tools',
+          rushConfiguration: parser.rushConfiguration,
+          rushGlobalFolder: parser.rushGlobalFolder
+        });
 
-      await expect(autoinstaller.updateAsync({ preserveLockfile: true })).rejects.toThrow(
-        'only supported when using PNPM'
-      );
-      expect(ensureSpy).not.toHaveBeenCalled();
-    });
+        await expect(autoinstaller.updateAsync({ preserveLockfile: true })).rejects.toThrow(
+          'only supported when using PNPM'
+        );
+        expect(ensureSpy).not.toHaveBeenCalled();
+      }
+    );
   });
 
   it.each([false, true])('passes the CLI preserve-lockfile option through: %s', async (preserveLockfile) => {
