@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Keep each PNPM autoinstaller's virtual store inside its own node_modules folder, so it cannot prune the main install's packages. Use a relative path for checkout names containing shell characters. When switching stores, recycle local modules before updating the lockfile so PNPM does not prompt for confirmation. Refresh existing installs once and reinstall when the autoinstaller lockfile or default PNPM hook changes, even without pnpm-workspace.yaml.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "223556219+Copilot@users.noreply.github.com"
+}

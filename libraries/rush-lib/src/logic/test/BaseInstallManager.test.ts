@@ -2,15 +2,30 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
-import { ConsoleTerminalProvider, type ITerminal, Terminal } from '@rushstack/terminal';
+
+import { AlreadyReportedError, FileSystem, JsonFile } from '@rushstack/node-core-library';
+import {
+  ConsoleTerminalProvider,
+  type ITerminal,
+  StringBufferTerminalProvider,
+  Terminal
+} from '@rushstack/terminal';
 
 import { PurgeManager } from '../PurgeManager';
 import { BaseInstallManager, pnpmIgnoreCompatibilityDbParameter } from '../base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 
+import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
+import { getCommonTempFlag } from '../../api/LastInstallFlag';
 import { RushConfiguration } from '../../api/RushConfiguration';
+import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
+import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
+import * as npmrcUtilities from '../../utilities/npmrcUtilities';
+import { HotlinkManager } from '../../utilities/HotlinkManager';
+import { Utilities } from '../../utilities/Utilities';
+import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
 
 class FakeBaseInstallManager extends BaseInstallManager {
   public constructor(
@@ -36,13 +51,68 @@ class FakeBaseInstallManager extends BaseInstallManager {
   protected postInstallAsync(): Promise<void> {
     return Promise.resolve();
   }
-  public pushConfigurationArgs(args: string[], options: IInstallManagerOptions, subspace: Subspace): void {
+
+  public override pushConfigurationArgs(
+    args: string[],
+    options: IInstallManagerOptions,
+    subspace: Subspace
+  ): void {
     return super.pushConfigurationArgs(args, options, subspace);
+  }
+
+  public override saveShrinkwrapAfterInstallAsync(
+    subspace: Subspace,
+    variant: string | undefined,
+    shrinkwrapIsUpToDate: boolean
+  ): Promise<boolean> {
+    return super.saveShrinkwrapAfterInstallAsync(subspace, variant, shrinkwrapIsUpToDate);
+  }
+}
+
+class LifecycleInstallManager extends WorkspaceInstallManager {
+  public installCount: number = 0;
+  public cleanInstalls: boolean[] = [];
+  public nextShrinkwrap: string = '';
+
+  protected override async prepareAsync(subspace: Subspace): Promise<{
+    shrinkwrapIsUpToDate: boolean;
+    npmrcHash: string | undefined;
+    projectImpactGraphIsUpToDate: boolean;
+    variantIsUpToDate: boolean;
+  }> {
+    await FileSystem.copyFileAsync({
+      sourcePath: subspace.getCommittedShrinkwrapFilePath(undefined),
+      destinationPath: subspace.getTempShrinkwrapFilename()
+    });
+    return {
+      shrinkwrapIsUpToDate: true,
+      npmrcHash: undefined,
+      projectImpactGraphIsUpToDate: true,
+      variantIsUpToDate: true
+    };
+  }
+
+  protected override async installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void> {
+    this.installCount++;
+    this.cleanInstalls.push(cleanInstall);
+    await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), this.nextShrinkwrap);
+  }
+
+  protected override validateNpmSetupAsync(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  protected override postInstallAsync(): Promise<void> {
+    return Promise.resolve();
   }
 }
 
 describe('BaseInstallManager Test', () => {
   const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
+
+  afterEach(() => {
+    EnvironmentConfiguration.reset();
+  });
 
   it('pnpm version in 6.32.12 - 6.33.x || 7.0.1 - 7.8.x should output warning', () => {
     const rushJsonFilePnpmV6: string = path.resolve(__dirname, 'ignoreCompatibilityDb/rush1.json');
@@ -129,4 +199,857 @@ describe('BaseInstallManager Test', () => {
       );
     }
   });
+
+  it('passes --store when RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE is used with a local PNPM store', () => {
+    const originalPnpmGlobalVirtualStore: string | undefined =
+      process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
+    const originalPnpmStorePath: string | undefined =
+      process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
+    try {
+      process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE] = '1';
+      delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
+      EnvironmentConfiguration.reset();
+
+      const rushJsonFile: string = path.resolve(__dirname, 'ignoreCompatibilityDb/rush3.json');
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonFile);
+      const purgeManager: typeof PurgeManager.prototype = new PurgeManager(
+        rushConfiguration,
+        rushGlobalFolder
+      );
+      const options: IInstallManagerOptions = {
+        subspace: rushConfiguration.defaultSubspace
+      } as IInstallManagerOptions;
+      const fakeBaseInstallManager: FakeBaseInstallManager = new FakeBaseInstallManager(
+        rushConfiguration,
+        rushGlobalFolder,
+        purgeManager,
+        options
+      );
+
+      const args: string[] = [];
+      fakeBaseInstallManager.pushConfigurationArgs(args, options, rushConfiguration.defaultSubspace);
+
+      expect(rushConfiguration.pnpmOptions.pnpmStore).toEqual('local');
+      expect(rushConfiguration.pnpmOptions.pnpmStorePath).not.toEqual('');
+      expect(args).toContain('--store');
+      expect(args).toContain(rushConfiguration.pnpmOptions.pnpmStorePath);
+    } finally {
+      if (originalPnpmGlobalVirtualStore === undefined) {
+        delete process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
+      } else {
+        process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE] =
+          originalPnpmGlobalVirtualStore;
+      }
+      if (originalPnpmStorePath === undefined) {
+        delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
+      } else {
+        process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH] = originalPnpmStorePath;
+      }
+      EnvironmentConfiguration.reset();
+    }
+  });
+
+  it('does not pass --store when RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE is used with a global PNPM store', () => {
+    const originalPnpmGlobalVirtualStore: string | undefined =
+      process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
+    const originalPnpmStorePath: string | undefined =
+      process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
+    try {
+      process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE] = '1';
+      delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
+      EnvironmentConfiguration.reset();
+
+      const rushJsonFile: string = path.resolve(__dirname, '../../api/test/repo/rush-pnpm-global.json');
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonFile);
+      const purgeManager: typeof PurgeManager.prototype = new PurgeManager(
+        rushConfiguration,
+        rushGlobalFolder
+      );
+      const options: IInstallManagerOptions = {
+        subspace: rushConfiguration.defaultSubspace
+      } as IInstallManagerOptions;
+      const fakeBaseInstallManager: FakeBaseInstallManager = new FakeBaseInstallManager(
+        rushConfiguration,
+        rushGlobalFolder,
+        purgeManager,
+        options
+      );
+
+      const args: string[] = [];
+      fakeBaseInstallManager.pushConfigurationArgs(args, options, rushConfiguration.defaultSubspace);
+
+      expect(rushConfiguration.pnpmOptions.pnpmStore).toEqual('global');
+      expect(rushConfiguration.pnpmOptions.pnpmStorePath).toEqual('');
+      expect(args).not.toContain('--store');
+    } finally {
+      if (originalPnpmGlobalVirtualStore === undefined) {
+        delete process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
+      } else {
+        process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE] =
+          originalPnpmGlobalVirtualStore;
+      }
+      if (originalPnpmStorePath === undefined) {
+        delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
+      } else {
+        process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH] = originalPnpmStorePath;
+      }
+      EnvironmentConfiguration.reset();
+    }
+  });
+
+  it('passes --store when RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE uses an explicit PNPM store path', () => {
+    const originalPnpmGlobalVirtualStore: string | undefined =
+      process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
+    const originalPnpmStorePath: string | undefined =
+      process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
+    try {
+      const expectedStorePath: string = path.resolve('/var/temp/pnpm-store');
+      process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE] = '1';
+      process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH] = expectedStorePath;
+      EnvironmentConfiguration.reset();
+
+      const rushJsonFile: string = path.resolve(__dirname, 'ignoreCompatibilityDb/rush3.json');
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonFile);
+      const purgeManager: typeof PurgeManager.prototype = new PurgeManager(
+        rushConfiguration,
+        rushGlobalFolder
+      );
+      const options: IInstallManagerOptions = {
+        subspace: rushConfiguration.defaultSubspace
+      } as IInstallManagerOptions;
+      const fakeBaseInstallManager: FakeBaseInstallManager = new FakeBaseInstallManager(
+        rushConfiguration,
+        rushGlobalFolder,
+        purgeManager,
+        options
+      );
+
+      const args: string[] = [];
+      fakeBaseInstallManager.pushConfigurationArgs(args, options, rushConfiguration.defaultSubspace);
+
+      expect(rushConfiguration.pnpmOptions.pnpmStorePath).toEqual(expectedStorePath);
+      expect(args).toContain('--store');
+      expect(args).toContain(expectedStorePath);
+    } finally {
+      if (originalPnpmGlobalVirtualStore === undefined) {
+        delete process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
+      } else {
+        process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE] =
+          originalPnpmGlobalVirtualStore;
+      }
+      if (originalPnpmStorePath === undefined) {
+        delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
+      } else {
+        process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH] = originalPnpmStorePath;
+      }
+      EnvironmentConfiguration.reset();
+    }
+  });
+});
+
+describe('PNPM configuration arguments', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  interface IConfigurationArgsScenario {
+    allowShrinkwrapUpdates?: boolean;
+    frozenLockfileForInstall?: boolean;
+    hasInjectedDependencies?: boolean;
+    useWorkspaces?: boolean;
+  }
+
+  function getConfigurationArgs(
+    pnpmVersion: string,
+    npmrcSettings: boolean,
+    pnpmOptions: Partial<Pick<PnpmOptionsConfiguration, 'autoInstallPeers' | 'resolutionMode'>> = {},
+    {
+      allowShrinkwrapUpdates = false,
+      frozenLockfileForInstall = false,
+      hasInjectedDependencies = false,
+      useWorkspaces = false
+    }: IConfigurationArgsScenario = {}
+  ): { args: string[]; warnings: string } {
+    jest.spyOn(npmrcUtilities, 'isVariableSetInNpmrcFile').mockReturnValue(npmrcSettings);
+    const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    const manager: FakeBaseInstallManager = Object.create(FakeBaseInstallManager.prototype);
+    Object.assign(manager, {
+      rushConfiguration: {
+        packageManager: 'pnpm',
+        isPnpm: true,
+        packageManagerToolVersion: pnpmVersion,
+        pnpmOptions: {
+          pnpmStore: 'global',
+          pnpmStorePath: '/repo/common/temp/pnpm-store',
+          useWorkspaces,
+          ...pnpmOptions
+        },
+        experimentsConfiguration: {
+          configuration: { usePnpmFrozenLockfileForRushInstall: frozenLockfileForInstall }
+        }
+      },
+      _terminal: new Terminal(terminalProvider)
+    });
+    const args: string[] = [];
+    manager.pushConfigurationArgs(
+      args,
+      { pnpmFilterArgumentValues: [], allowShrinkwrapUpdates } as unknown as IInstallManagerOptions,
+      {
+        getSubspaceConfigFolderPath: () => '/repo/common/config/rush',
+        getPackageJsonInjectedDependenciesHash: () => (hasInjectedDependencies ? 'hash' : undefined)
+      } as unknown as Subspace
+    );
+    return { args, warnings: terminalProvider.getWarningOutput() };
+  }
+
+  it.each([
+    ['10.27.0', true, ['--frozen-lockfile']],
+    ['12.10.1', false, ['--frozen-lockfile']],
+    ['12.10.1', true, ['--no-frozen-lockfile', '--prefer-frozen-lockfile']]
+  ])(
+    'passes lockfile flags for install with PNPM %s and injected dependencies=%s',
+    (pnpmVersion: string, hasInjectedDependencies: boolean, expectedFlags: string[]) => {
+      const { args } = getConfigurationArgs(
+        pnpmVersion,
+        false,
+        {},
+        { frozenLockfileForInstall: true, hasInjectedDependencies }
+      );
+
+      expect(args.filter((arg) => arg.includes('frozen-lockfile'))).toEqual(expectedFlags);
+    }
+  );
+
+  it.each([
+    ['11.24.0', false, ['--no-prefer-frozen-lockfile']],
+    ['12.10.1', false, ['--prefer-frozen-lockfile']],
+    ['12.10.1', true, ['--no-prefer-frozen-lockfile']]
+  ])(
+    'passes default lockfile flags for workspaces with PNPM %s and allowShrinkwrapUpdates=%s',
+    (pnpmVersion: string, allowShrinkwrapUpdates: boolean, expectedFlags: string[]) => {
+      const { args } = getConfigurationArgs(
+        pnpmVersion,
+        false,
+        {},
+        { allowShrinkwrapUpdates, useWorkspaces: true }
+      );
+
+      expect(args.filter((arg) => arg.includes('frozen-lockfile'))).toEqual(expectedFlags);
+    }
+  );
+
+  it('keeps the default install lockfile flag without workspaces for PNPM 12', () => {
+    const { args } = getConfigurationArgs('12.10.1', false);
+
+    expect(args.filter((arg) => arg.includes('frozen-lockfile'))).toEqual(['--no-prefer-frozen-lockfile']);
+  });
+
+  it.each([true, false])('passes verify-store-integrity=%s as a single argument', (value: boolean) => {
+    jest.spyOn(EnvironmentConfiguration, 'pnpmVerifyStoreIntegrity', 'get').mockReturnValue(value);
+    const { args } = getConfigurationArgs('12.10.1', false);
+
+    expect(args).toContain(`--config.verify-store-integrity=${value}`);
+    expect(args).not.toContain('--verify-store-integrity');
+    expect(args).not.toContain(`${value}`);
+  });
+
+  it('uses universal config options supported by the first PNPM 12 release', () => {
+    const { args } = getConfigurationArgs('12.0.0', false);
+    expect(args).toContain('--config.strict-peer-dependencies=true');
+    expect(args).not.toContain('--strict-peer-dependencies');
+    expect(args).not.toContain('--no-strict-peer-dependencies');
+  });
+
+  it.each(['8.14.0', '12.11.2'])(
+    'uses Rush defaults when settings are absent with PNPM %s',
+    (pnpmVersion: string) => {
+      const { args, warnings } = getConfigurationArgs(pnpmVersion, false);
+
+      expect(args).toContain('--config.auto-install-peers=false');
+      expect(args).toContain('--config.resolutionMode=highest');
+      expect(warnings).toBe('');
+    }
+  );
+
+  it.each(['8.14.0', '10.27.0', '11.0.0'])(
+    'preserves the compatibility database flag for PNPM %s',
+    (pnpmVersion: string) => {
+      const { args } = getConfigurationArgs(pnpmVersion, false);
+
+      expect(args).toContain('--config.ignoreCompatibilityDb');
+      expect(args).not.toContain('--config.ignoreCompatibilityDb=true');
+    }
+  );
+
+  it('explicitly disables the compatibility database for native PNPM', () => {
+    const { args } = getConfigurationArgs('12.11.2', false);
+
+    expect(args).toContain('--config.ignoreCompatibilityDb=true');
+    expect(args).not.toContain('--config.ignoreCompatibilityDb');
+  });
+
+  it('lets PNPM 8 consume settings from npmrc', () => {
+    const { args, warnings } = getConfigurationArgs('8.14.0', true);
+
+    expect(args.some((arg) => arg.startsWith('--config.auto-install-peers='))).toBe(false);
+    expect(args.some((arg) => arg.startsWith('--config.resolutionMode='))).toBe(false);
+    expect(warnings).toBe('');
+  });
+
+  it.each(['11.0.0', '12.11.2'])(
+    'does not let ignored npmrc settings suppress defaults with PNPM %s',
+    (pnpmVersion: string) => {
+      const { args, warnings } = getConfigurationArgs(pnpmVersion, true);
+
+      expect(args).toContain('--config.auto-install-peers=false');
+      expect(args).toContain('--config.resolutionMode=highest');
+      expect(warnings).toContain('ignores "auto-install-peers" in .npmrc');
+      expect(warnings).toContain('ignores "resolution-mode" in .npmrc');
+      expect(warnings).toContain('pnpm-config.json');
+    }
+  );
+
+  it.each([
+    ['8.14.0', true],
+    ['8.14.0', false],
+    ['12.11.2', true],
+    ['12.11.2', false]
+  ])(
+    'preserves explicit PNPM %s configuration with autoInstallPeers=%s',
+    (pnpmVersion: string, autoInstallPeers: boolean) => {
+      const { args } = getConfigurationArgs(pnpmVersion, true, {
+        autoInstallPeers,
+        resolutionMode: 'lowest-direct'
+      });
+
+      expect(args).toContain(`--config.auto-install-peers=${autoInstallPeers}`);
+      expect(args).toContain('--config.resolutionMode=lowest-direct');
+    }
+  );
+});
+
+describe('Saving the shrinkwrap file after installation', () => {
+  const TEST_FOLDER: string = `${path.resolve(__dirname, '../../..')}/temp/base-install-manager-shrinkwrap-test`;
+  const TEMP_SHRINKWRAP_PATH: string = `${TEST_FOLDER}/common/temp/pnpm-lock.yaml`;
+  const COMMITTED_SHRINKWRAP_PATH: string = `${TEST_FOLDER}/common/config/rush/pnpm-lock.yaml`;
+  const COMMITTED_SHRINKWRAP: string = "lockfileVersion: '9.0'\n\npackages:\n  graphql@17.0.0-alpha.7: {}\n";
+  const RESOLVED_SHRINKWRAP: string = "lockfileVersion: '9.0'\n\npackages:\n  graphql@16.13.1: {}\n";
+  const LINKED_SHRINKWRAP: string = `lockfileVersion: '9.0'
+importers:
+  .: {}
+  ../../project:
+    dependencies:
+      lib: {specifier: 'workspace:*', version: 'link:../lib'}
+  ../../lib: {}
+  ../../other: {}
+`;
+  const INJECTED_SHRINKWRAP: string = `${LINKED_SHRINKWRAP.replace('link:../lib', 'file:../../lib')}packages:
+  lib@file:../../lib:
+    resolution: {directory: ../../lib, type: directory}
+snapshots:
+  lib@file:../../lib: {}
+`;
+
+  interface IShrinkwrapScenario {
+    pnpmVersion: string;
+    allowShrinkwrapUpdates: boolean;
+    tempShrinkwrap: string | undefined;
+    committedShrinkwrap?: string;
+    enforcePolicy?: boolean;
+    shrinkwrapIsUpToDate?: boolean;
+    pnpmFilterArgumentValues?: string[];
+  }
+
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEST_FOLDER);
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await FileSystem.deleteFolderAsync(TEST_FOLDER);
+  });
+
+  async function saveShrinkwrapAsync({
+    pnpmVersion,
+    allowShrinkwrapUpdates,
+    tempShrinkwrap,
+    committedShrinkwrap = COMMITTED_SHRINKWRAP,
+    enforcePolicy = false,
+    shrinkwrapIsUpToDate = true,
+    pnpmFilterArgumentValues = []
+  }: IShrinkwrapScenario): Promise<{ committedShrinkwrap: string; output: string; warnings: string }> {
+    if (tempShrinkwrap !== undefined) {
+      await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, tempShrinkwrap, { ensureFolderExists: true });
+    }
+    await FileSystem.writeFileAsync(COMMITTED_SHRINKWRAP_PATH, committedShrinkwrap, {
+      ensureFolderExists: true
+    });
+
+    const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    const pnpmOptions: PnpmOptionsConfiguration | undefined = enforcePolicy
+      ? PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+          `${__dirname}/../pnpm/test/jsonFiles/pnpm-config-disallow-sha1.json`,
+          TEST_FOLDER
+        )
+      : undefined;
+    const projects: RushConfigurationProject[] = [];
+    const subspace: Subspace = {
+      subspaceName: 'default',
+      getSubspaceTempFolderPath: () => `${TEST_FOLDER}/common/temp`,
+      getTempShrinkwrapFilename: () => TEMP_SHRINKWRAP_PATH,
+      getCommittedShrinkwrapFilePath: () => COMMITTED_SHRINKWRAP_PATH,
+      getProjects: () => projects,
+      getPnpmOptions: () => pnpmOptions,
+      getPnpmConfigFilePath: () => `${TEST_FOLDER}/pnpm-config.json`
+    } as unknown as Subspace;
+    projects.push({ projectFolder: `${TEST_FOLDER}/project`, subspace } as RushConfigurationProject);
+    const rushConfiguration: RushConfiguration = {
+      packageManager: 'pnpm',
+      isPnpm: true,
+      packageManagerToolVersion: pnpmVersion,
+      pnpmOptions: { useWorkspaces: true },
+      shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)',
+      customTipsConfiguration: { _showErrorTip: () => undefined },
+      subspacesFeatureEnabled: false
+    } as unknown as RushConfiguration;
+    const manager: FakeBaseInstallManager = new FakeBaseInstallManager(
+      rushConfiguration,
+      {} as RushGlobalFolder,
+      { commonTempFolderRecycler: {} } as unknown as PurgeManager,
+      {
+        subspace,
+        terminal: new Terminal(terminalProvider),
+        allowShrinkwrapUpdates,
+        selectedProjects: new Set(projects),
+        pnpmFilterArgumentValues
+      } as unknown as IInstallManagerOptions
+    );
+
+    await manager.saveShrinkwrapAfterInstallAsync(subspace, undefined, shrinkwrapIsUpToDate);
+
+    return {
+      committedShrinkwrap: await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH),
+      output: terminalProvider.getOutput(),
+      warnings: terminalProvider.getWarningOutput()
+    };
+  }
+
+  it('saves a shrinkwrap file that PNPM 12 changed during "rush update"', async () => {
+    const { committedShrinkwrap, output } = await saveShrinkwrapAsync({
+      pnpmVersion: '12.10.1',
+      allowShrinkwrapUpdates: true,
+      tempShrinkwrap: RESOLVED_SHRINKWRAP
+    });
+
+    expect(committedShrinkwrap).toEqual(RESOLVED_SHRINKWRAP);
+    expect(output).toContain('PNPM 12.10.1 updated the shrinkwrap file (pnpm-lock.yaml)');
+  });
+
+  it('ignores line ending differences', async () => {
+    const { committedShrinkwrap, output } = await saveShrinkwrapAsync({
+      pnpmVersion: '12.10.1',
+      allowShrinkwrapUpdates: true,
+      tempShrinkwrap: COMMITTED_SHRINKWRAP.replace(/\n/g, '\r\n')
+    });
+
+    expect(committedShrinkwrap).toEqual(COMMITTED_SHRINKWRAP);
+    expect(output).toEqual('');
+  });
+
+  it('keeps the existing behavior for PNPM 11', async () => {
+    const { committedShrinkwrap, output } = await saveShrinkwrapAsync({
+      pnpmVersion: '11.24.0',
+      allowShrinkwrapUpdates: true,
+      tempShrinkwrap: RESOLVED_SHRINKWRAP
+    });
+
+    expect(committedShrinkwrap).toEqual(COMMITTED_SHRINKWRAP);
+    expect(output).toEqual('');
+  });
+
+  it('saves an out-of-date shrinkwrap file with any PNPM version', async () => {
+    const { committedShrinkwrap } = await saveShrinkwrapAsync({
+      pnpmVersion: '11.24.0',
+      allowShrinkwrapUpdates: true,
+      tempShrinkwrap: RESOLVED_SHRINKWRAP,
+      shrinkwrapIsUpToDate: false
+    });
+
+    expect(committedShrinkwrap).toEqual(RESOLVED_SHRINKWRAP);
+  });
+
+  it('warns when PNPM 12 changes the shrinkwrap file during "rush install"', async () => {
+    const { committedShrinkwrap, warnings } = await saveShrinkwrapAsync({
+      pnpmVersion: '12.10.1',
+      allowShrinkwrapUpdates: false,
+      tempShrinkwrap: RESOLVED_SHRINKWRAP
+    });
+
+    expect(committedShrinkwrap).toEqual(COMMITTED_SHRINKWRAP);
+    expect(warnings).toContain(
+      'PNPM 12.10.1 changed the shrinkwrap file (pnpm-lock.yaml) during installation'
+    );
+    expect(warnings).toContain('Run "rush update"');
+  });
+
+  it('preserves the committed lockfile when PNPM 12 generates no shared lockfile', async () => {
+    await expect(
+      saveShrinkwrapAsync({
+        pnpmVersion: '12.15.0',
+        allowShrinkwrapUpdates: true,
+        shrinkwrapIsUpToDate: false,
+        tempShrinkwrap: undefined
+      })
+    ).rejects.toThrow('PNPM did not generate the shared workspace lockfile');
+    expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
+  });
+
+  it('does not warn about unselected changes during a filtered "rush install"', async () => {
+    const { committedShrinkwrap, warnings } = await saveShrinkwrapAsync({
+      pnpmVersion: '12.10.1',
+      allowShrinkwrapUpdates: false,
+      committedShrinkwrap: LINKED_SHRINKWRAP,
+      tempShrinkwrap: LINKED_SHRINKWRAP.replace('  ../../other: {}\n', ''),
+      pnpmFilterArgumentValues: ['project...']
+    });
+
+    expect(committedShrinkwrap).toEqual(LINKED_SHRINKWRAP);
+    expect(warnings).toEqual('');
+  });
+
+  it('warns if a filtered "rush install" changes a selected dependency to an injected copy', async () => {
+    const { committedShrinkwrap, warnings } = await saveShrinkwrapAsync({
+      pnpmVersion: '12.15.0',
+      allowShrinkwrapUpdates: false,
+      committedShrinkwrap: LINKED_SHRINKWRAP,
+      tempShrinkwrap: INJECTED_SHRINKWRAP,
+      pnpmFilterArgumentValues: ['project...']
+    });
+
+    expect(committedShrinkwrap).toEqual(LINKED_SHRINKWRAP);
+    expect(warnings).toContain('Run "rush update"');
+  });
+
+  it.each([true, false])(
+    'validates the new lockfile rather than the old lockfile when the new lockfile is insecure=%s',
+    async (newIsInsecure) => {
+      jest.restoreAllMocks();
+      const insecure: string = await FileSystem.readFileAsync(
+        `${__dirname}/../pnpm/test/yamlFiles/pnpm-lock-v9/sha1-integrity-non-exempted-package.yaml`
+      );
+      const secure: string = insecure.replace(/sha1-/g, 'sha512-');
+      const operation: Promise<{ committedShrinkwrap: string; output: string; warnings: string }> =
+        saveShrinkwrapAsync({
+          pnpmVersion: '12.10.1',
+          allowShrinkwrapUpdates: true,
+          committedShrinkwrap: newIsInsecure ? secure : insecure,
+          tempShrinkwrap: newIsInsecure ? insecure : secure,
+          enforcePolicy: true
+        });
+      if (newIsInsecure) {
+        await expect(operation).rejects.toThrow(AlreadyReportedError);
+        expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(secure);
+      } else {
+        expect((await operation).committedShrinkwrap).toEqual(secure);
+      }
+    }
+  );
+
+  describe('Filtered PNPM workspace installs', () => {
+    class TestWorkspaceInstallManager extends WorkspaceInstallManager {
+      public runAsync(): Promise<void> {
+        return this.installAsync(false, this.options.subspace);
+      }
+    }
+
+    interface IFilteredInstallOptions {
+      frozen?: boolean;
+      injected?: boolean;
+      closure?: boolean;
+      pnpmVersion?: string;
+    }
+
+    function createManager({
+      frozen = false,
+      injected = false,
+      closure = false,
+      pnpmVersion = '12.15.0'
+    }: IFilteredInstallOptions = {}): TestWorkspaceInstallManager {
+      const projects = ['app', 'lib'].map((name) => ({ packageName: name, projectFolder: name }));
+      for (const { packageName } of projects) {
+        JsonFile.save({ name: packageName, version: '1.0.0' }, `${TEST_FOLDER}/${packageName}/package.json`, {
+          ensureFolderExists: true
+        });
+      }
+      const config: string = `${TEST_FOLDER}/common/config/rush`;
+      JsonFile.save({ useWorkspaces: true }, `${config}/pnpm-config.json`, { ensureFolderExists: true });
+      JsonFile.save({ usePnpmFrozenLockfileForRushInstall: frozen }, `${config}/experiments.json`);
+      const rushJson: string = `${TEST_FOLDER}/rush.json`;
+      JsonFile.save({ rushVersion: '5.0.0', pnpmVersion, projectFolderMinDepth: 1, projects }, rushJson);
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJson);
+      const subspace: Subspace = rushConfiguration.defaultSubspace;
+      jest
+        .spyOn(subspace, 'getPackageJsonInjectedDependenciesHash')
+        .mockReturnValue(injected ? 'hash' : undefined);
+      FileSystem.writeFile(
+        subspace.getTempShrinkwrapFilename(),
+        `lockfileVersion: '9.0'
+importers:
+  .: {}
+  ../../app:
+    dependencies:
+      lib: {specifier: 'workspace:*', version: 'link:../lib'}
+  ../../lib: {}
+`,
+        { ensureFolderExists: true }
+      );
+      const globalFolder: RushGlobalFolder = new RushGlobalFolder();
+      return new TestWorkspaceInstallManager(
+        rushConfiguration,
+        globalFolder,
+        new PurgeManager(rushConfiguration, globalFolder),
+        {
+          subspace,
+          terminal: new Terminal(new StringBufferTerminalProvider()),
+          selectedProjects: new Set(
+            closure ? rushConfiguration.projects : [rushConfiguration.getProjectByName('app')!]
+          ),
+          pnpmFilterArgumentValues: [closure ? 'app...' : 'app'],
+          allowShrinkwrapUpdates: false,
+          debug: false,
+          checkOnly: false,
+          bypassPolicy: false,
+          noLink: false,
+          fullUpgrade: false,
+          recheckShrinkwrap: false,
+          offline: true,
+          networkConcurrency: undefined,
+          collectLogFile: false,
+          variant: undefined,
+          maxInstallAttempts: 2
+        }
+      );
+    }
+
+    it.each([true, false])('validates before applying the exact filter with frozen=%s', async (frozen) => {
+      const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      await createManager({ frozen }).runAsync();
+      expect(run).toHaveBeenCalledTimes(2);
+      const [validation, install] = run.mock.calls.map(([{ args }]) => args);
+      expect(validation).toEqual(
+        expect.arrayContaining(['--frozen-lockfile', '--offline', '--lockfile-only', '--ignore-scripts'])
+      );
+      expect(validation).not.toContain('--filter');
+      expect(validation).not.toContain('--ignore-manifest-check');
+      expect(install).toEqual(
+        expect.arrayContaining(['--frozen-lockfile', '--offline', '--ignore-manifest-check'])
+      );
+      expect(install.slice(-2)).toEqual(['--filter', 'app']);
+      expect(install).not.toContain('--lockfile-only');
+      expect(install).not.toContain('--ignore-scripts');
+    });
+
+    it.each([true, false])('keeps the injected workspace fallback with frozen=%s', async (frozen) => {
+      const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      await createManager({ frozen, injected: true }).runAsync();
+      expect(run).toHaveBeenCalledTimes(1);
+      const { args } = run.mock.calls[0][0];
+      expect(args).toEqual(expect.arrayContaining(['--no-frozen-lockfile', '--prefer-frozen-lockfile']));
+      expect(args.slice(-2)).toEqual(['--filter', 'app']);
+      expect(args).not.toContain('--ignore-manifest-check');
+    });
+
+    it.each([{ closure: true }, { pnpmVersion: '12.14.0' }])(
+      'leaves unaffected filters alone: %j',
+      async (options) => {
+        const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        await createManager(options).runAsync();
+        expect(run).toHaveBeenCalledTimes(1);
+        const { args } = run.mock.calls[0][0];
+        expect(args).toContain('--prefer-frozen-lockfile');
+        expect(args).not.toContain('--ignore-manifest-check');
+      }
+    );
+
+    it('does not install after a failed validation', async () => {
+      const run = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockRejectedValue(new Error('stale manifest'));
+      await expect(createManager().runAsync()).rejects.toThrow('stale manifest');
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { retried: 'validation', recycled: false },
+      { retried: 'installation', recycled: true }
+    ])('recycles node_modules only to retry the $retried', async ({ retried, recycled }) => {
+      jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const manager: TestWorkspaceInstallManager = createManager();
+      const installed: string = `${path.dirname(TEMP_SHRINKWRAP_PATH)}/node_modules/.modules.yaml`;
+      FileSystem.writeFile(installed, '{}', { ensureFolderExists: true });
+      let failed: boolean = false;
+      const run = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async ({ args }) => {
+        if (!failed && args.includes('--lockfile-only') === (retried === 'validation')) {
+          failed = true;
+          throw new Error('transient failure');
+        }
+      });
+      await manager.runAsync();
+      expect(run).toHaveBeenCalledTimes(3);
+      expect(FileSystem.exists(installed)).toBe(!recycled);
+    });
+
+    it.each([false, true])(
+      'refuses lockfile drift before materialization or retry (retry=%s)',
+      async (retry) => {
+        const run = jest
+          .spyOn(Utilities, 'executeCommandWithRetryAsync')
+          .mockImplementation(async ({ args }, attempts, onRetry) => {
+            if (args.includes('--lockfile-only') !== retry) {
+              await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, RESOLVED_SHRINKWRAP);
+              if (retry) {
+                onRetry!();
+              }
+            }
+          });
+        await expect(createManager().runAsync()).rejects.toThrow('lockfile changed during frozen validation');
+        expect(run).toHaveBeenCalledTimes(retry ? 2 : 1);
+      }
+    );
+  });
+
+  it.each([
+    {
+      description: 'full install marked current by a Rush version that did not check lockfile drift',
+      installLockfile: RESOLVED_SHRINKWRAP,
+      filtered: false,
+      legacyMarker: true,
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'changed full install',
+      installLockfile: RESOLVED_SHRINKWRAP,
+      filtered: false,
+      markerExists: false,
+      reruns: true
+    },
+    {
+      description: 'unchanged full install',
+      installLockfile: COMMITTED_SHRINKWRAP,
+      filtered: false,
+      markerExists: true,
+      reruns: false
+    },
+    {
+      description: 'filtered install that pruned an unrelated importer',
+      committedLockfile: LINKED_SHRINKWRAP,
+      installLockfile: LINKED_SHRINKWRAP.replace('  ../../other: {}\n', ''),
+      filtered: true,
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'filtered install that injected a selected dependency',
+      committedLockfile: LINKED_SHRINKWRAP,
+      installLockfile: INJECTED_SHRINKWRAP,
+      filtered: true,
+      markerExists: false,
+      reruns: true
+    }
+  ])(
+    'handles the next update after a $description',
+    async ({ committedLockfile, installLockfile, filtered, legacyMarker, markerExists, reruns }) => {
+      await FileSystem.writeFileAsync(COMMITTED_SHRINKWRAP_PATH, committedLockfile ?? COMMITTED_SHRINKWRAP, {
+        ensureFolderExists: true
+      });
+      await FileSystem.ensureFolderAsync(path.dirname(TEMP_SHRINKWRAP_PATH));
+      const projectFolder: string = `${TEST_FOLDER}/project`;
+      await FileSystem.ensureFolderAsync(`${projectFolder}/node_modules`);
+      await FileSystem.ensureFolderAsync(`${path.dirname(TEMP_SHRINKWRAP_PATH)}/node_modules`);
+      await FileSystem.writeFileAsync(`${projectFolder}/package.json`, '{}');
+      await FileSystem.writeFileAsync(`${TEST_FOLDER}/common/config/rush/common-versions.json`, '{}');
+      await FileSystem.writeFileAsync(`${TEST_FOLDER}/common/config/rush/pnpm-config.json`, '{}');
+      await FileSystem.writeFileAsync(`${path.dirname(TEMP_SHRINKWRAP_PATH)}/pnpm-workspace.yaml`, '');
+      jest.spyOn(HotlinkManager, 'loadFromRushConfiguration').mockReturnValue({
+        purgeLinksAsync: () => Promise.resolve(false)
+      } as unknown as HotlinkManager);
+      const subspace: Subspace = {
+        subspaceName: 'default',
+        getSubspaceTempFolderPath: () => path.dirname(TEMP_SHRINKWRAP_PATH),
+        getTempShrinkwrapFilename: () => TEMP_SHRINKWRAP_PATH,
+        getCommittedShrinkwrapFilePath: () => COMMITTED_SHRINKWRAP_PATH,
+        getProjects: () => [{ projectFolder }],
+        getCommonVersionsFilePath: () => `${TEST_FOLDER}/common/config/rush/common-versions.json`,
+        getPnpmfilePath: () => `${TEST_FOLDER}/common/config/rush/.pnpmfile.cjs`,
+        getPnpmOptions: () => undefined,
+        getRepoState: () => ({ refreshState: () => false })
+      } as unknown as Subspace;
+      const rushConfiguration: RushConfiguration = {
+        packageManager: 'pnpm',
+        isPnpm: true,
+        packageManagerToolVersion: '12.10.1',
+        pnpmOptions: { useWorkspaces: true, pnpmStorePath: TEST_FOLDER },
+        rushJsonFolder: TEST_FOLDER,
+        commonRushConfigFolder: `${TEST_FOLDER}/common/config/rush`,
+        rushConfigurationJson: { suppressRushIsPublicVersionCheck: true },
+        experimentsConfiguration: { configuration: {} },
+        subspacesFeatureEnabled: false,
+        shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)'
+      } as unknown as RushConfiguration;
+      const commonOptions = {
+        subspace,
+        terminal: new Terminal(new StringBufferTerminalProvider()),
+        debug: false,
+        checkOnly: false,
+        bypassPolicy: false,
+        noLink: false,
+        fullUpgrade: false,
+        recheckShrinkwrap: false,
+        offline: false,
+        networkConcurrency: undefined,
+        collectLogFile: false,
+        variant: undefined,
+        maxInstallAttempts: 1,
+        selectedProjects: new Set([
+          { packageName: 'project', projectFolder, subspace } as RushConfigurationProject
+        ])
+      };
+      const createManager = (allowShrinkwrapUpdates: boolean, isFiltered: boolean): LifecycleInstallManager =>
+        new LifecycleInstallManager(
+          rushConfiguration,
+          {} as RushGlobalFolder,
+          { commonTempFolderRecycler: {} } as unknown as PurgeManager,
+          {
+            ...commonOptions,
+            allowShrinkwrapUpdates,
+            pnpmFilterArgumentValues: isFiltered ? ['project'] : []
+          }
+        );
+      if (legacyMarker) {
+        await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, installLockfile);
+        await getCommonTempFlag(rushConfiguration, subspace, { npmrcHash: '<NO NPMRC>' }).createAsync();
+      } else {
+        const install: LifecycleInstallManager = createManager(false, filtered);
+        install.nextShrinkwrap = installLockfile;
+        await install.doInstallAsync();
+        expect(install.installCount).toBe(1);
+      }
+      expect(await FileSystem.existsAsync(`${path.dirname(TEMP_SHRINKWRAP_PATH)}/last-install.flag`)).toBe(
+        markerExists
+      );
+
+      const update: LifecycleInstallManager = createManager(true, false);
+      update.nextShrinkwrap = RESOLVED_SHRINKWRAP;
+      await update.doInstallAsync();
+      expect(update.installCount).toBe(reruns ? 1 : 0);
+      if (reruns) {
+        expect(update.cleanInstalls).toEqual([true]);
+      }
+      expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(
+        reruns ? RESOLVED_SHRINKWRAP : COMMITTED_SHRINKWRAP
+      );
+    }
+  );
 });

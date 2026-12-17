@@ -1,5 +1,133 @@
 # Upgrade notes for @microsoft/rush
 
+### Moving a workspace to PNPM 12
+
+Upgrade `rushVersion` in `rush.json` and any project dependencies on `@microsoft/rush-lib` that
+load the repository configuration before adding `pnpmWorkspaceSettings`. Older releases reject
+the new field.
+
+1. Enable `useWorkspaces` in `pnpm-config.json` and pin a stable `pnpmVersion` of 12.8.0 or later
+   in the 12.x line. PNPM 11 and newer ignore most install settings in `.npmrc`. Move settings
+   such as `hoist-pattern` and `virtual-store-dir-max-length` to `pnpmWorkspaceSettings` using
+   camelCase names (`hoistPattern` and `virtualStoreDirMaxLength`). Use the dedicated
+   `globalCatalogs` and `globalAllowBuilds` fields for catalogs and build-script approvals.
+   See the credential migration below for private registries.
+2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
+   `gitBranchLockfile`, or `mergeGitBranchLockfilesBranchPattern` in `pnpmWorkspaceSettings`.
+   Review the lockfile produced by `rush update` before adopting it. A format migration can also
+   change resolved versions: compare importer references, peer dependencies, and patches, not just
+   package counts. Autoinstallers have independent lockfiles; to update one, run
+   `rush update-autoinstaller --name <name>` and review its changes separately. Keep the
+   autoinstaller's hook present when generating its lockfile: PNPM checks its `pnpmfileChecksum`
+   on frozen installs. Rush rechecks the installation when the default hook changes. PNPM 11+
+   prefers `.pnpmfile.mjs` over `.pnpmfile.cjs` when both are present.
+3. Use a clean checkout and run `rush install` followed by a representative production build.
+   If `virtualStoreDir` is outside the subspace's `node_modules`, give the checkout a **new, empty
+   virtual store** when changing PNPM layout settings such as `virtualStoreDirMaxLength`. Keep the old
+   store for rollback. The content-addressable store (`storeDir` or `RUSH_PNPM_STORE_PATH`) can be
+   reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
+   Rush checks for an in-place external store resize before invoking PNPM 12. Do not rely on this
+   check after removing the install metadata. PNPM 12 can report a successful frozen install and create
+   the new folders while dependencies still point at the old ones. Recreating only the subspace's
+   `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
+   links in selected projects using the previous install records, including PNPM 8's v6 lockfile.
+   For an in-place upgrade, preserve `last-install.flag`, `.modules.yaml` and the old virtual
+   store's `lock.yaml`. Older Rush versions do not track every project's installation across
+   successive filtered installs. Once those records are gone, Rush cannot identify leftover links.
+   Check where Node resolves a dependency **from its parent**, not just whether the expected package
+   folder exists. Rush skips the resize check and the link cleanup for installs that use PNPM's
+   global virtual store (`RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE`), which other checkouts share.
+   If you use the [resolver-cache plugin](../../rush-plugins/rush-resolver-cache-plugin/README.md),
+   use its supported isolated linker and upgrade its webpack consumer before using package-root links.
+4. Use `rush install --to <project>` to include workspace dependencies, or `--only <project>`
+   to pass just the selected project to PNPM. When a filter excludes a linked workspace project,
+   PNPM 12 (starting with 12.15) can reject a valid `workspace:` link as outdated. Rush checks
+   the frozen lockfile with all workspace manifests visible, then installs with the original
+   filters. Subspaces with injected dependencies instead use `--no-frozen-lockfile` with
+   `--prefer-frozen-lockfile` after Rush's own validation, since PNPM can reject those dependencies
+   even with all the manifests present. If PNPM changes a selected project's dependency graph,
+   Rush warns and does not mark the install as current. Run `rush update` to save the new
+   resolutions. Changes confined to unrelated projects do not invalidate a filtered install.
+
+   If a `.pnpmfile.cjs` hook redirects a **published package's** dependency to a workspace project,
+   PNPM may report `ERR_PNPM_LOCAL_SUBDEP_NOT_ALLOWED` during the filtered install. The second
+   invocation verifies the lockfile without the live manifests used in the first check. Declare
+   each intended redirect explicitly in `pnpm-config.json`, for example:
+
+   ```json
+   {
+     "globalOverrides": {
+       "published-parent@1.2.3>child-alias": "link:../../libraries/local-child"
+     }
+   }
+   ```
+
+   Resolve the path from the subspace's generated `pnpm-workspace.yaml` directory (`common/temp`
+   in this example). Verify the parent version, dependency name and target against the intended
+   hook behavior, not just the lockfile. Review the resulting lockfile and retest both a full
+   install and `--only` when upgrading the parent or moving the project. If a selected project
+   depends on that published parent, PNPM can also install dependencies of the redirected
+   workspace project, even though Rush did not add it to the filter.
+
+### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
+
+PNPM 11.5.3 stopped expanding environment variables in registry credentials and request destinations
+from a project or workspace `.npmrc`. The `provideNpmrcCredentialsViaEnvironment` Rush experiment
+cannot work with PNPM 11.5.3 through versions earlier than 11.6.0 and must be disabled for those
+versions. Use trusted user-level `.npmrc` credentials instead, or upgrade to PNPM 11.6.0 or newer.
+
+Before upgrading to PNPM 11.6.0 or newer, replace committed credential settings such as:
+
+```ini
+//registry.npmjs.org/:_authToken=${NPM_TOKEN}
+```
+
+with one of PNPM's trusted configuration mechanisms. The direct, file-free replacement is an
+environment variable whose name includes the registry:
+
+```text
+pnpm_config_//registry.npmjs.org/:_authToken=<token>
+```
+
+The `/`, `:`, and `.` characters are part of the environment variable name. Operating-system child
+process environments, including Windows environments, can carry these names, but many shells reject
+them as assignment identifiers. On POSIX systems, use `env` rather than `export`:
+
+```sh
+env "pnpm_config_//registry.npmjs.org/:_authToken=$NPM_TOKEN" rush install
+```
+
+CI systems may also provide an environment configuration interface that accepts arbitrary names. Rush
+preserves the exact casing of URL-scoped `pnpm_config_//...` names on Windows because registry paths can
+be case-sensitive.
+
+If the shell or CI system restricts environment variable names, use one of PNPM's other supported
+approaches:
+
+- Write the credential to the user-level PNPM auth configuration before invoking Rush, for example
+  `pnpm config set "//registry.npmjs.org/:_authToken" "$NPM_TOKEN"`.
+- Put the `${NPM_TOKEN}` setting in the user's `~/.npmrc` or a trusted file selected by
+  `NPM_CONFIG_USERCONFIG`.
+- In CI, set `PNPM_CONFIG_NPMRC_AUTH_FILE` to the absolute path of a job-specific file outside
+  the checkout containing only the approved registry settings and credential placeholders.
+  This file replaces the `~/.npmrc` fallback, so include any other required registries.
+  Do not point it at a repository-controlled `.npmrc`.
+
+Dynamic registry and proxy URLs must also move out of the project `.npmrc` and into trusted user,
+global, CLI, or environment configuration.
+
+### Experimental Rush reporter opt-in
+
+Rush 5 keeps the existing terminal output by default. Maintainers can evaluate the new reporter path for one
+invocation with `--reporter=<name>` or for a repository with `"useRushReporter": true` in
+`common/config/rush/experiments.json`.
+
+Use `RUSH_REPORTER=legacy` for an immediate reporter-only rollback. Environment-based automatic AI selection
+and the planned Rush 6 default change are not enabled yet.
+
+See the [experimental Rush reporter guide](../../docs/rush/reporter.md) for the control precedence, stdout and
+stderr contracts, full-log and privacy behavior, cross-version prerequisite, and reproducible demo.
+
 ### Rush 5.135.0
 
 This release of Rush deprecates the `rush-project.json`'s `operationSettings.sharding.shardOperationSettings`

@@ -1,6 +1,279 @@
 # Change Log - @rushstack/package-extractor
 
-This log was last generated on Wed, 12 Nov 2025 01:12:56 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.14.2
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.14.1
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.14.0
+Fri, 27 Nov 2026 02:53:51 GMT
+
+### Minor changes
+
+- Support `.tar`, `.tar.gz`, and `.tgz` deployment archives using native tar, staging archive-only assets in a temporary folder.
+- Expose shared, memoized native tar discovery and execution for use by Rush build caching.
+
+## 0.13.20
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 0.13.19
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 0.13.18
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 0.13.17
+Mon, 28 Sep 2026 20:08:27 GMT
+
+_Version update only_
+
+## 0.13.16
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 0.13.15
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 0.13.14
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 0.13.13
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 0.13.12
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 0.13.11
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 0.13.10
+Tue, 21 Jul 2026 02:53:22 GMT
+
+_Version update only_
+
+## 0.13.9
+Fri, 17 Jul 2026 00:16:00 GMT
+
+_Version update only_
+
+## 0.13.8
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 0.13.7
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 0.13.6
+Mon, 08 Jun 2026 15:15:50 GMT
+
+_Version update only_
+
+## 0.13.5
+Mon, 20 Apr 2026 23:31:13 GMT
+
+_Version update only_
+
+## 0.13.4
+Mon, 20 Apr 2026 15:15:24 GMT
+
+_Version update only_
+
+## 0.13.3
+Sat, 18 Apr 2026 03:47:10 GMT
+
+_Version update only_
+
+## 0.13.2
+Sat, 18 Apr 2026 00:15:16 GMT
+
+### Patches
+
+- Bump semver.
+
+## 0.13.1
+Fri, 17 Apr 2026 15:14:57 GMT
+
+_Version update only_
+
+## 0.13.0
+Tue, 14 Apr 2026 15:19:52 GMT
+
+### Minor changes
+
+- Update `_collectFoldersAsync` to process all starting folders in a single shared queue instead of serially. Add `pnpmNodeModulesHoistingEnabled` option to `IExtractorSubspace` to skip virtual store hoisting lookup when hoisting is disabled.
+
+## 0.12.15
+Fri, 10 Apr 2026 22:46:34 GMT
+
+_Version update only_
+
+## 0.12.14
+Thu, 09 Apr 2026 00:15:07 GMT
+
+_Version update only_
+
+## 0.12.13
+Sat, 04 Apr 2026 00:14:00 GMT
+
+_Version update only_
+
+## 0.12.12
+Thu, 02 Apr 2026 00:14:38 GMT
+
+_Version update only_
+
+## 0.12.11
+Wed, 01 Apr 2026 15:13:38 GMT
+
+_Version update only_
+
+## 0.12.10
+Tue, 31 Mar 2026 15:14:15 GMT
+
+_Version update only_
+
+## 0.12.9
+Wed, 25 Mar 2026 01:00:26 GMT
+
+### Patches
+
+- preventing duplicate-copy conflicts across npm-packlist versions
+
+## 0.12.8
+Mon, 09 Mar 2026 15:14:08 GMT
+
+### Patches
+
+- Bump `minimatch` version from `10.2.1` to `10.2.3` to address CVE-2026-27903.
+
+## 0.12.7
+Wed, 25 Feb 2026 21:39:42 GMT
+
+_Version update only_
+
+## 0.12.6
+Wed, 25 Feb 2026 00:34:29 GMT
+
+_Version update only_
+
+## 0.12.5
+Tue, 24 Feb 2026 01:13:27 GMT
+
+_Version update only_
+
+## 0.12.4
+Mon, 23 Feb 2026 00:42:21 GMT
+
+_Version update only_
+
+## 0.12.3
+Fri, 20 Feb 2026 16:14:49 GMT
+
+### Patches
+
+- Bump minimatch from 10.1.2 to 10.2.1
+
+## 0.12.2
+Fri, 20 Feb 2026 00:15:04 GMT
+
+### Patches
+
+- Add `"node"` condition before `"import"` in the `"exports"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `"import"`. Fixes https://github.com/microsoft/rushstack/issues/5644.
+
+## 0.12.1
+Thu, 19 Feb 2026 01:30:06 GMT
+
+### Patches
+
+- Fix an issue where `lib-` folders were excluded from publish.
+
+## 0.12.0
+Thu, 19 Feb 2026 00:04:53 GMT
+
+### Minor changes
+
+- Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `"exports"` field in `package.json`.
+
+## 0.11.16
+Sat, 07 Feb 2026 01:13:26 GMT
+
+_Version update only_
+
+## 0.11.15
+Wed, 04 Feb 2026 20:42:47 GMT
+
+### Patches
+
+- Update minimatch dependency from 10.0.3 to 10.1.2
+
+## 0.11.14
+Wed, 04 Feb 2026 16:13:27 GMT
+
+_Version update only_
+
+## 0.11.13
+Fri, 30 Jan 2026 01:16:13 GMT
+
+_Version update only_
+
+## 0.11.12
+Tue, 27 Jan 2026 16:13:30 GMT
+
+### Patches
+
+- Upgrade npm-packlist from ~2.1.2 to ~5.1.3 to remove deprecated glob@7 and inflight dependencies
+
+## 0.11.11
+Thu, 08 Jan 2026 01:12:30 GMT
+
+_Version update only_
+
+## 0.11.10
+Wed, 07 Jan 2026 01:12:25 GMT
+
+_Version update only_
+
+## 0.11.9
+Mon, 05 Jan 2026 16:12:49 GMT
+
+_Version update only_
+
+## 0.11.8
+Sat, 06 Dec 2025 01:12:28 GMT
+
+_Version update only_
+
+## 0.11.7
+Fri, 21 Nov 2025 16:13:56 GMT
+
+_Version update only_
 
 ## 0.11.6
 Wed, 12 Nov 2025 01:12:56 GMT

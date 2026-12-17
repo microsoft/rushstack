@@ -29,6 +29,8 @@ import {
   CHUNK_MODULE_TOKEN,
   MODULE_WRAPPER_PREFIX,
   MODULE_WRAPPER_SUFFIX,
+  MODULE_WRAPPER_SHORTHAND_PREFIX,
+  MODULE_WRAPPER_SHORTHAND_SUFFIX,
   STAGE_BEFORE,
   STAGE_AFTER
 } from './Constants';
@@ -52,7 +54,7 @@ const PLUGIN_NAME: 'ModuleMinifierPlugin' = 'ModuleMinifierPlugin';
 
 // Monotonically increasing identifier to be incremented any time the code generation logic changes
 // Will be applied to the webpack hash.
-const CODE_GENERATION_REVISION: number = 1;
+const CODE_GENERATION_REVISION: number = 3;
 // Match behavior of terser's "some" option
 // https://github.com/terser/terser/blob/d3d924fa9e4c57bbe286b811c6068bcc7026e902/lib/output.js#L175
 const LICENSE_COMMENT_REGEX: RegExp = /@preserve|@lic|@cc_on|^\**!/i;
@@ -74,6 +76,7 @@ interface IOptionsForHash extends Omit<IModuleMinifierPluginOptions, 'minifier'>
 interface ISourceCacheEntry {
   source: sources.Source;
   hash: string;
+  isShorthand: boolean;
 }
 
 const compilationMetadataMap: WeakMap<Compilation, IModuleMinifierPluginStats> = new WeakMap();
@@ -90,7 +93,8 @@ function hashCodeFragment(code: string): string {
  */
 function defaultRehydrateAssets(
   dehydratedAssets: IDehydratedAssets,
-  compilation: Compilation
+  compilation: Compilation,
+  inlineShortLicenses: boolean
 ): IDehydratedAssets {
   const { assets, modules } = dehydratedAssets;
 
@@ -103,7 +107,8 @@ function defaultRehydrateAssets(
 
   // Now assets/modules contain fully minified code. Rehydrate.
   for (const [assetName, info] of assets) {
-    const banner: string = info.type === 'javascript' ? generateLicenseFileForAsset(compilation, info) : '';
+    const banner: string =
+      info.type === 'javascript' ? generateLicenseFileForAsset(compilation, info, inlineShortLicenses) : '';
 
     const replacementSource: sources.Source = rehydrateAsset(compilation, info, modules, banner, true);
     metadataByAssetFileName.set(assetName, {
@@ -126,6 +131,46 @@ function isLicenseComment(comment: Comment): boolean {
 }
 
 /**
+ * RegExp for detecting function keyword with optional whitespace
+ */
+const FUNCTION_KEYWORD_REGEX: RegExp = /function\s*\(/;
+
+/**
+ * Detects if the module code uses ECMAScript method shorthand format.
+ * Shorthand format would appear when webpack emits object methods without function keyword
+ * For example: `id(params) { body }` instead of `id: function(params) { body }`
+ *
+ * Following the problem statement's recommendation: inspect the rendered code prior to the first `{`
+ * and look for either a `=>` or `function(`. If neither are encountered, assume object shorthand format.
+ *
+ * @param code - The module source code to check
+ * @returns true if the code is in method shorthand format
+ */
+function isMethodShorthandFormat(code: string): boolean {
+  // Find the position of the first opening brace
+  const firstBraceIndex: number = code.indexOf('{');
+  if (firstBraceIndex < 0) {
+    // No brace found, not a function format
+    return false;
+  }
+
+  // Get the code before the first brace
+  const beforeBrace: string = code.slice(0, firstBraceIndex);
+
+  // Check if it contains '=>' or 'function('
+  // If it does, it's a regular arrow function or function expression, not shorthand
+  // Use a simple check that handles common whitespace variations
+  if (beforeBrace.includes('=>') || FUNCTION_KEYWORD_REGEX.test(beforeBrace)) {
+    return false;
+  }
+
+  // If neither '=>' nor 'function(' are found, assume object method shorthand format
+  // ECMAScript method shorthand is used in object literals: { methodName(params){body} }
+  // Webpack emits this as just (params){body} which only works in the object literal context
+  return true;
+}
+
+/**
  * Webpack plugin that minifies code on a per-module basis rather than per-asset. The actual minification is handled by the input `minifier` object.
  * @public
  */
@@ -133,10 +178,10 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
   public readonly hooks: IModuleMinifierPluginHooks;
   public minifier: IModuleMinifier;
 
-  private readonly _enhancers: WebpackPluginInstance[];
-  private readonly _sourceMap: boolean | undefined;
+  readonly #enhancers: WebpackPluginInstance[];
+  readonly #sourceMap: boolean | undefined;
 
-  private readonly _optionsForHash: IOptionsForHash;
+  readonly #optionsForHash: IOptionsForHash;
 
   public constructor(options: IModuleMinifierPluginOptions) {
     this.hooks = {
@@ -145,20 +190,24 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
       postProcessCodeFragment: new SyncWaterfallHook(['code', 'context'])
     };
 
-    const { minifier, sourceMap } = options;
+    const { minifier, sourceMap, inlineShortLicenses = false } = options;
 
-    this._optionsForHash = {
+    this.#optionsForHash = {
       ...options,
       minifier: undefined,
       revision: CODE_GENERATION_REVISION
     };
 
-    this._enhancers = [];
+    this.#enhancers = [];
 
-    this.hooks.rehydrateAssets.tap(PLUGIN_NAME, defaultRehydrateAssets);
+    this.hooks.rehydrateAssets.tap(
+      PLUGIN_NAME,
+      (dehydratedAssets: IDehydratedAssets, compilation: Compilation): IDehydratedAssets =>
+        defaultRehydrateAssets(dehydratedAssets, compilation, inlineShortLicenses)
+    );
     this.minifier = minifier;
 
-    this._sourceMap = sourceMap;
+    this.#sourceMap = sourceMap;
   }
 
   public static getCompilationStatistics(compilation: Compilation): IModuleMinifierPluginStats | undefined {
@@ -166,7 +215,7 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
   }
 
   public apply(compiler: Compiler): void {
-    for (const enhancer of this._enhancers) {
+    for (const enhancer of this.#enhancers) {
       enhancer.apply(compiler);
     }
 
@@ -180,14 +229,14 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
     const { CachedSource, ConcatSource, RawSource, ReplaceSource, SourceMapSource } = webpack.sources;
     // The explicit setting is preferred due to accuracy, but try to guess based on devtool
     const useSourceMaps: boolean =
-      typeof this._sourceMap === 'boolean'
-        ? this._sourceMap
+      typeof this.#sourceMap === 'boolean'
+        ? this.#sourceMap
         : typeof devtool === 'string'
           ? devtool.endsWith('source-map')
           : mode === 'production' && devtool !== false;
 
-    this._optionsForHash.sourceMap = useSourceMaps;
-    const binaryConfig: Buffer = Buffer.from(JSON.stringify(this._optionsForHash), 'utf-8');
+    this.#optionsForHash.sourceMap = useSourceMaps;
+    const binaryConfig: Buffer = Buffer.from(JSON.stringify(this.#optionsForHash), 'utf-8');
 
     compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation, compilationData) => {
       const { normalModuleFactory } = compilationData;
@@ -333,12 +382,16 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
             return cachedResult.source;
           }
 
+          // Get the source code to check its format
+          const sourceCode: string = source.source().toString();
+
+          // Detect if this is ECMAScript method shorthand format
+          const isShorthand: boolean = isMethodShorthandFormat(sourceCode);
+
           // If this module is wrapped in a factory, need to add boilerplate so that the minifier keeps the function
-          const wrapped: sources.Source = new ConcatSource(
-            MODULE_WRAPPER_PREFIX + '\n',
-            source,
-            '\n' + MODULE_WRAPPER_SUFFIX
-          );
+          const wrapped: sources.Source = isShorthand
+            ? new ConcatSource(MODULE_WRAPPER_SHORTHAND_PREFIX, source, MODULE_WRAPPER_SHORTHAND_SUFFIX)
+            : new ConcatSource(MODULE_WRAPPER_PREFIX + '\n', source, '\n' + MODULE_WRAPPER_SUFFIX);
 
           const nameForMap: string = `(modules)/${id}`;
 
@@ -386,8 +439,18 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
                     const len: number = minified.length;
 
                     // Trim off the boilerplate used to preserve the factory
-                    unwrapped.replace(0, MODULE_WRAPPER_PREFIX.length - 1, '');
-                    unwrapped.replace(len - MODULE_WRAPPER_SUFFIX.length, len - 1, '');
+                    // Use different prefix/suffix lengths for shorthand vs regular format
+                    // Capture isShorthand from closure instead of looking it up
+                    if (isShorthand) {
+                      // For shorthand format: __MINIFY_MODULE__({__DEFAULT_ID__(args){...}});
+                      // Remove prefix and suffix by their lengths
+                      unwrapped.replace(0, MODULE_WRAPPER_SHORTHAND_PREFIX.length - 1, '');
+                      unwrapped.replace(len - MODULE_WRAPPER_SHORTHAND_SUFFIX.length, len - 1, '');
+                    } else {
+                      // Regular format: __MINIFY_MODULE__(function(args){...}); or __MINIFY_MODULE__((args)=>{...});
+                      unwrapped.replace(0, MODULE_WRAPPER_PREFIX.length - 1, '');
+                      unwrapped.replace(len - MODULE_WRAPPER_SUFFIX.length, len - 1, '');
+                    }
 
                     const withIds: sources.Source = postProcessCode(unwrapped, {
                       compilation,
@@ -402,7 +465,8 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
                     minifiedModules.set(hash, {
                       source: cached,
                       module: mod,
-                      id
+                      id,
+                      isShorthand
                     });
                   } catch (err) {
                     compilation.errors.push(err);
@@ -414,10 +478,15 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
             );
           }
 
-          const result: sources.Source = new RawSource(`${CHUNK_MODULE_TOKEN}${hash}`);
+          // Create token with optional ':' prefix for shorthand modules
+          // For non-shorthand: __WEBPACK_CHUNK_MODULE__hash (becomes "id":__WEBPACK_CHUNK_MODULE__hash in object)
+          // For shorthand: :__WEBPACK_CHUNK_MODULE__hash (becomes "id"__WEBPACK_CHUNK_MODULE__hash, ':' makes it valid property assignment)
+          const tokenPrefix: string = isShorthand ? ':' : '';
+          const result: sources.Source = new RawSource(`${tokenPrefix}${CHUNK_MODULE_TOKEN}${hash}`);
           sourceCache.set(source, {
             hash,
-            source: result
+            source: result,
+            isShorthand
           });
 
           // Return an expression to replace later
@@ -442,8 +511,8 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
         for (const chunk of chunks) {
           const allChunkModules: Iterable<Module> | undefined =
             chunkGraph.getChunkModulesIterableBySourceType(chunk, 'javascript');
-          if (!allChunkModules) {
-            // This chunk does not contain javascript modules
+          // Runtime-only chunks have no JavaScript modules but still need minification.
+          if (!allChunkModules && chunkGraph.getNumberOfRuntimeModules(chunk) === 0) {
             continue;
           }
 
@@ -486,9 +555,9 @@ export class ModuleMinifierPlugin implements WebpackPluginInstance {
                         ? new SourceMapSource(
                             minified, // Code
                             nameForMap, // File
-                            minifierMap!, // Base source map
+                            minifierMap ?? undefined, // Base source map
                             rawCode, // Source from before transform
-                            map, // Source Map from before transform
+                            map ?? undefined, // Source Map from before transform
                             true // Remove original source
                           )
                         : new RawSource(minified);

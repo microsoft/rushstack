@@ -1,4 +1,4 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
 
 exports[`RushCommandLine Returns a spec 1`] = `
 Object {
@@ -15,7 +15,7 @@ Object {
           "shortName": "-s",
         },
         Object {
-          "description": "The name of the package which should be added as a dependency. A SemVer version specifier can be appended after an \\"@\\" sign.  WARNING: Symbol characters are usually interpreted by your shell, so it's recommended to use quotes. For example, write \\"rush add --package \\"example@^1.2.3\\"\\" instead of \\"rush add --package example@^1.2.3\\". To add multiple packages, write \\"rush add --package foo --package bar\\".",
+          "description": "The name of the package which should be added as a dependency. A SemVer version specifier or a PNPM catalog reference (such as \\"catalog:\\" or \\"catalog:tools\\") can be appended after an \\"@\\" sign.  WARNING: Symbol characters are usually interpreted by your shell, so it's recommended to use quotes. For example, write \\"rush add --package \\"example@^1.2.3\\"\\" instead of \\"rush add --package example@^1.2.3\\". To add multiple packages, write \\"rush add --package foo --package bar\\".",
           "environmentVariable": undefined,
           "kind": "StringList",
           "longName": "--package",
@@ -90,6 +90,14 @@ Object {
           "longName": "--verify",
           "required": false,
           "shortName": "-v",
+        },
+        Object {
+          "description": "Validate all change files in the repository, not just those added in the current branch. Reports errors for change files that reference nonexistent projects or target non-main projects in a lockstepped version policy. Requires the \\"strictChangefileValidation\\" experiment to be enabled.",
+          "environmentVariable": undefined,
+          "kind": "Flag",
+          "longName": "--verify-all",
+          "required": false,
+          "shortName": undefined,
         },
         Object {
           "description": "Skips fetching the baseline branch before running \\"git diff\\" to detect changes.",
@@ -238,7 +246,7 @@ Object {
           "shortName": "-t",
         },
         Object {
-          "description": "If specified, after the deployment has been prepared, \\"rush deploy\\" will create an archive containing the contents of the target folder. The newly created archive file will be placed according to the designated path, relative to the target folder. Supported file extensions: .zip",
+          "description": "If specified, after the deployment has been prepared, \\"rush deploy\\" will create an archive containing the contents of the target folder. The newly created archive file will be placed according to the designated path, relative to the target folder. Supported file extensions: .zip, .tar, .tar.gz, .tgz",
           "environmentVariable": undefined,
           "kind": "String",
           "longName": "--create-archive",
@@ -487,7 +495,7 @@ Object {
           "shortName": undefined,
         },
         Object {
-          "description": "Only perform dependency resolution, useful for ensuring peer dependendencies are up to date. Note that this flag is only supported when using the pnpm package manager.",
+          "description": "Only perform dependency resolution, useful for ensuring peer dependencies are up to date. This flag is only supported with PNPM versions earlier than 12.",
           "environmentVariable": undefined,
           "kind": "Flag",
           "longName": "--resolution-only",

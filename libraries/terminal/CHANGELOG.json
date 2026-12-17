@@ -2,6 +2,346 @@
   "name": "@rushstack/terminal",
   "entries": [
     {
+      "version": "0.24.11",
+      "tag": "@rushstack/terminal_v0.24.11",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.5`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.10",
+      "tag": "@rushstack/terminal_v0.24.10",
+      "date": "Wed, 09 Dec 2026 01:19:41 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.4`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.9",
+      "tag": "@rushstack/terminal_v0.24.9",
+      "date": "Fri, 27 Nov 2026 02:53:51 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.3`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.8",
+      "tag": "@rushstack/terminal_v0.24.8",
+      "date": "Fri, 30 Oct 2026 21:34:20 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.7",
+      "tag": "@rushstack/terminal_v0.24.7",
+      "date": "Tue, 06 Oct 2026 00:04:37 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.6",
+      "tag": "@rushstack/terminal_v0.24.6",
+      "date": "Mon, 28 Sep 2026 20:08:26 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.5",
+      "tag": "@rushstack/terminal_v0.24.5",
+      "date": "Tue, 22 Sep 2026 17:35:41 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.24.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.4",
+      "tag": "@rushstack/terminal_v0.24.4",
+      "date": "Sat, 05 Sep 2026 00:15:08 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.24.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.3",
+      "tag": "@rushstack/terminal_v0.24.3",
+      "date": "Thu, 20 Aug 2026 00:16:38 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Require Node.js 20.9 or newer for package consumers."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.24.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.2",
+      "tag": "@rushstack/terminal_v0.24.2",
+      "date": "Fri, 17 Jul 2026 00:15:59 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Replace `@override` with the `override` keyword."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.23.3`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.1",
+      "tag": "@rushstack/terminal_v0.24.1",
+      "date": "Thu, 16 Jul 2026 00:16:13 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.23.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.24.0",
+      "tag": "@rushstack/terminal_v0.24.0",
+      "date": "Mon, 20 Apr 2026 23:31:13 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fix `TerminalTable` rendering spurious border lines when separator characters are set to empty strings"
+          },
+          {
+            "comment": "Add row separators between data rows in `TerminalTable`."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Add borderColor and headingColor styling options to `TerminalTable`"
+          },
+          {
+            "comment": "Add borderColor and messageColor styling options to `PrintUtilities.printMessageInBox`"
+          },
+          {
+            "comment": "Add `TerminalTable.printToTerminal()` function."
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.23.0",
+      "tag": "@rushstack/terminal_v0.23.0",
+      "date": "Sat, 18 Apr 2026 03:47:09 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add `TerminalTable` class for rendering fixed-column tables in terminal output, with correct handling of ANSI escape sequences when calculating column widths."
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.22.7",
+      "tag": "@rushstack/terminal_v0.22.7",
+      "date": "Sat, 18 Apr 2026 00:15:17 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.23.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.22.6",
+      "tag": "@rushstack/terminal_v0.22.6",
+      "date": "Fri, 17 Apr 2026 15:14:57 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.23.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.22.5",
+      "tag": "@rushstack/terminal_v0.22.5",
+      "date": "Thu, 09 Apr 2026 00:15:07 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.22.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.22.4",
+      "tag": "@rushstack/terminal_v0.22.4",
+      "date": "Tue, 31 Mar 2026 15:14:14 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.21.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.22.3",
+      "tag": "@rushstack/terminal_v0.22.3",
+      "date": "Wed, 25 Feb 2026 00:34:30 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.20.3`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.22.2",
+      "tag": "@rushstack/terminal_v0.22.2",
+      "date": "Tue, 24 Feb 2026 01:13:27 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.20.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.22.1",
+      "tag": "@rushstack/terminal_v0.22.1",
+      "date": "Fri, 20 Feb 2026 00:15:04 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Add `\"node\"` condition before `\"import\"` in the `\"exports\"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `\"import\"`. Fixes https://github.com/microsoft/rushstack/issues/5644."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.20.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/problem-matcher\" to `0.2.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.22.0",
+      "tag": "@rushstack/terminal_v0.22.0",
+      "date": "Thu, 19 Feb 2026 00:04:53 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `\"exports\"` field in `package.json`."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.20.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/problem-matcher\" to `0.2.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.21.0",
+      "tag": "@rushstack/terminal_v0.21.0",
+      "date": "Wed, 07 Jan 2026 01:12:24 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add a `getAllOutputAsChunks` function to `StringBufferTerminalProvider` that returns an array of chunks that were written to the terminal provider."
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.20.0",
+      "tag": "@rushstack/terminal_v0.20.0",
+      "date": "Mon, 05 Jan 2026 16:12:49 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add a `getAllOutput` function to `StringBufferTerminalProvider` that returns an object containing all output severities."
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.19.5",
+      "tag": "@rushstack/terminal_v0.19.5",
+      "date": "Sat, 06 Dec 2025 01:12:29 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.19.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "0.19.4",
+      "tag": "@rushstack/terminal_v0.19.4",
+      "date": "Fri, 21 Nov 2025 16:13:56 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.19.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.19.3",
       "tag": "@rushstack/terminal_v0.19.3",
       "date": "Fri, 24 Oct 2025 00:13:38 GMT",

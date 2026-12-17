@@ -8,7 +8,7 @@ import type { ICommandLineRemainderDefinition } from './CommandLineDefinition';
  * @public
  */
 export class CommandLineRemainder {
-  private _values: string[] = [];
+  #values: string[] = [];
 
   /** {@inheritDoc IBaseCommandLineDefinition.description} */
   public readonly description: string;
@@ -30,7 +30,7 @@ export class CommandLineRemainder {
    * `values` being `["arg1", "arg2"]`, not `["--", "arg1", "arg2"]`.
    */
   public get values(): ReadonlyArray<string> {
-    return this._values;
+    return this.#values;
   }
 
   /**
@@ -50,14 +50,14 @@ export class CommandLineRemainder {
     const firstSeparatorIndex: number = data.indexOf('--');
     if (firstSeparatorIndex !== -1) {
       // Remove the first '--' and keep everything after it
-      this._values.push(...data.slice(firstSeparatorIndex + 1));
+      this.#values.push(...data.slice(firstSeparatorIndex + 1));
     } else {
       // No separator found, push all data
-      this._values.push(...data);
+      this.#values.push(...data);
     }
   }
 
-  /** {@inheritDoc CommandLineParameterBase.appendToArgList} @override */
+  /** {@inheritDoc CommandLineParameterBase.appendToArgList} */
   public appendToArgList(argList: string[]): void {
     if (this.values.length > 0) {
       for (const value of this.values) {

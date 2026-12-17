@@ -1,11 +1,14 @@
 {
   "name": "@rushstack/trace-import",
-  "version": "0.6.5",
+  "version": "0.7.35",
   "description": "CLI tool for understanding how require() and \"import\" statements get resolved",
   "repository": {
     "type": "git",
     "url": "https://github.com/microsoft/rushstack.git",
     "directory": "apps/trace-import"
+  },
+  "engines": {
+    "node": ">=20.9.0"
   },
   "bin": {
     "trace-import": "./bin/trace-import"
@@ -15,6 +18,7 @@
     "start": "node lib/start",
     "build": "heft build --clean",
     "_phase:build": "heft run --only build -- --clean",
+    "_phase:pack": "rush-pnpm pack",
     "_phase:test": "heft run --only test -- --clean"
   },
   "dependencies": {
@@ -22,14 +26,34 @@
     "@rushstack/terminal": "workspace:*",
     "@rushstack/ts-command-line": "workspace:*",
     "resolve": "~1.22.1",
-    "semver": "~7.5.4",
+    "semver": "~7.7.4",
     "typescript": "~5.8.2"
   },
   "devDependencies": {
     "@rushstack/heft": "workspace:*",
     "@types/resolve": "1.20.2",
-    "@types/semver": "7.5.0",
+    "@types/semver": "7.7.1",
     "eslint": "~9.37.0",
     "local-node-rig": "workspace:*"
-  }
+  },
+  "exports": {
+    "./lib/*": {
+      "types": "./lib-dts/*.d.ts",
+      "node": "./lib-commonjs/*.js",
+      "import": "./lib-esm/*.js",
+      "require": "./lib-commonjs/*.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "lib/*": [
+        "lib-dts/*"
+      ]
+    }
+  },
+  "sideEffects": [
+    "lib-commonjs/start.js",
+    "lib-esm/start.js"
+  ]
 }

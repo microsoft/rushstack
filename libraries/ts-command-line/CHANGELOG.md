@@ -1,6 +1,155 @@
 # Change Log - @rushstack/ts-command-line
 
-This log was last generated on Fri, 24 Oct 2025 00:13:38 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 5.3.21
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 5.3.20
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 5.3.19
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 5.3.18
+Fri, 30 Oct 2026 21:34:20 GMT
+
+_Version update only_
+
+## 5.3.17
+Tue, 06 Oct 2026 00:04:37 GMT
+
+### Patches
+
+- Fix an action parameter being unusable, even by its long name, when the tool or a parent action defines the same short name; now only the short name is ambiguous.
+
+## 5.3.16
+Mon, 28 Sep 2026 20:08:26 GMT
+
+_Version update only_
+
+## 5.3.15
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 5.3.14
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 5.3.13
+Thu, 20 Aug 2026 00:16:38 GMT
+
+### Patches
+
+- Compile package output for ES2022.
+
+## 5.3.12
+Fri, 17 Jul 2026 00:15:59 GMT
+
+### Patches
+
+- Replace `@override` with the `override` keyword.
+
+## 5.3.11
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 5.3.10
+Sat, 13 Jun 2026 00:16:18 GMT
+
+### Patches
+
+- Fix an issue where the error thrown for an unparseable environment variable mentions the value instead of the name.
+
+## 5.3.9
+Mon, 20 Apr 2026 23:31:13 GMT
+
+_Version update only_
+
+## 5.3.8
+Sat, 18 Apr 2026 03:47:10 GMT
+
+_Version update only_
+
+## 5.3.7
+Sat, 18 Apr 2026 00:15:17 GMT
+
+_Version update only_
+
+## 5.3.6
+Fri, 17 Apr 2026 15:14:57 GMT
+
+_Version update only_
+
+## 5.3.5
+Thu, 09 Apr 2026 00:15:07 GMT
+
+_Version update only_
+
+## 5.3.4
+Tue, 31 Mar 2026 15:14:14 GMT
+
+_Version update only_
+
+## 5.3.3
+Wed, 25 Feb 2026 00:34:30 GMT
+
+_Version update only_
+
+## 5.3.2
+Tue, 24 Feb 2026 01:13:27 GMT
+
+_Version update only_
+
+## 5.3.1
+Fri, 20 Feb 2026 00:15:04 GMT
+
+### Patches
+
+- Add `"node"` condition before `"import"` in the `"exports"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `"import"`. Fixes https://github.com/microsoft/rushstack/issues/5644.
+
+## 5.3.0
+Thu, 19 Feb 2026 00:04:53 GMT
+
+### Minor changes
+
+- Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `"exports"` field in `package.json`.
+
+## 5.2.0
+Wed, 04 Feb 2026 16:13:27 GMT
+
+### Minor changes
+
+- Remove `abstract` modifier from `CommandLineParser` class to allow direct instantiation. Remove redundant `_actions` array field.
+
+## 5.1.7
+Wed, 07 Jan 2026 01:12:25 GMT
+
+_Version update only_
+
+## 5.1.6
+Mon, 05 Jan 2026 16:12:49 GMT
+
+_Version update only_
+
+## 5.1.5
+Sat, 06 Dec 2025 01:12:29 GMT
+
+_Version update only_
+
+## 5.1.4
+Fri, 21 Nov 2025 16:13:56 GMT
+
+_Version update only_
 
 ## 5.1.3
 Fri, 24 Oct 2025 00:13:38 GMT

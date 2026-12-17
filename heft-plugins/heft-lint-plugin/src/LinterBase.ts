@@ -5,6 +5,8 @@ import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { createHash, type Hash } from 'node:crypto';
 
+import type * as TTypescript from 'typescript';
+
 import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 import type { IScopedLogger } from '@rushstack/heft';
@@ -25,6 +27,21 @@ export interface ILinterBaseOptions {
   sarifLogPath?: string;
 }
 
+/**
+ * A file to lint that is not necessarily part of the TypeScript program (for example a file discovered by the
+ * linter configuration itself). TypeScript source files also satisfy this shape.
+ */
+export interface ISourceFileToLint {
+  fileName: string;
+  text: string;
+  /**
+   * A precomputed version identifier used for incremental caching. TypeScript source files carry a version from
+   * the incremental program; other files may omit it, in which case the version is computed from the file
+   * contents.
+   */
+  version?: string;
+}
+
 export interface IRunLinterOptions {
   tsProgram: IExtendedProgram;
 
@@ -32,6 +49,14 @@ export interface IRunLinterOptions {
    * All of the files that the TypeScript compiler processed.
    */
   typeScriptFilenames: Set<string>;
+
+  /**
+   * The normalized (forward-slash absolute) file names of every TypeScript program being linted in this run,
+   * not just the current one. Files in this set are linted as program files, so they are excluded when
+   * enumerating additional files (which prevents a file from being linted twice when there are multiple
+   * programs). Defaults to {@link IRunLinterOptions.typeScriptFilenames} when there is a single program.
+   */
+  allProgramFilenames: ReadonlySet<string>;
 
   /**
    * The set of files that TypeScript has compiled since the last compilation.
@@ -51,6 +76,12 @@ interface ILinterCacheData {
    * each array item is the file's path and the second element is the file's hash.
    */
   fileVersions: [string, string][];
+
+  /**
+   * A hash of the list of filenames that were linted. This is used to verify that
+   * the cache was run with the same files.
+   */
+  filesHash?: string;
 }
 
 export abstract class LinterBase<TLintResult> {
@@ -63,7 +94,7 @@ export abstract class LinterBase<TLintResult> {
 
   protected _fixesPossible: boolean = false;
 
-  private readonly _linterName: string;
+  readonly #linterName: string;
 
   protected constructor(linterName: string, options: ILinterBaseOptions) {
     this._scopedLogger = options.scopedLogger;
@@ -71,7 +102,7 @@ export abstract class LinterBase<TLintResult> {
     this._buildFolderPath = options.buildFolderPath;
     this._buildMetadataFolderPath = options.buildMetadataFolderPath;
     this._linterConfigFilePath = options.linterConfigFilePath;
-    this._linterName = linterName;
+    this.#linterName = linterName;
     this._fix = options.fix || false;
   }
 
@@ -83,21 +114,59 @@ export abstract class LinterBase<TLintResult> {
 
     const commonDirectory: string = options.tsProgram.getCommonSourceDirectory();
 
+    // Files to lint that are not part of any TypeScript program (subclasses may enumerate their own). The
+    // default implementation returns none. The set of all program files is passed so that subclasses can
+    // exclude files that will be linted as program files (by any program) from the additional files.
+    const extraSourceFiles: Iterable<ISourceFileToLint> = await this.getExtraSourceFilesToLintAsync(
+      options.allProgramFilenames
+    );
+
     const relativePaths: Map<string, string> = new Map();
 
-    const fileHash: Hash = createHash('md5');
-    for (const file of options.typeScriptFilenames) {
+    // Collect and sort file paths for stable hashing
+    const relativePathsArray: string[] = [];
+    const lintFilenames: Set<string> = new Set(options.typeScriptFilenames);
+    for (const extraSourceFile of extraSourceFiles) {
+      lintFilenames.add(extraSourceFile.fileName);
+    }
+
+    for (const file of lintFilenames) {
       // Need to use relative paths to ensure portability.
       const relative: string = Path.convertToSlashes(path.relative(commonDirectory, file));
       relativePaths.set(file, relative);
-      fileHash.update(relative);
+      relativePathsArray.push(relative);
     }
-    const hashSuffix: string = fileHash.digest('base64').replace(/\+/g, '-').replace(/\//g, '_').slice(0, 8);
+    relativePathsArray.sort();
+
+    // Calculate the hash of the list of filenames for verification purposes
+    const filesHash: Hash = createHash('md5');
+    for (const relative of relativePathsArray) {
+      filesHash.update(relative);
+    }
+    const filesHashString: string = filesHash.digest('base64url');
+
+    // Calculate the hash suffix based on the project-relative path of the tsconfig file
+    // Extract the config file path from the program's compiler options
+    const compilerOptions: TTypescript.CompilerOptions = options.tsProgram.getCompilerOptions();
+    const tsconfigFilePath: string | undefined = compilerOptions.configFilePath as string | undefined;
+
+    let hashSuffix: string;
+    if (tsconfigFilePath) {
+      const relativeTsconfigPath: string = Path.convertToSlashes(
+        path.relative(this._buildFolderPath, tsconfigFilePath)
+      );
+      const tsconfigHash: Hash = createHash('md5');
+      tsconfigHash.update(relativeTsconfigPath);
+      hashSuffix = tsconfigHash.digest('base64url').slice(0, 8);
+    } else {
+      // Fallback to a default hash if configFilePath is not available
+      hashSuffix = 'default';
+    }
 
     const linterCacheVersion: string = await this.getCacheVersionAsync();
     const linterCacheFilePath: string = path.resolve(
       this._buildMetadataFolderPath,
-      `_${this._linterName}-${hashSuffix}.json`
+      `_${this.#linterName}-${hashSuffix}.json`
     );
 
     let linterCacheData: ILinterCacheData | undefined;
@@ -121,7 +190,9 @@ export abstract class LinterBase<TLintResult> {
     }
 
     const cachedNoFailureFileVersions: Map<string, string> = new Map<string, string>(
-      linterCacheData?.cacheVersion === linterCacheVersion ? linterCacheData.fileVersions : []
+      linterCacheData?.cacheVersion === linterCacheVersion && linterCacheData?.filesHash === filesHashString
+        ? linterCacheData.fileVersions
+        : []
     );
 
     const newNoFailureFileVersions: Map<string, string> = new Map<string, string>();
@@ -131,13 +202,29 @@ export abstract class LinterBase<TLintResult> {
     // https://github.com/palantir/tslint/blob/24d29e421828348f616bf761adb3892bcdf51662/src/linter.ts#L161-L179
     // Modified to only lint files that have changed and that we care about
     const lintResults: TLintResult[] = [];
-    for (const sourceFile of options.tsProgram.getSourceFiles()) {
+    const sourceFiles: (IExtendedSourceFile | ISourceFileToLint)[] = [
+      ...options.tsProgram.getSourceFiles(),
+      ...extraSourceFiles
+    ];
+    const changedFilePaths: Set<string> = new Set(
+      Array.from(options.changedFiles, (sourceFile: IExtendedSourceFile) => sourceFile.fileName)
+    );
+    // A file may appear both as a program source file and as an enumerated additional file (for example a
+    // program file that is not one of the program's root file names). Track the files that have been linted so
+    // that each file is linted at most once per invocation.
+    const lintedFilePaths: Set<string> = new Set();
+    for (const sourceFile of sourceFiles) {
       const filePath: string = sourceFile.fileName;
       const relative: string | undefined = relativePaths.get(filePath);
 
-      if (relative === undefined || (await this.isFileExcludedAsync(filePath))) {
+      if (
+        relative === undefined ||
+        lintedFilePaths.has(filePath) ||
+        (await this.isFileExcludedAsync(filePath))
+      ) {
         continue;
       }
+      lintedFilePaths.add(filePath);
 
       const version: string = await this.getSourceFileHashAsync(sourceFile);
       const cachedVersion: string = cachedNoFailureFileVersions.get(relative) || '';
@@ -145,7 +232,7 @@ export abstract class LinterBase<TLintResult> {
         cachedVersion === '' ||
         version === '' ||
         cachedVersion !== version ||
-        options.changedFiles.has(sourceFile)
+        changedFilePaths.has(filePath)
       ) {
         fileCount++;
         const results: TLintResult[] = await this.lintFileAsync(sourceFile);
@@ -173,7 +260,8 @@ export abstract class LinterBase<TLintResult> {
 
     const updatedTslintCacheData: ILinterCacheData = {
       cacheVersion: linterCacheVersion,
-      fileVersions: Array.from(newNoFailureFileVersions)
+      fileVersions: Array.from(newNoFailureFileVersions),
+      filesHash: filesHashString
     };
     await JsonFile.saveAsync(updatedTslintCacheData, linterCacheFilePath, { ensureFolderExists: true });
 
@@ -182,9 +270,24 @@ export abstract class LinterBase<TLintResult> {
     this._terminal.writeVerboseLine(`Lint: ${duration}ms (${fileCount} files)`);
   }
 
-  protected async getSourceFileHashAsync(sourceFile: IExtendedSourceFile): Promise<string> {
+  /**
+   * Returns files to lint that are not part of any TypeScript program. Subclasses may override this to
+   * enumerate additional files selected by the linter configuration. The default implementation returns none.
+   *
+   * @param programFilenames - the normalized file names of every TypeScript program being linted in this run;
+   * subclasses should exclude these so that program files are not also returned as additional files.
+   */
+  protected async getExtraSourceFilesToLintAsync(
+    programFilenames: ReadonlySet<string>
+  ): Promise<Iterable<ISourceFileToLint>> {
+    return [];
+  }
+
+  protected async getSourceFileHashAsync(
+    sourceFile: IExtendedSourceFile | ISourceFileToLint
+  ): Promise<string> {
     // TypeScript only computes the version during an incremental build.
-    let version: string = sourceFile.version;
+    let version: string | undefined = sourceFile.version;
     if (!version) {
       // Compute the version from the source file content
       const sourceFileHash: Hash = createHash('sha1');
@@ -197,7 +300,9 @@ export abstract class LinterBase<TLintResult> {
 
   protected abstract getCacheVersionAsync(): Promise<string>;
 
-  protected abstract lintFileAsync(sourceFile: IExtendedSourceFile): Promise<TLintResult[]>;
+  protected abstract lintFileAsync(
+    sourceFile: IExtendedSourceFile | ISourceFileToLint
+  ): Promise<TLintResult[]>;
 
   protected abstract lintingFinishedAsync(lintResults: TLintResult[]): Promise<void>;
 

@@ -26,8 +26,8 @@
               "copyOperations": [
                 {
                   "sourcePath": "src",
-                  "destinationFolders": ["lib"],
-                  "fileExtensions": [".d.ts"]
+                  "destinationFolders": ["lib-dts"],
+                  "fileExtensions": [".d.ts", ".d.ts.map"]
                 }
               ]
             }
@@ -40,7 +40,7 @@
             "pluginPackage": "@rushstack/heft",
             "pluginName": "run-script-plugin",
             "options": {
-              "scriptPath": "./lib/runScenarios.js"
+              "scriptPath": "./lib-commonjs/runScenarios.js"
             }
           }
         }

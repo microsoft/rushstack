@@ -2,6 +2,687 @@
   "name": "@rushstack/package-deps-hash",
   "entries": [
     {
+      "version": "4.8.5",
+      "tag": "@rushstack/package-deps-hash_v4.8.5",
+      "date": "Tue, 15 Dec 2026 06:04:48 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.8.4",
+      "tag": "@rushstack/package-deps-hash_v4.8.4",
+      "date": "Wed, 09 Dec 2026 01:19:41 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Skip untracked nested Git repositories, such as a removed submodule left on disk after checkout, when computing repo state. `git hash-object` cannot hash these folders and previously aborted the entire repo-state calculation."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.8.3",
+      "tag": "@rushstack/package-deps-hash_v4.8.3",
+      "date": "Fri, 27 Nov 2026 02:53:51 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.8.2",
+      "tag": "@rushstack/package-deps-hash_v4.8.2",
+      "date": "Fri, 30 Oct 2026 21:34:20 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.5`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.8.1",
+      "tag": "@rushstack/package-deps-hash_v4.8.1",
+      "date": "Tue, 27 Oct 2026 00:20:25 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Allow slow Git process startup in the sequential repository-state integration test."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.4`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.8.0",
+      "tag": "@rushstack/package-deps-hash_v4.8.0",
+      "date": "Tue, 06 Oct 2026 00:04:37 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add a (beta) `RepoStateCache` class that keeps Git repository state between calls in long-lived processes. Fix `getDetailedRepoStateAsync` for paths that `git hash-object` can't read, such as sparse-checkout, assume-unchanged or skip-worktree files and dangling symbolic links, and for an unhandled rejection when `git hash-object` fails early. Errors now name the Git command that failed."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.3`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.31",
+      "tag": "@rushstack/package-deps-hash_v4.7.31",
+      "date": "Mon, 28 Sep 2026 20:08:27 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.25.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.30",
+      "tag": "@rushstack/package-deps-hash_v4.7.30",
+      "date": "Tue, 22 Sep 2026 17:35:41 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.24.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.29",
+      "tag": "@rushstack/package-deps-hash_v4.7.29",
+      "date": "Mon, 14 Sep 2026 22:42:32 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.3.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.28",
+      "tag": "@rushstack/package-deps-hash_v4.7.28",
+      "date": "Sat, 05 Sep 2026 00:15:08 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.24.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.26`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.27",
+      "tag": "@rushstack/package-deps-hash_v4.7.27",
+      "date": "Fri, 21 Aug 2026 15:16:34 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.25`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.26",
+      "tag": "@rushstack/package-deps-hash_v4.7.26",
+      "date": "Thu, 20 Aug 2026 00:16:38 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Require Node.js 20.9 or newer for package consumers."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.24.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.24`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.25",
+      "tag": "@rushstack/package-deps-hash_v4.7.25",
+      "date": "Fri, 14 Aug 2026 00:18:07 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.23`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.24",
+      "tag": "@rushstack/package-deps-hash_v4.7.24",
+      "date": "Tue, 21 Jul 2026 02:53:23 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.22`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.23",
+      "tag": "@rushstack/package-deps-hash_v4.7.23",
+      "date": "Fri, 17 Jul 2026 00:16:00 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.23.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.21`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.22",
+      "tag": "@rushstack/package-deps-hash_v4.7.22",
+      "date": "Thu, 16 Jul 2026 00:16:13 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.23.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.20`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.21",
+      "tag": "@rushstack/package-deps-hash_v4.7.21",
+      "date": "Mon, 15 Jun 2026 15:15:33 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Strip GIT_DIR and GIT_WORK_TREE Node env variables to fix issues with miscalculating the git repo root when working in a linked worktree"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.20",
+      "tag": "@rushstack/package-deps-hash_v4.7.20",
+      "date": "Sat, 13 Jun 2026 00:16:19 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.19`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.19",
+      "tag": "@rushstack/package-deps-hash_v4.7.19",
+      "date": "Mon, 08 Jun 2026 15:15:50 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.18`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.18",
+      "tag": "@rushstack/package-deps-hash_v4.7.18",
+      "date": "Mon, 25 May 2026 15:14:32 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Skip untracked files whose basename is a Windows reserved device name (e.g. `nul`, `con`, `aux`, `com1`-`com9`, `lpt1`-`lpt9`) when computing repo state on Windows. `git hash-object` cannot open such paths and otherwise aborts the entire repo-state calculation."
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.17",
+      "tag": "@rushstack/package-deps-hash_v4.7.17",
+      "date": "Mon, 20 Apr 2026 23:31:13 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.17`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.16",
+      "tag": "@rushstack/package-deps-hash_v4.7.16",
+      "date": "Mon, 20 Apr 2026 15:15:25 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.16`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.15",
+      "tag": "@rushstack/package-deps-hash_v4.7.15",
+      "date": "Sat, 18 Apr 2026 03:47:10 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.15`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.14",
+      "tag": "@rushstack/package-deps-hash_v4.7.14",
+      "date": "Sat, 18 Apr 2026 00:15:17 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.23.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.14`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.13",
+      "tag": "@rushstack/package-deps-hash_v4.7.13",
+      "date": "Fri, 17 Apr 2026 15:14:57 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.23.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.13`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.12",
+      "tag": "@rushstack/package-deps-hash_v4.7.12",
+      "date": "Fri, 10 Apr 2026 22:46:35 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.12`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.11",
+      "tag": "@rushstack/package-deps-hash_v4.7.11",
+      "date": "Thu, 09 Apr 2026 00:15:07 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.22.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.11`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.10",
+      "tag": "@rushstack/package-deps-hash_v4.7.10",
+      "date": "Sat, 04 Apr 2026 00:14:00 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.10`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.9",
+      "tag": "@rushstack/package-deps-hash_v4.7.9",
+      "date": "Wed, 01 Apr 2026 15:13:38 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.9`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.8",
+      "tag": "@rushstack/package-deps-hash_v4.7.8",
+      "date": "Tue, 31 Mar 2026 15:14:15 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.21.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.8`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.7",
+      "tag": "@rushstack/package-deps-hash_v4.7.7",
+      "date": "Mon, 09 Mar 2026 15:14:08 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.7`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.6",
+      "tag": "@rushstack/package-deps-hash_v4.7.6",
+      "date": "Wed, 25 Feb 2026 21:39:42 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.6`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.5",
+      "tag": "@rushstack/package-deps-hash_v4.7.5",
+      "date": "Wed, 25 Feb 2026 00:34:30 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.20.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.5`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.4",
+      "tag": "@rushstack/package-deps-hash_v4.7.4",
+      "date": "Tue, 24 Feb 2026 01:13:27 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.20.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.4`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.3",
+      "tag": "@rushstack/package-deps-hash_v4.7.3",
+      "date": "Mon, 23 Feb 2026 00:42:21 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.3`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.2",
+      "tag": "@rushstack/package-deps-hash_v4.7.2",
+      "date": "Fri, 20 Feb 2026 16:14:49 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.2`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.1",
+      "tag": "@rushstack/package-deps-hash_v4.7.1",
+      "date": "Fri, 20 Feb 2026 00:15:04 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Add `\"node\"` condition before `\"import\"` in the `\"exports\"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `\"import\"`. Fixes https://github.com/microsoft/rushstack/issues/5644."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.20.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.1`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.7.0",
+      "tag": "@rushstack/package-deps-hash_v4.7.0",
+      "date": "Thu, 19 Feb 2026 00:04:53 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `\"exports\"` field in `package.json`."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.20.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.0`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.6.8",
+      "tag": "@rushstack/package-deps-hash_v4.6.8",
+      "date": "Sat, 07 Feb 2026 01:13:26 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.1.14`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.6.7",
+      "tag": "@rushstack/package-deps-hash_v4.6.7",
+      "date": "Wed, 04 Feb 2026 20:42:47 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.1.13`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.6.6",
+      "tag": "@rushstack/package-deps-hash_v4.6.6",
+      "date": "Wed, 04 Feb 2026 16:13:27 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.1.12`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.6.5",
+      "tag": "@rushstack/package-deps-hash_v4.6.5",
+      "date": "Fri, 30 Jan 2026 01:16:13 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.1.11`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.6.4",
+      "tag": "@rushstack/package-deps-hash_v4.6.4",
+      "date": "Thu, 08 Jan 2026 01:12:30 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.1.10`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.6.3",
+      "tag": "@rushstack/package-deps-hash_v4.6.3",
+      "date": "Wed, 07 Jan 2026 01:12:25 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.1.9`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.6.2",
+      "tag": "@rushstack/package-deps-hash_v4.6.2",
+      "date": "Mon, 05 Jan 2026 16:12:50 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.1.8`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.6.1",
+      "tag": "@rushstack/package-deps-hash_v4.6.1",
+      "date": "Mon, 29 Dec 2025 22:42:58 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Update MINIMUM_GIT_VERSION to 2.35.0 to account for usage of the --format argument with git ls-files"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.6.0",
+      "tag": "@rushstack/package-deps-hash_v4.6.0",
+      "date": "Fri, 12 Dec 2025 01:12:05 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Replace \"git ls-tree\" with \"git ls-files\" to improve performance. Identify symbolic links and return them separately in \"getDetailedRepoStateAsync\". Symbolic links will be omitted from the result returned by \"getRepoStateAsync\", as they are not \"files\"."
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.5.7",
+      "tag": "@rushstack/package-deps-hash_v4.5.7",
+      "date": "Sat, 06 Dec 2025 01:12:28 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.19.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.1.7`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "4.5.6",
+      "tag": "@rushstack/package-deps-hash_v4.5.6",
+      "date": "Fri, 21 Nov 2025 16:13:56 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.19.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.1.6`"
+          }
+        ]
+      }
+    },
+    {
       "version": "4.5.5",
       "tag": "@rushstack/package-deps-hash_v4.5.5",
       "date": "Wed, 12 Nov 2025 01:12:56 GMT",

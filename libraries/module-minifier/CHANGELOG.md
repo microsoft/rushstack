@@ -1,6 +1,259 @@
 # Change Log - @rushstack/module-minifier
 
-This log was last generated on Wed, 12 Nov 2025 01:12:56 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.9.38
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.9.37
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.9.36
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 0.9.35
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 0.9.34
+Fri, 30 Oct 2026 06:31:27 GMT
+
+### Patches
+
+- Upgrade serialize-javascript to ~7.1.3 to include the fix for GHSA-m5mm-p8h7-m29v.
+
+## 0.9.33
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 0.9.32
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 0.9.31
+Mon, 28 Sep 2026 20:08:27 GMT
+
+_Version update only_
+
+## 0.9.30
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 0.9.29
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 0.9.28
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 0.9.27
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 0.9.26
+Thu, 20 Aug 2026 00:16:38 GMT
+
+### Patches
+
+- Compile package output for ES2022.
+- Remove the Node.js 18 Web Crypto polyfill.
+
+## 0.9.25
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 0.9.24
+Tue, 21 Jul 2026 02:53:23 GMT
+
+_Version update only_
+
+## 0.9.23
+Fri, 17 Jul 2026 00:16:00 GMT
+
+_Version update only_
+
+## 0.9.22
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 0.9.21
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 0.9.20
+Mon, 08 Jun 2026 15:15:50 GMT
+
+_Version update only_
+
+## 0.9.19
+Mon, 20 Apr 2026 23:31:13 GMT
+
+_Version update only_
+
+## 0.9.18
+Mon, 20 Apr 2026 15:15:24 GMT
+
+_Version update only_
+
+## 0.9.17
+Sat, 18 Apr 2026 03:47:10 GMT
+
+_Version update only_
+
+## 0.9.16
+Sat, 18 Apr 2026 00:15:17 GMT
+
+_Version update only_
+
+## 0.9.15
+Fri, 17 Apr 2026 15:14:57 GMT
+
+_Version update only_
+
+## 0.9.14
+Fri, 10 Apr 2026 22:46:34 GMT
+
+_Version update only_
+
+## 0.9.13
+Thu, 09 Apr 2026 00:15:07 GMT
+
+_Version update only_
+
+## 0.9.12
+Sat, 04 Apr 2026 00:14:00 GMT
+
+_Version update only_
+
+## 0.9.11
+Thu, 02 Apr 2026 00:14:38 GMT
+
+### Patches
+
+- Bump serialize-javascript 7.0.5 to address CVE GHSA-qj8w-gfj5-8c6v
+
+## 0.9.10
+Wed, 01 Apr 2026 15:13:38 GMT
+
+_Version update only_
+
+## 0.9.9
+Tue, 31 Mar 2026 15:14:15 GMT
+
+_Version update only_
+
+## 0.9.8
+Tue, 10 Mar 2026 15:13:12 GMT
+
+### Patches
+
+- Bump `serialize-javascript` to partially mitigate CVE-2020-7660.
+
+## 0.9.7
+Mon, 09 Mar 2026 15:14:08 GMT
+
+_Version update only_
+
+## 0.9.6
+Wed, 25 Feb 2026 21:39:42 GMT
+
+_Version update only_
+
+## 0.9.5
+Wed, 25 Feb 2026 00:34:30 GMT
+
+_Version update only_
+
+## 0.9.4
+Tue, 24 Feb 2026 01:13:27 GMT
+
+_Version update only_
+
+## 0.9.3
+Mon, 23 Feb 2026 00:42:21 GMT
+
+_Version update only_
+
+## 0.9.2
+Fri, 20 Feb 2026 16:14:49 GMT
+
+_Version update only_
+
+## 0.9.1
+Fri, 20 Feb 2026 00:15:04 GMT
+
+### Patches
+
+- Add `"node"` condition before `"import"` in the `"exports"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `"import"`. Fixes https://github.com/microsoft/rushstack/issues/5644.
+
+## 0.9.0
+Thu, 19 Feb 2026 00:04:53 GMT
+
+### Minor changes
+
+- Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `"exports"` field in `package.json`.
+
+## 0.8.14
+Sat, 07 Feb 2026 01:13:26 GMT
+
+_Version update only_
+
+## 0.8.13
+Wed, 04 Feb 2026 20:42:47 GMT
+
+_Version update only_
+
+## 0.8.12
+Wed, 04 Feb 2026 16:13:27 GMT
+
+_Version update only_
+
+## 0.8.11
+Fri, 30 Jan 2026 01:16:13 GMT
+
+_Version update only_
+
+## 0.8.10
+Thu, 08 Jan 2026 01:12:30 GMT
+
+_Version update only_
+
+## 0.8.9
+Wed, 07 Jan 2026 01:12:25 GMT
+
+_Version update only_
+
+## 0.8.8
+Mon, 05 Jan 2026 16:12:49 GMT
+
+_Version update only_
+
+## 0.8.7
+Sat, 06 Dec 2025 01:12:28 GMT
+
+_Version update only_
+
+## 0.8.6
+Fri, 21 Nov 2025 16:13:56 GMT
+
+_Version update only_
 
 ## 0.8.5
 Wed, 12 Nov 2025 01:12:56 GMT

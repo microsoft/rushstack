@@ -9,8 +9,20 @@ import type {
 } from '@rushstack/webpack-workspace-resolve-plugin';
 
 import type { PnpmShrinkwrapFile } from './externals';
-import { getDescriptionFileRootFromKey, resolveDependencies, createContextSerializer } from './helpers';
+import {
+  getDescriptionFileRootFromKey,
+  resolveDependencies,
+  createContextSerializer,
+  extractNameAndVersionFromKey
+} from './helpers';
+import {
+  type PnpmMajorVersion,
+  type IPnpmVersionHelpers,
+  getPnpmVersionHelpersAsync,
+  withVirtualStoreFolderNames
+} from './pnpm/pnpmVersionHelpers';
 import type { IResolverContext } from './types';
+import { removeDepPathSuffix } from './pnpm/depPath/ambiguousEscapes';
 
 /**
  * The only parts of a RushConfigurationProject needed by this tool.
@@ -105,6 +117,9 @@ function extractBundledDependencies(
   }
 }
 
+// Re-export for downstream consumers
+export type { PnpmMajorVersion, IPnpmVersionHelpers } from './pnpm/pnpmVersionHelpers';
+
 /**
  * Options for computing the resolver cache from a lockfile.
  */
@@ -130,6 +145,31 @@ export interface IComputeResolverCacheFromLockfileOptions {
    */
   lockfile: PnpmShrinkwrapFile;
   /**
+   * The major version of pnpm configured in rush.json (e.g. `"10.27.0"` → 10).
+   * Used to select the correct dep-path hashing algorithm and store layout.
+   */
+  pnpmVersion: PnpmMajorVersion;
+  /**
+   * The full pnpm version used for the install, for release-specific virtual-store naming.
+   */
+  pnpmToolVersion?: string;
+  /**
+   * The value of pnpm's `virtualStoreDirMaxLength` setting for the install, which is the maximum length of
+   * a folder name in the virtual store (`node_modules/.pnpm`).
+   * @defaultValue 120
+   */
+  virtualStoreDirMaxLength?: number;
+  /**
+   * The absolute path to the virtual store used by the install.
+   * @defaultValue `<workspaceRoot>/node_modules/.pnpm`
+   */
+  virtualStoreDir?: string;
+  /**
+   * The names of the folders in the virtual store (`node_modules/.pnpm`), if known. Used to pick the folder
+   * name for a dependency when pnpm releases or install modes name its folder differently.
+   */
+  virtualStoreFolderNames?: ReadonlySet<string>;
+  /**
    * A callback to process external packages after they have been enumerated.
    * Broken out as a separate function to facilitate testing without hitting the disk.
    * @remarks This is useful for fetching additional data from the pnpm store
@@ -143,13 +183,15 @@ export interface IComputeResolverCacheFromLockfileOptions {
   ) => Promise<void>;
 }
 
+const BACKSLASH_REGEX: RegExp = /\\/g;
+
 /**
  * Copied from `@rushstack/node-core-library/src/Path.ts` to avoid expensive dependency
  * @param path - Path using backslashes as path separators
  * @returns The same string using forward slashes as path separators
  */
 function convertToSlashes(path: string): string {
-  return path.replace(/\\/g, '/');
+  return path.replace(BACKSLASH_REGEX, '/');
 }
 
 /**
@@ -165,14 +207,33 @@ export async function computeResolverCacheFromLockfileAsync(
   const workspaceRoot: string = convertToSlashes(params.workspaceRoot);
   // Needs to be normalized to `/` for path.posix.join to work correctly
   const commonPrefixToTrim: string = convertToSlashes(params.commonPrefixToTrim);
+  const virtualStoreDir: string = convertToSlashes(
+    params.virtualStoreDir ?? `${workspaceRoot}/node_modules/.pnpm`
+  );
 
   const contexts: Map<string, IResolverContext> = new Map();
   const missingOptionalDependencies: Set<string> = new Set();
 
+  const helpers: IPnpmVersionHelpers = withVirtualStoreFolderNames(
+    await getPnpmVersionHelpersAsync(params.pnpmVersion, {
+      virtualStoreDirMaxLength: params.virtualStoreDirMaxLength,
+      pnpmVersion: params.pnpmToolVersion
+    }),
+    params.virtualStoreFolderNames
+  );
+
+  const { packages } = lockfile;
+
   // Enumerate external dependencies first, to simplify looping over them for store data
-  for (const [key, pack] of lockfile.packages) {
+  for (const [key, pack] of packages) {
     let name: string | undefined = pack.name;
-    const descriptionFileRoot: string = getDescriptionFileRootFromKey(workspaceRoot, key, name);
+    const descriptionFileRoot: string = getDescriptionFileRootFromKey(
+      workspaceRoot,
+      key,
+      helpers.depPathToFilename,
+      name,
+      virtualStoreDir
+    );
 
     // Skip optional dependencies that are incompatible with the current environment
     if (pack.optional && !isPackageCompatible(pack, platformInfo)) {
@@ -182,9 +243,10 @@ export async function computeResolverCacheFromLockfileAsync(
 
     const integrity: string | undefined = pack.resolution?.integrity;
 
-    if (!name && key.startsWith('/')) {
-      const versionIndex: number = key.indexOf('@', 2);
-      name = key.slice(1, versionIndex);
+    // Extract name and version from the key if not already provided
+    const parsed: { name: string; version: string } | undefined = extractNameAndVersionFromKey(key);
+    if (parsed) {
+      name ||= parsed.name;
     }
 
     if (!name) {
@@ -196,18 +258,29 @@ export async function computeResolverCacheFromLockfileAsync(
       descriptionFileHash: integrity,
       isProject: false,
       name,
+      version: parsed?.version,
       deps: new Map(),
       ordinal: -1,
-      optional: pack.optional
+      optional: pack.optional,
+      isLocalDirectory: pack.resolution?.directory !== undefined,
+      isPatched: key.slice(removeDepPathSuffix(key).length).startsWith('(patch_hash=')
     };
 
     contexts.set(descriptionFileRoot, context);
 
     if (pack.dependencies) {
-      resolveDependencies(workspaceRoot, pack.dependencies, context);
+      resolveDependencies(workspaceRoot, pack.dependencies, context, helpers, packages, virtualStoreDir);
     }
     if (pack.optionalDependencies) {
-      resolveDependencies(workspaceRoot, pack.optionalDependencies, context);
+      resolveDependencies(
+        workspaceRoot,
+        pack.optionalDependencies,
+        context,
+        helpers,
+        packages,
+        virtualStoreDir,
+        true
+      );
     }
   }
 
@@ -248,13 +321,28 @@ export async function computeResolverCacheFromLockfileAsync(
     contexts.set(descriptionFileRoot, context);
 
     if (importer.dependencies) {
-      resolveDependencies(workspaceRoot, importer.dependencies, context);
+      resolveDependencies(workspaceRoot, importer.dependencies, context, helpers, packages, virtualStoreDir);
     }
     if (importer.devDependencies) {
-      resolveDependencies(workspaceRoot, importer.devDependencies, context);
+      resolveDependencies(
+        workspaceRoot,
+        importer.devDependencies,
+        context,
+        helpers,
+        packages,
+        virtualStoreDir
+      );
     }
     if (importer.optionalDependencies) {
-      resolveDependencies(workspaceRoot, importer.optionalDependencies, context);
+      resolveDependencies(
+        workspaceRoot,
+        importer.optionalDependencies,
+        context,
+        helpers,
+        packages,
+        virtualStoreDir,
+        true
+      );
     }
   }
 
@@ -264,13 +352,18 @@ export async function computeResolverCacheFromLockfileAsync(
   }
 
   // Convert the intermediate representation to the final cache file
+  const cacheBasePath: string = Array.from(contexts.keys()).every((root) =>
+    root.startsWith(commonPrefixToTrim)
+  )
+    ? commonPrefixToTrim
+    : '';
   const serializedContexts: ISerializedResolveContext[] = Array.from(
     contexts,
-    createContextSerializer(missingOptionalDependencies, contexts, commonPrefixToTrim)
+    createContextSerializer(missingOptionalDependencies, contexts, cacheBasePath)
   );
 
   const cacheFile: IResolverCacheFile = {
-    basePath: commonPrefixToTrim,
+    basePath: cacheBasePath,
     contexts: serializedContexts
   };
 

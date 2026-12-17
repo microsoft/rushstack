@@ -13,6 +13,9 @@ import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageMan
 import { RushConstants } from '../RushConstants';
 import type { Subspace } from '../../api/Subspace';
 import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
+import { getEffectivePnpmCatalogs, getEffectivePnpmOptions, type PnpmCatalogs } from './EffectivePnpmOptions';
+import { DependencySpecifierType } from '../DependencySpecifier';
+import { getProjectDependencySpecifier, tryGetProjectDependency } from './ProjectDependencySpecifier';
 
 /**
  * Loads PNPM's pnpmfile.js configuration, and invokes it to preprocess package.json files,
@@ -68,14 +71,15 @@ export class SubspacePnpmfileConfiguration {
     const projectNameToInjectedDependenciesMap: Map<
       string,
       Set<string>
-    > = SubspacePnpmfileConfiguration._getProjectNameToInjectedDependenciesMap(rushConfiguration, subspace);
+    > = _getProjectNameToInjectedDependenciesMap(rushConfiguration, subspace);
     for (const project of rushConfiguration.projects) {
       const { packageName, projectRelativeFolder, packageJson } = project;
       const workspaceProjectInfo: IWorkspaceProjectInfo = {
         packageName,
         projectRelativeFolder,
         packageVersion: packageJson.version,
-        injectedDependencies: Array.from(projectNameToInjectedDependenciesMap.get(packageName) || [])
+        injectedDependencies: Array.from(projectNameToInjectedDependenciesMap.get(packageName) || []),
+        subspaceName: project.subspace.subspaceName
       };
       (subspace.contains(project) ? subspaceProjects : workspaceProjects)[packageName] = workspaceProjectInfo;
     }
@@ -85,6 +89,32 @@ export class SubspacePnpmfileConfiguration {
       subspaceProjects,
       semverPath: Import.resolveModule({ modulePath: 'semver', baseFolderPath: __dirname })
     };
+    const subspaceCatalogs: PnpmCatalogs | undefined = getEffectivePnpmCatalogs(subspace, rushConfiguration);
+    if (subspaceCatalogs) {
+      settings.subspaceCatalogs = subspaceCatalogs;
+      settings.catalogRootsBySubspaceName = {
+        [subspace.subspaceName]: path.relative(
+          rushConfiguration.rushJsonFolder,
+          subspace.getSubspaceTempFolderPath()
+        )
+      };
+    }
+
+    const catalogsBySubspaceName: Record<string, PnpmCatalogs> | undefined = _getInjectedProjectCatalogs(
+      rushConfiguration,
+      subspace,
+      projectNameToInjectedDependenciesMap
+    );
+    if (catalogsBySubspaceName) {
+      settings.catalogsBySubspaceName = catalogsBySubspaceName;
+      settings.catalogRootsBySubspaceName ??= {};
+      for (const subspaceName of Object.keys(catalogsBySubspaceName)) {
+        settings.catalogRootsBySubspaceName[subspaceName] = path.relative(
+          rushConfiguration.rushJsonFolder,
+          rushConfiguration.getSubspace(subspaceName).getSubspaceTempFolderPath()
+        );
+      }
+    }
 
     // common/config/subspaces/<subspace_name>/.pnpmfile.cjs
     const userPnpmfilePath: string = path.join(
@@ -97,113 +127,162 @@ export class SubspacePnpmfileConfiguration {
 
     return settings;
   }
+}
 
-  private static _getProjectNameToInjectedDependenciesMap(
-    rushConfiguration: RushConfiguration,
-    subspace: Subspace
-  ): Map<string, Set<string>> {
-    const projectNameToInjectedDependenciesMap: Map<string, Set<string>> = new Map();
-
-    const workspaceProjectsMap: Map<string, RushConfigurationProject> = new Map();
-    const subspaceProjectsMap: Map<string, RushConfigurationProject> = new Map();
-    for (const project of rushConfiguration.projects) {
-      if (subspace.contains(project)) {
-        subspaceProjectsMap.set(project.packageName, project);
-      } else {
-        workspaceProjectsMap.set(project.packageName, project);
-      }
-
-      projectNameToInjectedDependenciesMap.set(project.packageName, new Set());
+function _getInjectedProjectCatalogs(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  projectNameToInjectedDependenciesMap: Map<string, Set<string>>
+): Record<string, PnpmCatalogs> | undefined {
+  let result: Record<string, PnpmCatalogs> | undefined;
+  const visitedSubspaceNames: Set<string> = new Set([subspace.subspaceName]);
+  for (const [projectName, injectedDependencies] of projectNameToInjectedDependenciesMap) {
+    const project: RushConfigurationProject | undefined = rushConfiguration.getProjectByName(projectName);
+    if (!project) {
+      continue;
     }
-
-    const processTransitiveInjectedInstallQueue: Array<RushConfigurationProject> = [];
-
-    for (const subspaceProject of subspaceProjectsMap.values()) {
-      const injectedDependencySet: Set<string> = new Set();
-      const dependenciesMeta: IDependenciesMetaTable | undefined =
-        subspaceProject.packageJson.dependenciesMeta;
-      if (dependenciesMeta) {
-        for (const [dependencyName, { injected }] of Object.entries(dependenciesMeta)) {
-          if (injected) {
-            injectedDependencySet.add(dependencyName);
-            projectNameToInjectedDependenciesMap.get(subspaceProject.packageName)?.add(dependencyName);
-
-            //if this dependency is in the same subspace, leave as it is, PNPM will handle it
-            //if this dependency is in another subspace, then it is transitive injected installation
-            //so, we need to let all the workspace dependencies along the dependency chain to use injected installation
-            if (!subspaceProjectsMap.has(dependencyName)) {
-              processTransitiveInjectedInstallQueue.push(workspaceProjectsMap.get(dependencyName)!);
-            }
-          }
-        }
+    for (const injectedDependencyName of injectedDependencies) {
+      const injectedProject: RushConfigurationProject | undefined = tryGetProjectDependency(
+        project,
+        injectedDependencyName
+      );
+      if (!injectedProject || visitedSubspaceNames.has(injectedProject.subspace.subspaceName)) {
+        continue;
       }
 
-      // if alwaysInjectDependenciesFromOtherSubspaces policy is true in pnpm-config.json
-      // and the dependency is not injected yet
-      // and the dependency is in another subspace
-      // then, make this dependency as injected dependency
-      const pnpmOptions: PnpmOptionsConfiguration | undefined =
-        subspace.getPnpmOptions() || rushConfiguration.pnpmOptions;
-      if (pnpmOptions && pnpmOptions.alwaysInjectDependenciesFromOtherSubspaces) {
-        const dependencyProjects: ReadonlySet<RushConfigurationProject> = subspaceProject.dependencyProjects;
-        for (const dependencyProject of dependencyProjects) {
-          const dependencyName: string = dependencyProject.packageName;
-          if (!injectedDependencySet.has(dependencyName) && !subspaceProjectsMap.has(dependencyName)) {
-            projectNameToInjectedDependenciesMap.get(subspaceProject.packageName)?.add(dependencyName);
-            // process transitive injected installation
-            processTransitiveInjectedInstallQueue.push(workspaceProjectsMap.get(dependencyName)!);
-          }
-        }
+      visitedSubspaceNames.add(injectedProject.subspace.subspaceName);
+      const catalogs: PnpmCatalogs | undefined = getEffectivePnpmCatalogs(
+        injectedProject.subspace,
+        rushConfiguration
+      );
+      if (catalogs) {
+        (result ??= {})[injectedProject.subspace.subspaceName] = catalogs;
       }
     }
-
-    // rewrite all workspace dependencies to injected install all for transitive injected installation case
-    while (processTransitiveInjectedInstallQueue.length > 0) {
-      const currentProject: RushConfigurationProject | undefined =
-        processTransitiveInjectedInstallQueue.shift();
-      const dependencies: Record<string, string> | undefined = currentProject?.packageJson?.dependencies;
-      const optionalDependencies: Record<string, string> | undefined =
-        currentProject?.packageJson?.optionalDependencies;
-      if (currentProject) {
-        if (dependencies) {
-          SubspacePnpmfileConfiguration._processDependenciesForTransitiveInjectedInstall(
-            projectNameToInjectedDependenciesMap,
-            processTransitiveInjectedInstallQueue,
-            dependencies,
-            currentProject,
-            rushConfiguration
-          );
-        }
-        if (optionalDependencies) {
-          SubspacePnpmfileConfiguration._processDependenciesForTransitiveInjectedInstall(
-            projectNameToInjectedDependenciesMap,
-            processTransitiveInjectedInstallQueue,
-            optionalDependencies,
-            currentProject,
-            rushConfiguration
-          );
-        }
-      }
-    }
-
-    return projectNameToInjectedDependenciesMap;
   }
 
-  private static _processDependenciesForTransitiveInjectedInstall(
-    projectNameToInjectedDependencies: Map<string, Set<string>>,
-    processTransitiveInjectedInstallQueue: Array<RushConfigurationProject>,
-    dependencies: Record<string, string>,
-    currentProject: RushConfigurationProject,
-    rushConfiguration: RushConfiguration
-  ): void {
-    for (const dependencyName in dependencies) {
-      if (dependencies[dependencyName].startsWith('workspace:')) {
-        projectNameToInjectedDependencies.get(currentProject.packageName)?.add(dependencyName);
-        const nextProject: RushConfigurationProject | undefined =
-          rushConfiguration.getProjectByName(dependencyName);
-        if (nextProject) {
-          processTransitiveInjectedInstallQueue.push(nextProject);
+  return result;
+}
+
+function _getProjectNameToInjectedDependenciesMap(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace
+): Map<string, Set<string>> {
+  const projectNameToInjectedDependenciesMap: Map<string, Set<string>> = new Map();
+
+  const workspaceProjectsMap: Map<string, RushConfigurationProject> = new Map();
+  const subspaceProjectsMap: Map<string, RushConfigurationProject> = new Map();
+  for (const project of rushConfiguration.projects) {
+    if (subspace.contains(project)) {
+      subspaceProjectsMap.set(project.packageName, project);
+    } else {
+      workspaceProjectsMap.set(project.packageName, project);
+    }
+
+    projectNameToInjectedDependenciesMap.set(project.packageName, new Set());
+  }
+
+  const processTransitiveInjectedInstallQueue: Array<RushConfigurationProject> = [];
+
+  for (const subspaceProject of subspaceProjectsMap.values()) {
+    const injectedDependencySet: Set<string> = new Set();
+    const dependenciesMeta: IDependenciesMetaTable | undefined = subspaceProject.packageJson.dependenciesMeta;
+    if (dependenciesMeta) {
+      for (const [dependencyName, { injected }] of Object.entries(dependenciesMeta)) {
+        if (injected) {
+          injectedDependencySet.add(dependencyName);
+          projectNameToInjectedDependenciesMap.get(subspaceProject.packageName)?.add(dependencyName);
+
+          //if this dependency is in the same subspace, leave as it is, PNPM will handle it
+          //if this dependency is in another subspace, then it is transitive injected installation
+          //so, we need to let all the workspace dependencies along the dependency chain to use injected installation
+          const dependencyProject: RushConfigurationProject | undefined = tryGetProjectDependency(
+            subspaceProject,
+            dependencyName
+          );
+          if (dependencyProject && workspaceProjectsMap.has(dependencyProject.packageName)) {
+            processTransitiveInjectedInstallQueue.push(dependencyProject);
+          }
         }
+      }
+    }
+
+    // if alwaysInjectDependenciesFromOtherSubspaces policy is true in pnpm-config.json
+    // and the dependency is not injected yet
+    // and the dependency is in another subspace
+    // then, make this dependency as injected dependency
+    const pnpmOptions: PnpmOptionsConfiguration = getEffectivePnpmOptions(
+      subspace,
+      rushConfiguration
+    ).pnpmOptions;
+    if (pnpmOptions.alwaysInjectDependenciesFromOtherSubspaces) {
+      const dependencyProjects: ReadonlySet<RushConfigurationProject> = subspaceProject.dependencyProjects;
+      for (const dependencies of [
+        subspaceProject.packageJson.dependencies,
+        subspaceProject.packageJson.devDependencies,
+        subspaceProject.packageJson.optionalDependencies
+      ]) {
+        for (const dependencyName of Object.keys(dependencies ?? {})) {
+          const dependencyProject: RushConfigurationProject | undefined = tryGetProjectDependency(
+            subspaceProject,
+            dependencyName
+          );
+          if (
+            dependencyProject &&
+            workspaceProjectsMap.has(dependencyProject.packageName) &&
+            dependencyProjects.has(dependencyProject) &&
+            !injectedDependencySet.has(dependencyName)
+          ) {
+            projectNameToInjectedDependenciesMap.get(subspaceProject.packageName)?.add(dependencyName);
+            processTransitiveInjectedInstallQueue.push(dependencyProject);
+          }
+        }
+      }
+    }
+  }
+
+  // rewrite all workspace dependencies to injected install all for transitive injected installation case
+  const visitedProjects: Set<RushConfigurationProject> = new Set();
+  while (processTransitiveInjectedInstallQueue.length > 0) {
+    const currentProject: RushConfigurationProject | undefined =
+      processTransitiveInjectedInstallQueue.shift();
+    const dependencies: Record<string, string> | undefined = currentProject?.packageJson?.dependencies;
+    const optionalDependencies: Record<string, string> | undefined =
+      currentProject?.packageJson?.optionalDependencies;
+    if (currentProject && !visitedProjects.has(currentProject)) {
+      visitedProjects.add(currentProject);
+      if (dependencies || optionalDependencies) {
+        _processDependenciesForTransitiveInjectedInstall(
+          projectNameToInjectedDependenciesMap,
+          processTransitiveInjectedInstallQueue,
+          { ...dependencies, ...optionalDependencies },
+          currentProject
+        );
+      }
+    }
+  }
+
+  return projectNameToInjectedDependenciesMap;
+}
+
+function _processDependenciesForTransitiveInjectedInstall(
+  projectNameToInjectedDependencies: Map<string, Set<string>>,
+  processTransitiveInjectedInstallQueue: Array<RushConfigurationProject>,
+  dependencies: Record<string, string>,
+  currentProject: RushConfigurationProject
+): void {
+  for (const dependencyName in dependencies) {
+    if (
+      getProjectDependencySpecifier(currentProject, dependencyName, dependencies[dependencyName])
+        .specifierType === DependencySpecifierType.Workspace
+    ) {
+      projectNameToInjectedDependencies.get(currentProject.packageName)?.add(dependencyName);
+      const nextProject: RushConfigurationProject | undefined = tryGetProjectDependency(
+        currentProject,
+        dependencyName
+      );
+      if (nextProject) {
+        processTransitiveInjectedInstallQueue.push(nextProject);
       }
     }
   }

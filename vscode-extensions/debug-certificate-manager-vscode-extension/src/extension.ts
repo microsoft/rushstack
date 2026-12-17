@@ -12,6 +12,7 @@ import {
   type ICertificate
 } from '@rushstack/debug-certificate-manager';
 
+import { runWorkspaceCommandAsync } from '@rushstack/vscode-shared/lib/runWorkspaceCommandAsync';
 import { VScodeOutputChannelTerminalProvider } from '@rushstack/vscode-shared/lib/VScodeOutputChannelTerminalProvider';
 import { getCertificateManager } from './certificates';
 import { getConfig } from './config';
@@ -22,10 +23,9 @@ import {
   COMMAND_SYNC,
   COMMAND_UNTRUST_CERTIFICATE,
   EXTENSION_DISPLAY_NAME,
-  EXTENSION_ID,
+  VSCODE_SETTINGS_EXTENSION_ID_FILTER,
   VSCODE_COMMAND_WORKSPACE_OPEN_SETTINGS
 } from './constants';
-import { runWorkspaceCommandAsync } from './terminal';
 
 export function activate(context: vscode.ExtensionContext): void {
   const outputChannel: vscode.OutputChannel = vscode.window.createOutputChannel(EXTENSION_DISPLAY_NAME);
@@ -139,7 +139,10 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   async function handleShowSettings(): Promise<void> {
-    await vscode.commands.executeCommand(VSCODE_COMMAND_WORKSPACE_OPEN_SETTINGS, `@ext:${EXTENSION_ID}`);
+    await vscode.commands.executeCommand(
+      VSCODE_COMMAND_WORKSPACE_OPEN_SETTINGS,
+      VSCODE_SETTINGS_EXTENSION_ID_FILTER
+    );
   }
 
   async function handleSync(): Promise<void> {
@@ -167,7 +170,12 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      let workspaceCertificateStoreOptions: Required<ICertificateStoreOptions> | undefined = undefined;
+      let workspaceCertificateStoreOptions: Required<ICertificateStoreOptions> = {
+        storePath: '~/.rushstack',
+        caCertificateFilename: 'rushstack-ca.pem',
+        certificateFilename: 'rushstack-serve.pem',
+        keyFilename: 'rushstack-serve.key'
+      };
 
       try {
         const configFileUri: vscode.Uri = vscode.Uri.joinPath(
@@ -177,7 +185,7 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         const configFile: Uint8Array<ArrayBufferLike> = await vscode.workspace.fs.readFile(configFileUri);
         const parsedConfig: ICertificateStoreOptions & Required<Pick<ICertificateStoreOptions, 'storePath'>> =
-          JSON.parse(configFile.toString());
+          JSON.parse(Buffer.from(configFile).toString('utf8'));
 
         workspaceCertificateStoreOptions = {
           storePath: parsedConfig.storePath,
@@ -186,12 +194,15 @@ export function activate(context: vscode.ExtensionContext): void {
           keyFilename: parsedConfig.keyFilename || 'rushstack-serve.key'
         };
       } catch (error) {
-        terminal.writeLine(
-          `Error reading or parsing configuration file: ${
-            error instanceof Error ? error.message : 'Unknown error'
-          }`
-        );
-        return;
+        if (error instanceof vscode.FileSystemError && error.code === 'FileNotFound') {
+          terminal.writeLine('No workspace configuration file found. Using the default store: ~/.rushstack');
+        } else {
+          throw new Error(
+            `Error reading or parsing configuration file: ${
+              error instanceof Error ? error.message : 'Unknown error'
+            }`
+          );
+        }
       }
 
       const { storePath, caCertificateFilename, certificateFilename, keyFilename } =
@@ -202,15 +213,33 @@ export function activate(context: vscode.ExtensionContext): void {
         resolvedWorkspaceStorePath = storePath;
       } else if (storePath.startsWith('~')) {
         let homeDir: string;
-        if (vscode.env.remoteName) {
-          homeDir = await runWorkspaceCommandAsync({
+
+        const { homeDirectory } = getConfig(terminal);
+        if (homeDirectory) {
+          homeDir = homeDirectory;
+          terminal.writeLine(`Using configured home directory: ${homeDir}`);
+        } else if (vscode.env.remoteName) {
+          const markerPrefix: string = '<<<HOMEDIR_START>>>';
+          const markerSuffix: string = '<<<HOMEDIR_END>>>';
+          const output: string = await runWorkspaceCommandAsync({
             terminalOptions: { name: 'debug-certificate-manager', hideFromUser: true },
-            commandLine: `node -p "require('os').homedir()"`,
+            // Wrapping the desired node output in markers to trim uninteresting shell output.
+            commandLine: `node -p "'${markerPrefix}' + require('os').homedir() + '${markerSuffix}'"`,
             terminal
           });
+          terminal.writeLine(`Running command to resolve home directory: ${output}`);
+
+          const startIndex: number = output.lastIndexOf(markerPrefix);
+          const endIndex: number = output.lastIndexOf(markerSuffix);
+          if (startIndex !== -1 && endIndex !== -1 && endIndex > startIndex) {
+            homeDir = output.substring(startIndex + markerPrefix.length, endIndex).trim();
+          } else {
+            throw new Error('Failed to parse home directory from command output');
+          }
         } else {
           homeDir = require('os').homedir();
         }
+
         terminal.writeLine(`Resolved home directory: ${homeDir}`);
         const homeDirUri: vscode.Uri = vscode.Uri.from({
           scheme: workspaceUri.scheme,
@@ -235,6 +264,8 @@ export function activate(context: vscode.ExtensionContext): void {
       terminal.writeLine(`Writing CA certificate to: ${caCertificateUri.toString()}`);
       terminal.writeLine(`Writing certificate to: ${certificateUri.toString()}`);
       terminal.writeLine(`Writing key to: ${keyUri.toString()}`);
+
+      await vscode.workspace.fs.createDirectory(storePathUri);
 
       await Promise.all([
         vscode.workspace.fs.writeFile(caCertificateUri, Buffer.from(pemCaCertificate, 'utf8')),
