@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "",
+      "type": "none",
+      "packageName": "@rushstack/rush-cli-client"
+    }
+  ],
+  "packageName": "@rushstack/rush-cli-client",
+  "email": "3408176+TheLarkInn@users.noreply.github.com"
+}
