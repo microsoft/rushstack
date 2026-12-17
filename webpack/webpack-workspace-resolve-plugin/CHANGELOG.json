@@ -2,6 +2,18 @@
   "name": "@rushstack/webpack-workspace-resolve-plugin",
   "entries": [
     {
+      "version": "0.7.0",
+      "tag": "@rushstack/webpack-workspace-resolve-plugin_v0.7.0",
+      "date": "Thu, 17 Dec 2026 16:20:10 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Support version 2 resolver caches for package-root links and preserve nested package scopes regardless of cache order. An unnamed package.json blocks the enclosing package's implicit self-reference but still allows normal node_modules resolution. Upgrade the webpack plugin before generating version 2 caches."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.6.35",
       "tag": "@rushstack/webpack-workspace-resolve-plugin_v0.6.35",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",

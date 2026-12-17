@@ -1,6 +1,13 @@
 # Change Log - @rushstack/webpack-workspace-resolve-plugin
 
-This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+This log was last generated on Thu, 17 Dec 2026 16:20:10 GMT and should not be manually modified.
+
+## 0.7.0
+Thu, 17 Dec 2026 16:20:10 GMT
+
+### Minor changes
+
+- Support version 2 resolver caches for package-root links and preserve nested package scopes regardless of cache order. An unnamed package.json blocks the enclosing package's implicit self-reference but still allows normal node_modules resolution. Upgrade the webpack plugin before generating version 2 caches.
 
 ## 0.6.35
 Tue, 15 Dec 2026 06:04:48 GMT
