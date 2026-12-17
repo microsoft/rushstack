@@ -1,6 +1,14 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import {
+  AnsiEscape,
+  Colorize,
+  PrintUtilities,
+  StringBufferTerminalProvider,
+  Terminal
+} from '@rushstack/terminal';
+
 interface ILine {
   text: string;
   ending: string;
@@ -10,6 +18,11 @@ interface IBoxRow {
   left: string; // the left border, e.g. '│'
   inner: string; // everything between the borders, e.g. '   Run "pnpm approve-builds" ...     '
   right: string; // the right border, e.g. '│'
+}
+
+interface IBoxRange {
+  firstLineIndex: number;
+  lastLineIndex: number;
 }
 
 function splitLines(chunk: string): ILine[] {
@@ -43,35 +56,67 @@ function tryParseBoxRow(text: string): IBoxRow | undefined {
   };
 }
 
-// Replaces the text in a box row, keeping the row's width. Returns undefined if the new text doesn't fit.
-function tryReplaceInBoxRow(row: IBoxRow, searchValue: string, replaceValue: string): string | undefined {
-  const innerWidth: number = row.inner.length;
-  const newText: string = row.inner.replaceAll(searchValue, replaceValue).trimEnd();
-  if (newText.length > innerWidth) {
-    return undefined;
-  }
-
-  return row.left + newText.padEnd(innerWidth) + row.right;
-}
-
-function wrapWords(words: string[], width: number): string[] {
-  const rows: string[] = [];
-  let currentRow: string = '';
-  for (const word of words) {
-    if (currentRow === '') {
-      currentRow = word;
-    } else if ((currentRow + word).length + 1 <= width) {
-      currentRow += ' ' + word;
-    } else {
-      rows.push(currentRow);
-      currentRow = word;
+// find the first complete box at or after startIndex. returns undefined if there is no box, or if
+// box is incomplete
+function tryFindBox(lines: ILine[], startIndex: number): IBoxRange | undefined {
+  // find top line
+  let firstLineIndex: number | undefined;
+  for (let i: number = startIndex; i < lines.length; i++) {
+    if (AnsiEscape.removeCodes(lines[i].text).startsWith('╭')) {
+      firstLineIndex = i;
+      break;
     }
   }
 
-  if (currentRow !== '') {
-    rows.push(currentRow);
+  if (firstLineIndex === undefined) return undefined;
+
+  //find bottom line
+  for (let i: number = firstLineIndex + 1; i < lines.length; i++) {
+    if (AnsiEscape.removeCodes(lines[i].text).startsWith('╰')) return { firstLineIndex, lastLineIndex: i };
+
+    if (!tryParseBoxRow(lines[i].text)) return undefined;
   }
-  return rows;
+
+  return undefined;
+}
+
+function unboxText(lines: ILine[], box: IBoxRange): string {
+  const sentence: string[] = [];
+  for (let i: number = box.firstLineIndex + 1; i < box.lastLineIndex; i++) {
+    const row: IBoxRow | undefined = tryParseBoxRow(lines[i].text);
+    if (!row) {
+      continue;
+    }
+    const text: string = row.inner.trim();
+    if (text === '') {
+      continue;
+    }
+
+    if (sentence.length === 0 || sentence[sentence.length - 1].endsWith('.')) {
+      sentence.push(text);
+    } else {
+      sentence[sentence.length - 1] += ' ' + text;
+    }
+  }
+
+  return sentence.join('\n');
+}
+
+function printBox(lines: ILine[], box: IBoxRange, message: string): string {
+  //get width from top line and check after removing ANSI to see if color was included
+  const topLine: string = lines[box.firstLineIndex].text;
+  const boxWidth: number = AnsiEscape.removeCodes(topLine).length;
+  const hasColor: boolean = AnsiEscape.removeCodes(topLine) !== topLine;
+
+  const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider(hasColor);
+  const terminal: Terminal = new Terminal(terminalProvider);
+
+  PrintUtilities.printMessageInBox(`Warning\n\n${message}`, terminal, {
+    boxWidth,
+    borderColor: Colorize.yellow
+  });
+
+  return terminalProvider.getOutput({ normalizeSpecialCharacters: false });
 }
 
 // Replaces every occurrence of searchValue in a chunk of PNPM output. In a box row, the row keeps its
@@ -83,80 +128,45 @@ export function replaceTextInPnpmOutput(chunk: string, searchValue: string, repl
 
   const lines: ILine[] = splitLines(chunk);
   const output: string[] = [];
-  for (let i: number = 0; i < lines.length; i++) {
-    const { text, ending } = lines[i];
+  // Plain replacement, for lines that aren't part of a box being reprinted.
+  const pushReplacedLines = (fromIndex: number, toIndex: number): void => {
+    for (let j: number = fromIndex; j < toIndex; j++) {
+      output.push(lines[j].text.replaceAll(searchValue, replaceValue) + lines[j].ending);
+    }
+  };
 
-    // The line has nothing to replace.
-    if (!text.includes(searchValue)) {
-      output.push(text + ending);
-      continue;
+  let i: number = 0;
+  while (i < lines.length) {
+    const box: IBoxRange | undefined = tryFindBox(lines, i);
+    if (!box) {
+      break;
     }
 
-    // Not a box row, or not a complete one: plain replacement, as before.
-    const row: IBoxRow | undefined = tryParseBoxRow(text);
-    if (!row) {
-      output.push(text.replaceAll(searchValue, replaceValue) + ending);
-      continue;
+    // The lines before the box.
+    pushReplacedLines(i, box.firstLineIndex);
+
+    const message: string = unboxText(lines, box);
+    if (message.includes(searchValue)) {
+      const printedLines: string[] = printBox(
+        lines,
+        box,
+        message.replaceAll(searchValue, replaceValue)
+      ).split('\n');
+      printedLines.pop(); // the empty string after the last '\n'
+
+      // Use the original box's line endings, since printBox() always uses '\n'.
+      output.push(printedLines.join(lines[box.firstLineIndex].ending) + lines[box.lastLineIndex].ending);
+    } else {
+      // A box without the search text is left as it is.
+      pushReplacedLines(box.firstLineIndex, box.lastLineIndex + 1);
     }
 
-    // A box row where the new text fits.
-    const replacedRow: string | undefined = tryReplaceInBoxRow(row, searchValue, replaceValue);
-    if (replacedRow !== undefined) {
-      output.push(replacedRow + ending);
-      continue;
-    }
-
-    const innerWidth: number = row.inner.length;
-    const indent: number = row.inner.length - row.inner.trimStart().length;
-    const textWidth: number = innerWidth - indent * 2;
-    if (textWidth <= 0) {
-      output.push(text.replaceAll(searchValue, replaceValue) + ending);
-      continue;
-    }
-
-    const words: string[] = row.inner
-      .replaceAll(searchValue, replaceValue)
-      .split(' ')
-      .filter((word) => word !== '');
-
-    let lastRowIndex: number = i; // the last row that's part of this paragraph
-    while (lastRowIndex + 1 < lines.length) {
-      const nextRow: IBoxRow | undefined = tryParseBoxRow(lines[lastRowIndex + 1].text);
-
-      // Stop at anything that isn't a row of the same box.
-      if (!nextRow || nextRow.inner.length !== innerWidth) {
-        break;
-      }
-
-      // Stop at a blank row, which ends the paragraph, or at a row laid out differently.
-      const nextIndent: number = nextRow.inner.length - nextRow.inner.trimStart().length;
-      if (nextRow.inner.trim() === '' || nextIndent !== indent) {
-        break;
-      }
-
-      // A row with its own text to replace gets its own pass through the main loop.
-      if (nextRow.inner.includes(searchValue)) {
-        break;
-      }
-
-      words.push(...nextRow.inner.split(' ').filter((word) => word !== ''));
-
-      lastRowIndex++;
-    }
-
-    // Wrap the words, and rebuild each wrapped row as a box row of the original width.
-    const wrappedRows: string[] = wrapWords(words, textWidth);
-    for (let k: number = 0; k < wrappedRows.length; k++) {
-      const isLastRow: boolean = k === wrappedRows.length - 1;
-      const rowEnding: string = isLastRow ? lines[lastRowIndex].ending : ending || '\n';
-      output.push(
-        row.left + ' '.repeat(indent) + wrappedRows[k].padEnd(innerWidth - indent) + row.right + rowEnding
-      );
-    }
-
-    // Skip the rows below whose words were moved into the wrapped rows.
-    i = lastRowIndex;
+    // Look for another box after this one.
+    i = box.lastLineIndex + 1;
   }
+
+  // The lines after the last box, or the whole chunk if there was no complete box.
+  pushReplacedLines(i, lines.length);
 
   return output.join('');
 }
