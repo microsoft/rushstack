@@ -1,0 +1,14 @@
+{
+  "trimUnusedImports": true,
+  "apiReport": {
+    "enabled": true,
+    "reportFolder": "<projectFolder>/temp/etc/trimUnusedImportsOptIn",
+    "reportVariants": ["public"]
+  },
+  "dtsRollup": {
+    "enabled": true,
+    "untrimmedFilePath": "",
+    "publicTrimmedFilePath": "<projectFolder>/temp/etc/trimUnusedImportsOptIn/rollup-public.d.ts"
+  },
+  "docModel": { "enabled": false }
+}

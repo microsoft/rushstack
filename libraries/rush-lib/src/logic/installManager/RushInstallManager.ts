@@ -24,6 +24,7 @@ import type { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import type { IRushTempPackageJson } from '../base/BasePackage';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushConstants } from '../RushConstants';
+import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -89,6 +90,13 @@ export class RushInstallManager extends BaseInstallManager {
     const stopwatch: Stopwatch = Stopwatch.start();
 
     const { fullUpgrade, variant } = this.options;
+
+    if (EnvironmentConfiguration.enablePnpmGlobalVirtualStore) {
+      this._terminal.writeWarningLine(
+        `The ${EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE} environment variable is ` +
+          'ignored because PNPM workspaces are not enabled ("pnpmOptions.useWorkspaces" in rush.json).'
+      );
+    }
 
     // Example: "C:\MyRepo\common\temp\projects"
     const tempProjectsFolder: string = path.join(
@@ -504,9 +512,6 @@ export class RushInstallManager extends BaseInstallManager {
       this.rushConfiguration,
       { ...this.options, npmrcFolder: subspace.getSubspaceTempFolderPath() }
     );
-    const keepEnvironment: boolean = InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(
-      this.rushConfiguration
-    );
 
     const commonNodeModulesFolder: string = path.join(
       this.rushConfiguration.commonTempFolder,
@@ -624,8 +629,7 @@ export class RushInstallManager extends BaseInstallManager {
         args: installArgs,
         workingDirectory: this.rushConfiguration.commonTempFolder,
         environment: packageManagerEnv,
-        keepEnvironment,
-        useShell: !keepEnvironment,
+        ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration),
         suppressOutput: false
       },
       this.options.maxInstallAttempts,

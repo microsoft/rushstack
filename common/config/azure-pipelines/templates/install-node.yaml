@@ -5,7 +5,7 @@ parameters:
 
 steps:
   # The publish-rushstack pool's ubuntu-24-minimal image leaves the agent tool cache owned by root,
-  # so NodeTool fails with EACCES when it caches a downloaded Node.js version. Make the node cache
+  # so the installer fails with EACCES when it caches a downloaded Node.js version. Make the node cache
   # folder writable by the agent user before installing.
   - bash: |
       set -euo pipefail
@@ -18,9 +18,10 @@ steps:
     displayName: 'Ensure Node.js tool cache is writable'
     condition: and(succeeded(), eq(variables['Agent.OS'], 'Linux'))
 
-  - task: NodeTool@0
+  # UseNode supports Node 24 task runners on agents without the retired Node 20 runner.
+  - task: UseNode@1
     inputs:
-      versionSpec: '${{ parameters.NodeVersion }}'
+      version: '${{ parameters.NodeVersion }}'
     displayName: 'Install Node.js ${{ parameters.NodeVersion }}'
 
   - bash: |

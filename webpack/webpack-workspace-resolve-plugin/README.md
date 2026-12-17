@@ -12,6 +12,9 @@ Local benchmarks have shown a savings of around 10% of build time for some fairl
 This plugin is intended primarily for use in pnpm monorepos, but any tool that produces a strict package layout can be made compatible by generating the necessary cache file.
 
 The cache file contains information about the locations of every `package.json` file known to the package manager (including those in subdirectories of packages), as well as the list of declared dependencies of each and where they can be found.
+The version 2 context format supports package-root links, including targets with no package name or
+`package.json`. Older versions of this plugin cannot consume this format and must be upgraded before the
+cache generator is upgraded.
 
 When using this plugin, the following options should be configured for your resolver:
 - `symlinks: false` - Since the cache knows the symlinks for package dependencies, you can avoid the cost of testing for other symlinks unless you are using additional symlinks.

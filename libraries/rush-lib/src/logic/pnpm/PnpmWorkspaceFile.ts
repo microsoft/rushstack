@@ -8,7 +8,7 @@ import { escapePath as globEscape } from 'fast-glob';
 import { FileSystem, Sort, Path } from '@rushstack/node-core-library';
 
 import { BaseWorkspaceFile } from '../base/BaseWorkspaceFile';
-import { PNPM_SHRINKWRAP_YAML_FORMAT } from './PnpmYamlCommon';
+import { PNPM_WORKSPACE_YAML_FORMAT } from './PnpmYamlCommon';
 import type {
   IPnpmPackageExtension,
   IPnpmPeerDependencyRules,
@@ -120,6 +120,12 @@ interface IPnpmWorkspaceYaml {
    * (USED ONLY IN PNPM 11.0.0 AND NEWER)
    */
   globalPnpmfile: string | undefined;
+  /**
+   * Places the virtual store under the configured PNPM store instead of under the workspace
+   * node_modules folder.
+   * (SUPPORTED ONLY IN PNPM 10.12.1 AND NEWER)
+   */
+  enableGlobalVirtualStore: boolean | undefined;
 }
 
 /**
@@ -148,6 +154,12 @@ export class PnpmWorkspaceFile extends BaseWorkspaceFile {
   public minimumReleaseAge: IPnpmWorkspaceYaml['minimumReleaseAge'];
   public minimumReleaseAgeExclude: IPnpmWorkspaceYaml['minimumReleaseAgeExclude'];
   public globalPnpmfile: IPnpmWorkspaceYaml['globalPnpmfile'];
+  public enableGlobalVirtualStore: IPnpmWorkspaceYaml['enableGlobalVirtualStore'];
+  /**
+   * Additional settings from `pnpmWorkspaceSettings` in pnpm-config.json.
+   * The settings managed by this class take precedence.
+   */
+  public additionalSettings: Record<string, unknown> | undefined;
 
   /**
    * The PNPM workspace file is used to specify the location of workspaces relative to the root
@@ -213,7 +225,8 @@ export class PnpmWorkspaceFile extends BaseWorkspaceFile {
         trustPolicyIgnoreAfter,
         minimumReleaseAge,
         minimumReleaseAgeExclude,
-        globalPnpmfile
+        globalPnpmfile,
+        enableGlobalVirtualStore
       } = workspaceYaml;
       workspaceFile.catalogs = catalogs;
       workspaceFile.allowBuilds = allowBuilds;
@@ -229,6 +242,7 @@ export class PnpmWorkspaceFile extends BaseWorkspaceFile {
       workspaceFile.minimumReleaseAge = minimumReleaseAge;
       workspaceFile.minimumReleaseAgeExclude = minimumReleaseAgeExclude;
       workspaceFile.globalPnpmfile = globalPnpmfile;
+      workspaceFile.enableGlobalVirtualStore = enableGlobalVirtualStore;
     }
 
     return workspaceFile;
@@ -261,11 +275,14 @@ export class PnpmWorkspaceFile extends BaseWorkspaceFile {
       trustPolicyIgnoreAfter,
       minimumReleaseAge,
       minimumReleaseAgeExclude,
-      globalPnpmfile
+      globalPnpmfile,
+      enableGlobalVirtualStore,
+      additionalSettings
     } = this;
     // Ensure stable sort order when serializing
     Sort.sortSet(workspacePackages);
     const workspaceYaml: IPnpmWorkspaceYaml = {
+      ...additionalSettings,
       packages: Array.from(workspacePackages),
       // js-yaml omits mapping entries whose value is `undefined`, so no guard is needed here.
       // An explicitly-set empty object is passed through as-is.
@@ -282,10 +299,14 @@ export class PnpmWorkspaceFile extends BaseWorkspaceFile {
       trustPolicyIgnoreAfter,
       minimumReleaseAge,
       minimumReleaseAgeExclude,
-      globalPnpmfile
+      globalPnpmfile,
+      enableGlobalVirtualStore: enableGlobalVirtualStore ? true : undefined
     };
 
     const yamlModule: typeof import('js-yaml') = await import('js-yaml');
-    return yamlModule.dump(workspaceYaml, PNPM_SHRINKWRAP_YAML_FORMAT);
+    // Sort only the top-level keys; PNPM applies overlapping selectors in declaration order.
+    const entries: [string, unknown][] = Object.entries(workspaceYaml);
+    Sort.sortBy(entries, ([key]) => key);
+    return yamlModule.dump(Object.fromEntries(entries), PNPM_WORKSPACE_YAML_FORMAT);
   }
 }

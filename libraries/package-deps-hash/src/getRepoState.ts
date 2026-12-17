@@ -563,6 +563,7 @@ export interface ILocallyModifiedFiles {
  * Splits the locally modified files that `git status` reports into those to hash and those to remove from the
  * state of the repository: the deleted files and the files that the index records as symbolic links. A path whose
  * working tree column is blank is in neither list, so that it keeps the object that the index records for it.
+ * Untracked nested repositories, which Git reports as directory paths ending in `/`, are also in neither list.
  * @internal
  */
 export function classifyLocallyModifiedFiles(
@@ -579,6 +580,15 @@ export function classifyLocallyModifiedFiles(
     }
 
     if (kind === 'workingTree' && !symlinks.has(filePath)) {
+      // With `-u`, `git status` lists each file in an untracked folder
+      // (https://git-scm.com/docs/git-status#Documentation/git-status.txt--umode), except that it doesn't look
+      // inside an untracked nested Git repository (a folder with a `.git` in it,
+      // https://git-scm.com/docs/git-clean#Documentation/git-clean.txt--f), such as a submodule that was removed but
+      // left on disk. It lists that folder, with a trailing `/`, which `git hash-object` can't hash.
+      if (filePath.endsWith('/')) {
+        continue;
+      }
+
       // Skip Windows reserved device names. `git hash-object` cannot open them and would abort
       // the entire repo-state computation. These are almost always stray artifacts (e.g. a `nul`
       // file produced by a misdirected shell redirect) rather than meaningful inputs.

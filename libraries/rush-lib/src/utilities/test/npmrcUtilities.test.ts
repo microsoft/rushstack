@@ -7,9 +7,24 @@ import * as path from 'node:path';
 
 import { FileSystem } from '@rushstack/node-core-library';
 
-import { getNpmrcEnvironmentVariables, syncNpmrc, trimNpmrcFileLines } from '../npmrcUtilities';
+import {
+  getNpmrcEnvironmentVariables,
+  normalizePnpmEnvironmentVariables,
+  syncNpmrc,
+  trimNpmrcFileLines
+} from '../npmrcUtilities';
 
 describe('npmrcUtilities', () => {
+  it('collapses retained npm aliases before merging PNPM settings', () => {
+    expect(
+      normalizePnpmEnvironmentVariables({
+        ['npm_config_userconfig']: '/lowercase.npmrc',
+        NPM_CONFIG_USERCONFIG: '/uppercase.npmrc',
+        ['npm_config_workspace_dir']: '/workspace'
+      })
+    ).toEqual({ NPM_CONFIG_USERCONFIG: '/lowercase.npmrc', NPM_CONFIG_WORKSPACE_DIR: '/workspace' });
+  });
+
   it('does not print privacy metadata through the default console logger', async () => {
     const directory: string = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'npmrc-logger-test-'));
     const sourceFolder: string = path.join(directory, 'source');

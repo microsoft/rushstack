@@ -5,6 +5,8 @@
 
   "bundledPackages": [],
 
+  "trimUnusedImports": false,
+
   "newlineKind": "crlf",
 
   "enumMemberOrder": "by-name",

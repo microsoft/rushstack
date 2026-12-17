@@ -52,7 +52,7 @@ stages:
               targetPath: $(Build.ArtifactStagingDirectory)/api
               artifactName: api
             - output: pipelineArtifact
-              targetPath: $(Build.ArtifactStagingDirectory)/artifact-metadata.json
+              targetPath: $(Build.ArtifactStagingDirectory)/metadata
               artifactName: metadata
             - output: pipelineArtifact
               targetPath: $(Build.ArtifactStagingDirectory)/package-versions

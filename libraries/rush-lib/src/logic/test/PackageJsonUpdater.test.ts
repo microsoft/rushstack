@@ -173,6 +173,35 @@ describe(PackageJsonUpdater.name, () => {
     });
   }
 
+  it.each(['11.29.0', '12.24.0'])('uses PNPM %s settings for latest and range queries', async (version) => {
+    loadRepo('repoWithCatalogs');
+    jest.replaceProperty(rushConfiguration, 'packageManagerToolVersion', version);
+    jest.replaceProperty(process, 'env', {
+      NPM_CONFIG_USERCONFIG: '/custom/user.npmrc',
+      NPM_CONFIG_REGISTRY: 'https://registry.example/'
+    });
+    latestVersionByPackageName.set('foo', '1.0.0');
+    latestVersionByPackageName.set('bar', '2.0.0');
+    await addAsync(['c'], ['foo', ['bar', '^2.0.0']]);
+
+    for (const args of [
+      ['view', 'foo@latest', 'version'],
+      ['view', 'bar', 'versions', '--json']
+    ]) {
+      expect(Utilities.executeCommandAndCaptureOutputAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args,
+          environment: expect.objectContaining({
+            NPM_CONFIG_USERCONFIG: '/custom/user.npmrc',
+            PNPM_CONFIG_REGISTRY: 'https://registry.example/'
+          }),
+          preserveNpmUserConfig: true,
+          useShell: false
+        })
+      );
+    }
+  });
+
   describe('"rush add" with PNPM catalogs', () => {
     beforeEach(() => {
       // Catalogs: default { react: ^18.0.0, semver: ^7.5.4 }, tools { typescript: ~5.3.0, eslint: ^8.50.0 }
