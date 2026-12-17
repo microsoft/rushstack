@@ -58,7 +58,7 @@
                 {
                   "sourcePath": "src/logic/test",
                   "destinationFolders": ["lib-intermediate-commonjs/logic/test"],
-                  "includeGlobs": ["**/.mergequeueignore"]
+                  "includeGlobs": ["**/.mergequeueignore", "**/.npmrc"]
                 }
               ]
             }

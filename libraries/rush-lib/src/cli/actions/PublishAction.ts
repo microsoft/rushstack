@@ -32,6 +32,7 @@ import { IS_WINDOWS } from '../../utilities/executionUtilities';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { PnpmWorkspaceFile } from '../../logic/pnpm/PnpmWorkspaceFile';
+import { InstallHelpers } from '../../logic/installManager/InstallHelpers';
 
 export class PublishAction extends BaseRushAction {
   readonly #addCommitDetails: CommandLineFlagParameter;
@@ -436,7 +437,10 @@ export class PublishAction extends BaseRushAction {
   }
 
   async #npmPublishAsync(packageName: string, packagePath: string): Promise<void> {
-    const env: { [key: string]: string | undefined } = PublishUtilities.getEnvArgs();
+    const env: NodeJS.ProcessEnv = PublishUtilities.getEnvArgs(
+      this.rushConfiguration.isPnpm ? this.rushConfiguration.packageManagerToolVersion : undefined,
+      this.#registryUrl.value
+    );
     const args: string[] = ['publish'];
 
     const project: RushConfigurationProject = this.rushConfiguration.projectsByName.get(packageName)!;
@@ -481,13 +485,14 @@ export class PublishAction extends BaseRushAction {
         args,
         workingDirectory: packagePath,
         environment: env,
+        useShell: InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration).useShell,
         secretSubstring
       });
     }
   }
 
   async #packageExistsAsync(packageConfig: RushConfigurationProject): Promise<boolean> {
-    const env: { [key: string]: string | undefined } = PublishUtilities.getEnvArgs();
+    const env: NodeJS.ProcessEnv = PublishUtilities.getEnvArgs(undefined, this.#registryUrl.value);
     const args: string[] = [];
     this.#addSharedNpmConfig(env, args);
 
@@ -522,7 +527,10 @@ export class PublishAction extends BaseRushAction {
 
   async #npmPackAsync(packageName: string, project: RushConfigurationProject): Promise<void> {
     const args: string[] = ['pack'];
-    const env: { [key: string]: string | undefined } = PublishUtilities.getEnvArgs();
+    const env: NodeJS.ProcessEnv = PublishUtilities.getEnvArgs(
+      this.rushConfiguration.isPnpm ? this.rushConfiguration.packageManagerToolVersion : undefined,
+      this.#registryUrl.value
+    );
     await this.#addPnpmWorkspaceConfigAsync(env, project);
 
     await PublishUtilities.execCommandAsync({
@@ -530,6 +538,7 @@ export class PublishAction extends BaseRushAction {
       command: this.rushConfiguration.packageManagerToolFilename,
       args,
       workingDirectory: project.publishFolder,
+      useShell: InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration).useShell,
       environment: env
     });
 

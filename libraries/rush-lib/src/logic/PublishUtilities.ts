@@ -29,6 +29,7 @@ import type { RushConfiguration } from '../api/RushConfiguration';
 import { DependencySpecifier, DependencySpecifierType } from './DependencySpecifier';
 import { Git, DEFAULT_GIT_TAG_SEPARATOR } from './Git';
 import type { LockStepVersionPolicy } from '../api/VersionPolicy';
+import { normalizePnpmEnvironmentVariables } from '../utilities/npmrcUtilities';
 
 export interface IChangeRequests {
   packageChanges: Map<string, IChangeInfo>;
@@ -41,6 +42,7 @@ export interface IExecCommandOptions {
   args?: string[];
   workingDirectory?: string;
   environment?: IEnvironment;
+  useShell?: boolean;
   secretSubstring?: string;
 }
 
@@ -247,13 +249,28 @@ export class PublishUtilities {
     return LOOSE_PKG_REGEX.test(version);
   }
 
-  public static getEnvArgs(): { [key: string]: string | undefined } {
+  public static getEnvArgs(pnpmVersion?: string, registryUrl?: string): NodeJS.ProcessEnv {
     const env: { [key: string]: string | undefined } = {};
 
     // Copy existing process.env values (for nodist)
     Object.keys(process.env).forEach((key: string) => {
       env[key] = process.env[key];
     });
+    if (registryUrl) {
+      for (const name of Object.keys(env)) {
+        if (name.toUpperCase() === 'NPM_CONFIG_REGISTRY') {
+          delete env[name];
+        }
+      }
+      env.NPM_CONFIG_REGISTRY = registryUrl;
+    }
+    if (pnpmVersion && semver.gte(pnpmVersion, '11.0.0')) {
+      const pnpmEnvironment: NodeJS.ProcessEnv = normalizePnpmEnvironmentVariables(env);
+      if (registryUrl) {
+        pnpmEnvironment.PNPM_CONFIG_REGISTRY = registryUrl;
+      }
+      return pnpmEnvironment;
+    }
     return env;
   }
 
@@ -296,6 +313,7 @@ export class PublishUtilities {
         workingDirectory,
         environment,
         suppressOutput: false,
+        useShell: options.useShell,
         keepEnvironment: true
       });
     }

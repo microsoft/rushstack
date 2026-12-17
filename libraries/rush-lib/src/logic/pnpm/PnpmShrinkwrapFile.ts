@@ -899,6 +899,27 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return this.importers.get(importerKey);
   }
 
+  public hasUnselectedWorkspaceLinks(selectedImporters: ReadonlySet<string>): boolean {
+    for (const key of selectedImporters) {
+      const importer: IPnpmShrinkwrapImporterYaml | undefined = this.getImporter(key);
+      if (!importer) {
+        continue;
+      }
+      for (const group of [importer.dependencies, importer.devDependencies, importer.optionalDependencies]) {
+        for (const ref of Object.values(group ?? {})) {
+          const version: string = normalizePnpmVersionSpecifier(ref);
+          if (version.startsWith('link:')) {
+            const target: string = path.posix.join(key, version.slice('link:'.length));
+            if (!selectedImporters.has(target) && this.importers.has(target)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   public getIntegrityForImporter(importerKey: string): Map<string, string> | undefined {
     // This logic formerly lived in PnpmProjectShrinkwrapFile. Moving it here allows caching of the external
     // dependency integrity relationships across projects
@@ -969,10 +990,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     subspace: Subspace,
     variant: string | undefined
   ): Promise<boolean> {
-    const importerKey: string = this.getImporterKeyByPath(
-      subspace.getSubspaceTempFolderPath(),
-      project.projectFolder
-    );
+    const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
+    const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
 
     const importer: IPnpmShrinkwrapImporterYaml | undefined = this.getImporter(importerKey);
     if (!importer) {
@@ -1185,36 +1204,42 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             return true;
           }
         } else {
+          let specifier: string;
           if (this.shrinkwrapFileMajorVersion >= ShrinkwrapFileMajorVersion.V9) {
-            // TODO: Emit an error message when someone tries to override a version of something in one of their
-            // local repo packages.
-            let resolvedVersion: string = this.overrides.get(name) ?? version;
-            // convert path in posix style, otherwise pnpm install will fail in subspace case
-            resolvedVersion = Path.convertToSlashes(resolvedVersion);
-            const specifier: string = importer.specifiers[name];
-            if (specifier !== resolvedVersion && !isDevDepFallThrough && !isOptional) {
-              return true;
-            }
+            specifier = importer.specifiers[name];
           } else {
             if (typeof specifierFromLockfile === 'string') {
               throw new Error(
                 `The PNPM lockfile is in an unexpected format. The "${name}" package is specified as ` +
                   `"${specifierFromLockfile}" instead of an object.`
               );
-            } else {
-              // TODO: Emit an error message when someone tries to override a version of something in one of their
-              // local repo packages.
-              let resolvedVersion: string = this.overrides.get(name) ?? version;
-              // convert path in posix style, otherwise pnpm install will fail in subspace case
-              resolvedVersion = Path.convertToSlashes(resolvedVersion);
-              if (
-                specifierFromLockfile.specifier !== resolvedVersion &&
-                !isDevDepFallThrough &&
-                !isOptional
-              ) {
-                return true;
-              }
             }
+            specifier = specifierFromLockfile.specifier;
+          }
+
+          const override: string | undefined = this.overrides.get(name);
+          let expected: string = Path.convertToSlashes(override ?? version);
+          if (override?.startsWith('file:') || override?.startsWith('link:')) {
+            const protocol: string = override.slice(0, 5);
+            const target: string = override.slice(protocol.length);
+            const pnpmVersion: string = project.rushConfiguration.packageManagerToolVersion;
+            // PNPM 11.27.1 started preserving home-relative overrides verbatim. PNPM 12 normalizes slashes.
+            if (/^~[\\/]/.test(target) && semver.gte(pnpmVersion, '11.27.1')) {
+              if (semver.lt(pnpmVersion, '12.0.0')) {
+                expected = override;
+              }
+            } else if (!path.isAbsolute(target)) {
+              // Relative overrides start at the workspace root, not at the package declaring the dependency.
+              const absoluteTarget: string = path.resolve(workspaceRoot, target);
+              // PNPM 8 records an absolute native path for file: overrides, unlike PNPM 9+.
+              expected =
+                protocol === 'file:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6
+                  ? `file:${absoluteTarget}`
+                  : protocol + Path.convertToSlashes(path.relative(project.projectFolder, absoluteTarget));
+            }
+          }
+          if (specifier !== expected && !isDevDepFallThrough && !isOptional) {
+            return true;
           }
         }
       }
@@ -1298,8 +1323,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         // In a package snapshot, link: paths are resolved relative to the pnpm workspace root,
         // which means they are already direct keys into the importer map.
         const targetKey: string = normalizedVersion.slice('link:'.length);
-        const linkedIntegrities: Map<string, string> | undefined =
-          this.getIntegrityForImporter(targetKey);
+        const linkedIntegrities: Map<string, string> | undefined = this.getIntegrityForImporter(targetKey);
         if (linkedIntegrities) {
           for (const [dep, integrity] of linkedIntegrities) {
             integrityMap.set(dep, integrity);
@@ -1323,9 +1347,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   /**
    * Gets the package description for a tempProject from the shrinkwrap file.
    */
-  #getPackageDescription(
-    tempProjectDependencyKey: string
-  ): IPnpmShrinkwrapDependencyYaml | undefined {
+  #getPackageDescription(tempProjectDependencyKey: string): IPnpmShrinkwrapDependencyYaml | undefined {
     const packageDescription: IPnpmShrinkwrapDependencyYaml | undefined =
       this.packages.get(tempProjectDependencyKey);
 

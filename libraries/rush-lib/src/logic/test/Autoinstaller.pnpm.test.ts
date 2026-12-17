@@ -304,17 +304,15 @@ describe('Autoinstaller with real PNPM', () => {
         await JsonFile.saveAsync(packageJson('1.0.0'), autoinstaller.packageJsonPath, {
           ensureFolderExists: true
         });
-        // PNPM 11+ reads overrides from pnpm-workspace.yaml, while older versions use package.json.
-        await FileSystem.writeFileAsync(
-          `${autoinstaller.folderFullPath}/pnpm-workspace.yaml`,
-          'packages: []\noverrides:\n  fixture-overridden: 1.0.0\n'
-        );
         await autoinstaller.updateAsync();
         autoinstallers.push(autoinstaller);
         initialLockfiles.push(await readLockfileAsync(autoinstaller.folderFullPath));
       }
 
       newerVersionsAvailable = true;
+      // PNPM 11+ can reuse cached metadata for ranges even with Cache-Control: no-store.
+      // Both updates must see the new releases so only the lockfile affects resolution.
+      setPackageManagerSetting('cache_dir', `${TEST_FOLDER}/updated-cache`);
       for (const [index, autoinstaller] of autoinstallers.entries()) {
         const preserveLockfile: boolean = index === 0;
         await JsonFile.saveAsync(packageJson('2.0.0'), autoinstaller.packageJsonPath);
@@ -361,7 +359,11 @@ describe('Autoinstaller with real PNPM', () => {
 
       const freshFolder: string = `${TEST_FOLDER}/fresh`;
       await FileSystem.ensureFolderAsync(freshFolder);
-      for (const filename of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc']) {
+      const freshFiles: string[] = ['package.json', 'pnpm-lock.yaml', '.npmrc'];
+      if (parseInt(version, 10) >= 11) {
+        freshFiles.push('pnpm-workspace.yaml');
+      }
+      for (const filename of freshFiles) {
         await FileSystem.copyFileAsync({
           sourcePath: `${autoinstallers[0].folderFullPath}/${filename}`,
           destinationPath: `${freshFolder}/${filename}`

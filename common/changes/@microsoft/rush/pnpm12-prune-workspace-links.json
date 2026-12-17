@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Remove obsolete direct dependency links and binary shims after isolated workspace installs, including upgrades from PNPM 8-11 to PNPM 12, PowerShell shims under non-ASCII paths, and dependencies renamed only by case on case-sensitive file systems. Reuse filtered installations only when the other install settings still match.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "223556219+Copilot@users.noreply.github.com"
+}
