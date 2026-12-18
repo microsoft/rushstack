@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Fix `rush install` and `rush install --check-only` accepting stale workspace lockfiles when PNPM catalogs are added, changed, or removed.",
+      "comment": "Fix `rush install` and `rush install --check-only` accepting stale PNPM catalogs in workspace lockfiles, including installation variants. Reject `rush update` results that retain outdated catalog specifiers.",
       "type": "patch"
     }
   ],

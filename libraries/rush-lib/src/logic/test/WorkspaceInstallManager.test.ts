@@ -184,22 +184,14 @@ describe(WorkspaceInstallManager.name, () => {
       );
     }
 
-    it.each([
-      { change: 'changed', before: '^18.0.0', after: '^19.0.0' },
-      { change: 'added', before: undefined, after: '^18.0.0' },
-      { change: 'removed', before: '^18.0.0', after: undefined }
-    ])('detects $change PNPM catalogs with unchanged workspace importers', async ({ before, after }) => {
-      const rushConfiguration: RushConfiguration = await prepareFixtureRepoAsync({});
-      const subspace: Subspace = rushConfiguration.defaultSubspace;
-      const installManager: TestWorkspaceInstallManager = createInstallManager(rushConfiguration);
-      // Adding or removing the entire catalog must not leave a dangling catalog: reference.
-      const reactSpecifier: string = before && after ? 'catalog:' : '18.3.1';
-      const { packageJsonEditor } = rushConfiguration.getProjectByName('a')!;
-      packageJsonEditor.addOrUpdateDependency('react', reactSpecifier, DependencyType.Regular);
-      await packageJsonEditor.saveIfModifiedAsync();
-
-      const shrinkwrapFile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+    function getShrinkwrapFile(reactSpecifier: string): PnpmShrinkwrapFile {
+      const catalogs: string =
+        reactSpecifier === 'catalog:'
+          ? 'catalogs: { default: { react: { specifier: ^18.0.0, version: 18.3.1 } } }'
+          : '';
+      return PnpmShrinkwrapFile.loadFromString(
         `lockfileVersion: '9.0'
+${catalogs}
 importers:
   .: {}
   ../../../a:
@@ -214,6 +206,37 @@ importers:
 `,
         { subspaceHasNoProjects: false }
       );
+    }
+
+    it('detects an outdated catalog in the selected lockfile after another variant refreshed repo state', async () => {
+      const rushConfiguration: RushConfiguration = await prepareFixtureRepoAsync({});
+      const subspace: Subspace = rushConfiguration.defaultSubspace;
+      const installManager: TestWorkspaceInstallManager = createInstallManager(rushConfiguration);
+      const shrinkwrapFile: PnpmShrinkwrapFile = getShrinkwrapFile('catalog:');
+      await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: '^19.0.0' } });
+      subspace.getRepoState().refreshState(rushConfiguration, subspace, 'canary');
+
+      await expect(installManager.prepareCommonTempForTestAsync(subspace, shrinkwrapFile)).resolves.toEqual({
+        shrinkwrapIsUpToDate: false,
+        shrinkwrapWarnings: ['PNPM catalogs from pnpm-config.json have been modified.']
+      });
+    });
+
+    it.each([
+      { change: 'changed', before: '^18.0.0', after: '^19.0.0' },
+      { change: 'added', before: undefined, after: '^18.0.0' },
+      { change: 'removed', before: '^18.0.0', after: undefined }
+    ])('detects $change PNPM catalogs with unchanged workspace importers', async ({ before, after }) => {
+      const rushConfiguration: RushConfiguration = await prepareFixtureRepoAsync({});
+      const subspace: Subspace = rushConfiguration.defaultSubspace;
+      const installManager: TestWorkspaceInstallManager = createInstallManager(rushConfiguration);
+      // Adding or removing the entire catalog must not leave a dangling catalog: reference.
+      const reactSpecifier: string = before && after ? 'catalog:' : '18.3.1';
+      const { packageJsonEditor } = rushConfiguration.getProjectByName('a')!;
+      packageJsonEditor.addOrUpdateDependency('react', reactSpecifier, DependencyType.Regular);
+      await packageJsonEditor.saveIfModifiedAsync();
+
+      const shrinkwrapFile: PnpmShrinkwrapFile = getShrinkwrapFile(reactSpecifier);
       const setCatalogAsync = async (react: string | undefined): Promise<void> => {
         await subspace
           .getPnpmOptions()!

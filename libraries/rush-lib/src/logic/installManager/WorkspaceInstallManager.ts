@@ -46,6 +46,7 @@ import { FlagFile } from '../../api/FlagFile';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import { checkExternalVirtualStoreLayoutAsync } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
+import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -238,7 +239,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         shrinkwrapIsUpToDate = false;
       }
 
-      if (repoState.pnpmCatalogsHash !== subspace.getPnpmCatalogsHash()) {
+      // Variants share repo-state.json, but each has its own lockfile.
+      if (
+        repoState.pnpmCatalogsHash !== subspace.getPnpmCatalogsHash() ||
+        shrinkwrapFile?.hasOutdatedCatalogs(getEffectivePnpmCatalogs(subspace, this.rushConfiguration))
+      ) {
         shrinkwrapWarnings.push(`PNPM catalogs from ${RushConstants.pnpmConfigFilename} have been modified.`);
         shrinkwrapIsUpToDate = false;
       }

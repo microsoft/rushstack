@@ -22,6 +22,7 @@ import type { RushConfigurationProject } from '../../api/RushConfigurationProjec
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
+import type { PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 import * as npmrcUtilities from '../../utilities/npmrcUtilities';
 import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
@@ -555,6 +556,7 @@ snapshots:
     allowShrinkwrapUpdates: boolean;
     tempShrinkwrap: string | undefined;
     committedShrinkwrap?: string;
+    globalCatalogs?: PnpmCatalogs;
     enforcePolicy?: boolean;
     shrinkwrapIsUpToDate?: boolean;
     pnpmFilterArgumentValues?: string[];
@@ -575,6 +577,7 @@ snapshots:
     allowShrinkwrapUpdates,
     tempShrinkwrap,
     committedShrinkwrap = COMMITTED_SHRINKWRAP,
+    globalCatalogs,
     enforcePolicy = false,
     shrinkwrapIsUpToDate = true,
     pnpmFilterArgumentValues = []
@@ -608,7 +611,7 @@ snapshots:
       packageManager: 'pnpm',
       isPnpm: true,
       packageManagerToolVersion: pnpmVersion,
-      pnpmOptions: { useWorkspaces: true },
+      pnpmOptions: { useWorkspaces: true, globalCatalogs },
       shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)',
       customTipsConfiguration: { _showErrorTip: () => undefined },
       subspacesFeatureEnabled: false
@@ -703,6 +706,34 @@ snapshots:
       })
     ).rejects.toThrow('PNPM did not generate the shared workspace lockfile');
     expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
+  });
+
+  it('rejects stale catalog specifiers before saving the lockfile on update', async () => {
+    const tempShrinkwrap: string = `lockfileVersion: '9.0'
+catalogs:
+  tools:
+    typescript: {specifier: ~5.8.2, version: 5.8.3}
+importers:
+  .: {}
+  ../../project:
+    devDependencies:
+      typescript: {specifier: 'catalog:tools', version: 5.8.3}
+`;
+    const scenario: IShrinkwrapScenario = {
+      pnpmVersion: '12.24.0',
+      allowShrinkwrapUpdates: true,
+      shrinkwrapIsUpToDate: false,
+      tempShrinkwrap,
+      globalCatalogs: { tools: { typescript: '~5.9.0', unused: '1.0.0' } }
+    };
+    await expect(saveShrinkwrapAsync(scenario)).rejects.toThrow('PNPM left outdated catalog specifiers');
+    expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
+
+    const { committedShrinkwrap } = await saveShrinkwrapAsync({
+      ...scenario,
+      globalCatalogs: { tools: { typescript: '~5.8.2', unused: '1.0.0' } }
+    });
+    expect(committedShrinkwrap).toEqual(tempShrinkwrap);
   });
 
   it('does not warn about unselected changes during a filtered "rush install"', async () => {
