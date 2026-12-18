@@ -5,8 +5,15 @@ import * as semver from 'semver';
 
 import type { IPackageJson } from '@rushstack/node-core-library';
 
+import { DependencyType, type PackageJsonDependency } from '../../api/PackageJsonEditor';
 import type { PnpmCatalogs } from './EffectivePnpmOptions';
 import { tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
+
+const GROUP_SUFFIXES: Map<string, DependencyType> = new Map([
+  [':prod', DependencyType.Regular],
+  [':optional', DependencyType.Optional],
+  [':peer', DependencyType.Peer]
+]);
 
 interface ISelector {
   name: string;
@@ -17,13 +24,18 @@ interface ISelector {
 interface IOverride {
   parent: ISelector | undefined;
   target: ISelector;
+  dependencyType: DependencyType | undefined;
   value: string;
 }
 
-export type ResolvePnpmOverride = (name: string, version: string) => string | undefined;
+export type ResolvePnpmOverride = (dependency: PackageJsonDependency) => string | undefined;
 
 function trimsSelectors(pnpmVersion: string): boolean {
   return semver.satisfies(pnpmVersion, '>=11.28.0 <12 || >=12.7.0');
+}
+
+function supportsGroupsAndWildcards(pnpmVersion: string): boolean {
+  return semver.gte(pnpmVersion, '12.17.0');
 }
 
 function parseSelector(selector: string, wildcards: boolean): ISelector {
@@ -36,13 +48,29 @@ function parseSelector(selector: string, wildcards: boolean): ISelector {
   };
 }
 
-function parseOverride(key: string, value: string, trim: boolean, wildcards: boolean = false): IOverride {
+function parseOverride(key: string, value: string, trim: boolean, groupsAndWildcards: boolean): IOverride {
   // PNPM's parent delimiter excludes comparators like "pkg@>=1" and "pkg@1 || >2".
   const delimiter: number = key.search(/(?<=[^ |@])>/);
-  const parse = (part: string): ISelector => parseSelector(trim ? part.trim() : part, wildcards);
+  const parent: string | undefined = delimiter < 0 ? undefined : key.slice(0, delimiter);
+  let target: string = key.slice(delimiter + 1);
+  if (trim) {
+    target = target.trim();
+  }
+  let dependencyType: DependencyType | undefined;
+  if (groupsAndWildcards) {
+    const suffix: number = target.lastIndexOf(':');
+    if (suffix > 0 && target[suffix - 1] !== '@') {
+      dependencyType = GROUP_SUFFIXES.get(target.slice(suffix));
+      if (dependencyType) {
+        target = target.slice(0, suffix);
+      }
+    }
+  }
   return {
-    parent: delimiter < 0 ? undefined : parse(key.slice(0, delimiter)),
-    target: parse(key.slice(delimiter + 1)),
+    parent:
+      parent === undefined ? undefined : parseSelector(trim ? parent.trim() : parent, groupsAndWildcards),
+    target: parseSelector(target, groupsAndWildcards),
+    dependencyType,
     value
   };
 }
@@ -77,7 +105,7 @@ export function getLockfileOverrides(
   return Object.fromEntries(
     Object.entries(overrides).map(([key, value]) => {
       if (value.startsWith('catalog:') && semver.gte(pnpmVersion, '9.6.0')) {
-        const { target } = parseOverride(key, value, trimKeys);
+        const { target } = parseOverride(key, value, trimKeys, supportsGroupsAndWildcards(pnpmVersion));
         const resolved: string | undefined = tryResolvePnpmCatalogReference(
           target.name,
           value,
@@ -124,11 +152,11 @@ function covers(broad: IOverride, narrow: IOverride): boolean {
   );
 }
 
-function preferExactNames(matches: IOverride[], field: 'parent' | 'target'): IOverride[] {
-  if (matches.length > 1 && matches.some((entry) => entry[field]?.pattern)) {
-    const exact: IOverride[] = matches.filter((entry) => !entry[field]?.pattern);
-    if (exact.length) {
-      return exact;
+function prefer(matches: IOverride[], predicate: (entry: IOverride) => boolean): IOverride[] {
+  if (matches.length > 1) {
+    const preferred: IOverride[] = matches.filter(predicate);
+    if (preferred.length) {
+      return preferred;
     }
   }
   return matches;
@@ -143,9 +171,9 @@ export class PnpmOverrides {
   public constructor(overrides: Iterable<[string, string]>, pnpmVersion: string) {
     this.#pnpmVersion = pnpmVersion;
     const trim: boolean = trimsSelectors(pnpmVersion);
-    const wildcards: boolean = semver.gte(pnpmVersion, '12.17.0');
+    const groupsAndWildcards: boolean = supportsGroupsAndWildcards(pnpmVersion);
     for (const [key, value] of overrides) {
-      const override: IOverride = parseOverride(key, value, trim, wildcards);
+      const override: IOverride = parseOverride(key, value, trim, groupsAndWildcards);
       if (override.target.pattern) {
         this.#wildcardTargets.push(override);
         continue;
@@ -167,7 +195,7 @@ export class PnpmOverrides {
     const resolveCatalogs: boolean = semver.gte(pnpmVersion, isPnpm12 ? '12.20.0' : '11.28.12');
     const preferNarrower: boolean = semver.gte(pnpmVersion, isPnpm12 ? '12.22.0' : '11.28.13');
 
-    return (name, version) => {
+    return ({ name, version, dependencyType }) => {
       let entries: IOverride[] | undefined = this.#byName.get(name);
       if (this.#wildcardTargets.length) {
         const patterns: IOverride[] = this.#wildcardTargets.filter(({ target }) => matchesName(target, name));
@@ -184,6 +212,9 @@ export class PnpmOverrides {
       let convergence: string | undefined;
       for (const entry of entries) {
         const { parent, target, value } = entry;
+        if (entry.dependencyType && entry.dependencyType !== dependencyType) {
+          continue;
+        }
         // An empty range ("pkg@") is a fallback pin, not an unconditional override.
         if (target.range === '' && semver.gte(pnpmVersion, '11.13.0')) {
           if (semver.satisfies(value, version, true)) {
@@ -202,9 +233,12 @@ export class PnpmOverrides {
       }
 
       // Parent-scoped rules beat generic rules. Within that group PNPM prefers
-      // exact parent names, then exact targets, before comparing version ranges.
-      const parentMatches: IOverride[] = scoped.length ? preferExactNames(scoped, 'parent') : generic;
-      const matches: IOverride[] = preferExactNames(parentMatches, 'target');
+      // exact parents, exact targets and group suffixes, in that order, before comparing ranges.
+      const parentMatches: IOverride[] = scoped.length
+        ? prefer(scoped, (entry) => !entry.parent?.pattern)
+        : generic;
+      const targetMatches: IOverride[] = prefer(parentMatches, (entry) => !entry.target.pattern);
+      const matches: IOverride[] = prefer(targetMatches, (entry) => !!entry.dependencyType);
       if (matches.length <= 1) {
         return matches[0]?.value ?? convergence;
       }

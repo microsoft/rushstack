@@ -1155,8 +1155,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         if (!foundDependency) {
           return true;
         }
-        const resolvedVersion: string =
-          resolveOverride(importerPackageName, foundDependency.version) ?? foundDependency.version;
+        const resolvedVersion: string = resolveOverride(foundDependency) ?? foundDependency.version;
         if (resolvedVersion !== importerVersionSpecifier) {
           return true;
         }
@@ -1170,12 +1169,17 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const importerDevDependencies: Set<string> = new Set(Object.keys(importer.devDependencies ?? {}));
       const importerDependenciesMeta: Set<string> = new Set(Object.keys(importer.dependenciesMeta ?? {}));
 
-      const regularDependencyNames: Set<string> = new Set(dependencyList.map(({ name }) => name));
+      const satisfiedNonDevDependencies: Set<string> = new Set();
 
-      for (const { dependencyType, name, version } of allDependencies) {
-        let isOptional: boolean = false;
+      for (const dependency of allDependencies) {
+        const { dependencyType, name, version } = dependency;
+        const override: string | undefined = resolveOverride(dependency);
+        if (override === '-' && semver.gte(pnpmVersion, '9.12.0')) {
+          // Do not consume a removed edge: any leftover importer entry makes the lockfile stale.
+          continue;
+        }
+        const isPeer: boolean = dependencyType === DependencyType.Peer;
         let specifierFromLockfile: IPnpmVersionSpecifier | undefined;
-        let isDevDepFallThrough: boolean = false;
         switch (dependencyType) {
           case DependencyType.Optional: {
             specifierFromLockfile = importer.optionalDependencies?.[name];
@@ -1183,25 +1187,24 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             break;
           }
 
-          case DependencyType.Peer: {
-            // Peer dependencies of workspace projects may be installed as regular dependencies
-            isOptional = true; // fall through
-          }
-
+          // A peer can be omitted, installed as a regular dependency or provided by a dev dependency.
+          case DependencyType.Peer:
           case DependencyType.Dev: {
             specifierFromLockfile = importer.devDependencies?.[name];
             if (specifierFromLockfile) {
-              // If the dev dependency is not found, it may be installed as a regular dependency,
-              // so fall through
-              importerDevDependencies.delete(name);
+              // A peer must not consume a declared dev dependency that may itself be removed.
+              if (!isPeer || transformedPackageJson.devDependencies?.[name] === undefined) {
+                importerDevDependencies.delete(name);
+              }
               break;
             }
-            // If not a peer and not also a regular dependency, the lockfile is stale.
-            if (!isOptional && !regularDependencyNames.has(name)) {
+            if (!isPeer) {
+              // PNPM records only the higher-priority declaration, even when the dev version differs.
+              if (satisfiedNonDevDependencies.has(name)) {
+                continue;
+              }
               return true;
             }
-            // If fall through, there is a chance the package declares an inconsistent version, ignore it.
-            isDevDepFallThrough = true;
           }
 
           // eslint-disable-next-line no-fallthrough
@@ -1212,7 +1215,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
 
         if (!specifierFromLockfile) {
-          if (!isOptional) {
+          if (!isPeer) {
             return true;
           }
         } else {
@@ -1229,7 +1232,6 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             specifier = specifierFromLockfile.specifier;
           }
 
-          const override: string | undefined = resolveOverride(name, version);
           let expected: string = Path.convertToSlashes(override ?? version);
           if (override?.startsWith('file:') || override?.startsWith('link:')) {
             const protocol: string = override.slice(0, 5);
@@ -1249,8 +1251,11 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
                   : protocol + Path.convertToSlashes(path.relative(project.projectFolder, absoluteTarget));
             }
           }
-          if (specifier !== expected && !isDevDepFallThrough && !isOptional) {
+          if (specifier !== expected && !isPeer) {
             return true;
+          }
+          if (dependencyType !== DependencyType.Dev) {
+            satisfiedNonDevDependencies.add(name);
           }
         }
       }

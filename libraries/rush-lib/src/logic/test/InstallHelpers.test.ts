@@ -945,27 +945,32 @@ describe(InstallHelpers.name, () => {
       }
     });
 
-    it('resolves catalog-valued overrides for lockfile comparison only', () => {
-      const rushConfiguration = RushConfiguration.loadFromConfigurationFile(
-        `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`
-      );
-      const subspace = rushConfiguration.defaultSubspace;
-      const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
-      const overrides = { 'app@1>typescript@>=5': 'catalog:tools', 'react@18': 'catalog:' };
-      Object.defineProperty(pnpmOptions, 'globalOverrides', { value: overrides });
-      const settings = InstallHelpers.resolvePnpmSettings(
-        rushConfiguration,
-        subspace,
-        new Terminal(new StringBufferTerminalProvider())
-      );
-      expect(settings?.configuredOverrides).toEqual({
-        'app@1>typescript@>=5': '~5.3.0',
-        'react@18': '^18.0.0'
-      });
-      expect(settings?.workspaceFile.overrides ?? settings?.packageJsonPnpmSection?.overrides).toEqual(
-        overrides
-      );
-    });
+    it.each(['9.15.0', '12.24.0'])(
+      'resolves PNPM %s catalog-valued overrides for lockfile comparison only',
+      (version) => {
+        const rushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`
+        );
+        Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: version });
+        const subspace = rushConfiguration.defaultSubspace;
+        const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
+        const selector = version === '12.24.0' ? 'app@1>typescript:prod' : 'app@1>typescript@>=5';
+        const overrides = { [selector]: 'catalog:tools', 'react@18': 'catalog:' };
+        Object.defineProperty(pnpmOptions, 'globalOverrides', { value: overrides });
+        const settings = InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          subspace,
+          new Terminal(new StringBufferTerminalProvider())
+        );
+        expect(settings?.configuredOverrides).toEqual({
+          [selector]: '~5.3.0',
+          'react@18': '^18.0.0'
+        });
+        expect(settings?.workspaceFile.overrides ?? settings?.packageJsonPnpmSection?.overrides).toEqual(
+          overrides
+        );
+      }
+    );
 
     it.each([
       ['9.5.0', '2.1.3', 'catalog:tools'],

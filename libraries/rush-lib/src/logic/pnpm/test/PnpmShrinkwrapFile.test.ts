@@ -655,6 +655,11 @@ snapshots:
       ['12.24.0', 'ms', '2.1.2', { 'm*@2.1.2': '2.1.3', ms: '2.1.1' }, '2.1.1', '2.1.3'],
       ['12.24.0', 'ms', '2.1.2', { 'm*@2': '2.1.1', '*s@2': '2.1.3' }, '2.1.1', '2.1.3'],
       ['12.24.0', '@sc/ms', '2.1.2', { '*ms@2': '2.1.1', '@sc/m*@2.1.2': '2.1.3' }, '2.1.3', '2.1.1'],
+      ['11.29.0', 'ms', '^2.1.0', { 'ms@2:prod': '2.1.2' }, '^2.1.0', '2.1.2'],
+      ['12.17.0', 'ms', '^2.1.0', { 'ms@2:prod': '2.1.2' }, '2.1.2', '^2.1.0'],
+      ['12.24.0', 'ms', '^2.1.0', { 'ms@~2.1': '2.1.1', 'ms:prod': '2.1.2' }, '2.1.2', '2.1.1'],
+      ['12.24.0', 'ms', '^2.1.0', { 'm*:prod': '2.1.2', 'ms@2': '2.1.1' }, '2.1.1', '2.1.2'],
+      ['12.24.0', 'ms', '^2.1.0', { 'ms:prod': '2.1.2', '@scope/*>m*': '2.1.1' }, '2.1.1', '2.1.2'],
       ['12.24.0', 'pkgax', '2.1.2', { 'pkg.x*': '2.1.3' }, '2.1.2', '2.1.3'],
       ['11.29.0', 'eslint', 'catalog:tools', { 'es*nt@9': '9.37.0' }, 'catalog:tools', '9.37.0'],
       ['12.24.0', 'eslint', 'catalog:tools', { 'es*l*nt@9': '9.37.0' }, '9.37.0', 'catalog:tools'],
@@ -709,6 +714,76 @@ snapshots:
         }
       }
     );
+
+    const groupOverrides = { 'ms@^2:prod': '2.1.2', 'ms@2:optional': '2.1.1', 'ms:peer': '2.1.0' };
+    it.each([
+      ['12.24.0', 'dependencies', groupOverrides, '2.1.2'],
+      ['12.24.0', 'devDependencies', groupOverrides, '^2.1.0'],
+      ['12.24.0', 'optionalDependencies', groupOverrides, '2.1.1'],
+      ['12.24.0', 'peerDependencies', groupOverrides, undefined],
+      ['9.15.9', 'devDependencies', { 'app-a>ms@2': '-' }, undefined],
+      ['11.29.0', 'optionalDependencies', { 'app-a>ms@2': '-' }, undefined],
+      ['12.24.0', 'optionalDependencies', { 'app-*>m*@2:optional': '-' }, undefined],
+      ['12.24.0', 'dependencies', { 'ms:prod': '-' }, undefined],
+      ['12.24.0', 'peerDependencies', { 'ms:peer': '-' }, undefined]
+    ] as const)('checks PNPM %s %s with %j', async (pnpmVersion, field, overrides, expected) => {
+      const project = getMockRushProjectWithCatalogs();
+      jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+      const otherField = field === 'devDependencies' ? 'dependencies' : 'devDependencies';
+      jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+        name: 'app-a',
+        version: '1.0.0',
+        [field]: { ms: '^2.1.0' },
+        [otherField]: { other: '1.0.0' }
+      });
+      const importerField = field === 'peerDependencies' ? 'dependencies' : field;
+      const modified = async (specifier: string | undefined, other: string): Promise<boolean> => {
+        const importer = {
+          [otherField]: { other: { specifier: other, version: other } },
+          ...(specifier && { [importerField]: { ms: { specifier, version: '2.1.3' } } })
+        };
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({ lockfileVersion: '9.0', overrides, importers: { '../../apps/app-a': importer } }),
+          { subspaceHasNoProjects: false }
+        );
+        return await lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
+      };
+      await expect(modified(expected, '1.0.0')).resolves.toBe(false);
+      await expect(modified(expected, '2.0.0')).resolves.toBe(true);
+      // A surviving peer may be auto-installed in dependencies or omitted.
+      const autoInstalledPeer = field === 'peerDependencies' && overrides === groupOverrides;
+      await expect(modified(autoInstalledPeer ? '2.1.0' : '2.1.3', '1.0.0')).resolves.toBe(
+        !autoInstalledPeer
+      );
+    });
+
+    it.each([
+      ['optionalDependencies', { 'ms:prod': '-' }, 'optionalDependencies', 'devDependencies'],
+      ['optionalDependencies', { 'ms:optional': '-' }, 'devDependencies', 'optionalDependencies'],
+      ['dependencies', { 'ms:prod': '-' }, 'devDependencies', 'dependencies'],
+      ['peerDependencies', { 'ms:peer': '-' }, 'devDependencies', 'dependencies'],
+      ['peerDependencies', { 'ms@2.1.3': '-' }, 'dependencies', 'devDependencies']
+    ] as const)('checks %s alongside a dev dependency with %j', async (field, overrides, expected, stale) => {
+      const project = getMockRushProjectWithCatalogs();
+      jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '12.24.0');
+      jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+        name: 'app-a',
+        version: '1.0.0',
+        [field]: { ms: '2.1.1' },
+        devDependencies: { ms: '2.1.3' }
+      });
+      for (const importerField of [expected, stale]) {
+        const specifier = importerField === 'devDependencies' ? '2.1.3' : '2.1.1';
+        const importer = { [importerField]: { ms: { specifier, version: specifier } } };
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({ lockfileVersion: '9.0', overrides, importers: { '../../apps/app-a': importer } }),
+          { subspaceHasNoProjects: false }
+        );
+        await expect(
+          lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+        ).resolves.toBe(importerField === stale);
+      }
+    });
 
     it.each([
       ['8.15.9', 'link:../vendor/tool', 'link:../../common/vendor/tool', false],
