@@ -4,6 +4,7 @@
 import * as path from 'node:path';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
+import { TestUtilities } from '@rushstack/heft-config-file';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { RushConfiguration } from '../../api/RushConfiguration';
@@ -629,6 +630,11 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
     return await JsonFile.loadAsync(PNPM_CONFIG_FILENAME);
   }
 
+  // PNPM 10 writes its answers, together with the settings that it started with, to this "pnpm" field
+  async function writePackageJsonPnpmAsync(pnpm: Record<string, unknown>): Promise<void> {
+    await JsonFile.saveAsync({ name: 'rush-common', pnpm }, COMMON_PACKAGE_JSON_FILENAME);
+  }
+
   // Runs the whole command, with a PNPM that makes the changes of "pnpmEffect" to the generated files
   async function runPnpmAsync(
     context: IApproveBuildsTestContext,
@@ -925,10 +931,6 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       });
     });
 
-    async function writePackageJsonPnpmAsync(pnpm: Record<string, unknown>): Promise<void> {
-      await JsonFile.saveAsync({ name: 'rush-common', pnpm }, COMMON_PACKAGE_JSON_FILENAME);
-    }
-
     it('records a package that PNPM 10 ignored in pnpmWorkspaceSettings and keeps the other settings', async () => {
       const context: IApproveBuildsTestContext = await setupAsync({
         pnpmVersion: '10.27.0',
@@ -1015,6 +1017,142 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(context.terminalProvider.getWarningOutput()).toContain('"rush-probe-build"');
       expect(context.terminalProvider.getWarningOutput()).toContain('no place to record');
       expect(await loadSavedConfigAsync()).toEqual({ globalOnlyBuiltDependencies: ['esbuild'] });
+    });
+  });
+
+  describe('with settings that conflict or change while PNPM runs', () => {
+    const IGNORED_PACKAGE: string = 'rush-probe-build';
+
+    it('does not approve a package that pnpmWorkspaceSettings ignores with PNPM 10.26 and newer', async () => {
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '10.27.0',
+        // The generated files are out of date: the package was added to the ignored packages after the last update
+        pnpmConfig: {
+          useWorkspaces: true,
+          globalAllowBuilds: { esbuild: true },
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: [IGNORED_PACKAGE] }
+        },
+        packageJsonPnpm: { onlyBuiltDependencies: ['esbuild'] }
+      });
+      const configBefore: string = await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME);
+
+      expect(
+        await runPnpmAsync(context, 0, async () => {
+          await writePackageJsonPnpmAsync({ onlyBuiltDependencies: ['esbuild', IGNORED_PACKAGE] });
+        })
+      ).toEqual({ exitCode: 0 });
+
+      expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toEqual(configBefore);
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(context.terminalProvider.getWarningOutput()).toContain(`"${IGNORED_PACKAGE}"`);
+      expect(context.terminalProvider.getWarningOutput()).toContain('ignoredBuiltDependencies');
+    });
+
+    it('does not approve a package that pnpmWorkspaceSettings ignores with the legacy lists', async () => {
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '10.27.0',
+        pnpmConfig: {
+          useWorkspaces: true,
+          globalOnlyBuiltDependencies: ['esbuild'],
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: [IGNORED_PACKAGE] }
+        },
+        packageJsonPnpm: { onlyBuiltDependencies: ['esbuild'] }
+      });
+      const configBefore: string = await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME);
+
+      await runPnpmAsync(context, 0, async () => {
+        await writePackageJsonPnpmAsync({ onlyBuiltDependencies: ['esbuild', IGNORED_PACKAGE] });
+      });
+
+      expect(process.exitCode).toBe(0);
+      expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toEqual(configBefore);
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(context.terminalProvider.getWarningOutput()).toContain(`"${IGNORED_PACKAGE}"`);
+    });
+
+    it('is rejected before PNPM runs when PNPM 10 would get both globalNeverBuiltDependencies and an approval list', async () => {
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '10.27.0',
+        pnpmConfig: { useWorkspaces: true, globalNeverBuiltDependencies: ['fsevents'] },
+        packageJsonPnpm: { neverBuiltDependencies: ['fsevents'] }
+      });
+
+      await expect(
+        RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds', '--yes'], {
+          rushConfiguration: context.rushConfiguration,
+          subspace: context.subspace
+        })
+      ).rejects.toThrow(/"globalNeverBuiltDependencies".*"globalOnlyBuiltDependencies"/);
+    });
+
+    it('does not save an approval that PNPM 10 would reject together with globalNeverBuiltDependencies', async () => {
+      const { parserOptions, doRushUpdateAsync } = await setupAsync({
+        pnpmVersion: '10.27.0',
+        pnpmConfig: { useWorkspaces: true, globalNeverBuiltDependencies: ['fsevents'] },
+        packageJsonPnpm: { onlyBuiltDependencies: ['esbuild'] }
+      });
+      const configBefore: string = await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME);
+
+      await expect(RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions)).rejects.toThrow(
+        /"globalNeverBuiltDependencies"[\s\S]*"globalOnlyBuiltDependencies"/
+      );
+
+      expect(doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toEqual(configBefore);
+    });
+
+    it('does not bring back an ignored package from an out-of-date pnpm-workspace.yaml', async () => {
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '10.27.0',
+        pnpmConfig: { useWorkspaces: true, globalOnlyBuiltDependencies: ['esbuild'] },
+        packageJsonPnpm: { onlyBuiltDependencies: ['esbuild'] }
+      });
+      // "stale-ignore" was removed from pnpmWorkspaceSettings after the last update
+      await FileSystem.writeFileAsync(
+        WORKSPACE_YAML_FILENAME,
+        JSON.stringify({ packages: ['../../apps/*'], ignoredBuiltDependencies: ['stale-ignore'] })
+      );
+
+      await runPnpmAsync(context, 0, async () => {
+        // PNPM 10 copies the ignored packages of pnpm-workspace.yaml into the list that it writes
+        await writePackageJsonPnpmAsync({
+          onlyBuiltDependencies: ['esbuild'],
+          ignoredBuiltDependencies: ['stale-ignore', IGNORED_PACKAGE]
+        });
+      });
+
+      expect(process.exitCode).toBe(0);
+      expect((await loadSavedConfigAsync()).pnpmWorkspaceSettings).toEqual({
+        ignoredBuiltDependencies: [IGNORED_PACKAGE]
+      });
+    });
+
+    it('refuses to merge into a pnpm-config.json that was changed while PNPM was running', async () => {
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '12.24.0',
+        pnpmConfig: { useWorkspaces: true, globalAllowBuilds: { old: true } },
+        workspaceAllowBuilds: { old: true }
+      });
+      const revokedConfig: Record<string, unknown> = {
+        useWorkspaces: true,
+        globalAllowBuilds: { old: false }
+      };
+
+      expect(
+        await runPnpmAsync(context, 0, async () => {
+          // The user revokes the permission while the prompt of PNPM is open
+          await JsonFile.saveAsync(revokedConfig, PNPM_CONFIG_FILENAME);
+          await FileSystem.writeFileAsync(
+            WORKSPACE_YAML_FILENAME,
+            JSON.stringify({ packages: [], allowBuilds: { old: true, [TARBALL_SELECTOR]: true } })
+          );
+        })
+      ).toEqual({ exitCode: 1 });
+
+      expect(await loadSavedConfigAsync()).toEqual(revokedConfig);
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(context.terminalProvider.getErrorOutput()).toContain('changed while PNPM was running');
+      expect(context.terminalProvider.getErrorOutput()).toContain(TARBALL_SELECTOR);
     });
   });
 
@@ -1157,6 +1295,31 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       ]);
     });
 
+    it('does not change a file that overrides an inherited map with an empty one when nothing was approved', async () => {
+      await JsonFile.saveAsync(
+        { useWorkspaces: true, globalAllowBuilds: { old: true } },
+        BASE_PNPM_CONFIG_FILENAME
+      );
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '12.24.0',
+        pnpmConfig: { extends: EXTENDS_BASE, globalAllowBuilds: {} }
+      });
+      const configBefore: string = await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME);
+
+      expect(await runAsync(context, 0, {})).toEqual({ exitCode: 0 });
+
+      expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toEqual(configBefore);
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      // The empty map still replaces the inherited one
+      expect(
+        TestUtilities.stripAnnotations(
+          RushConfiguration.loadFromConfigurationFile(
+            `${TEST_TEMP_FOLDER}/rush.json`
+          ).defaultSubspace.getPnpmOptions()?.globalAllowBuilds
+        )
+      ).toEqual({});
+    });
+
     it('is rejected before PNPM runs when the legacy lists come from the other file, for PNPM 11 and newer', async () => {
       await JsonFile.saveAsync({ globalOnlyBuiltDependencies: ['esbuild'] }, BASE_PNPM_CONFIG_FILENAME);
       await JsonFile.saveAsync({ extends: EXTENDS_BASE, useWorkspaces: true }, PNPM_CONFIG_FILENAME);
@@ -1207,11 +1370,11 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
   const OWN_PNPM_CONFIG_FILENAME: string = `${TEST_TEMP_FOLDER}/common/config/subspaces/own-config-subspace/pnpm-config.json`;
   const TARBALL_SELECTOR: string = 'rush-probe-build@file:../../../probe.tgz';
 
-  function loadRushConfiguration(): RushConfiguration {
+  function loadRushConfiguration(pnpmVersion: string = '12.24.0'): RushConfiguration {
     const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       `${TEST_TEMP_FOLDER}/rush.json`
     );
-    Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: '12.24.0' });
+    Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: pnpmVersion });
     return rushConfiguration;
   }
 
@@ -1293,6 +1456,40 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
 
     expect(doRushUpdateAsync).not.toHaveBeenCalled();
     expect(await FileSystem.readFileAsync(COMMON_PNPM_CONFIG_FILENAME)).toEqual(commonPnpmConfig);
+  });
+
+  it('records a package that PNPM 10 ignored with the repository-wide useWorkspaces setting', async () => {
+    // The pnpm-config.json of the subspace does not repeat "useWorkspaces", which the common file defines
+    await JsonFile.saveAsync(
+      { globalOnlyBuiltDependencies: ['esbuild'], globalCatalogs: { default: { react: '^17.0.0' } } },
+      OWN_PNPM_CONFIG_FILENAME
+    );
+    const rushConfiguration: RushConfiguration = loadRushConfiguration('10.27.0');
+    const subspace: Subspace = rushConfiguration.getSubspace('own-config-subspace');
+    const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    await JsonFile.saveAsync(
+      {
+        name: 'rush-common',
+        pnpm: { onlyBuiltDependencies: ['esbuild'], ignoredBuiltDependencies: ['rush-probe-build'] }
+      },
+      `${subspace.getSubspaceTempFolderPath()}/package.json`,
+      { ensureFolderExists: true }
+    );
+    const doRushUpdateAsync: jest.Mock = jest.fn();
+
+    await RushPnpmCommandLineParser._postExecuteForTestingAsync({
+      commandName: 'approve-builds',
+      doRushUpdateAsync,
+      rushConfiguration,
+      subspace,
+      terminal: new Terminal(terminalProvider)
+    });
+
+    expect((await JsonFile.loadAsync(OWN_PNPM_CONFIG_FILENAME)).pnpmWorkspaceSettings).toEqual({
+      ignoredBuiltDependencies: ['rush-probe-build']
+    });
+    expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+    expect(terminalProvider.getWarningOutput()).not.toContain('no place to record');
   });
 
   it('records the approvals in the pnpm-config.json of the subspace only', async () => {

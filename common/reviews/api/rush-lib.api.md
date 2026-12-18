@@ -1698,6 +1698,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     readonly autoInstallPeers: boolean | undefined;
     // @internal
     _checkGlobalAllowBuildsUpdateAsync(allowBuilds: Record<string, boolean> | undefined): Promise<void>;
+    // @internal
+    _checkGlobalOnlyBuiltDependenciesUpdateAsync(onlyBuiltDependencies: string[]): Promise<void>;
+    // @internal
+    _getBuildSettingsChangedOnDisk(): string[];
     get globalAllowBuilds(): Record<string, boolean> | undefined;
     readonly globalAllowedDeprecatedVersions: Record<string, string> | undefined;
     get globalCatalogs(): Record<string, Record<string, string>> | undefined;

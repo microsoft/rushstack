@@ -714,6 +714,101 @@ describe(PnpmOptionsConfiguration.name, () => {
         ).not.toThrow();
       });
 
+      it.each([
+        {
+          description: 'the same list is in both files',
+          parentConfig: { globalOnlyBuiltDependencies: ['esbuild'] },
+          childConfig: { globalOnlyBuiltDependencies: ['esbuild'] }
+        },
+        {
+          description: 'the other file has an empty list',
+          parentConfig: { globalOnlyBuiltDependencies: [] },
+          childConfig: {}
+        },
+        {
+          description: 'the other file has an empty list and the file has a list',
+          parentConfig: { globalOnlyBuiltDependencies: [] },
+          childConfig: { globalOnlyBuiltDependencies: ['esbuild'] }
+        }
+      ])(
+        'refuses to migrate the legacy list when $description, because the file would stop loading',
+        async ({
+          parentConfig,
+          childConfig
+        }: {
+          parentConfig: Record<string, unknown>;
+          childConfig: Record<string, unknown>;
+        }) => {
+          const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(parentConfig, childConfig);
+          const childContent: string = await FileSystem.readFileAsync(CHILD_CONFIG_PATH);
+
+          await expect(
+            pnpmConfiguration._checkGlobalAllowBuildsUpdateAsync({ esbuild: true })
+          ).rejects.toThrow(/"globalOnlyBuiltDependencies".*file that it extends/);
+          await expect(pnpmConfiguration.updateGlobalAllowBuildsAsync({ esbuild: true })).rejects.toThrow(
+            /"globalOnlyBuiltDependencies".*file that it extends/
+          );
+
+          expect(await FileSystem.readFileAsync(CHILD_CONFIG_PATH)).toEqual(childContent);
+          expect(() =>
+            PnpmOptionsConfiguration.loadFromJsonFileOrThrow(CHILD_CONFIG_PATH, fakeCommonTempFolder)
+          ).not.toThrow();
+        }
+      );
+
+      it('keeps the null that hides an inherited list when it migrates the legacy lists', async () => {
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          { globalOnlyBuiltDependencies: ['esbuild'] },
+          { globalOnlyBuiltDependencies: null }
+        );
+
+        await pnpmConfiguration.updateGlobalAllowBuildsAsync({ probe: true });
+
+        expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+          extends: '../base.json',
+          globalOnlyBuiltDependencies: null,
+          globalAllowBuilds: { probe: true }
+        });
+        const reloaded: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+          CHILD_CONFIG_PATH,
+          fakeCommonTempFolder
+        );
+        expect(reloaded.globalOnlyBuiltDependencies).toBeUndefined();
+        expect(TestUtilities.stripAnnotations(reloaded.globalAllowBuilds)).toEqual({ probe: true });
+      });
+
+      it('keeps the null that hides an inherited map', async () => {
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          { globalAllowBuilds: { old: true } },
+          { globalAllowBuilds: null }
+        );
+
+        await pnpmConfiguration.updateGlobalAllowBuildsAsync(undefined);
+
+        expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+          extends: '../base.json',
+          globalAllowBuilds: null
+        });
+        expect(
+          PnpmOptionsConfiguration.loadFromJsonFileOrThrow(CHILD_CONFIG_PATH, fakeCommonTempFolder)
+            .globalAllowBuilds
+        ).toBeUndefined();
+      });
+
+      it('does not bring back an inherited list that the file hides when it adds to the legacy list', async () => {
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          { globalOnlyBuiltDependencies: ['esbuild'] },
+          { globalOnlyBuiltDependencies: null }
+        );
+        const childContent: string = await FileSystem.readFileAsync(CHILD_CONFIG_PATH);
+
+        await expect(pnpmConfiguration.updateGlobalOnlyBuiltDependenciesAsync(['node-gyp'])).rejects.toThrow(
+          /"globalOnlyBuiltDependencies".*hides.*file that it extends/
+        );
+
+        expect(await FileSystem.readFileAsync(CHILD_CONFIG_PATH)).toEqual(childContent);
+      });
+
       it('migrates the legacy lists that the file itself defines', async () => {
         const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
           { useWorkspaces: true },

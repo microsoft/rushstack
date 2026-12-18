@@ -18,7 +18,14 @@ the new field.
    it `extends` unchanged), and refuses to run for a subspace that falls back to a shared
    `common/config/rush/pnpm-config.json`, because that would also allow the build scripts in the
    other subspaces. It records only what PNPM changed, so a package that you removed from
-   `globalAllowBuilds` is not approved again by a later approval.
+   `globalAllowBuilds` is not approved again by a later approval, and it does not overwrite a
+   `pnpm-config.json` that you changed while PNPM was waiting for answers. With PNPM 10.x and the
+   legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
+   `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`; PNPM 10 does not build a package that is
+   already installed when its approval changes, so run `rush install --purge` afterwards (or migrate to
+   `globalAllowBuilds` with PNPM 10.26 or newer). The command stops before running PNPM if it could not
+   record the result, for example for `globalNeverBuiltDependencies` without
+   `globalOnlyBuiltDependencies` on PNPM 10, or for lists that a file that it `extends` defines.
    See the credential migration below for private registries.
 2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
    `gitBranchLockfile`, or `mergeGitBranchLockfilesBranchPattern` in `pnpmWorkspaceSettings`.

@@ -318,6 +318,9 @@ export class RushPnpmCommandLineParser {
     process.exitCode = 1;
     if (this.#commandName === 'approve-builds') {
       try {
+        // The settings are merged with what the file has at this point, which the answers of PNPM must not
+        // overwrite if the file is changed while PNPM waits for them, so load them before PNPM runs
+        this.#subspace.getPnpmOptions();
         // The generated files can be out of date, so only what PNPM changes counts as its decisions
         this.#approveBuildsBaseline = await this.#readBuildPolicySnapshotAsync(
           this.#subspace.getSubspaceTempFolderPath()
@@ -533,14 +536,32 @@ export class RushPnpmCommandLineParser {
           // Reject before PNPM runs, because it would run the approved build scripts without Rush recording them
           const approveBuildsPnpmOptions: PnpmOptionsConfiguration =
             this.#getApproveBuildsPnpmOptionsOrThrow();
+          const isPnpm11OrNewer: boolean =
+            parseInt(this.#rushConfiguration.packageManagerToolVersion, 10) >= 11;
           if (
-            parseInt(this.#rushConfiguration.packageManagerToolVersion, 10) >= 11 &&
+            isPnpm11OrNewer &&
             (approveBuildsPnpmOptions.globalOnlyBuiltDependencies ||
               approveBuildsPnpmOptions.globalNeverBuiltDependencies)
           ) {
             // The legacy lists become "globalAllowBuilds" entries, which fails if another file defines them
             await approveBuildsPnpmOptions._checkGlobalAllowBuildsUpdateAsync(
               getCurrentAllowBuilds(approveBuildsPnpmOptions)
+            );
+          } else if (
+            !isPnpm11OrNewer &&
+            (semver.lt(this.#rushConfiguration.packageManagerToolVersion, '10.26.0') ||
+              approveBuildsPnpmOptions.globalOnlyBuiltDependencies ||
+              approveBuildsPnpmOptions.globalNeverBuiltDependencies)
+          ) {
+            // PNPM 10 with the legacy lists: the approvals are added to "globalOnlyBuiltDependencies"
+            if (
+              approveBuildsPnpmOptions.globalNeverBuiltDependencies &&
+              !approveBuildsPnpmOptions.globalOnlyBuiltDependencies
+            ) {
+              throw new Error(getNeverBuiltDependenciesConflictMessage());
+            }
+            await approveBuildsPnpmOptions._checkGlobalOnlyBuiltDependenciesUpdateAsync(
+              approveBuildsPnpmOptions.globalOnlyBuiltDependencies ?? []
             );
           }
           break;
@@ -892,10 +913,33 @@ export class RushPnpmCommandLineParser {
     const pnpmSection: JsonObject | undefined = (await FileSystem.existsAsync(commonPackageJsonFilename))
       ? (await JsonFile.loadAsync(commonPackageJsonFilename))?.pnpm
       : undefined;
+
+    // PNPM 10 also copies the lists of pnpm-workspace.yaml (generated from "pnpmWorkspaceSettings") into the ones
+    // that it writes to package.json, and those copies are not decisions either
+    const workspaceYamlFilename: string = `${subspaceTempFolder}/${RushConstants.pnpmWorkspaceFileName}`;
+    let workspaceYaml: unknown;
+    if (await FileSystem.existsAsync(workspaceYamlFilename)) {
+      const yamlModule: typeof import('js-yaml') = await import('js-yaml');
+      workspaceYaml = yamlModule.load(await FileSystem.readFileAsync(workspaceYamlFilename));
+    }
+    const yamlSettings: Record<string, unknown> =
+      typeof workspaceYaml === 'object' && workspaceYaml !== null
+        ? (workspaceYaml as Record<string, unknown>)
+        : {};
     return {
       allowBuilds,
-      onlyBuiltDependencies: getStringArray(pnpmSection?.onlyBuiltDependencies),
-      ignoredBuiltDependencies: getStringArray(pnpmSection?.ignoredBuiltDependencies)
+      onlyBuiltDependencies: Array.from(
+        new Set([
+          ...getStringArray(pnpmSection?.onlyBuiltDependencies),
+          ...getStringArray(yamlSettings.onlyBuiltDependencies)
+        ])
+      ),
+      ignoredBuiltDependencies: Array.from(
+        new Set([
+          ...getStringArray(pnpmSection?.ignoredBuiltDependencies),
+          ...getStringArray(yamlSettings.ignoredBuiltDependencies)
+        ])
+      )
     };
   }
 
@@ -908,6 +952,10 @@ export class RushPnpmCommandLineParser {
 
     // Only what PNPM changed counts: the generated files can be out of date, for example when the settings in
     // pnpm-config.json changed since the last install, and must not bring back what was removed from it.
+    // The packages that "pnpmWorkspaceSettings" ignores are already recorded, and stay where they are.
+    const ignoredByWorkspaceSettings: string[] = getStringArray(
+      pnpmOptions.pnpmWorkspaceSettings?.ignoredBuiltDependencies
+    );
     const decisions: IBuildDecisions = getNewBuildDecisions(
       this.#approveBuildsBaseline ?? {
         allowBuilds: {},
@@ -915,8 +963,7 @@ export class RushPnpmCommandLineParser {
         ignoredBuiltDependencies: []
       },
       await this.#readBuildPolicySnapshotAsync(subspaceTempFolder),
-      // These are already recorded, and stay where they are
-      getStringArray(pnpmOptions.pnpmWorkspaceSettings?.ignoredBuiltDependencies)
+      ignoredByWorkspaceSettings
     );
     const configFilename: string = RushConstants.pnpmConfigFilename;
 
@@ -935,6 +982,11 @@ export class RushPnpmCommandLineParser {
             `PNPM recorded "${packageName}": true, but "globalNeverBuiltDependencies" in ${configFilename} ` +
               `denies it.  Rush kept the denial.`
           );
+        } else if (ignoredByWorkspaceSettings.includes(packageName)) {
+          this.#terminal.writeWarningLine(
+            `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
+              `in ${configFilename} denies it.  Rush kept the denial.`
+          );
         } else if (!currentOnly.includes(packageName)) {
           approvals.push(packageName);
         }
@@ -951,14 +1003,25 @@ export class RushPnpmCommandLineParser {
         }
       }
 
+      if (approvals.length > 0 && globalNeverBuiltDependencies && !globalOnlyBuiltDependencies) {
+        throw new Error(getNeverBuiltDependenciesConflictMessage());
+      }
+      if (approvals.length > 0 || denials.length > 0) {
+        this.#throwIfBuildSettingsChanged(pnpmOptions, [
+          ...approvals.map((packageName) => `"${packageName}": true`),
+          ...denials.map((packageName) => `"${packageName}": false`)
+        ]);
+      }
+
       let isChanged: boolean = false;
       if (approvals.length > 0) {
         await pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...currentOnly, ...approvals]);
         isChanged = true;
       }
       if (denials.length > 0) {
-        // "globalNeverBuiltDependencies" cannot be combined with "globalOnlyBuiltDependencies" in PNPM 10
-        if (pnpmOptions.useWorkspaces && semver.gte(pnpmVersion, '10.6.0')) {
+        // "globalNeverBuiltDependencies" cannot be combined with "globalOnlyBuiltDependencies" in PNPM 10.
+        // The install decides whether the settings apply, and it uses the setting of the whole repository.
+        if (this.#rushConfiguration.pnpmOptions.useWorkspaces && semver.gte(pnpmVersion, '10.6.0')) {
           await pnpmOptions._addIgnoredBuiltDependenciesAsync(denials);
           isChanged = true;
         } else {
@@ -976,7 +1039,9 @@ export class RushPnpmCommandLineParser {
         await this.#doRushUpdateAsync();
 
         this.#terminal.writeWarningLine(
-          `Rush refreshed the ${configFilename} and shrinkwrap file.\n  Please commit this change to Git.`
+          `Rush refreshed the ${configFilename} and shrinkwrap file.\n  Please commit this change to Git.\n` +
+            '  PNPM 10 applies the legacy lists of a package that is already installed only after ' +
+            '"rush install --purge"; migrate to "globalAllowBuilds" with PNPM 10.26.0 or newer to avoid that.'
         );
       }
       return;
@@ -995,13 +1060,22 @@ export class RushPnpmCommandLineParser {
     for (const [packageName, allowed] of Object.entries(currentAllowBuilds ?? {})) {
       approvedAllowBuilds[packageName] = allowed;
     }
+    const newDecisions: string[] = [];
     for (const [packageNames, allowed] of [
       [decisions.approved, true],
       [decisions.denied, false]
     ] as const) {
       for (const packageName of packageNames) {
         if (approvedAllowBuilds[packageName] === undefined) {
-          approvedAllowBuilds[packageName] = allowed;
+          if (allowed && ignoredByWorkspaceSettings.includes(packageName)) {
+            this.#terminal.writeWarningLine(
+              `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
+                `in ${configFilename} denies it.  Rush kept the denial.`
+            );
+          } else {
+            approvedAllowBuilds[packageName] = allowed;
+            newDecisions.push(`"${packageName}": ${allowed}`);
+          }
         } else if (approvedAllowBuilds[packageName] !== allowed) {
           this.#terminal.writeWarningLine(
             `PNPM recorded "${packageName}": ${allowed}, but "globalAllowBuilds" in ${configFilename} ` +
@@ -1012,21 +1086,22 @@ export class RushPnpmCommandLineParser {
       }
     }
 
-    const newAllowBuilds: Record<string, boolean> | undefined =
-      Object.keys(approvedAllowBuilds).length > 0 ? approvedAllowBuilds : undefined;
-    if (Objects.areDeepEqual(currentAllowBuilds, newAllowBuilds)) {
+    // Nothing to save, which also keeps the settings of the file as they are, such as an explicit empty map
+    if (newDecisions.length === 0) {
       return;
     }
 
+    this.#throwIfBuildSettingsChanged(pnpmOptions, newDecisions);
+
     // Update allowBuilds to pnpm configuration file
-    await pnpmOptions.updateGlobalAllowBuildsAsync(newAllowBuilds);
+    await pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds);
 
     // Rerun installation to update
     await this.#doRushUpdateAsync();
 
     const installedWorkspaceFile: PnpmWorkspaceFile | undefined =
       await PnpmWorkspaceFile.tryLoadAsync(workspaceYamlFilename);
-    for (const [packageName, allowed] of Object.entries(newAllowBuilds ?? {})) {
+    for (const [packageName, allowed] of Object.entries(approvedAllowBuilds)) {
       if (installedWorkspaceFile?.allowBuilds?.[packageName] !== allowed) {
         throw new Error(
           `Rush saved "${packageName}": ${allowed} in ${RushConstants.pnpmConfigFilename}, but the installation ` +
@@ -1039,6 +1114,20 @@ export class RushPnpmCommandLineParser {
       `Rush refreshed the ${RushConstants.pnpmConfigFilename} and shrinkwrap file.\n` +
         '  Please commit this change to Git.'
     );
+  }
+
+  // The settings are merged with the ones that were loaded before PNPM ran, and PNPM may have run for a long
+  // time while it waited for answers, so a change that was made in the meantime must not be overwritten.
+  #throwIfBuildSettingsChanged(pnpmOptions: PnpmOptionsConfiguration, decisions: readonly string[]): void {
+    const changedSettings: string[] = pnpmOptions._getBuildSettingsChangedOnDisk();
+    if (changedSettings.length > 0) {
+      throw new Error(
+        `The ${changedSettings.map((name) => `"${name}"`).join(', ')} in ` +
+          `${pnpmOptions.jsonFilename ?? RushConstants.pnpmConfigFilename} changed while PNPM was running, so ` +
+          `Rush did not save the decisions of PNPM, which would overwrite that change.  PNPM recorded ` +
+          `${decisions.join(', ')}.  Run the command again, or add them to the file yourself.`
+      );
+    }
   }
 
   async #doRushUpdateAsync(): Promise<void> {
@@ -1115,6 +1204,15 @@ interface IBuildDecisions {
 
 function getStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+}
+
+function getNeverBuiltDependenciesConflictMessage(): string {
+  return (
+    `Cannot record an approval in ${RushConstants.pnpmConfigFilename}, because PNPM 10 rejects ` +
+    `"globalNeverBuiltDependencies" together with "globalOnlyBuiltDependencies".  Move the packages of ` +
+    `"globalNeverBuiltDependencies" into "globalAllowBuilds" with the value false (PNPM 10.26.0 or newer) or ` +
+    `into "ignoredBuiltDependencies" in "pnpmWorkspaceSettings", and remove "globalNeverBuiltDependencies".`
+  );
 }
 
 /**
