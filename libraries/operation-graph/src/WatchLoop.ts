@@ -228,6 +228,12 @@ export class WatchLoop implements IWatchLoopState {
         }
       });
 
+      // If the IPC channel closes (for example because the host process died), treat it like the
+      // "exit" command. Otherwise nothing can stop this loop and the process outlives its host.
+      host.on('disconnect', () => {
+        resolve();
+      });
+
       sendSync();
     });
   }

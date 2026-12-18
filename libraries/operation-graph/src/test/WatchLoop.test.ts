@@ -48,7 +48,9 @@ interface IRunOnceIPCHost {
 function createRunOnceIPCHost(): IRunOnceIPCHost {
   let messageHandler: ((message: CommandMessageFromHost) => void) | undefined;
   const onMock: jest.Mock = jest.fn((event: string, handler: (message: CommandMessageFromHost) => void) => {
-    messageHandler = handler;
+    if (event === 'message') {
+      messageHandler = handler;
+    }
   });
   const sendMock: jest.Mock = jest.fn((message: EventMessageFromClient) => {
     const command: 'run' | 'exit' = message.event === 'sync' ? 'run' : 'exit';
@@ -318,7 +320,8 @@ describe(WatchLoop.name, () => {
       expect(onRequestRun).toHaveBeenCalledTimes(0);
       expect(onAbort).toHaveBeenCalledTimes(0);
 
-      expect(onMock).toHaveBeenCalledTimes(1);
+      expect(onMock).toHaveBeenCalledTimes(2);
+      expect(onMock).toHaveBeenLastCalledWith('disconnect', expect.any(Function));
       expect(sendMock).toHaveBeenCalledTimes(2);
 
       const syncMessage: ISyncEventMessage = {
@@ -335,6 +338,31 @@ describe(WatchLoop.name, () => {
       expect(sendMock).toHaveBeenCalledWith(syncMessage);
       expect(sendMock).toHaveBeenLastCalledWith(successMessage);
       expect(sendMock.mock.calls[1][0].residentMemoryBytes).toBeGreaterThan(0);
+    });
+
+    it('resolves when the host disconnects', async () => {
+      const {
+        watchLoop,
+        mocks: { executeAsync }
+      } = createWatchLoop();
+
+      let disconnectHandler: (() => void) | undefined;
+      const onMock: jest.Mock = jest.fn((event: string, handler: () => void) => {
+        if (event === 'disconnect') {
+          disconnectHandler = handler;
+        }
+      });
+      // The host never sends "run" or "exit"; it goes away after the first "sync".
+      const sendMock: jest.Mock = jest.fn(() => {
+        process.nextTick(() => disconnectHandler!());
+      });
+
+      await watchLoop.runIPCAsync({ on: onMock, send: sendMock });
+
+      expect(onMock).toHaveBeenCalledWith('message', expect.any(Function));
+      expect(onMock).toHaveBeenCalledWith('disconnect', expect.any(Function));
+      expect(sendMock).toHaveBeenCalledTimes(1);
+      expect(executeAsync).toHaveBeenCalledTimes(0);
     });
 
     describe('residentMemoryBytes', () => {

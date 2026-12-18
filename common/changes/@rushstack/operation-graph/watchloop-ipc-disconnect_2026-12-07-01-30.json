@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/operation-graph",
+      "comment": "Make `WatchLoop.runIPCAsync` resolve when the IPC channel to the host disconnects, so a watch process does not outlive a host that died without sending \"exit\".",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/operation-graph",
+  "email": "25899506+jaideeppyne@users.noreply.github.com"
+}
