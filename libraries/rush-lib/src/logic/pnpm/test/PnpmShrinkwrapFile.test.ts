@@ -786,6 +786,48 @@ snapshots:
     });
 
     it.each([
+      ['10.1.0', 'npm:ms@2.1.1', false],
+      ['10.2.0', 'npm:ms@2.1.1', true],
+      ['10.12.1', 'npm:ms@2.1.1', true],
+      ['10.27.0', 'npm:ms@2.1.1', true],
+      ['10.27.0', '^2.1.0', false],
+      ['10.27.0', 'workspace:*', false],
+      ['11.29.0', 'npm:ms@2.1.1', true],
+      ['12.16.0', 'npm:ms@2.1.1', true],
+      ['12.17.0', 'npm:ms@2.1.1', false]
+    ] as const)(
+      'checks PNPM %s peer override %s after removing a dev dependency',
+      async (pnpmVersion, override, promoted) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          peerDependencies: { ms: '2.1.1' },
+          devDependencies: { ms: '2.1.3' }
+        });
+        const overrides = { 'ms@2.1.3': '-', 'ms@2.1.1': override };
+        const modified = async (specifier?: string): Promise<boolean> => {
+          const importer = specifier ? { dependencies: { ms: { specifier, version: '2.1.1' } } } : {};
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              overrides,
+              importers: { '../../apps/app-a': importer }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          return await lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
+        };
+        await expect(modified()).resolves.toBe(promoted);
+        if (promoted) {
+          await expect(modified(override)).resolves.toBe(false);
+          await expect(modified('2.1.1')).resolves.toBe(true);
+        }
+      }
+    );
+
+    it.each([
       ['8.15.9', 'link:../vendor/tool', 'link:../../common/vendor/tool', false],
       ['9.15.9', 'file:../vendor/tool.tgz', 'file:../../common/vendor/tool.tgz', false],
       ['9.15.9', 'file:../vendor/tool.tgz', 'file:../vendor/tool.tgz', true],

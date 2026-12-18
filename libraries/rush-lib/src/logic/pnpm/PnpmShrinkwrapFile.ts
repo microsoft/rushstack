@@ -1172,11 +1172,23 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const satisfiedNonDevDependencies: Set<string> = new Set();
 
       for (const dependency of allDependencies) {
-        const { dependencyType, name, version } = dependency;
+        const { name, version } = dependency;
         const override: string | undefined = resolveOverride(dependency);
         if (override === '-' && semver.gte(pnpmVersion, '9.12.0')) {
           // Do not consume a removed edge: any leftover importer entry makes the lockfile stale.
           continue;
+        }
+        let dependencyType: DependencyType = dependency.dependencyType;
+        // PNPM 10.2 through 12.16 adds non-range peer overrides to dependencies, even without autoInstallPeers.
+        if (
+          dependencyType === DependencyType.Peer &&
+          override !== undefined &&
+          semver.satisfies(pnpmVersion, '>=10.2.0 <12.17.0') &&
+          !semver.validRange(override) &&
+          !override.includes('workspace:') &&
+          !override.includes('catalog:')
+        ) {
+          dependencyType = DependencyType.Regular;
         }
         const isPeer: boolean = dependencyType === DependencyType.Peer;
         let specifierFromLockfile: IPnpmVersionSpecifier | undefined;
