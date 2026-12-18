@@ -76,22 +76,7 @@ export class DeferredWatchFileSystem implements WatchFileSystem {
 
     const { changes, removals, callback } = state;
 
-    // Force flush the aggregation callback
-    const { changes: newChanges, removals: newRemovals } = this.watcher!.getAggregated();
-
-    // Rspack (like Webpack 5) treats changes and removals as separate things
-    if (newRemovals) {
-      for (const removal of newRemovals) {
-        changes.delete(removal);
-        removals.add(removal);
-      }
-    }
-    if (newChanges) {
-      for (const change of newChanges) {
-        removals.delete(change);
-        changes.add(change);
-      }
-    }
+    this.#collectAggregated(changes, removals);
 
     if (changes.size > 0 || removals.size > 0) {
       this.#purge(removals, changes);
@@ -206,13 +191,12 @@ export class DeferredWatchFileSystem implements WatchFileSystem {
         }
       },
       getInfo: () => {
-        const newRemovals: Set<string> | undefined = this.watcher?.aggregatedRemovals;
-        const newChanges: Set<string> | undefined = this.watcher?.aggregatedChanges;
-        this.#purge(newRemovals, newChanges);
+        this.#collectAggregated(changes, removals);
+        this.#purge(removals, changes);
         const { fileTimeInfoEntries, contextTimeInfoEntries } = this.#fetchTimeInfo();
         return {
-          changes: newChanges!,
-          removals: newRemovals!,
+          changes,
+          removals,
           fileTimeInfoEntries,
           contextTimeInfoEntries
         };
@@ -242,6 +226,25 @@ export class DeferredWatchFileSystem implements WatchFileSystem {
       (!!state && (state.changes.size > 0 || state.removals.size > 0)) ||
       (!!watcher && (watcher.aggregatedChanges.size > 0 || watcher.aggregatedRemovals.size > 0))
     );
+  }
+
+  #collectAggregated(changes: Set<string>, removals: Set<string>): void {
+    if (!this.watcher) {
+      return;
+    }
+
+    // Force flush the aggregation callback
+    const { changes: newChanges, removals: newRemovals } = this.watcher.getAggregated();
+
+    // Rspack (like Webpack 5) treats changes and removals as separate things
+    for (const removal of newRemovals) {
+      changes.delete(removal);
+      removals.add(removal);
+    }
+    for (const change of newChanges) {
+      removals.delete(change);
+      changes.add(change);
+    }
   }
 
   #fetchTimeInfo(): ITimeInfoEntries {
