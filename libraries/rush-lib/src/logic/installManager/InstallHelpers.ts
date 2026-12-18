@@ -366,70 +366,12 @@ export class InstallHelpers {
             `Set the corresponding packages to false in "globalAllowBuilds" in ${pnpmConfigLocation} instead.`
         );
       }
-      const { lockfile, lockfileDir, mergeGitBranchLockfilesBranchPattern } = pnpmWorkspaceSettings;
-      const lockfileOptions: object | undefined =
-        typeof lockfile === 'object' && lockfile !== null && !Array.isArray(lockfile) ? lockfile : undefined;
-      // PNPM versions interpret string booleans differently, even when quoted in the workspace YAML.
-      for (const settingName of [
-        'lockfile',
-        'packageLock',
-        'sharedWorkspaceLockfile',
-        'gitBranchLockfile',
-        'mergeGitBranchLockfiles'
-      ]) {
-        const value: unknown = pnpmWorkspaceSettings[settingName];
-        if (
-          value !== undefined &&
-          typeof value !== 'boolean' &&
-          !(settingName === 'lockfile' && lockfileOptions)
-        ) {
-          throw new Error(
-            `The "${settingName}" setting in "pnpmWorkspaceSettings" in ${pnpmConfigLocation} must be a ` +
-              `JSON boolean${settingName === 'lockfile' ? ' or a lockfile options object' : ''}.`
-          );
-        }
-      }
-      if (
-        lockfile === false ||
-        pnpmWorkspaceSettings.packageLock === false ||
-        pnpmWorkspaceSettings.sharedWorkspaceLockfile === false
-      ) {
-        throw new Error(
-          `The "pnpmWorkspaceSettings" field in ${pnpmConfigLocation} cannot disable the shared PNPM lockfile.`
-        );
-      }
-      if (
-        pnpmWorkspaceSettings.gitBranchLockfile === true ||
-        pnpmWorkspaceSettings.mergeGitBranchLockfiles === true ||
-        (mergeGitBranchLockfilesBranchPattern !== undefined &&
-          (!Array.isArray(mergeGitBranchLockfilesBranchPattern) ||
-            mergeGitBranchLockfilesBranchPattern.length > 0))
-      ) {
-        throw new Error(
-          `Rush only synchronizes ${RushConstants.pnpmV3ShrinkwrapFilename}. Remove "gitBranchLockfile", ` +
-            `"mergeGitBranchLockfiles" and "mergeGitBranchLockfilesBranchPattern" from ` +
-            `"pnpmWorkspaceSettings" in ${pnpmConfigLocation}.`
-        );
-      }
-      if (
-        lockfileOptions &&
-        'format' in lockfileOptions &&
-        lockfileOptions.format === 'v13' &&
-        semver.gte(pnpmVersion, '12.19.0')
-      ) {
-        throw new Error(
-          `Rush cannot read the PNPM v13 lockfile format. Remove "lockfile.format" from ` +
-            `"pnpmWorkspaceSettings" in ${pnpmConfigLocation} or set it to "v9".`
-        );
-      }
-      if (typeof lockfileDir === 'string') {
-        const workspaceDir: string = subspace.getSubspaceTempFolderPath();
-        if (!Path.isEqual(workspaceDir, path.resolve(workspaceDir, lockfileDir))) {
-          throw new Error(
-            `The "lockfileDir" setting in ${pnpmConfigLocation} must point to the PNPM workspace root.`
-          );
-        }
-      }
+      InstallHelpers.validatePnpmLockfileSettings(
+        pnpmWorkspaceSettings,
+        pnpmVersion,
+        subspace.getSubspaceTempFolderPath(),
+        `"pnpmWorkspaceSettings" in ${pnpmConfigLocation}`
+      );
       workspaceFile.additionalSettings = pnpmWorkspaceSettings;
     }
 
@@ -485,6 +427,71 @@ export class InstallHelpers {
       configuredOverrides: globalOverrides,
       configuredPackageExtensions: globalPackageExtensions
     };
+  }
+
+  public static validatePnpmLockfileSettings(
+    settings: Record<string, unknown>,
+    pnpmVersion: string,
+    workspaceDir: string,
+    source: string
+  ): void {
+    const { lockfile, lockfileDir, mergeGitBranchLockfilesBranchPattern } = settings;
+    const lockfileOptions: object | undefined =
+      typeof lockfile === 'object' && lockfile !== null && !Array.isArray(lockfile) ? lockfile : undefined;
+    // PNPM versions interpret string booleans differently, even when quoted in the workspace YAML.
+    for (const settingName of [
+      'lockfile',
+      'packageLock',
+      'sharedWorkspaceLockfile',
+      'gitBranchLockfile',
+      'mergeGitBranchLockfiles'
+    ]) {
+      const value: unknown = settings[settingName];
+      if (
+        value !== undefined &&
+        typeof value !== 'boolean' &&
+        !(settingName === 'lockfile' && lockfileOptions)
+      ) {
+        throw new Error(
+          `The "${settingName}" setting in ${source} must be a ` +
+            `JSON boolean${settingName === 'lockfile' ? ' or a lockfile options object' : ''}.`
+        );
+      }
+    }
+    if (lockfile === false || settings.packageLock === false || settings.sharedWorkspaceLockfile === false) {
+      throw new Error(
+        `Settings in ${source} cannot disable the shared PNPM lockfile. ` +
+          `Check "lockfile", "packageLock" and "sharedWorkspaceLockfile".`
+      );
+    }
+    if (
+      settings.gitBranchLockfile === true ||
+      settings.mergeGitBranchLockfiles === true ||
+      (mergeGitBranchLockfilesBranchPattern !== undefined &&
+        (!Array.isArray(mergeGitBranchLockfilesBranchPattern) ||
+          mergeGitBranchLockfilesBranchPattern.length > 0))
+    ) {
+      throw new Error(
+        `Rush only synchronizes ${RushConstants.pnpmV3ShrinkwrapFilename}. Remove "gitBranchLockfile", ` +
+          `"mergeGitBranchLockfiles" and "mergeGitBranchLockfilesBranchPattern" from ${source}.`
+      );
+    }
+    if (
+      lockfileOptions &&
+      'format' in lockfileOptions &&
+      lockfileOptions.format === 'v13' &&
+      semver.gte(pnpmVersion, '12.19.0')
+    ) {
+      throw new Error(
+        `Rush cannot read the PNPM v13 lockfile format. Remove "lockfile.format" from ${source} or set it to "v9".`
+      );
+    }
+    if (
+      typeof lockfileDir === 'string' &&
+      !Path.isEqual(workspaceDir, path.resolve(workspaceDir, lockfileDir))
+    ) {
+      throw new Error(`The "lockfileDir" setting in ${source} must point to the PNPM workspace root.`);
+    }
   }
 
   /**

@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { FileSystem, JsonFile, JsonSchema, NewlineKind } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, JsonSchema, NewlineKind, Sort } from '@rushstack/node-core-library';
 
 import type { RushConfiguration } from '../api/RushConfiguration';
 import { PnpmShrinkwrapFile } from './pnpm/PnpmShrinkwrapFile';
@@ -32,6 +32,7 @@ interface IRepoStateJson {
    * A hash of the injected dependencies in related package.json
    */
   packageJsonInjectedDependenciesHash?: string;
+  packageJsonInjectedDependenciesHashByVariant?: Record<string, string>;
   /**
    * A hash of the PNPM catalog definitions
    */
@@ -50,6 +51,7 @@ export class RepoStateFile {
   #pnpmShrinkwrapHash: string | undefined;
   #preferredVersionsHash: string | undefined;
   #packageJsonInjectedDependenciesHash: string | undefined;
+  readonly #injectedHashesByVariant: Map<string, string>;
   #pnpmCatalogsHash: string | undefined;
   #isValid: boolean;
   #modified: boolean = false;
@@ -62,6 +64,9 @@ export class RepoStateFile {
   private constructor(repoStateJson: IRepoStateJson | undefined, isValid: boolean, filePath: string) {
     this.filePath = filePath;
     this.#isValid = isValid;
+    this.#injectedHashesByVariant = new Map(
+      Object.entries(repoStateJson?.packageJsonInjectedDependenciesHashByVariant ?? {})
+    );
 
     if (repoStateJson) {
       this.#pnpmShrinkwrapHash = repoStateJson.pnpmShrinkwrapHash;
@@ -86,10 +91,15 @@ export class RepoStateFile {
   }
 
   /**
-   * The hash of all preferred versions at the end of the last update.
+   * The hash of injected dependencies at the end of the last default-variant update.
    */
   public get packageJsonInjectedDependenciesHash(): string | undefined {
     return this.#packageJsonInjectedDependenciesHash;
+  }
+
+  /** @internal */
+  public _getInjectedDependenciesHash(variant: string | undefined): string | undefined {
+    return variant ? this.#injectedHashesByVariant.get(variant) : this.#packageJsonInjectedDependenciesHash;
   }
 
   /**
@@ -219,20 +229,23 @@ export class RepoStateFile {
       const packageJsonInjectedDependenciesHash: string | undefined =
         subspace.getPackageJsonInjectedDependenciesHash(variant);
 
-      // packageJsonInjectedDependenciesHash is undefined, means there is no injected dependencies for that subspace
-      // so we don't need to track the hash value for that subspace
-      if (
-        packageJsonInjectedDependenciesHash &&
-        packageJsonInjectedDependenciesHash !== this.#packageJsonInjectedDependenciesHash
-      ) {
-        this.#packageJsonInjectedDependenciesHash = packageJsonInjectedDependenciesHash;
+      // The subspace shim expands injected catalog references before PNPM sees them. Each lockfile
+      // needs its own record of those inputs, even though variants share this repo-state.json.
+      if (packageJsonInjectedDependenciesHash !== this._getInjectedDependenciesHash(variant)) {
+        if (!variant) {
+          this.#packageJsonInjectedDependenciesHash = packageJsonInjectedDependenciesHash;
+        } else if (packageJsonInjectedDependenciesHash) {
+          this.#injectedHashesByVariant.set(variant, packageJsonInjectedDependenciesHash);
+        } else {
+          this.#injectedHashesByVariant.delete(variant);
+        }
         this.#modified = true;
-      } else if (!packageJsonInjectedDependenciesHash && this.#packageJsonInjectedDependenciesHash) {
-        // if packageJsonInjectedDependenciesHash is undefined, but this._packageJsonInjectedDependenciesHash is not
-        // means users may turn off the injected installation
-        // so we will need to remove unused fields in repo-state.json as well
-        this.#packageJsonInjectedDependenciesHash = undefined;
-        this.#modified = true;
+      }
+      for (const name of this.#injectedHashesByVariant.keys()) {
+        if (!rushConfiguration.variants.has(name)) {
+          this.#injectedHashesByVariant.delete(name);
+          this.#modified = true;
+        }
       }
 
       // Track catalog hash to detect when catalog definitions change
@@ -279,6 +292,12 @@ export class RepoStateFile {
     }
     if (this.#packageJsonInjectedDependenciesHash) {
       repoStateJson.packageJsonInjectedDependenciesHash = this.#packageJsonInjectedDependenciesHash;
+    }
+    if (this.#injectedHashesByVariant.size) {
+      Sort.sortMapKeys(this.#injectedHashesByVariant);
+      repoStateJson.packageJsonInjectedDependenciesHashByVariant = Object.fromEntries(
+        this.#injectedHashesByVariant
+      );
     }
     if (this.#pnpmCatalogsHash) {
       repoStateJson.pnpmCatalogsHash = this.#pnpmCatalogsHash;

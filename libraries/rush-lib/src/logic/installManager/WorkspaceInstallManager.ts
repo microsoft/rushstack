@@ -118,6 +118,7 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
  */
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
+  #checkInjectedLockfileSettings: boolean = false;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -247,37 +248,29 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         shrinkwrapWarnings.push(`PNPM catalogs from ${RushConstants.pnpmConfigFilename} have been modified.`);
         shrinkwrapIsUpToDate = false;
       }
+    }
 
-      const stopwatch: Stopwatch = Stopwatch.start();
+    const stopwatch: Stopwatch = Stopwatch.start();
+    const injectedHash: string | undefined = subspace.getPackageJsonInjectedDependenciesHash(variant);
+    stopwatch.stop();
 
-      const packageJsonInjectedDependenciesHash: string | undefined =
-        subspace.getPackageJsonInjectedDependenciesHash(variant);
+    this._terminal.writeDebugLine(
+      `Total amount of time spent to hash related package.json files in the injected installation case: ${stopwatch.toString()}`
+    );
 
-      stopwatch.stop();
-
-      this._terminal.writeDebugLine(
-        `Total amount of time spent to hash related package.json files in the injected installation case: ${stopwatch.toString()}`
+    const recordedInjectedHash: string | undefined = repoState._getInjectedDependenciesHash(variant);
+    const injectedInputsChanged: boolean = injectedHash !== recordedInjectedHash;
+    this.#checkInjectedLockfileSettings =
+      pnpmMajor === 12 && allowShrinkwrapUpdates && !!shrinkwrapFile && injectedInputsChanged;
+    if (injectedHash && injectedInputsChanged) {
+      shrinkwrapWarnings.push(
+        `The recorded hash of injected dependencies does not match their package manifests and catalogs.`
       );
-
-      if (packageJsonInjectedDependenciesHash) {
-        // if packageJsonInjectedDependenciesHash exists
-        // make sure it matches the value in repoState
-        if (packageJsonInjectedDependenciesHash !== repoState.packageJsonInjectedDependenciesHash) {
-          shrinkwrapWarnings.push(`Some injected dependencies' package.json might have been modified.`);
-          shrinkwrapIsUpToDate = false;
-        }
-      } else {
-        // if packageJsonInjectedDependenciesHash not exists
-        // there is a situation that the subspace previously has injected dependencies but removed
-        // so we can check if the repoState up to date
-        if (repoState.packageJsonInjectedDependenciesHash !== undefined) {
-          shrinkwrapWarnings.push(
-            `It was detected that ${repoState.filePath} contains packageJsonInjectedDependenciesHash` +
-              ' but the injected dependencies feature is not enabled. You can manually remove this field in repo-state.json.' +
-              ' Or run rush update command to update the repo-state.json file.'
-          );
-        }
-      }
+      shrinkwrapIsUpToDate = false;
+    } else if (!injectedHash && recordedInjectedHash !== undefined) {
+      shrinkwrapWarnings.push(
+        `The ${repoState.filePath} file still tracks injected dependencies. Run "rush update" to refresh it.`
+      );
     }
 
     // Read the pnpm options in a single place, deriving the "pnpm" field for the common package.json
@@ -618,18 +611,40 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       packageManagerEnv.FORCE_COLOR = '1';
     }
 
-    const commonNodeModulesFolder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`;
-
+    const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+    const commonNodeModulesFolder: string = `${workingDirectory}/${RushConstants.nodeModulesFolderName}`;
+    const runPnpmConfigAsync = (args: string[]): Promise<string> =>
+      Utilities.executeCommandAndCaptureOutputAsync({
+        command: packageManagerFilename,
+        args: ['config', ...args],
+        workingDirectory,
+        environment: packageManagerEnv,
+        ...executionOptions
+      });
+    if (this.#checkInjectedLockfileSettings) {
+      // Injected catalog ranges aren't in the consumer's lockfile, and a compatible edit may
+      // legitimately keep it byte-identical. Verify that PNPM will target the shared lockfile.
+      const output: string = await runPnpmConfigAsync(['list', '--json']);
+      let settings: Record<string, unknown>;
+      try {
+        settings = JSON.parse(output);
+      } catch {
+        // Do not include excerpts of the user's PNPM configuration in the error.
+        throw new Error('Unable to read the lockfile settings from "pnpm config list --json".');
+      }
+      if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+        throw new Error('Expected "pnpm config list --json" to return a configuration object.');
+      }
+      InstallHelpers.validatePnpmLockfileSettings(
+        settings,
+        this.rushConfiguration.packageManagerToolVersion,
+        workingDirectory,
+        'the effective PNPM configuration (including environment variables)'
+      );
+    }
     if (this.#directLinks && semver.major(this.rushConfiguration.packageManagerToolVersion) === 12) {
-      const workingDirectory: string = subspace.getSubspaceTempFolderPath();
       await checkExternalVirtualStoreLayoutAsync(workingDirectory, (key) =>
-        Utilities.executeCommandAndCaptureOutputAsync({
-          command: packageManagerFilename,
-          args: ['config', 'get', '--json', key],
-          workingDirectory,
-          environment: packageManagerEnv,
-          ...executionOptions
-        })
+        runPnpmConfigAsync(['get', '--json', key])
       );
     }
 

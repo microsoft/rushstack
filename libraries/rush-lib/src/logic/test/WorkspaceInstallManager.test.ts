@@ -18,6 +18,7 @@ import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { Utilities } from '../../utilities/Utilities';
 
 class TestWorkspaceInstallManager extends WorkspaceInstallManager {
   public prepareCommonTempForTestAsync(
@@ -25,6 +26,10 @@ class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     shrinkwrapFile?: PnpmShrinkwrapFile
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
     return super.prepareCommonTempAsync(subspace, shrinkwrapFile);
+  }
+
+  public installForTestAsync(): Promise<void> {
+    return this.installAsync(false, this.options.subspace);
   }
 }
 
@@ -128,16 +133,25 @@ describe(WorkspaceInstallManager.name, () => {
     async function prepareFixtureRepoAsync(options: {
       pnpmStore?: PnpmStoreLocation;
       pnpmVersion?: string;
+      injected?: boolean;
     }): Promise<RushConfiguration> {
       const repoPath: string = `${tempFolderPath}/repo`;
       await FileSystem.copyFilesAsync({
-        sourcePath: fixtureRepoPath,
+        sourcePath: options.injected
+          ? `${__dirname}/../pnpm/test/repoWithInjectedSubspaceCatalogs`
+          : fixtureRepoPath,
         destinationPath: repoPath
       });
 
       const rushJsonPath: string = `${repoPath}/rush.json`;
       const rushJson: Record<string, unknown> = await JsonFile.loadAsync(rushJsonPath);
       rushJson.pnpmVersion = options.pnpmVersion ?? '10.12.1';
+      if (options.injected) {
+        rushJson.variants = [{ variantName: 'canary', description: 'Canary' }];
+        await FileSystem.ensureFolderAsync(
+          `${repoPath}/common/config/subspaces/consumer-subspace/variants/canary`
+        );
+      }
       await JsonFile.saveAsync(rushJson, rushJsonPath, { updateExistingFile: true });
 
       const commonPnpmConfigPath: string = `${repoPath}/common/config/rush/pnpm-config.json`;
@@ -154,7 +168,11 @@ describe(WorkspaceInstallManager.name, () => {
       return rushConfiguration;
     }
 
-    function createInstallManager(rushConfiguration: RushConfiguration): TestWorkspaceInstallManager {
+    function createInstallManager(
+      rushConfiguration: RushConfiguration,
+      subspace: Subspace = rushConfiguration.defaultSubspace,
+      variant?: string
+    ): TestWorkspaceInstallManager {
       const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
       const options: IInstallManagerOptions = {
         debug: false,
@@ -167,11 +185,11 @@ describe(WorkspaceInstallManager.name, () => {
         offline: false,
         networkConcurrency: undefined,
         collectLogFile: false,
-        variant: undefined,
+        variant,
         maxInstallAttempts: 1,
         pnpmFilterArgumentValues: [],
         selectedProjects: new Set(rushConfiguration.projects),
-        subspace: rushConfiguration.defaultSubspace,
+        subspace,
         terminal
       };
       const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
@@ -220,6 +238,69 @@ importers:
         shrinkwrapIsUpToDate: false,
         shrinkwrapWarnings: ['PNPM catalogs from pnpm-config.json have been modified.']
       });
+    });
+
+    it.each([
+      { updated: 'canary', stale: undefined, settings: { lockfile: false } },
+      { updated: undefined, stale: 'canary', settings: { sharedWorkspaceLockfile: false } }
+    ])('checks injected catalog inputs independently for %j', async ({ updated, stale, settings }) => {
+      const config: RushConfiguration = await prepareFixtureRepoAsync({
+        injected: true,
+        pnpmVersion: '12.24.0'
+      });
+      const consumer: Subspace = config.getSubspace('consumer-subspace');
+      await FileSystem.ensureFolderAsync(consumer.getSubspaceTempFolderPath());
+      // Preparation here runs without the global shim, so the importer still uses workspace:*.
+      // Only the consumer's catalog appears in the lockfile.
+      const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+        `lockfileVersion: '9.0'
+catalogs: { default: { lodash: { specifier: ^3.10.1, version: 3.10.1 } } }
+importers:
+  .: {}
+  ../../../catalog-consumer:
+    dependencies:
+      catalog-provider: { specifier: 'workspace:*', version: 'file:../../../catalog-provider' }
+      lodash: { specifier: 'catalog:', version: 3.10.1 }
+    dependenciesMeta:
+      catalog-provider: { injected: true }
+`,
+        { subspaceHasNoProjects: false }
+      );
+      consumer.getRepoState().refreshState(config, consumer);
+      consumer.getRepoState().refreshState(config, consumer, 'canary');
+      config.pnpmOptions.globalCatalogs!.default.semver = '~7.6.0';
+      await config.pnpmOptions.updateGlobalCatalogsAsync(config.pnpmOptions.globalCatalogs);
+      consumer.getRepoState().refreshState(config, consumer, updated);
+
+      const reloaded: RushConfiguration = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
+      const subspace: Subspace = reloaded.getSubspace('consumer-subspace');
+      const currentManager: TestWorkspaceInstallManager = createInstallManager(reloaded, subspace, updated);
+      await expect(currentManager.prepareCommonTempForTestAsync(subspace, lockfile)).resolves.toEqual({
+        shrinkwrapIsUpToDate: true,
+        shrinkwrapWarnings: []
+      });
+      const staleManager: TestWorkspaceInstallManager = createInstallManager(reloaded, subspace, stale);
+      await expect(staleManager.prepareCommonTempForTestAsync(subspace, lockfile)).resolves.toEqual({
+        shrinkwrapIsUpToDate: false,
+        shrinkwrapWarnings: [expect.stringContaining('injected dependencies')]
+      });
+
+      const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      const query: jest.SpyInstance = jest.spyOn(Utilities, 'executeCommandAndCaptureOutputAsync');
+      await currentManager.installForTestAsync();
+      expect(query).not.toHaveBeenCalled();
+      run.mockClear();
+      query.mockResolvedValue(JSON.stringify(settings));
+      await expect(staleManager.installForTestAsync()).rejects.toThrow(
+        'cannot disable the shared PNPM lockfile'
+      );
+      expect(query).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: ['config', 'list', '--json'],
+          workingDirectory: subspace.getSubspaceTempFolderPath()
+        })
+      );
+      expect(run).not.toHaveBeenCalled();
     });
 
     it.each([

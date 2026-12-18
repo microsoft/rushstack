@@ -69,6 +69,17 @@ the new field.
    depends on that published parent, PNPM can also install dependencies of the redirected
    workspace project, even though Rush did not add it to the filter.
 
+### PNPM catalogs and installation variants
+
+After changing a catalog, run `rush update` for the default installation and `rush update --variant <name>`
+for each affected named variant. Include subspaces that inject a project using the changed catalog, even
+if their own catalog definitions did not change. The injected project's catalog references are resolved
+before PNPM writes the consumer's lockfile.
+
+Rush now records injected dependency hashes separately for named variants in `repo-state.json`. Run
+`rush update --variant <name>` once for each existing named variant with injected dependencies and
+commit the updated state. Default installations keep the existing hash field.
+
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
 PNPM 11.5.3 stopped expanding environment variables in registry credentials and request destinations
