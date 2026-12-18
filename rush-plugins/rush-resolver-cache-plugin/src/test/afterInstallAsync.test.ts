@@ -448,12 +448,20 @@ describe(afterInstallAsync.name, () => {
       const packageRoot: string = await createPackageAsync(key, 120, `${workspace}/node_modules/.pnpm`);
       const outerRoot: string = `${packageRoot}/outer`;
       const innerRoot: string = `${outerRoot}/inner`;
-      await FileSystem.writeFileAsync(`${outerRoot}/package.json`, outerNamed ? '{"name":"outer-name"}' : '{}', {
-        ensureFolderExists: true
-      });
-      await FileSystem.writeFileAsync(`${innerRoot}/package.json`, innerNamed ? '{"name":"inner-name"}' : '{}', {
-        ensureFolderExists: true
-      });
+      await FileSystem.writeFileAsync(
+        `${outerRoot}/package.json`,
+        outerNamed ? '{"name":"outer-name"}' : '{}',
+        {
+          ensureFolderExists: true
+        }
+      );
+      await FileSystem.writeFileAsync(
+        `${innerRoot}/package.json`,
+        innerNamed ? '{"name":"inner-name"}' : '{}',
+        {
+          ensureFolderExists: true
+        }
+      );
       await FileSystem.writeFileAsync(`${innerRoot}/nested/package.json`, '{"type":"module"}', {
         ensureFolderExists: true
       });
