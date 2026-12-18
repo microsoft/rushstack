@@ -153,23 +153,23 @@ describe(PnpmOptionsConfiguration.name, () => {
 
   it.each([
     ['catalogs', 'Use "globalCatalogs" instead.'],
-    ['enableGlobalVirtualStore', 'Use the RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE environment variable instead.'],
+    [
+      'enableGlobalVirtualStore',
+      'Use the RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE environment variable instead.'
+    ],
     ['overrides', 'Use "globalOverrides" instead.'],
     ['packages', 'Rush adds the projects from rush.json.']
-  ])(
-    'rejects the "%s" setting in pnpmWorkspaceSettings',
-    (settingName: string, expectedGuidance: string) => {
-      expect(() =>
-        PnpmOptionsConfiguration.loadFromJsonObject(
-          { pnpmWorkspaceSettings: { [settingName]: {} } },
-          fakeCommonTempFolder
-        )
-      ).toThrow(
-        `The "${settingName}" setting cannot be specified in the "pnpmWorkspaceSettings" field of ` +
-          `pnpm-config.json because Rush provides it to PNPM. ${expectedGuidance}`
-      );
-    }
-  );
+  ])('rejects the "%s" setting in pnpmWorkspaceSettings', (settingName: string, expectedGuidance: string) => {
+    expect(() =>
+      PnpmOptionsConfiguration.loadFromJsonObject(
+        { pnpmWorkspaceSettings: { [settingName]: {} } },
+        fakeCommonTempFolder
+      )
+    ).toThrow(
+      `The "${settingName}" setting cannot be specified in the "pnpmWorkspaceSettings" field of ` +
+        `pnpm-config.json because Rush provides it to PNPM. ${expectedGuidance}`
+    );
+  });
 
   it.each(['allowBuilds', 'onlyBuiltDependencies', 'neverBuiltDependencies'])(
     'explains the PNPM 10 and 11 alternatives for "%s" in pnpmWorkspaceSettings',
@@ -180,7 +180,23 @@ describe(PnpmOptionsConfiguration.name, () => {
           fakeCommonTempFolder
         )
       ).toThrow(
-        /PNPM 10\.x.*"globalOnlyBuiltDependencies".*"globalNeverBuiltDependencies".*PNPM 11.*"globalAllowBuilds"/
+        /PNPM 10\.x.*"globalOnlyBuiltDependencies".*"globalNeverBuiltDependencies".*PNPM 10\.26.*PNPM 11.*"globalAllowBuilds"/
+      );
+    }
+  );
+
+  it.each(['globalOnlyBuiltDependencies', 'globalNeverBuiltDependencies'])(
+    'rejects "%s" combined with "globalAllowBuilds"',
+    (legacySettingName: string) => {
+      // PNPM 10.26 and newer fails with CONFIG_CONFLICT_BUILT_DEPENDENCIES for the neverBuiltDependencies
+      // combination, and merges the others in a way that is hard to reason about
+      expect(() =>
+        PnpmOptionsConfiguration.loadFromJsonObject(
+          { [legacySettingName]: ['esbuild'], globalAllowBuilds: { fsevents: false } },
+          fakeCommonTempFolder
+        )
+      ).toThrow(
+        new RegExp(`"${legacySettingName}" and "globalAllowBuilds" settings cannot both be specified`)
       );
     }
   );
@@ -449,6 +465,124 @@ describe(PnpmOptionsConfiguration.name, () => {
         'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json'
       );
       expect(savedConfigJson.globalOnlyBuiltDependencies).toBeUndefined();
+    });
+  });
+
+  describe('updateGlobalAllowBuildsAsync', () => {
+    const SCHEMA_URL: string = 'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json';
+
+    async function loadConfigAsync(
+      initialConfig: Record<string, unknown>
+    ): Promise<{ pnpmConfiguration: PnpmOptionsConfiguration; testConfigPath: string }> {
+      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-allow-builds.json`;
+      await JsonFile.saveAsync(initialConfig, testConfigPath, { ensureFolderExists: true });
+      return {
+        pnpmConfiguration: PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+          testConfigPath,
+          fakeCommonTempFolder
+        ),
+        testConfigPath
+      };
+    }
+
+    it('saves a pnpm-config.json that has no $schema property and updates the loaded settings', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
+
+      await pnpmConfiguration.updateGlobalAllowBuildsAsync({ esbuild: true, fsevents: false });
+
+      // An immediate in-process "rush update" reads the same instance, so it must see the new value
+      expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalAllowBuilds)).toEqual({
+        esbuild: true,
+        fsevents: false
+      });
+      const savedConfig = await JsonFile.loadAsync(testConfigPath);
+      expect(savedConfig).toEqual({
+        useWorkspaces: true,
+        globalAllowBuilds: { esbuild: true, fsevents: false }
+      });
+      expect(
+        TestUtilities.stripAnnotations(
+          PnpmOptionsConfiguration.loadFromJsonFileOrThrow(testConfigPath, fakeCommonTempFolder)
+            .globalAllowBuilds
+        )
+      ).toEqual({ esbuild: true, fsevents: false });
+    });
+
+    it('preserves the $schema property', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ $schema: SCHEMA_URL });
+
+      await pnpmConfiguration.updateGlobalAllowBuildsAsync({ esbuild: true });
+
+      expect((await JsonFile.loadAsync(testConfigPath)).$schema).toBe(SCHEMA_URL);
+    });
+
+    it('replaces the legacy lists, which cannot be combined with globalAllowBuilds', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({
+        globalOnlyBuiltDependencies: ['esbuild'],
+        globalNeverBuiltDependencies: ['fsevents']
+      });
+
+      await pnpmConfiguration.updateGlobalAllowBuildsAsync({ esbuild: true, fsevents: false, core: true });
+
+      expect(pnpmConfiguration.globalOnlyBuiltDependencies).toBeUndefined();
+      expect(pnpmConfiguration.globalNeverBuiltDependencies).toBeUndefined();
+      const savedConfig = await JsonFile.loadAsync(testConfigPath);
+      expect(savedConfig).toEqual({ globalAllowBuilds: { esbuild: true, fsevents: false, core: true } });
+      expect(() =>
+        PnpmOptionsConfiguration.loadFromJsonFileOrThrow(testConfigPath, fakeCommonTempFolder)
+      ).not.toThrow();
+    });
+
+    it('removes globalAllowBuilds when called with undefined', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({
+        globalAllowBuilds: { esbuild: true }
+      });
+
+      await pnpmConfiguration.updateGlobalAllowBuildsAsync(undefined);
+
+      expect(pnpmConfiguration.globalAllowBuilds).toBeUndefined();
+      expect((await JsonFile.loadAsync(testConfigPath)).globalAllowBuilds).toBeUndefined();
+    });
+
+    it('does not change the loaded settings when the file cannot be saved', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({
+        globalOnlyBuiltDependencies: ['esbuild']
+      });
+      const saveSpy: jest.SpyInstance = jest
+        .spyOn(JsonFile, 'saveAsync')
+        .mockRejectedValueOnce(new Error('disk full'));
+      try {
+        await expect(pnpmConfiguration.updateGlobalAllowBuildsAsync({ esbuild: true })).rejects.toThrow(
+          'disk full'
+        );
+      } finally {
+        saveSpy.mockRestore();
+      }
+
+      expect(pnpmConfiguration.globalAllowBuilds).toBeUndefined();
+      expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalOnlyBuiltDependencies)).toEqual([
+        'esbuild'
+      ]);
+      expect((await JsonFile.loadAsync(testConfigPath)).globalOnlyBuiltDependencies).toEqual(['esbuild']);
+    });
+
+    it('refuses to save a legacy list next to globalAllowBuilds', async () => {
+      const { pnpmConfiguration } = await loadConfigAsync({ globalAllowBuilds: { esbuild: true } });
+
+      await expect(pnpmConfiguration.updateGlobalOnlyBuiltDependenciesAsync(['esbuild'])).rejects.toThrow(
+        /"globalAllowBuilds" is specified/
+      );
+    });
+
+    it('updates the loaded legacy list so a following install sees it', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
+
+      await pnpmConfiguration.updateGlobalOnlyBuiltDependenciesAsync(['esbuild']);
+
+      expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalOnlyBuiltDependencies)).toEqual([
+        'esbuild'
+      ]);
+      expect((await JsonFile.loadAsync(testConfigPath)).globalOnlyBuiltDependencies).toEqual(['esbuild']);
     });
   });
 });

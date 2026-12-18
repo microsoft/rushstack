@@ -86,7 +86,7 @@ export interface IRushPnpmCommandLineParserTestOptions {
   terminal: ITerminal;
 }
 
-function _reportErrorAndSetExitCode(error: Error, terminal: ITerminal, debugEnabled: boolean): never {
+function _reportError(error: Error, terminal: ITerminal, debugEnabled: boolean): void {
   if (!(error instanceof AlreadyReportedError)) {
     const prefix: string = 'ERROR: ';
     terminal.writeErrorLine('\n' + PrintUtilities.wrapWords(prefix + error.message));
@@ -97,7 +97,10 @@ function _reportErrorAndSetExitCode(error: Error, terminal: ITerminal, debugEnab
     // would show for an uncaught error
     terminal.writeErrorLine('\n' + error.stack);
   }
+}
 
+function _reportErrorAndSetExitCode(error: Error, terminal: ITerminal, debugEnabled: boolean): never {
+  _reportError(error, terminal, debugEnabled);
   process.exit(process.exitCode ?? 1);
 }
 
@@ -242,10 +245,14 @@ export class RushPnpmCommandLineParser {
    * Exercises argument validation without invoking the side-effectful constructor.
    * @internal
    */
-  public static async _validatePnpmUsageForTestingAsync(pnpmArgs: string[]): Promise<void> {
+  public static async _validatePnpmUsageForTestingAsync(
+    pnpmArgs: string[],
+    testOptions?: Pick<IRushPnpmCommandLineParserTestOptions, 'rushConfiguration' | 'subspace'>
+  ): Promise<void> {
     const terminal: Terminal = new Terminal(new ConsoleTerminalProvider());
-    const rushConfiguration: RushConfiguration = Object.create(RushConfiguration.prototype);
-    const subspace: Subspace = Object.create(null);
+    const rushConfiguration: RushConfiguration =
+      testOptions?.rushConfiguration ?? Object.create(RushConfiguration.prototype);
+    const subspace: Subspace = testOptions?.subspace ?? Object.create(null);
     const parser: RushPnpmCommandLineParser = new RushPnpmCommandLineParser({}, terminal, false, {
       commandName: '',
       doRushUpdateAsync: async () => {},
@@ -254,6 +261,20 @@ export class RushPnpmCommandLineParser {
       terminal
     });
     await parser.#validatePnpmUsageAsync(pnpmArgs);
+  }
+
+  /**
+   * Exercises the whole command, including the synchronization that follows it, with controlled dependencies.
+   * @internal
+   */
+  public static async _runForTestingAsync(testOptions: IRushPnpmCommandLineParserTestOptions): Promise<void> {
+    const parser: RushPnpmCommandLineParser = new RushPnpmCommandLineParser(
+      {},
+      testOptions.terminal,
+      false,
+      testOptions
+    );
+    await parser.executeAsync();
   }
 
   /**
@@ -296,7 +317,13 @@ export class RushPnpmCommandLineParser {
     await this.#executeAsync();
 
     if (process.exitCode === 0) {
-      await this.#postExecuteAsync();
+      try {
+        await this.#postExecuteAsync();
+      } catch (error) {
+        // PNPM already succeeded, but Rush could not record its result, so the command did not succeed
+        process.exitCode = 1;
+        _reportError(error as Error, this.#terminal, this.#debugEnabled);
+      }
     }
   }
 
@@ -489,6 +516,8 @@ export class RushPnpmCommandLineParser {
             );
             throw new AlreadyReportedError();
           }
+          // Reject before PNPM runs, because it would run the approved build scripts without Rush recording them
+          this.#getApproveBuildsPnpmOptionsOrThrow();
           break;
         }
 
@@ -549,6 +578,14 @@ export class RushPnpmCommandLineParser {
       pnpmEnvironmentMap.set(`${pnpmConfigPrefix}STATE_DIR`, rushConfiguration.pnpmOptions.pnpmStorePath);
     }
 
+    if (isPnpm11OrNewer) {
+      // "rush install" passes this setting on the command line (defaulting to false), and PNPM 11 and newer
+      // reject a lockfile that was generated with a different value (ERR_PNPM_LOCKFILE_CONFIG_MISMATCH).
+      pnpmEnvironmentMap.set(
+        'PNPM_CONFIG_AUTO_INSTALL_PEERS',
+        String(rushConfiguration.pnpmOptions.autoInstallPeers ?? false)
+      );
+    }
     if (rushConfiguration.pnpmOptions.environmentVariables) {
       const environmentVariables: NonNullable<PnpmOptionsConfiguration['environmentVariables']> =
         isPnpm11OrNewer
@@ -712,63 +749,7 @@ export class RushPnpmCommandLineParser {
         break;
       }
       case 'approve-builds': {
-        if (this.#subspace.getPnpmOptions() === undefined) {
-          const subspaceConfigFolder: string = this.#subspace.getSubspaceConfigFolderPath();
-          this.#terminal.writeErrorLine(
-            `The "rush-pnpm approve-builds" command cannot proceed without a pnpm-config.json file.` +
-              `  Create one in this folder: ${subspaceConfigFolder}`
-          );
-          break;
-        }
-
-        const pnpmOptions: PnpmOptionsConfiguration | undefined = this.#subspace.getPnpmOptions();
-        const pnpmVersion: string = this.#rushConfiguration.packageManagerToolVersion;
-        const semver: typeof import('semver') = await import('semver');
-
-        if (semver.gte(pnpmVersion, '11.0.0')) {
-          // PNPM 11+ uses allowBuilds in pnpm-workspace.yaml instead of onlyBuiltDependencies in package.json
-          const workspaceFile: PnpmWorkspaceFile | undefined = await PnpmWorkspaceFile.tryLoadAsync(
-            `${subspaceTempFolder}/${RushConstants.pnpmWorkspaceFileName}`
-          );
-          const newGlobalAllowBuilds: Record<string, boolean> | undefined = workspaceFile?.allowBuilds;
-          const currentGlobalAllowBuilds: Record<string, boolean> | undefined =
-            pnpmOptions?.globalAllowBuilds;
-
-          if (!Objects.areDeepEqual(currentGlobalAllowBuilds, newGlobalAllowBuilds)) {
-            // Update allowBuilds to pnpm configuration file
-            pnpmOptions?.updateGlobalAllowBuilds(newGlobalAllowBuilds);
-
-            // Rerun installation to update
-            await this.#doRushUpdateAsync();
-
-            this.#terminal.writeWarningLine(
-              `Rush refreshed the ${RushConstants.pnpmConfigFilename} and shrinkwrap file.\n` +
-                '  Please commit this change to Git.'
-            );
-          }
-        } else {
-          // PNPM 10.x uses onlyBuiltDependencies in package.json
-          // Example: "C:\MyRepo\common\temp\package.json"
-          const commonPackageJsonFilename: string = `${subspaceTempFolder}/${FileConstants.PackageJson}`;
-          const commonPackageJson: JsonObject = await JsonFile.loadAsync(commonPackageJsonFilename);
-          const newGlobalOnlyBuiltDependencies: string[] | undefined =
-            commonPackageJson?.pnpm?.onlyBuiltDependencies;
-          const currentGlobalOnlyBuiltDependencies: string[] | undefined =
-            pnpmOptions?.globalOnlyBuiltDependencies;
-
-          if (!Objects.areDeepEqual(currentGlobalOnlyBuiltDependencies, newGlobalOnlyBuiltDependencies)) {
-            // Update onlyBuiltDependencies to pnpm configuration file
-            await pnpmOptions?.updateGlobalOnlyBuiltDependenciesAsync(newGlobalOnlyBuiltDependencies);
-
-            // Rerun installation to update
-            await this.#doRushUpdateAsync();
-
-            this.#terminal.writeWarningLine(
-              `Rush refreshed the ${RushConstants.pnpmConfigFilename} and shrinkwrap file.\n` +
-                '  Please commit this change to Git.'
-            );
-          }
-        }
+        await this.#syncApprovedBuildsAsync(subspaceTempFolder);
         break;
       }
       case 'update':
@@ -828,6 +809,158 @@ export class RushPnpmCommandLineParser {
         break;
       }
     }
+  }
+
+  /**
+   * Returns the pnpm-config.json settings that belong to this subspace alone, which is the only place that
+   * "rush-pnpm approve-builds" can record approvals. If the subspace falls back to a pnpm-config.json that other
+   * subspaces also use, recording the approvals there would also allow the build scripts in those subspaces.
+   */
+  #getApproveBuildsPnpmOptionsOrThrow(): PnpmOptionsConfiguration {
+    const subspace: Subspace = this.#subspace;
+    const pnpmOptions: PnpmOptionsConfiguration | undefined = subspace.getPnpmOptions();
+    if (pnpmOptions) {
+      return pnpmOptions;
+    }
+
+    const subspaceConfigFolder: string = subspace.getSubspaceConfigFolderPath();
+    if (!this.#rushConfiguration.subspacesFeatureEnabled) {
+      throw new Error(
+        `The "rush-pnpm approve-builds" command cannot proceed without a pnpm-config.json file.` +
+          `  Create one in this folder: ${subspaceConfigFolder}`
+      );
+    }
+
+    const { pnpmConfigFilePath } = getEffectivePnpmOptions(subspace, this.#rushConfiguration);
+    const otherSubspaces: Subspace[] = getOtherSubspacesSharingPnpmConfig(subspace, this.#rushConfiguration);
+    const sharedWith: string =
+      otherSubspaces.length > 0
+        ? `also used by the ${otherSubspaces.map((otherSubspace) => `"${otherSubspace.subspaceName}"`).join(', ')} subspace`
+        : 'shared by the subspaces that have no pnpm-config.json of their own';
+    throw new Error(
+      `The "rush-pnpm approve-builds" command cannot proceed because the "${subspace.subspaceName}" subspace ` +
+        `has no pnpm-config.json file of its own. It uses ${pnpmConfigFilePath}, which is ${sharedWith}, ` +
+        `so approving build scripts would also allow them in those subspaces.` +
+        `  To record the approvals for this subspace only, create a pnpm-config.json file in this folder: ` +
+        subspaceConfigFolder
+    );
+  }
+
+  async #syncApprovedBuildsAsync(subspaceTempFolder: string): Promise<void> {
+    const pnpmOptions: PnpmOptionsConfiguration = this.#getApproveBuildsPnpmOptionsOrThrow();
+    const pnpmVersion: string = this.#rushConfiguration.packageManagerToolVersion;
+    const semver: typeof import('semver') = await import('semver');
+    const isPnpm11: boolean = semver.gte(pnpmVersion, '11.0.0');
+    const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
+
+    if (
+      !isPnpm11 &&
+      (semver.lt(pnpmVersion, '10.26.0') || globalOnlyBuiltDependencies || globalNeverBuiltDependencies)
+    ) {
+      // PNPM 10.x with the legacy lists uses onlyBuiltDependencies in package.json
+      // Example: "C:\MyRepo\common\temp\package.json"
+      const commonPackageJsonFilename: string = `${subspaceTempFolder}/${FileConstants.PackageJson}`;
+      const commonPackageJson: JsonObject = await JsonFile.loadAsync(commonPackageJsonFilename);
+      const newGlobalOnlyBuiltDependencies: string[] | undefined =
+        commonPackageJson?.pnpm?.onlyBuiltDependencies;
+      const currentGlobalOnlyBuiltDependencies: string[] | undefined = globalOnlyBuiltDependencies;
+
+      if (!Objects.areDeepEqual(currentGlobalOnlyBuiltDependencies, newGlobalOnlyBuiltDependencies)) {
+        // Update onlyBuiltDependencies to pnpm configuration file
+        await pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync(newGlobalOnlyBuiltDependencies);
+
+        // Rerun installation to update
+        await this.#doRushUpdateAsync();
+
+        this.#terminal.writeWarningLine(
+          `Rush refreshed the ${RushConstants.pnpmConfigFilename} and shrinkwrap file.\n` +
+            '  Please commit this change to Git.'
+        );
+      }
+      return;
+    }
+
+    // PNPM 11+ and PNPM 10.26+ without the legacy lists use allowBuilds in pnpm-workspace.yaml
+    const workspaceYamlFilename: string = `${subspaceTempFolder}/${RushConstants.pnpmWorkspaceFileName}`;
+    const workspaceFile: PnpmWorkspaceFile | undefined =
+      await PnpmWorkspaceFile.tryLoadAsync(workspaceYamlFilename);
+
+    // PNPM 11+ ignores the legacy lists in pnpm-config.json, so Rush installed them as allowBuilds entries
+    // and PNPM approved against those. Saving allowBuilds replaces the lists.
+    let currentAllowBuilds: Record<string, boolean> | undefined = pnpmOptions.globalAllowBuilds;
+    if (!currentAllowBuilds && (globalOnlyBuiltDependencies || globalNeverBuiltDependencies)) {
+      currentAllowBuilds = {};
+      for (const packageName of globalOnlyBuiltDependencies ?? []) {
+        currentAllowBuilds[packageName] = true;
+      }
+      for (const packageName of globalNeverBuiltDependencies ?? []) {
+        currentAllowBuilds[packageName] = false;
+      }
+    }
+
+    // Approving never removes an entry, so a settings mismatch cannot make the policy less restrictive
+    const approvedAllowBuilds: Record<string, boolean> = {};
+    for (const allowBuilds of [currentAllowBuilds, workspaceFile?.allowBuilds]) {
+      for (const [packageName, allowed] of Object.entries(allowBuilds ?? {})) {
+        approvedAllowBuilds[packageName] = allowed;
+      }
+    }
+
+    if (!isPnpm11) {
+      // PNPM 10 records the approvals as lists in the "pnpm" field of package.json instead of allowBuilds
+      const commonPackageJson: JsonObject = await JsonFile.loadAsync(
+        `${subspaceTempFolder}/${FileConstants.PackageJson}`
+      );
+      const workspaceSettingsIgnoredBuilds: unknown =
+        pnpmOptions.pnpmWorkspaceSettings?.ignoredBuiltDependencies;
+      const ignoredBuiltDependencies: Set<string> = new Set(
+        Array.isArray(workspaceSettingsIgnoredBuilds) ? workspaceSettingsIgnoredBuilds : []
+      );
+      for (const packageName of (commonPackageJson?.pnpm?.onlyBuiltDependencies as string[]) ?? []) {
+        if (approvedAllowBuilds[packageName] === undefined) {
+          approvedAllowBuilds[packageName] = true;
+        } else if (approvedAllowBuilds[packageName] === false) {
+          this.#terminal.writeWarningLine(
+            `PNPM approved "${packageName}", but "globalAllowBuilds" in ${RushConstants.pnpmConfigFilename} ` +
+              `denies it.  Rush kept the denial; set it to true to allow its build scripts.`
+          );
+        }
+      }
+      for (const packageName of (commonPackageJson?.pnpm?.ignoredBuiltDependencies as string[]) ?? []) {
+        // "pnpmWorkspaceSettings.ignoredBuiltDependencies" is already recorded and can stay where it is
+        if (!ignoredBuiltDependencies.has(packageName) && approvedAllowBuilds[packageName] === undefined) {
+          approvedAllowBuilds[packageName] = false;
+        }
+      }
+    }
+
+    const newAllowBuilds: Record<string, boolean> | undefined =
+      Object.keys(approvedAllowBuilds).length > 0 ? approvedAllowBuilds : undefined;
+    if (Objects.areDeepEqual(currentAllowBuilds, newAllowBuilds)) {
+      return;
+    }
+
+    // Update allowBuilds to pnpm configuration file
+    await pnpmOptions.updateGlobalAllowBuildsAsync(newAllowBuilds);
+
+    // Rerun installation to update
+    await this.#doRushUpdateAsync();
+
+    const installedWorkspaceFile: PnpmWorkspaceFile | undefined =
+      await PnpmWorkspaceFile.tryLoadAsync(workspaceYamlFilename);
+    for (const [packageName, allowed] of Object.entries(newAllowBuilds ?? {})) {
+      if (installedWorkspaceFile?.allowBuilds?.[packageName] !== allowed) {
+        throw new Error(
+          `Rush saved "${packageName}": ${allowed} in ${RushConstants.pnpmConfigFilename}, but the installation ` +
+            `did not apply it to ${workspaceYamlFilename}.`
+        );
+      }
+    }
+
+    this.#terminal.writeWarningLine(
+      `Rush refreshed the ${RushConstants.pnpmConfigFilename} and shrinkwrap file.\n` +
+        '  Please commit this change to Git.'
+    );
   }
 
   async #doRushUpdateAsync(): Promise<void> {

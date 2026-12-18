@@ -1694,12 +1694,12 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     readonly alwaysFullInstall: boolean | undefined;
     readonly alwaysInjectDependenciesFromOtherSubspaces: boolean | undefined;
     readonly autoInstallPeers: boolean | undefined;
-    readonly globalAllowBuilds: Record<string, boolean> | undefined;
+    get globalAllowBuilds(): Record<string, boolean> | undefined;
     readonly globalAllowedDeprecatedVersions: Record<string, string> | undefined;
     get globalCatalogs(): Record<string, Record<string, string>> | undefined;
     readonly globalIgnoredOptionalDependencies: string[] | undefined;
-    readonly globalNeverBuiltDependencies: string[] | undefined;
-    readonly globalOnlyBuiltDependencies: string[] | undefined;
+    get globalNeverBuiltDependencies(): string[] | undefined;
+    get globalOnlyBuiltDependencies(): string[] | undefined;
     readonly globalOverrides: Record<string, string> | undefined;
     readonly globalPackageExtensions: Record<string, IPnpmPackageExtension> | undefined;
     get globalPatchedDependencies(): Record<string, string> | undefined;
@@ -1725,7 +1725,9 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     readonly trustPolicyExclude: string[] | undefined;
     readonly trustPolicyIgnoreAfterMinutes: number | undefined;
     readonly unsupportedPackageJsonSettings: unknown | undefined;
+    // @deprecated
     updateGlobalAllowBuilds(allowBuilds: Record<string, boolean> | undefined): void;
+    updateGlobalAllowBuildsAsync(allowBuilds: Record<string, boolean> | undefined): Promise<void>;
     updateGlobalCatalogsAsync(catalogs: Record<string, Record<string, string>> | undefined): Promise<void>;
     // @deprecated
     updateGlobalOnlyBuiltDependencies(onlyBuiltDependencies: string[] | undefined): void;
