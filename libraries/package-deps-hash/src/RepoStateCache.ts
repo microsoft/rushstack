@@ -82,6 +82,13 @@ const PRIVATE_INDEX_STATUS_OPTIONS: readonly string[] = [
   // Git would save the shared part of a split index in the Git folder of the repository
   '-c',
   'core.splitIndex=false',
+  // The copy of the index is private, so check every recorded stat field, whatever the repository configures.
+  // Otherwise, with "core.checkStat=minimal" and "core.trustctime=false", Git compares only the whole seconds of
+  // the modification time and the size, and misses an edit that keeps both.
+  '-c',
+  'core.checkStat=default',
+  '-c',
+  'core.trustctime=true',
   // On Windows, the untracked cache can miss an untracked file in a new folder, so Git examines every folder there
   ...(process.platform === 'win32' ? ['-c', 'core.untrackedCache=false'] : [])
 ];
