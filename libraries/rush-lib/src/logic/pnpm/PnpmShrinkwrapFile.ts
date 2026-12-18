@@ -990,7 +990,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     project: RushConfigurationProject,
     subspace: Subspace,
     variant: string | undefined,
-    overrides: PnpmOverrides = new PnpmOverrides(this.overrides)
+    overrides: PnpmOverrides = new PnpmOverrides(
+      this.overrides,
+      project.rushConfiguration.packageManagerToolVersion
+    )
   ): Promise<boolean> {
     const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
     const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
@@ -1079,7 +1082,6 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     const pnpmVersion: string = project.rushConfiguration.packageManagerToolVersion;
     const resolveOverride: ResolvePnpmOverride = overrides.forProject(
       transformedPackageJson,
-      pnpmVersion,
       getEffectivePnpmCatalogs(subspace, project.rushConfiguration)
     );
     const allDependencies: PackageJsonDependency[] = [...dependencyList, ...devDependencyList];

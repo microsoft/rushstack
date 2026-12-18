@@ -288,7 +288,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
     const { workspaceFile, configuredOverrides, configuredPackageExtensions } = pnpmSettings;
     // Overlapping selectors can change precedence even when only their declaration order changed.
-    const overrides: PnpmOverrides = new PnpmOverrides(Object.entries(configuredOverrides));
+    const overrides: PnpmOverrides = new PnpmOverrides(
+      Object.entries(configuredOverrides),
+      this.rushConfiguration.packageManagerToolVersion
+    );
 
     // For pnpm package manager, we need to handle dependenciesMeta changes in package.json. See more: https://pnpm.io/package_json#dependenciesmeta
     // If dependenciesMeta settings is different between package.json and pnpm-lock.yaml, then shrinkwrapIsUpToDate return false.
