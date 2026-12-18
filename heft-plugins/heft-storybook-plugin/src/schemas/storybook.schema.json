@@ -14,12 +14,12 @@
     },
     "cliCallingConvention": {
       "title": "Specifies the calling convention of the storybook CLI based on the storybook version.",
-      "description": "Specify how the Storybook CLI should be invoked. Possible values: \"storybook6\" or \"storybook7\", defaults to \"storybook7\".",
-      "enum": ["storybook6", "storybook7", "storybook8", "storybook9"]
+      "description": "Specify how the Storybook CLI should be invoked. Supports Storybook 6 through 11 and defaults to \"storybook7\".",
+      "enum": ["storybook6", "storybook7", "storybook8", "storybook9", "storybook10", "storybook11"]
     },
     "cliPackageName": {
       "title": "The NPM package that Heft should use to launch the Storybook toolchain.",
-      "description": "Specify the NPM package that provides the CLI binary to run. Defaults to `@storybook/cli` for storybook 7 and `@storybook/react` for storybook 6.",
+      "description": "Specify the NPM package that provides the CLI binary to run. Defaults to `@storybook/react` for Storybook 6, `@storybook/cli` for Storybook 7, and `storybook` for Storybook 8 through 11.",
       "type": "string"
     },
     "staticBuildOutputFolder": {
