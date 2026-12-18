@@ -28,7 +28,8 @@ For example, the task plugin options for Storybook 11 are:
 
 The storykit provides the Storybook dependencies. It can be a separate package, or the current project's own
 package name. A self-storykit uses normal Node dependency resolution, including dependencies hoisted to an
-ancestor `node_modules` folder.
+ancestor `node_modules` folder. When switching from a separate storykit, Heft removes the old
+`.storybook/node_modules` link without deleting a real user-installed directory.
 
 Storybook 10 requires Node.js 20.19+ or 22.12+; Storybook 11 requires Node.js 22.12+. Both require valid ES
 module configuration and presets, such as `.storybook/main.mjs` using `export default`. Storybook 11's docgen

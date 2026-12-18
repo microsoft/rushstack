@@ -466,8 +466,19 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
     // Example: "/path/to/my-project/.storybook"
     const dotStorybookFolderPath: string = `${heftConfiguration.buildFolderPath}/.storybook`;
     await FileSystem.ensureFolderAsync(dotStorybookFolderPath);
+    const dotStorybookModuleFolderPath: string = `${dotStorybookFolderPath}/node_modules`;
 
-    if (storykitPackageName !== heftConfiguration.projectPackageJson.name) {
+    if (storykitPackageName === heftConfiguration.projectPackageJson.name) {
+      try {
+        if ((await FileSystem.getLinkStatisticsAsync(dotStorybookModuleFolderPath)).isSymbolicLink()) {
+          await FileSystem.deleteFileAsync(dotStorybookModuleFolderPath);
+        }
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error as Error)) {
+          throw error;
+        }
+      }
+    } else {
       const storykitModuleFolderPath: string = `${storykitFolderPath}/node_modules`;
       if (!(await FileSystem.existsAsync(storykitModuleFolderPath))) {
         throw new Error(
@@ -479,7 +490,7 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
 
       // Separate storykits supply .storybook dependencies; self-storykits use normal Node resolution.
       await FileSystem.createSymbolicLinkJunctionAsync({
-        newLinkPath: `${dotStorybookFolderPath}/node_modules`,
+        newLinkPath: dotStorybookModuleFolderPath,
         linkTargetPath: storykitModuleFolderPath,
         alreadyExistsBehavior: AlreadyExistsBehavior.Overwrite
       });

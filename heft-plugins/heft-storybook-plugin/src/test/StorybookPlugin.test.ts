@@ -9,7 +9,9 @@ jest.mock('node:child_process', () => ({
 jest.mock('storybook-legacy-cli', () => ({ argv: [...process.argv] }), { virtual: true });
 
 import * as child_process from 'node:child_process';
+import { lstat, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 
@@ -64,7 +66,8 @@ interface ITestSession {
 function createSession(
   version: StorybookVersion,
   serve: boolean = false,
-  options: Partial<IStorybookPluginOptions> = {}
+  options: Partial<IStorybookPluginOptions> = {},
+  buildFolderPath: string = PROJECT_FOLDER
 ): ITestSession {
   const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
   const logger: MockScopedLogger = new MockScopedLogger(new Terminal(terminalProvider));
@@ -102,7 +105,7 @@ function createSession(
   new StorybookPlugin().apply(
     session as IHeftTaskSession,
     {
-      buildFolderPath: PROJECT_FOLDER,
+      buildFolderPath,
       projectPackageJson: { name: 'test-project' }
     } as HeftConfiguration,
     {
@@ -156,6 +159,12 @@ describe(StorybookPlugin.name, () => {
     jest.spyOn(FileSystem, 'existsAsync').mockResolvedValue(true);
     jest.spyOn(FileSystem, 'ensureFolderAsync').mockResolvedValue(undefined);
     jest.spyOn(FileSystem, 'createSymbolicLinkJunctionAsync').mockResolvedValue(undefined);
+    jest
+      .spyOn(FileSystem, 'getLinkStatisticsAsync')
+      .mockRejectedValue(
+        Object.assign(new Error('No dependency link'), { code: 'ENOENT', errno: -2, syscall: 'lstat' })
+      );
+    jest.spyOn(FileSystem, 'deleteFileAsync').mockResolvedValue(undefined);
   });
 
   afterEach(async () => {
@@ -246,6 +255,69 @@ describe(StorybookPlugin.name, () => {
     });
     expect(FileSystem.existsAsync).not.toHaveBeenCalled();
     expect(FileSystem.createSymbolicLinkJunctionAsync).not.toHaveBeenCalled();
+  });
+
+  it.each(['junction', 'directory'] as const)(
+    'switches to a self-storykit with an existing dependency %s',
+    async (entryType) => {
+      jest.mocked(FileSystem.ensureFolderAsync).mockRestore();
+      jest.mocked(FileSystem.createSymbolicLinkJunctionAsync).mockRestore();
+      jest.mocked(FileSystem.getLinkStatisticsAsync).mockRestore();
+      jest.mocked(FileSystem.deleteFileAsync).mockRestore();
+      const folder: string = await mkdtemp(`${tmpdir()}/heft-storybook-transition-`);
+      const storykitFolder: string = `${folder}/storykit`;
+      const projectFolder: string = `${folder}/project`;
+      const dependencyPath: string = `${projectFolder}/.storybook/node_modules`;
+      jest
+        .mocked(Import.resolvePackage)
+        .mockImplementation(({ packageName }) =>
+          packageName === 'test-storykit' ? storykitFolder : projectFolder
+        );
+      try {
+        await mkdir(`${storykitFolder}/node_modules`, { recursive: true });
+        if (entryType === 'junction') {
+          useMockChild(new MockChildProcess(), 0);
+          await createSession('storybook9', false, {}, projectFolder).runAsync();
+          await expect(lstat(dependencyPath).then((stats) => stats.isSymbolicLink())).resolves.toBe(true);
+        } else {
+          await mkdir(dependencyPath, { recursive: true });
+        }
+
+        useMockChild(new MockChildProcess(), 0);
+        await createSession(
+          'storybook11',
+          false,
+          { storykitPackageName: 'test-project' },
+          projectFolder
+        ).runAsync();
+
+        if (entryType === 'junction') {
+          await expect(lstat(dependencyPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        } else {
+          await expect(lstat(dependencyPath).then((stats) => stats.isDirectory())).resolves.toBe(true);
+        }
+
+        await expect(
+          lstat(`${storykitFolder}/node_modules`).then((stats) => stats.isDirectory())
+        ).resolves.toBe(true);
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('surfaces errors inspecting a self-storykit dependency link', async () => {
+    const error: Error = Object.assign(new Error('Permission denied'), {
+      code: 'EACCES',
+      errno: -13,
+      syscall: 'lstat'
+    });
+    jest.mocked(FileSystem.getLinkStatisticsAsync).mockRejectedValue(error);
+
+    await expect(
+      createSession('storybook11', false, { storykitPackageName: 'test-project' }).runAsync()
+    ).rejects.toBe(error);
+    expect(FileSystem.deleteFileAsync).not.toHaveBeenCalled();
   });
 
   it.each(['storybook10', 'storybook11'] as const)(
