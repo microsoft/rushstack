@@ -1,6 +1,38 @@
 # Change Log - @microsoft/rush
 
-This log was last generated on Tue, 15 Dec 2026 06:04:53 GMT and should not be manually modified.
+This log was last generated on Fri, 18 Dec 2026 12:01:18 GMT and should not be manually modified.
+
+## 5.183.0
+Fri, 18 Dec 2026 12:01:18 GMT
+
+### Minor changes
+
+- Add a "pnpmWorkspaceSettings" field to pnpm-config.json for PNPM settings such as "hoistPattern", "publicHoistPattern", or "nodeLinker", which Rush writes to the generated pnpm-workspace.yaml file. PNPM 11 and newer ignore these settings in .npmrc, and Rush now warns when .npmrc contains them. Rush rejects settings that enable branch lockfiles, merge branch lockfiles, or select the unsupported v13 lockfile format. PNPM 10 workspaces can specify "ignoredBuiltDependencies"; PNPM 11 and newer use "globalAllowBuilds" instead.
+- Add support for PNPM 11 and 12 to rush-resolver-cache-plugin, including the SQLite package index that they keep in the PNPM store.
+- Add an opt-in --preserve-lockfile flag to rush update-autoinstaller for reconciling package.json with an existing PNPM lockfile. The default full-update behavior is unchanged.
+
+### Patches
+
+- Keep each PNPM autoinstaller's virtual store inside its own node_modules folder, so it cannot prune the main install's packages. Use a relative path for checkout names containing shell characters. When switching stores, recycle local modules before updating the lockfile so PNPM does not prompt for confirmation. Refresh existing installs once and reinstall when the autoinstaller lockfile or default PNPM hook changes, even without pnpm-workspace.yaml.
+- Honor supported legacy PNPM settings in autoinstallers with PNPM 11 and newer, and reinstall when the autoinstaller's workspace settings change.
+- Preserve declaration order inside generated PNPM workspace settings so overlapping package extensions resolve dependencies in the configured order.
+- With PNPM 12, make "rush update" save changes to peer dependency resolutions and validate the generated lockfile before saving it. Preserve the committed lockfile if PNPM fails to generate a shared lockfile for a nonempty workspace. Make "rush install" pass "--prefer-frozen-lockfile" by default, warn if installed resolutions differ from the committed lockfile, and ensure a subsequent update does not skip installation. Filtered installs check only the selected dependency graphs. The resolver-cache plugin uses the workspace lockfile from the installation to distinguish injected copies from source links. PNPM 12 workspaces perform a one-time clean install to refresh installations marked current by older Rush versions.
+- Pass the RUSH_PNPM_VERIFY_STORE_INTEGRITY and "link-workspace-packages" values to PNPM as "--flag=value" arguments, since PNPM 12 rejects a boolean flag followed by its value as a separate argument.
+- Make "rush-pnpm" use the Rush PNPM store with PNPM 11, which no longer reads the "npm_config_*" store, cache, and state environment variables.
+- Document the "globalAllowBuilds" and "globalCatalogs" settings in the pnpm-config.json template that "rush init" generates, and note where PNPM 11 and newer read the other settings.
+- Fix rush-resolver-cache-plugin computing the wrong paths for packages with long names when PNPM 10 or newer runs on Windows, where PNPM limits virtual store folder names to 60 characters, or when the "virtualStoreDirMaxLength" setting is configured, and fix it looking in the wrong folder when Rush uses the global PNPM store.
+- On PNPM 11 and newer, preserve URL-scoped settings and honor user configuration overrides across differently cased environment names. Keep npm settings available to tools launched by "rush-pnpm exec", honor publishing registry overrides and pass inherited registry settings to autoinstallers.
+- Use universal PNPM 12 configuration arguments for peer, store-integrity, cache, and workspace-link settings. Require PNPM 12.8.0 or newer because early PNPM 12 releases can create broken workspace links.
+- Regenerate resolver caches when installation layouts or optional packages change, honor custom virtual stores, and select PNPM 11/12 folder encoders by exact release version.
+- Warn about ignored .npmrc policies and reject workspace settings for non-workspace installs. Require workspace installs for PNPM 11 and newer so install policies cannot be silently ignored.
+- Resolve PNPM "catalog:" references in projects injected from other subspaces.
+- Fix false outdated-lockfile errors for PNPM workspace projects that use relative file: or link: overrides.
+- Detect PNPM 12 installs that would reuse a populated external virtual store with a different virtualStoreDirMaxLength, and explain how to migrate without leaving stale dependency links.
+- Fix false outdated-lockfile errors when a filtered PNPM 12 install excludes a linked workspace dependency, without installing the excluded project's dependencies. Retrying the lockfile check keeps the existing installation.
+- Remove obsolete direct dependency links and binary shims after isolated workspace installs, including upgrades from PNPM 8-11 to PNPM 12, PowerShell shims under non-ASCII paths, and dependencies renamed only by case on case-sensitive file systems. Reuse filtered installations only when the other install settings still match.
+- Preserve parentheses in local package paths when looking up the PNPM store index in rush-resolver-cache-plugin.
+- Fix rush-resolver-cache-plugin resolving PNPM 8 hosted tarballs and tarball aliases to the wrong package folders.
+- Generate version 2 resolver caches for package-root links, including links without a named package.json. Upgrade the webpack workspace resolve plugin before using these caches.
 
 ## 5.182.2
 Tue, 15 Dec 2026 06:04:53 GMT
