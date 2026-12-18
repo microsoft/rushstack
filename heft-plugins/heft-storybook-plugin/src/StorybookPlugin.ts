@@ -255,6 +255,7 @@ const PORT_FLAG_NAME: '--port' = '--port';
 /** @public */
 export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPluginOptions> {
   #devServerProcess: child_process.ChildProcess | undefined;
+  #devServerCleanupError: Error | undefined;
 
   /**
    * Generate typings for Sass files before TypeScript compilation.
@@ -440,17 +441,6 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
       `Found storybook "${modulePath}" for "${buildMode}" mode in "${cliPackageName}"`
     );
 
-    // Example: "/path/to/my-project/node_modules/my-storykit/node_modules"
-    const storykitModuleFolderPath: string = `${storykitFolderPath}/node_modules`;
-    const storykitModuleFolderExists: boolean = await FileSystem.existsAsync(storykitModuleFolderPath);
-    if (!storykitModuleFolderExists) {
-      throw new Error(
-        `The ${taskSession.taskName} task cannot start because the storykit module folder does not exist:\n` +
-          storykitModuleFolderPath +
-          '\nDid you forget to install it?'
-      );
-    }
-
     // We only want to specify a different output dir when operating in build mode
     const outputFolder: string | undefined =
       buildMode === StorybookBuildMode.WATCH ? undefined : staticBuildOutputFolder;
@@ -477,20 +467,23 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
     const dotStorybookFolderPath: string = `${heftConfiguration.buildFolderPath}/.storybook`;
     await FileSystem.ensureFolderAsync(dotStorybookFolderPath);
 
-    // Example: "/path/to/my-project/.storybook/node_modules"
-    const dotStorybookModuleFolderPath: string = `${dotStorybookFolderPath}/node_modules`;
+    if (storykitPackageName !== heftConfiguration.projectPackageJson.name) {
+      const storykitModuleFolderPath: string = `${storykitFolderPath}/node_modules`;
+      if (!(await FileSystem.existsAsync(storykitModuleFolderPath))) {
+        throw new Error(
+          `The ${taskSession.taskName} task cannot start because the storykit module folder does not exist:\n` +
+            storykitModuleFolderPath +
+            '\nDid you forget to install it?'
+        );
+      }
 
-    // Example:
-    //   LINK FROM: "/path/to/my-project/.storybook/node_modules"
-    //   TARGET:    "/path/to/my-project/node_modules/my-storykit/node_modules"
-    //
-    // For node_modules links it's standard to use createSymbolicLinkJunction(), which avoids
-    // administrator elevation on Windows; on other operating systems it will create a symbolic link.
-    await FileSystem.createSymbolicLinkJunctionAsync({
-      newLinkPath: dotStorybookModuleFolderPath,
-      linkTargetPath: storykitModuleFolderPath,
-      alreadyExistsBehavior: AlreadyExistsBehavior.Overwrite
-    });
+      // Separate storykits supply .storybook dependencies; self-storykits use normal Node resolution.
+      await FileSystem.createSymbolicLinkJunctionAsync({
+        newLinkPath: `${dotStorybookFolderPath}/node_modules`,
+        linkTargetPath: storykitModuleFolderPath,
+        alreadyExistsBehavior: AlreadyExistsBehavior.Overwrite
+      });
+    }
 
     return {
       ...options,
@@ -627,6 +620,7 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
 
       let hasSpawned: boolean = false;
       let hasReportedError: boolean = false;
+      let hasProcessEnded: boolean = false;
 
       const clearDevServer: () => void = () => {
         if (this.#devServerProcess === forkedProcess) {
@@ -649,6 +643,29 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
         exitCode,
         signal
       ) => {
+        if (hasProcessEnded) {
+          return;
+        }
+
+        hasProcessEnded = true;
+        if (isServeMode && hasSpawned && process.platform !== 'win32' && forkedProcess.pid !== undefined) {
+          try {
+            // SubprocessTerminator skips exited leaders, but their process groups may still have workers.
+            process.kill(-forkedProcess.pid, 'SIGKILL');
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+              const cleanupError: Error = new Error(
+                `Unable to terminate the Storybook dev server process group ${forkedProcess.pid}. ` +
+                  'Stop its remaining processes before restarting Heft.',
+                { cause: error }
+              );
+              this.#devServerCleanupError = cleanupError;
+              reportError(cleanupError);
+              return;
+            }
+          }
+        }
+
         clearDevServer();
         if (isServeMode) {
           const reason: string = signal ? `terminated by signal ${signal}` : `exited with code ${exitCode}`;
@@ -762,6 +779,10 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
   }
 
   #isDevServerRunning(): boolean {
+    if (this.#devServerCleanupError) {
+      throw this.#devServerCleanupError;
+    }
+
     const child: child_process.ChildProcess | undefined = this.#devServerProcess;
     return child !== undefined && child.exitCode === null && child.signalCode === null;
   }

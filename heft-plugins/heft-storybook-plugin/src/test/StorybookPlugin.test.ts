@@ -9,6 +9,7 @@ jest.mock('node:child_process', () => ({
 jest.mock('storybook-legacy-cli', () => ({ argv: [...process.argv] }), { virtual: true });
 
 import * as child_process from 'node:child_process';
+import { createConnection, createServer } from 'node:net';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 
@@ -31,6 +32,7 @@ const APP_FOLDER: string = `${PROJECT_FOLDER}/src`;
 const CLI_PATH: string = `${PROJECT_FOLDER}/lib-commonjs/test/fixtures/storybookCli.js`;
 const forkMock: jest.MockedFunction<typeof child_process.fork> = jest.mocked(child_process.fork);
 const { fork: realFork } = jest.requireActual<typeof import('node:child_process')>('node:child_process');
+const realKill: typeof process.kill = process.kill.bind(process);
 
 class MockChildProcess extends child_process.ChildProcess {
   public override pid: number | undefined = 12345;
@@ -99,7 +101,10 @@ function createSession(
   };
   new StorybookPlugin().apply(
     session as IHeftTaskSession,
-    { buildFolderPath: PROJECT_FOLDER } as HeftConfiguration,
+    {
+      buildFolderPath: PROJECT_FOLDER,
+      projectPackageJson: { name: 'test-project' }
+    } as HeftConfiguration,
     {
       storykitPackageName: 'test-storykit',
       cliCallingConvention: version,
@@ -137,12 +142,13 @@ describe(StorybookPlugin.name, () => {
 
   beforeEach(() => {
     jest.replaceProperty(process, 'env', { ...process.env });
+    jest.spyOn(process, 'kill').mockReturnValue(true);
     forkMock.mockReset();
     jest.spyOn(SubprocessTerminator, 'killProcessTreeOnExit').mockImplementation(() => {});
     jest
       .spyOn(Import, 'resolvePackage')
       .mockImplementation(({ packageName }) =>
-        packageName === 'test-storykit' ? PROJECT_FOLDER : '/storybook'
+        packageName === 'test-storykit' || packageName === 'test-project' ? PROJECT_FOLDER : '/storybook'
       );
     jest.spyOn(Import, 'resolvePackageAsync').mockResolvedValue(APP_FOLDER);
     jest.spyOn(Import, 'resolveModule').mockReturnValue(CLI_PATH);
@@ -155,8 +161,18 @@ describe(StorybookPlugin.name, () => {
   afterEach(async () => {
     await Promise.all(
       realChildren.splice(0).map(async ({ child, closed }) => {
-        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-          child.kill('SIGTERM');
+        if (child.pid !== undefined) {
+          if (process.platform !== 'win32') {
+            try {
+              realKill(-child.pid, 'SIGKILL');
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+                throw error;
+              }
+            }
+          } else if (child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGTERM');
+          }
         }
 
         await closed;
@@ -213,6 +229,23 @@ describe(StorybookPlugin.name, () => {
     useMockChild(new MockChildProcess(), 2);
 
     await expect(createSession('storybook11').runAsync()).rejects.toThrow('Storybook exited with code 2');
+  });
+
+  it('resolves a self-storykit without requiring project-local node_modules', async () => {
+    jest.mocked(FileSystem.existsAsync).mockResolvedValue(false);
+    useMockChild(new MockChildProcess(), 0);
+
+    await expect(
+      createSession('storybook11', false, { storykitPackageName: 'test-project' }).runAsync()
+    ).resolves.toBeUndefined();
+
+    expect(Import.resolvePackage).toHaveBeenCalledWith({
+      packageName: 'storybook',
+      baseFolderPath: PROJECT_FOLDER,
+      useNodeJSResolver: true
+    });
+    expect(FileSystem.existsAsync).not.toHaveBeenCalled();
+    expect(FileSystem.createSymbolicLinkJunctionAsync).not.toHaveBeenCalled();
   });
 
   it.each(['storybook10', 'storybook11'] as const)(
@@ -276,6 +309,29 @@ describe(StorybookPlugin.name, () => {
       expect(forkMock).toHaveBeenCalledTimes(2);
       expect(FileSystem.createSymbolicLinkJunctionAsync).toHaveBeenCalledTimes(2);
       expect(session.logger.errors).toHaveLength(0);
+      if (process.platform !== 'win32') {
+        expect(process.kill).toHaveBeenCalledTimes(1);
+        expect(process.kill).toHaveBeenCalledWith(-first.pid!, 'SIGKILL');
+      }
+    }
+  );
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'blocks restart if the previous dev server process group cannot be terminated',
+    async () => {
+      const child: MockChildProcess = new MockChildProcess();
+      useMockChild(child);
+      const session: ITestSession = createSession('storybook11', true);
+      await session.runAsync();
+      jest.mocked(process.kill).mockImplementation(() => {
+        throw Object.assign(new Error('Permission denied'), { code: 'EPERM' });
+      });
+
+      child.exit(0);
+
+      expect(session.logger.errors).toHaveLength(1);
+      await expect(session.runAsync()).rejects.toThrow('Unable to terminate the Storybook dev server');
+      expect(forkMock).toHaveBeenCalledTimes(1);
     }
   );
 
@@ -331,6 +387,7 @@ describe(StorybookPlugin.name, () => {
   });
 
   function useRealChild(): { ready: Promise<unknown>; getChild(): child_process.ChildProcess } {
+    jest.mocked(process.kill).mockImplementation(realKill);
     let child: child_process.ChildProcess;
     let resolveReady: (message: unknown) => void;
     const ready: Promise<unknown> = new Promise((resolve) => {
@@ -347,6 +404,63 @@ describe(StorybookPlugin.name, () => {
     });
     return { ready, getChild: () => child };
   }
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'terminates descendant workers before restarting an exited dev server',
+    async () => {
+      const first = useRealChild();
+      const session: ITestSession = createSession('storybook11', true);
+      await session.runAsync();
+      await first.ready;
+      const child: child_process.ChildProcess = first.getChild();
+      const workerInfo: Promise<number> = new Promise((resolve, reject) => {
+        child.once('message', (message) => {
+          if (typeof message === 'object' && message !== null && 'port' in message) {
+            const { port } = message;
+            if (typeof port === 'number') {
+              resolve(port);
+              return;
+            }
+          }
+
+          reject(new Error('Expected the descendant worker to report its listening port'));
+        });
+      });
+      child.send('spawn-worker');
+      const port: number = await workerInfo;
+      const socket = createConnection(port, '127.0.0.1');
+      try {
+        await new Promise<void>((resolve, reject) => {
+          socket.once('connect', resolve);
+          socket.once('error', reject);
+        });
+        const workerClosed: Promise<void> = new Promise((resolve, reject) => {
+          socket.once('close', () => resolve());
+          socket.once('error', reject);
+          socket.setTimeout(5000, () => {
+            socket.destroy(new Error('The descendant worker outlived its Storybook CLI'));
+          });
+        });
+        child.send('exit');
+        await workerClosed;
+        const server = createServer();
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(port, '127.0.0.1', resolve);
+        });
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+
+        const second = useRealChild();
+        await session.runAsync();
+        await expect(second.ready).resolves.toEqual(expect.objectContaining({ command: 'dev' }));
+        expect(second.getChild().pid).not.toBe(child.pid);
+        expect(session.logger.errors).toHaveLength(0);
+      } finally {
+        socket.destroy();
+      }
+    },
+    15000
+  );
 
   it.each(['storybook10', 'storybook11'] as const)(
     'launches and restarts a real %s dev subprocess with ignored stdin',

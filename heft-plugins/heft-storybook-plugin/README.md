@@ -27,7 +27,8 @@ For example, the task plugin options for Storybook 11 are:
 ```
 
 The storykit provides the Storybook dependencies. It can be a separate package, or the current project's own
-package name when those dependencies are installed directly in that project.
+package name. A self-storykit uses normal Node dependency resolution, including dependencies hoisted to an
+ancestor `node_modules` folder.
 
 Storybook 10 requires Node.js 20.19+ or 22.12+; Storybook 11 requires Node.js 22.12+. Both require valid ES
 module configuration and presets, such as `.storybook/main.mjs` using `export default`. Storybook 11's docgen
@@ -43,7 +44,8 @@ Storybook 10 and 11 dev servers run in a managed subprocess so their asynchronou
 modify Heft's command-line arguments. The server stays running across rebuilds and honors `cwdPackageName`.
 Earlier versions retain their existing in-process launch behavior.
 
-If a subprocess exits unexpectedly, Heft reports the error and starts another server on the next rebuild.
+If a subprocess exits unexpectedly, Heft reports the error, terminates remaining workers in its POSIX process
+group, and starts another server on the next rebuild.
 That requires an input watched by Heft, such as a TypeScript or copy-files task dependency, to change.
 Without watched inputs, restart Heft manually. Normal Heft shutdown terminates the server and its child
 processes; forcibly killing Heft with `SIGKILL` bypasses this cleanup.
