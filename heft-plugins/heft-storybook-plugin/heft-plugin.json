@@ -26,7 +26,7 @@
         },
         {
           "longName": "--no-open",
-          "description": "Pass --no-open to the storybook CLI so it does not automatically open a browser window in serve mode.",
+          "description": "Prevent Storybook from automatically opening a browser window in serve mode. Storybook 11 already does not open a browser by default.",
           "parameterKind": "flag"
         },
         {

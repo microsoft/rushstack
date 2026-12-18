@@ -1,0 +1,386 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+jest.mock('node:child_process', () => ({
+  ...jest.requireActual<typeof import('node:child_process')>('node:child_process'),
+  fork: jest.fn()
+}));
+
+jest.mock('storybook-legacy-cli', () => ({ argv: [...process.argv] }), { virtual: true });
+
+import * as child_process from 'node:child_process';
+import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
+
+import type {
+  HeftConfiguration,
+  IHeftTaskHooks,
+  IHeftTaskRunHookOptions,
+  IHeftTaskSession
+} from '@rushstack/heft';
+import { MockScopedLogger } from '@rushstack/heft/lib/pluginFramework/logging/MockScopedLogger';
+import { FileSystem, Import, JsonFile, SubprocessTerminator } from '@rushstack/node-core-library';
+import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
+
+import StorybookPlugin, { type IStorybookPluginOptions } from '../StorybookPlugin';
+
+type StorybookVersion = NonNullable<IStorybookPluginOptions['cliCallingConvention']>;
+
+const PROJECT_FOLDER: string = path.resolve(__dirname, '../..');
+const APP_FOLDER: string = `${PROJECT_FOLDER}/src`;
+const CLI_PATH: string = `${PROJECT_FOLDER}/lib-commonjs/test/fixtures/storybookCli.js`;
+const forkMock: jest.MockedFunction<typeof child_process.fork> = jest.mocked(child_process.fork);
+const { fork: realFork } = jest.requireActual<typeof import('node:child_process')>('node:child_process');
+
+class MockChildProcess extends child_process.ChildProcess {
+  public override pid: number | undefined = 12345;
+  public override exitCode: child_process.ChildProcess['exitCode'] = null;
+  public override signalCode: child_process.ChildProcess['signalCode'] = null;
+  public override stdout: PassThrough = new PassThrough();
+  public override stderr: PassThrough = new PassThrough();
+
+  public exit(
+    code: child_process.ChildProcess['exitCode'],
+    signal: child_process.ChildProcess['signalCode'] = null,
+    close: boolean = true
+  ): void {
+    this.exitCode = code;
+    this.signalCode = signal;
+    this.emit('exit', code, signal);
+    if (close) {
+      this.emit('close', code, signal);
+    }
+  }
+}
+
+interface ITestSession {
+  logger: MockScopedLogger;
+  terminalProvider: StringBufferTerminalProvider;
+  runAsync(): Promise<void>;
+}
+
+function createSession(
+  version: StorybookVersion,
+  serve: boolean = false,
+  options: Partial<IStorybookPluginOptions> = {}
+): ITestSession {
+  const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+  const logger: MockScopedLogger = new MockScopedLogger(new Terminal(terminalProvider));
+  let runHook: (options: IHeftTaskRunHookOptions) => Promise<void>;
+  const parameters: Partial<IHeftTaskSession['parameters']> = {
+    watch: serve,
+    verbose: false,
+    getFlagParameter: jest.fn().mockImplementation((name: string) => ({
+      value: name === '--storybook' || (serve && name === '--no-open')
+    })),
+    getStringParameter: jest.fn().mockReturnValue({ value: serve ? '7123' : undefined })
+  };
+  const session: Partial<IHeftTaskSession> = {
+    taskName: 'storybook',
+    logger,
+    parameters: parameters as IHeftTaskSession['parameters'],
+    hooks: {
+      run: {
+        tapPromise: (name: string, callback: typeof runHook) => {
+          runHook = callback;
+        }
+      } as IHeftTaskHooks['run']
+    } as IHeftTaskHooks,
+    requestAccessToPluginByName: jest.fn(
+      (packageName: string, name: string, callback: (accessor: object) => void) => {
+        if (packageName === '@rushstack/heft-webpack5-plugin') {
+          callback({
+            parameters: { isServeMode: serve },
+            hooks: { onLoadConfiguration: { tapPromise: jest.fn() } }
+          });
+        }
+      }
+    )
+  };
+  new StorybookPlugin().apply(
+    session as IHeftTaskSession,
+    { buildFolderPath: PROJECT_FOLDER } as HeftConfiguration,
+    {
+      storykitPackageName: 'test-storykit',
+      cliCallingConvention: version,
+      disableTelemetry: true,
+      ...options
+    }
+  );
+  return {
+    logger,
+    terminalProvider,
+    runAsync: async () => {
+      logger.resetErrorsAndWarnings();
+      await runHook({
+        abortSignal: new AbortController().signal,
+        globAsync: jest.fn()
+      });
+    }
+  };
+}
+
+function useMockChild(child: MockChildProcess, buildExitCode?: number): void {
+  forkMock.mockImplementation(() => {
+    queueMicrotask(() => {
+      child.emit('spawn');
+      if (buildExitCode !== undefined) {
+        child.exit(buildExitCode);
+      }
+    });
+    return child;
+  });
+}
+
+describe('StorybookPlugin', () => {
+  const realChildren: { child: child_process.ChildProcess; closed: Promise<void> }[] = [];
+  let originalTelemetry: string | undefined;
+  let originalCorepack: string | undefined;
+
+  beforeEach(() => {
+    originalTelemetry = process.env.STORYBOOK_DISABLE_TELEMETRY;
+    originalCorepack = process.env.COREPACK_ENABLE_AUTO_PIN;
+    forkMock.mockReset();
+    jest.spyOn(SubprocessTerminator, 'killProcessTreeOnExit').mockImplementation(() => {});
+    jest
+      .spyOn(Import, 'resolvePackage')
+      .mockImplementation(({ packageName }) => (packageName === 'storybook' ? '/storybook' : PROJECT_FOLDER));
+    jest.spyOn(Import, 'resolvePackageAsync').mockResolvedValue(APP_FOLDER);
+    jest.spyOn(Import, 'resolveModule').mockReturnValue(CLI_PATH);
+    jest.spyOn(JsonFile, 'loadAsync').mockResolvedValue({ bin: './dist/bin/dispatcher.js' });
+    jest.spyOn(FileSystem, 'existsAsync').mockResolvedValue(true);
+    jest.spyOn(FileSystem, 'ensureFolderAsync').mockResolvedValue(undefined);
+    jest.spyOn(FileSystem, 'createSymbolicLinkJunctionAsync').mockResolvedValue(undefined);
+  });
+
+  afterEach(async () => {
+    await Promise.all(
+      realChildren.splice(0).map(async ({ child, closed }) => {
+        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGTERM');
+        }
+
+        await closed;
+      })
+    );
+    for (const [name, value] of [
+      ['STORYBOOK_DISABLE_TELEMETRY', originalTelemetry],
+      ['COREPACK_ENABLE_AUTO_PIN', originalCorepack]
+    ] as const) {
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['storybook10', './dist/bin/dispatcher.js'],
+    ['storybook10', { sb: './dist/bin/dispatcher.js' }],
+    ['storybook11', './dist/bin/dispatcher.js'],
+    ['storybook11', { sb: './dist/bin/dispatcher.js' }]
+  ] as const)('builds with %s and bin %j', async (version, bin) => {
+    jest.mocked(JsonFile.loadAsync).mockResolvedValue({ bin });
+    const child: MockChildProcess = new MockChildProcess();
+    useMockChild(child, 0);
+    const session: ITestSession = createSession(version, false, {
+      staticBuildOutputFolder: 'dist-storybook',
+      captureWebpackStats: true
+    });
+
+    await session.runAsync();
+
+    expect(Import.resolvePackage).toHaveBeenCalledWith(
+      expect.objectContaining({ packageName: 'test-storykit', allowSelfReference: true })
+    );
+    expect(Import.resolveModule).toHaveBeenCalledWith({
+      modulePath: './dist/bin/dispatcher.js',
+      baseFolderPath: '/storybook'
+    });
+    expect(forkMock).toHaveBeenCalledWith(
+      CLI_PATH,
+      ['build', '--output-dir', 'dist-storybook', '--webpack-stats-json', '--quiet'],
+      expect.objectContaining({ cwd: PROJECT_FOLDER })
+    );
+    expect(SubprocessTerminator.killProcessTreeOnExit).toHaveBeenCalledWith(
+      child,
+      SubprocessTerminator.RECOMMENDED_OPTIONS
+    );
+  });
+
+  it('rejects unsuccessful static builds', async () => {
+    useMockChild(new MockChildProcess(), 2);
+
+    await expect(createSession('storybook11').runAsync()).rejects.toThrow('Storybook exited with code 2');
+  });
+
+  it.each(['storybook10', 'storybook11'] as const)(
+    'keeps one %s server alive without changing parent arguments or environment',
+    async (version) => {
+      const child: MockChildProcess = new MockChildProcess();
+      useMockChild(child);
+      const originalArgv: string[] = process.argv;
+      const session: ITestSession = createSession(version, true, { cwdPackageName: 'storybook-app' });
+
+      await session.runAsync();
+      await session.runAsync();
+
+      const expectedArgs: string[] = ['dev', '--quiet'];
+      if (version === 'storybook10') {
+        expectedArgs.push('--no-open');
+      }
+
+      expectedArgs.push('--port', '7123');
+      expect(forkMock).toHaveBeenCalledTimes(1);
+      expect(forkMock).toHaveBeenCalledWith(
+        CLI_PATH,
+        expectedArgs,
+        expect.objectContaining({
+          cwd: APP_FOLDER,
+          env: expect.objectContaining({ STORYBOOK_DISABLE_TELEMETRY: '1', COREPACK_ENABLE_AUTO_PIN: '0' })
+        })
+      );
+      expect(process.argv).toBe(originalArgv);
+      expect(process.env.STORYBOOK_DISABLE_TELEMETRY).toBe(originalTelemetry);
+      expect(process.env.COREPACK_ENABLE_AUTO_PIN).toBe(originalCorepack);
+      expect(FileSystem.createSymbolicLinkJunctionAsync).toHaveBeenCalledTimes(1);
+      expect(JsonFile.loadAsync).toHaveBeenCalledTimes(1);
+
+      child.stdout.write('output after startup\n');
+      child.stderr.write('stderr after startup\n');
+      expect(session.terminalProvider.getOutput()).toContain('output after startup');
+      expect(session.terminalProvider.getOutput()).toContain('stderr after startup');
+    }
+  );
+
+  it.each([0, 2])(
+    'restarts after a dev server exits with code %i, before its streams close',
+    async (code) => {
+      const first: MockChildProcess = new MockChildProcess();
+      useMockChild(first);
+      const session: ITestSession = createSession('storybook11', true);
+      await session.runAsync();
+
+      first.exit(code, null, false);
+      expect(session.logger.errors).toHaveLength(1);
+      expect(session.logger.errors[0].message).toContain(`exited with code ${code}`);
+      expect(session.logger.errors[0].message).toContain('next Heft rebuild');
+
+      const second: MockChildProcess = new MockChildProcess();
+      useMockChild(second);
+      await session.runAsync();
+      first.emit('close', code, null);
+      await session.runAsync();
+
+      expect(forkMock).toHaveBeenCalledTimes(2);
+      expect(FileSystem.createSymbolicLinkJunctionAsync).toHaveBeenCalledTimes(2);
+      expect(session.logger.errors).toHaveLength(0);
+    }
+  );
+
+  it('reports a late error once and does not replace a still-running server', async () => {
+    const child: MockChildProcess = new MockChildProcess();
+    useMockChild(child);
+    const session: ITestSession = createSession('storybook10', true);
+    await session.runAsync();
+
+    child.emit('error', new Error('send failed'));
+    expect(session.logger.errors).toHaveLength(1);
+    await session.runAsync();
+    expect(forkMock).toHaveBeenCalledTimes(1);
+
+    child.emit('error', new Error('send failed again'));
+    child.exit(null, 'SIGTERM');
+    expect(session.logger.errors).toHaveLength(0);
+  });
+
+  it.each([false, true])('rejects spawn errors when streams are missing: %s', async (missingStreams) => {
+    const child: MockChildProcess = new MockChildProcess();
+    child.pid = undefined;
+    if (missingStreams) {
+      Object.assign(child, { stdout: undefined, stderr: undefined });
+    }
+
+    forkMock.mockImplementation(() => {
+      queueMicrotask(() => {
+        child.emit('error', new Error(missingStreams ? 'EMFILE' : 'ENOENT'));
+        child.emit('close', -2, null);
+      });
+      return child;
+    });
+    const session: ITestSession = createSession('storybook11', true);
+
+    await expect(session.runAsync()).rejects.toThrow(missingStreams ? 'EMFILE' : 'ENOENT');
+    expect(session.logger.errors).toHaveLength(0);
+
+    useMockChild(new MockChildProcess());
+    await session.runAsync();
+    expect(forkMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('retains the Storybook 9 in-process dev launch and restores argv', async () => {
+    jest.mocked(Import.resolveModule).mockReturnValue('storybook-legacy-cli');
+    const originalArgv: string[] = process.argv;
+    await createSession('storybook9', true).runAsync();
+
+    expect(forkMock).not.toHaveBeenCalled();
+    const { argv: storybookArgv } = jest.requireMock<{ argv: string[] }>('storybook-legacy-cli');
+    expect(storybookArgv.slice(2)).toEqual(['dev', '--quiet', '--no-open', '--port', '7123']);
+    expect(process.argv).toBe(originalArgv);
+  });
+
+  function useRealChild(): { ready: Promise<unknown>; getChild(): child_process.ChildProcess } {
+    let child: child_process.ChildProcess;
+    let resolveReady: (message: unknown) => void;
+    const ready: Promise<unknown> = new Promise((resolve) => {
+      resolveReady = resolve;
+    });
+    forkMock.mockImplementation((...args: Parameters<typeof realFork>) => {
+      child = realFork(...args);
+      realChildren.push({
+        child,
+        closed: new Promise((resolve) => child.once('close', () => resolve()))
+      });
+      child.once('message', (message) => resolveReady(message));
+      return child;
+    });
+    return { ready, getChild: () => child };
+  }
+
+  it.each(['storybook10', 'storybook11'] as const)(
+    'launches and restarts a real %s dev subprocess with ignored stdin',
+    async (version) => {
+      const first = useRealChild();
+      const session: ITestSession = createSession(version, true);
+      await session.runAsync();
+      await expect(first.ready).resolves.toEqual(
+        expect.objectContaining({ command: 'dev', cwd: PROJECT_FOLDER })
+      );
+      await session.runAsync();
+      expect(forkMock).toHaveBeenCalledTimes(1);
+
+      const child: child_process.ChildProcess = first.getChild();
+      const exited: Promise<void> = new Promise((resolve) => child.once('exit', () => resolve()));
+      child.send('exit');
+      await exited;
+      expect(session.logger.errors).toHaveLength(1);
+
+      const second = useRealChild();
+      await session.runAsync();
+      await expect(second.ready).resolves.toEqual(expect.objectContaining({ command: 'dev' }));
+      expect(second.getChild().pid).not.toBe(child.pid);
+    }
+  );
+
+  it('rejects an actual fork failure without an unhandled error', async () => {
+    useRealChild();
+    jest.mocked(Import.resolvePackageAsync).mockResolvedValue(`${PROJECT_FOLDER}/nonexistent-test-cwd`);
+
+    await expect(
+      createSession('storybook10', true, { cwdPackageName: 'missing-cwd' }).runAsync()
+    ).rejects.toThrow('ENOENT');
+  });
+});
