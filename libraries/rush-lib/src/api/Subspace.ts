@@ -15,6 +15,9 @@ import { CommonVersionsConfiguration } from './CommonVersionsConfiguration';
 import { RepoStateFile } from '../logic/RepoStateFile';
 import type { PnpmPackageManager } from './packageManager/PnpmPackageManager';
 import { PnpmOptionsConfiguration } from '../logic/pnpm/PnpmOptionsConfiguration';
+import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../logic/pnpm/EffectivePnpmOptions';
+import { resolveCatalogLocalPath, tryResolvePnpmCatalogReference } from '../logic/pnpm/PnpmCatalogReference';
+import { tryGetProjectDependency } from '../logic/pnpm/ProjectDependencySpecifier';
 import { SubspacePnpmfileConfiguration } from '../logic/pnpm/SubspacePnpmfileConfiguration';
 import type { ISubspacePnpmfileShimSettings } from '../logic/pnpm/IPnpmfile';
 
@@ -44,21 +47,21 @@ interface IPackageJsonLite extends Omit<IPackageJson, 'version'> {}
  */
 export class Subspace {
   public readonly subspaceName: string;
-  private readonly _rushConfiguration: RushConfiguration;
-  private readonly _projects: RushConfigurationProject[] = [];
-  private readonly _splitWorkspaceCompatibility: boolean;
-  private _commonVersionsConfiguration: CommonVersionsConfiguration | undefined = undefined;
+  readonly #rushConfiguration: RushConfiguration;
+  readonly #projects: RushConfigurationProject[] = [];
+  readonly #splitWorkspaceCompatibility: boolean;
+  #commonVersionsConfiguration: CommonVersionsConfiguration | undefined = undefined;
 
-  private _detail: ISubspaceDetail | undefined;
+  #detail: ISubspaceDetail | undefined;
 
-  private _cachedPnpmOptions: PnpmOptionsConfiguration | undefined = undefined;
+  #cachedPnpmOptions: PnpmOptionsConfiguration | undefined = undefined;
   // If true, then _cachedPnpmOptions has been initialized.
-  private _cachedPnpmOptionsInitialized: boolean = false;
+  #cachedPnpmOptionsInitialized: boolean = false;
 
   public constructor(options: ISubspaceOptions) {
     this.subspaceName = options.subspaceName;
-    this._rushConfiguration = options.rushConfiguration;
-    this._splitWorkspaceCompatibility = options.splitWorkspaceCompatibility;
+    this.#rushConfiguration = options.rushConfiguration;
+    this.#splitWorkspaceCompatibility = options.splitWorkspaceCompatibility;
   }
 
   /**
@@ -66,7 +69,7 @@ export class Subspace {
    * @beta
    */
   public getProjects(): RushConfigurationProject[] {
-    return this._projects;
+    return this.#projects;
   }
 
   /**
@@ -74,19 +77,19 @@ export class Subspace {
    * @beta
    */
   public getPnpmOptions(): PnpmOptionsConfiguration | undefined {
-    if (!this._cachedPnpmOptionsInitialized) {
+    if (!this.#cachedPnpmOptionsInitialized) {
       // Calculate these outside the try/catch block since their error messages shouldn't be annotated:
       const subspaceTempFolder: string = this.getSubspaceTempFolderPath();
       try {
-        this._cachedPnpmOptions = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        this.#cachedPnpmOptions = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
           this.getPnpmConfigFilePath(),
           subspaceTempFolder
         );
-        this._cachedPnpmOptionsInitialized = true;
+        this.#cachedPnpmOptionsInitialized = true;
       } catch (e) {
         if (FileSystem.isNotExistError(e as Error)) {
-          this._cachedPnpmOptions = undefined;
-          this._cachedPnpmOptionsInitialized = true;
+          this.#cachedPnpmOptions = undefined;
+          this.#cachedPnpmOptionsInitialized = true;
         } else {
           throw new Error(
             `The subspace "${this.subspaceName}" has an invalid pnpm-config.json file:\n` + e.message
@@ -94,12 +97,12 @@ export class Subspace {
         }
       }
     }
-    return this._cachedPnpmOptions;
+    return this.#cachedPnpmOptions;
   }
 
-  private _ensureDetail(): ISubspaceDetail {
-    if (!this._detail) {
-      const rushConfiguration: RushConfiguration = this._rushConfiguration;
+  #ensureDetail(): ISubspaceDetail {
+    if (!this.#detail) {
+      const rushConfiguration: RushConfiguration = this.#rushConfiguration;
       let subspaceConfigFolderPath: string;
       let subspacePnpmPatchesFolderPath: string;
 
@@ -118,7 +121,7 @@ export class Subspace {
 
         subspaceConfigFolderPath = standardSubspaceConfigFolder;
 
-        if (this._splitWorkspaceCompatibility && this.subspaceName.startsWith('split_')) {
+        if (this.#splitWorkspaceCompatibility && this.subspaceName.startsWith('split_')) {
           if (FileSystem.exists(standardSubspaceConfigFolder + '/pnpm-lock.yaml')) {
             throw new Error(
               `The split workspace subspace "${this.subspaceName}" cannot use a common/config folder: ` +
@@ -126,13 +129,13 @@ export class Subspace {
             );
           }
 
-          if (this._projects.length !== 1) {
+          if (this.#projects.length !== 1) {
             throw new Error(
-              `The split workspace subspace "${this.subspaceName}" contains ${this._projects.length}` +
+              `The split workspace subspace "${this.subspaceName}" contains ${this.#projects.length}` +
                 ` projects; there must be exactly one project.`
             );
           }
-          const project: RushConfigurationProject = this._projects[0];
+          const project: RushConfigurationProject = this.#projects[0];
 
           subspaceConfigFolderPath = `${project.projectFolder}/subspace/${this.subspaceName}`;
 
@@ -184,7 +187,7 @@ export class Subspace {
       const parsedPath: path.ParsedPath = path.parse(tempShrinkwrapFilePath);
       const tempShrinkwrapPreinstallFilePath: string = `${parsedPath.dir}/${parsedPath.name}-preinstall${parsedPath.ext}`;
 
-      this._detail = {
+      this.#detail = {
         subspaceConfigFolderPath,
         subspacePnpmPatchesFolderPath,
         subspaceTempFolderPath,
@@ -192,7 +195,7 @@ export class Subspace {
         tempShrinkwrapPreinstallFilePath
       };
     }
-    return this._detail;
+    return this.#detail;
   }
 
   /**
@@ -228,7 +231,7 @@ export class Subspace {
    * @beta
    */
   public getSubspaceConfigFolderPath(): string {
-    return this._ensureDetail().subspaceConfigFolderPath;
+    return this.#ensureDetail().subspaceConfigFolderPath;
   }
 
   /**
@@ -239,7 +242,7 @@ export class Subspace {
    * @beta
    */
   public getSubspacePnpmPatchesFolderPath(): string {
-    return this._ensureDetail().subspacePnpmPatchesFolderPath;
+    return this.#ensureDetail().subspacePnpmPatchesFolderPath;
   }
 
   /**
@@ -250,7 +253,7 @@ export class Subspace {
    * @beta
    */
   public getSubspaceTempFolderPath(): string {
-    return this._ensureDetail().subspaceTempFolderPath;
+    return this.#ensureDetail().subspaceTempFolderPath;
   }
 
   /**
@@ -265,7 +268,7 @@ export class Subspace {
    * @beta
    */
   public getTempShrinkwrapFilename(): string {
-    return this._ensureDetail().tempShrinkwrapFilePath;
+    return this.#ensureDetail().tempShrinkwrapFilePath;
   }
 
   /**
@@ -286,7 +289,7 @@ export class Subspace {
    * @beta
    */
   public getTempShrinkwrapPreinstallFilePath(): string {
-    return this._ensureDetail().tempShrinkwrapPreinstallFilePath;
+    return this.#ensureDetail().tempShrinkwrapPreinstallFilePath;
   }
 
   /**
@@ -319,13 +322,14 @@ export class Subspace {
    */
   public getCommonVersions(variant?: string): CommonVersionsConfiguration {
     const commonVersionsFilePath: string = this.getCommonVersionsFilePath(variant);
-    if (!this._commonVersionsConfiguration) {
-      this._commonVersionsConfiguration = CommonVersionsConfiguration.loadFromFile(
+    if (!this.#commonVersionsConfiguration) {
+      this.#commonVersionsConfiguration = CommonVersionsConfiguration.loadFromFile(
         commonVersionsFilePath,
-        this._rushConfiguration
+        this.#rushConfiguration
       );
     }
-    return this._commonVersionsConfiguration;
+
+    return this.#commonVersionsConfiguration;
   }
 
   /**
@@ -342,7 +346,7 @@ export class Subspace {
 
     // Fallback to ensureConsistentVersions in rush.json if the setting is not defined in
     // the common-versions.json file
-    return this._rushConfiguration.ensureConsistentVersions;
+    return this.#rushConfiguration.ensureConsistentVersions;
   }
 
   /**
@@ -377,7 +381,7 @@ export class Subspace {
    */
   public getCommittedShrinkwrapFilePath(variant?: string): string {
     const subspaceConfigFolderPath: string = this.getVariantDependentSubspaceConfigFolderPath(variant);
-    return `${subspaceConfigFolderPath}/${this._rushConfiguration.shrinkwrapFilename}`;
+    return `${subspaceConfigFolderPath}/${this.#rushConfiguration.shrinkwrapFilename}`;
   }
 
   /**
@@ -390,7 +394,7 @@ export class Subspace {
   public getPnpmfilePath(variant?: string): string {
     const subspaceConfigFolderPath: string = this.getVariantDependentSubspaceConfigFolderPath(variant);
 
-    const pnpmFilename: string = (this._rushConfiguration.packageManagerWrapper as PnpmPackageManager)
+    const pnpmFilename: string = (this.#rushConfiguration.packageManagerWrapper as PnpmPackageManager)
       .pnpmfileFilename;
 
     return `${subspaceConfigFolderPath}/${pnpmFilename}`;
@@ -406,31 +410,25 @@ export class Subspace {
 
   /** @internal */
   public _addProject(project: RushConfigurationProject): void {
-    this._projects.push(project);
+    this.#projects.push(project);
   }
 
   /**
-   * Computes a hash of the PNPM catalog definitions for this subspace.
+   * Computes a hash of the PNPM catalogs that install uses for this subspace, which come from
+   * common/config/rush/pnpm-config.json if the subspace has no pnpm-config.json of its own.
    * Returns undefined if no catalogs are defined.
    */
   public getPnpmCatalogsHash(): string | undefined {
-    const pnpmOptions: PnpmOptionsConfiguration | undefined = this.getPnpmOptions();
-    if (!pnpmOptions) {
-      return undefined;
-    }
-
-    const catalogData: Record<string, unknown> = {};
-    if (pnpmOptions.globalCatalogs && Object.keys(pnpmOptions.globalCatalogs).length !== 0) {
-      Object.assign(catalogData, pnpmOptions.globalCatalogs);
-    }
-
-    // If no catalogs are defined, return undefined
-    if (Object.keys(catalogData).length === 0) {
+    const catalogs: Record<string, Record<string, string>> | undefined = getEffectivePnpmCatalogs(
+      this,
+      this.#rushConfiguration
+    );
+    if (!catalogs) {
       return undefined;
     }
 
     const hash: crypto.Hash = crypto.createHash('sha1');
-    hash.update(JSON.stringify(catalogData));
+    hash.update(JSON.stringify(catalogs));
     return hash.digest('hex');
   }
 
@@ -443,7 +441,7 @@ export class Subspace {
 
     const relatedProjects: RushConfigurationProject[] = [];
     const subspacePnpmfileShimSettings: ISubspacePnpmfileShimSettings =
-      SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(this._rushConfiguration, this, variant);
+      SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(this.#rushConfiguration, this, variant);
 
     for (const rushProject of this.getProjects()) {
       const injectedDependencies: Array<string> =
@@ -452,10 +450,19 @@ export class Subspace {
         continue;
       }
 
-      const injectedDependencySet: Set<string> = new Set(injectedDependencies);
+      const injectedDependencySet: Set<RushConfigurationProject> = new Set();
+      for (const dependencyName of injectedDependencies) {
+        const dependencyProject: RushConfigurationProject | undefined = tryGetProjectDependency(
+          rushProject,
+          dependencyName
+        );
+        if (dependencyProject) {
+          injectedDependencySet.add(dependencyProject);
+        }
+      }
 
       for (const dependencyProject of rushProject.dependencyProjects) {
-        if (injectedDependencySet.has(dependencyProject.packageName)) {
+        if (injectedDependencySet.has(dependencyProject)) {
           relatedProjects.push(dependencyProject);
         }
       }
@@ -467,8 +474,28 @@ export class Subspace {
     }
 
     const allWorkspaceProjectSet: Set<string> = new Set(
-      this._rushConfiguration.projects.map((rushProject) => rushProject.packageName)
+      this.#rushConfiguration.projects.map((rushProject) => rushProject.packageName)
     );
+
+    const catalogsBySubspaceName: Map<string, PnpmCatalogs | undefined> = new Map();
+    const getOtherSubspaceCatalogs: (rushProject: RushConfigurationProject) => PnpmCatalogs | undefined = (
+      rushProject: RushConfigurationProject
+    ) => {
+      // PNPM resolves the catalog references of this subspace's own projects
+      if (this.contains(rushProject)) {
+        return undefined;
+      }
+
+      const { subspace } = rushProject;
+      if (!catalogsBySubspaceName.has(subspace.subspaceName)) {
+        catalogsBySubspaceName.set(
+          subspace.subspaceName,
+          getEffectivePnpmCatalogs(subspace, this.#rushConfiguration)
+        );
+      }
+
+      return catalogsBySubspaceName.get(subspace.subspaceName);
+    };
 
     // get all related package.json
     while (relatedProjects.length > 0) {
@@ -478,7 +505,6 @@ export class Subspace {
         name,
         bin,
         dependencies,
-        devDependencies,
         peerDependencies,
         optionalDependencies,
         dependenciesMeta,
@@ -488,21 +514,24 @@ export class Subspace {
 
       // special handing for peerDependencies
       // for workspace packages, the version range is meaningless here.
-      if (peerDependencies) {
-        for (const packageName of Object.keys(peerDependencies)) {
+      let hashedPeerDependencies: Record<string, string> | undefined = peerDependencies;
+      if (peerDependencies && this.contains(rushProject)) {
+        hashedPeerDependencies = { ...peerDependencies };
+        for (const packageName of Object.keys(hashedPeerDependencies)) {
           if (allWorkspaceProjectSet.has(packageName)) {
-            peerDependencies[packageName] = 'workspace:*';
+            hashedPeerDependencies[packageName] = 'workspace:*';
           }
         }
       }
 
+      // Hash the resolved versions so that editing a catalog entry triggers a reinstall
+      const catalogs: PnpmCatalogs | undefined = getOtherSubspaceCatalogs(rushProject);
       allPackageJson.push({
         name,
         bin,
-        dependencies,
-        devDependencies,
-        peerDependencies,
-        optionalDependencies,
+        dependencies: _resolveCatalogReferences(dependencies, catalogs, rushProject),
+        peerDependencies: _resolveCatalogReferences(hashedPeerDependencies, catalogs, rushProject),
+        optionalDependencies: _resolveCatalogReferences(optionalDependencies, catalogs, rushProject),
         dependenciesMeta,
         peerDependenciesMeta,
         resolutions
@@ -522,4 +551,32 @@ export class Subspace {
 
     return packageJsonInjectedDependenciesHash;
   }
+}
+
+function _resolveCatalogReferences(
+  dependencies: Record<string, string> | undefined,
+  catalogs: PnpmCatalogs | undefined,
+  project: RushConfigurationProject
+): Record<string, string> | undefined {
+  if (!dependencies || !catalogs) {
+    return dependencies;
+  }
+
+  let result: Record<string, string> | undefined;
+  for (const [dependencyName, versionSpecifier] of Object.entries(dependencies)) {
+    const catalogVersion: string | undefined = tryResolvePnpmCatalogReference(
+      dependencyName,
+      versionSpecifier,
+      catalogs
+    )?.resolvedVersion;
+    if (catalogVersion !== undefined) {
+      (result ??= { ...dependencies })[dependencyName] = resolveCatalogLocalPath(
+        catalogVersion,
+        project.subspace.getSubspaceTempFolderPath(),
+        project.projectFolder
+      );
+    }
+  }
+
+  return result ?? dependencies;
 }

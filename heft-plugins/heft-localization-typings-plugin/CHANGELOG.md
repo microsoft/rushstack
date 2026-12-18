@@ -1,6 +1,204 @@
 # Change Log - @rushstack/heft-localization-typings-plugin
 
-This log was last generated on Sat, 07 Feb 2026 01:13:26 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.2.13
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 1.2.12
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 1.2.11
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 1.2.10
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 1.2.9
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 1.2.8
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 1.2.7
+Mon, 28 Sep 2026 20:08:27 GMT
+
+_Version update only_
+
+## 1.2.6
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 1.2.5
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 1.2.4
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 1.2.3
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 1.2.2
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 1.2.1
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 1.2.0
+Tue, 04 Aug 2026 00:17:24 GMT
+
+### Minor changes
+
+- Add opt-in declaration source map generation so editors can resolve go-to-definition from generated typings to the original source file.
+
+## 1.1.23
+Tue, 21 Jul 2026 02:53:23 GMT
+
+_Version update only_
+
+## 1.1.22
+Fri, 17 Jul 2026 00:16:00 GMT
+
+_Version update only_
+
+## 1.1.21
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 1.1.20
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 1.1.19
+Mon, 08 Jun 2026 15:15:50 GMT
+
+_Version update only_
+
+## 1.1.18
+Mon, 20 Apr 2026 23:31:13 GMT
+
+_Version update only_
+
+## 1.1.17
+Mon, 20 Apr 2026 15:15:24 GMT
+
+_Version update only_
+
+## 1.1.16
+Sat, 18 Apr 2026 03:47:10 GMT
+
+_Version update only_
+
+## 1.1.15
+Sat, 18 Apr 2026 00:15:17 GMT
+
+_Version update only_
+
+## 1.1.14
+Fri, 17 Apr 2026 15:14:57 GMT
+
+_Version update only_
+
+## 1.1.13
+Fri, 10 Apr 2026 22:46:34 GMT
+
+_Version update only_
+
+## 1.1.12
+Thu, 09 Apr 2026 00:15:07 GMT
+
+_Version update only_
+
+## 1.1.11
+Sat, 04 Apr 2026 00:14:00 GMT
+
+_Version update only_
+
+## 1.1.10
+Wed, 01 Apr 2026 15:13:38 GMT
+
+_Version update only_
+
+## 1.1.9
+Tue, 31 Mar 2026 15:14:15 GMT
+
+_Version update only_
+
+## 1.1.8
+Mon, 09 Mar 2026 15:14:08 GMT
+
+_Version update only_
+
+## 1.1.7
+Wed, 25 Feb 2026 21:39:42 GMT
+
+_Version update only_
+
+## 1.1.6
+Wed, 25 Feb 2026 00:34:30 GMT
+
+_Version update only_
+
+## 1.1.5
+Tue, 24 Feb 2026 01:13:27 GMT
+
+_Version update only_
+
+## 1.1.4
+Mon, 23 Feb 2026 00:42:21 GMT
+
+_Version update only_
+
+## 1.1.3
+Fri, 20 Feb 2026 16:14:49 GMT
+
+_Version update only_
+
+## 1.1.2
+Fri, 20 Feb 2026 00:15:04 GMT
+
+### Patches
+
+- Add `"node"` condition before `"import"` in the `"exports"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `"import"`. Fixes https://github.com/microsoft/rushstack/issues/5644.
+
+## 1.1.1
+Thu, 19 Feb 2026 01:30:06 GMT
+
+### Patches
+
+- Add missing README and LICENSE files to package.
+
+## 1.1.0
+Thu, 19 Feb 2026 00:04:52 GMT
+
+### Minor changes
+
+- Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `"exports"` field in `package.json`.
 
 ## 1.0.15
 Sat, 07 Feb 2026 01:13:26 GMT

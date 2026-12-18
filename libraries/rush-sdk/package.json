@@ -1,15 +1,18 @@
 {
   "name": "@rushstack/rush-sdk",
-  "version": "5.167.0",
+  "version": "5.183.0",
   "description": "An API for interacting with the Rush engine",
   "repository": {
     "type": "git",
     "url": "https://github.com/microsoft/rushstack.git",
     "directory": "apps/rush-sdk"
   },
+  "engines": {
+    "node": ">=20.9.0"
+  },
   "homepage": "https://rushjs.io",
-  "main": "lib-shim/index.js",
-  "typings": "dist/rush-lib.d.ts",
+  "main": "./lib-shim/index.js",
+  "types": "./dist/rush-lib.d.ts",
   "exports": {
     ".": {
       "types": "./dist/rush-lib.d.ts",
@@ -20,8 +23,8 @@
       "default": "./lib-shim/loader.js"
     },
     "./lib/*": {
-      "types": "./lib/*.d.ts",
-      "default": "./lib/*.js"
+      "types": "./lib-dts/*.d.ts",
+      "default": "./lib-commonjs/*.js"
     },
     "./package.json": "./package.json"
   },
@@ -29,12 +32,16 @@
     "*": {
       "loader": [
         "./dist/loader.d.ts"
+      ],
+      "lib/*": [
+        "lib-dts/*"
       ]
     }
   },
   "scripts": {
     "build": "heft build --clean",
     "_phase:build": "heft run --only build -- --clean",
+    "_phase:pack": "rush-pnpm pack",
     "_phase:test": "heft run --only test -- --clean"
   },
   "license": "MIT",
@@ -44,6 +51,7 @@
     "@rushstack/lookup-by-path": "workspace:*",
     "@rushstack/node-core-library": "workspace:*",
     "@rushstack/package-deps-hash": "workspace:*",
+    "@rushstack/rush-reporter": "workspace:*",
     "@rushstack/terminal": "workspace:*",
     "tapable": "2.2.1"
   },
@@ -54,10 +62,11 @@
     "@rushstack/stream-collator": "workspace:*",
     "@rushstack/ts-command-line": "workspace:*",
     "@rushstack/webpack-preserve-dynamic-require-plugin": "workspace:*",
-    "@types/semver": "7.5.0",
+    "@types/semver": "7.7.1",
     "@types/webpack-env": "1.18.8",
     "eslint": "~9.37.0",
     "local-node-rig": "workspace:*",
-    "webpack": "~5.105.0"
-  }
+    "webpack": "~5.113.0"
+  },
+  "sideEffects": false
 }

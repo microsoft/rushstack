@@ -92,6 +92,7 @@ export class ExtractorConfig {
     readonly skipLibCheck: boolean;
     readonly tagsToReport: Readonly<Record<`@${string}`, boolean>>;
     readonly testMode: boolean;
+    readonly trimUnusedImports: boolean;
     static tryLoadForFolder(options: IExtractorConfigLoadForFolderOptions): IExtractorConfigPrepareOptions | undefined;
     readonly tsconfigFilePath: string;
     // @internal
@@ -158,6 +159,7 @@ export enum ExtractorMessageId {
     PreapprovedUnsupportedType = "ae-preapproved-unsupported-type",
     SetterWithDocs = "ae-setter-with-docs",
     Undocumented = "ae-undocumented",
+    UnresolvedImportPath = "ae-unresolved-import-path",
     UnresolvedInheritDocBase = "ae-unresolved-inheritdoc-base",
     UnresolvedInheritDocReference = "ae-unresolved-inheritdoc-reference",
     UnresolvedLink = "ae-unresolved-link",
@@ -239,6 +241,7 @@ export interface IConfigFile {
     newlineKind?: 'crlf' | 'lf' | 'os';
     projectFolder?: string;
     testMode?: boolean;
+    trimUnusedImports?: boolean;
     // @beta
     tsdocMetadata?: IConfigTsdocMetadata;
 }

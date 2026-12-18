@@ -68,12 +68,36 @@ describe(PackageName.name, () => {
       unscopedName: 'example-package/path',
       error: 'The package name "@microsoft/example-package/path" contains an invalid character: "/"'
     });
+
+    // Regression test: the scope's final character used to escape validation, because the
+    // scope substring was built with slice(1, -1) instead of slice(1).
+    expect(PackageName.tryParse('@types /node')).toEqual({
+      scope: '@types ',
+      unscopedName: 'node',
+      error: 'The package name "@types /node" contains an invalid character: " "'
+    });
+
+    expect(PackageName.tryParse('@microsoft!/example-package')).toEqual({
+      scope: '@microsoft!',
+      unscopedName: 'example-package',
+      error: 'The package name "@microsoft!/example-package" contains an invalid character: "!"'
+    });
+  });
+
+  it(`${PackageName.tryParse.name} accepts valid characters as the last scope character`, () => {
+    for (const packageName of ['@scope/normal-name', '@scope-/normal-name', '@scope./normal-name']) {
+      expect(PackageName.tryParse(packageName)).toEqual({
+        scope: packageName.slice(0, packageName.indexOf('/')),
+        unscopedName: 'normal-name',
+        error: ''
+      });
+    }
   });
 
   it(PackageName.parse.name, () => {
     expect(() => {
       PackageName.parse('@');
-    }).toThrowError('The scope must be followed by a slash');
+    }).toThrow('The scope must be followed by a slash');
   });
 
   it(PackageName.combineParts.name, () => {
@@ -85,14 +109,14 @@ describe(PackageName.name, () => {
   it(`${PackageName.combineParts.name} errors`, () => {
     expect(() => {
       PackageName.combineParts('', '@microsoft/example-package');
-    }).toThrowError('The unscopedName cannot start with an "@" character');
+    }).toThrow('The unscopedName cannot start with an "@" character');
 
     expect(() => {
       PackageName.combineParts('@micr!osoft', 'example-package');
-    }).toThrowError('The package name "@micr!osoft/example-package" contains an invalid character: "!"');
+    }).toThrow('The package name "@micr!osoft/example-package" contains an invalid character: "!"');
 
     expect(() => {
       PackageName.combineParts('', '');
-    }).toThrowError('The package name must not be empty');
+    }).toThrow('The package name must not be empty');
   });
 });

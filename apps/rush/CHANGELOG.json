@@ -2,6 +2,857 @@
   "name": "@microsoft/rush",
   "entries": [
     {
+      "version": "5.183.0",
+      "tag": "@microsoft/rush_v5.183.0",
+      "date": "Fri, 18 Dec 2026 12:01:18 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Keep each PNPM autoinstaller's virtual store inside its own node_modules folder, so it cannot prune the main install's packages. Use a relative path for checkout names containing shell characters. When switching stores, recycle local modules before updating the lockfile so PNPM does not prompt for confirmation. Refresh existing installs once and reinstall when the autoinstaller lockfile or default PNPM hook changes, even without pnpm-workspace.yaml."
+          },
+          {
+            "comment": "Honor supported legacy PNPM settings in autoinstallers with PNPM 11 and newer, and reinstall when the autoinstaller's workspace settings change."
+          },
+          {
+            "comment": "Preserve declaration order inside generated PNPM workspace settings so overlapping package extensions resolve dependencies in the configured order."
+          },
+          {
+            "comment": "With PNPM 12, make \"rush update\" save changes to peer dependency resolutions and validate the generated lockfile before saving it. Preserve the committed lockfile if PNPM fails to generate a shared lockfile for a nonempty workspace. Make \"rush install\" pass \"--prefer-frozen-lockfile\" by default, warn if installed resolutions differ from the committed lockfile, and ensure a subsequent update does not skip installation. Filtered installs check only the selected dependency graphs. The resolver-cache plugin uses the workspace lockfile from the installation to distinguish injected copies from source links. PNPM 12 workspaces perform a one-time clean install to refresh installations marked current by older Rush versions."
+          },
+          {
+            "comment": "Pass the RUSH_PNPM_VERIFY_STORE_INTEGRITY and \"link-workspace-packages\" values to PNPM as \"--flag=value\" arguments, since PNPM 12 rejects a boolean flag followed by its value as a separate argument."
+          },
+          {
+            "comment": "Make \"rush-pnpm\" use the Rush PNPM store with PNPM 11, which no longer reads the \"npm_config_*\" store, cache, and state environment variables."
+          },
+          {
+            "comment": "Document the \"globalAllowBuilds\" and \"globalCatalogs\" settings in the pnpm-config.json template that \"rush init\" generates, and note where PNPM 11 and newer read the other settings."
+          },
+          {
+            "comment": "Fix rush-resolver-cache-plugin computing the wrong paths for packages with long names when PNPM 10 or newer runs on Windows, where PNPM limits virtual store folder names to 60 characters, or when the \"virtualStoreDirMaxLength\" setting is configured, and fix it looking in the wrong folder when Rush uses the global PNPM store."
+          },
+          {
+            "comment": "On PNPM 11 and newer, preserve URL-scoped settings and honor user configuration overrides across differently cased environment names. Keep npm settings available to tools launched by \"rush-pnpm exec\", honor publishing registry overrides and pass inherited registry settings to autoinstallers."
+          },
+          {
+            "comment": "Use universal PNPM 12 configuration arguments for peer, store-integrity, cache, and workspace-link settings. Require PNPM 12.8.0 or newer because early PNPM 12 releases can create broken workspace links."
+          },
+          {
+            "comment": "Regenerate resolver caches when installation layouts or optional packages change, honor custom virtual stores, and select PNPM 11/12 folder encoders by exact release version."
+          },
+          {
+            "comment": "Warn about ignored .npmrc policies and reject workspace settings for non-workspace installs. Require workspace installs for PNPM 11 and newer so install policies cannot be silently ignored."
+          },
+          {
+            "comment": "Resolve PNPM \"catalog:\" references in projects injected from other subspaces."
+          },
+          {
+            "comment": "Fix false outdated-lockfile errors for PNPM workspace projects that use relative file: or link: overrides."
+          },
+          {
+            "comment": "Detect PNPM 12 installs that would reuse a populated external virtual store with a different virtualStoreDirMaxLength, and explain how to migrate without leaving stale dependency links."
+          },
+          {
+            "comment": "Fix false outdated-lockfile errors when a filtered PNPM 12 install excludes a linked workspace dependency, without installing the excluded project's dependencies. Retrying the lockfile check keeps the existing installation."
+          },
+          {
+            "comment": "Remove obsolete direct dependency links and binary shims after isolated workspace installs, including upgrades from PNPM 8-11 to PNPM 12, PowerShell shims under non-ASCII paths, and dependencies renamed only by case on case-sensitive file systems. Reuse filtered installations only when the other install settings still match."
+          },
+          {
+            "comment": "Preserve parentheses in local package paths when looking up the PNPM store index in rush-resolver-cache-plugin."
+          },
+          {
+            "comment": "Fix rush-resolver-cache-plugin resolving PNPM 8 hosted tarballs and tarball aliases to the wrong package folders."
+          },
+          {
+            "comment": "Generate version 2 resolver caches for package-root links, including links without a named package.json. Upgrade the webpack workspace resolve plugin before using these caches."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Add a \"pnpmWorkspaceSettings\" field to pnpm-config.json for PNPM settings such as \"hoistPattern\", \"publicHoistPattern\", or \"nodeLinker\", which Rush writes to the generated pnpm-workspace.yaml file. PNPM 11 and newer ignore these settings in .npmrc, and Rush now warns when .npmrc contains them. Rush rejects settings that enable branch lockfiles, merge branch lockfiles, or select the unsupported v13 lockfile format. PNPM 10 workspaces can specify \"ignoredBuiltDependencies\"; PNPM 11 and newer use \"globalAllowBuilds\" instead."
+          },
+          {
+            "comment": "Add support for PNPM 11 and 12 to rush-resolver-cache-plugin, including the SQLite package index that they keep in the PNPM store."
+          },
+          {
+            "comment": "Add an opt-in --preserve-lockfile flag to rush update-autoinstaller for reconciling package.json with an existing PNPM lockfile. The default full-update behavior is unchanged."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.182.2",
+      "tag": "@microsoft/rush_v5.182.2",
+      "date": "Tue, 15 Dec 2026 06:04:53 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fix a \"TypeError: Invalid comparator\" crash in \"rush install\" when a package in \"preferredVersions\" is referenced through a PNPM catalog or a non-SemVer specifier."
+          },
+          {
+            "comment": "Make version consistency checks compare PNPM catalog references (such as \"catalog:\") by the version they resolve to, and stop \"--make-consistent\" from replacing them with literal versions."
+          },
+          {
+            "comment": "Fix repo-state.json, change detection, and \"rush-pnpm update\" ignoring the PNPM catalogs of subspaces that use common/config/rush/pnpm-config.json."
+          },
+          {
+            "comment": "Fix \"rush install\" failing with ERR_PNPM_OUTDATED_LOCKFILE on PNPM 12 for subspaces with injected workspace dependencies, which now install with \"--prefer-frozen-lockfile\"."
+          },
+          {
+            "comment": "Update the Azure build-cache plugin to @azure/identity ~4.14.1 so that fresh Rush installs use @azure/msal-node 7.1.0 or newer."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Make \"rush add\" and \"rush upgrade-interactive\" aware of PNPM catalogs: they write or keep \"catalog:\" references and update catalog entries in pnpm-config.json instead of writing versions."
+          },
+          {
+            "comment": "Add support for `.tar`, `.tar.gz`, and `.tgz` archives to `rush deploy --create-archive`."
+          },
+          {
+            "comment": "Add PNPM global virtual store support for workspace installs via RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE."
+          }
+        ],
+        "none": [
+          {
+            "comment": "Fix an issue where the build cache failed with \"Unable to hash\" when the repo contains an untracked nested Git repository, such as a submodule that was removed by a checkout but left on disk."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.182.1",
+      "tag": "@microsoft/rush_v5.182.1",
+      "date": "Fri, 30 Oct 2026 21:34:23 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Retry transient HTTP build cache transport failures and file-stream uploads with bounded exponential backoff, Retry-After support, and retry diagnostics."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.182.0",
+      "tag": "@microsoft/rush_v5.182.0",
+      "date": "Thu, 29 Oct 2026 22:52:22 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Allow plugin-defined outputless operations to use the build cache without requiring rush-project.json."
+          },
+          {
+            "comment": "Fix an issue where `rush publish` failed with `ERR_PNPM_CATALOG_ENTRY_NOT_FOUND_FOR_SPEC` for projects using pnpm `catalog:` dependencies. `pnpm publish` and `pnpm pack` are now pointed at an isolated, catalog-only pnpm workspace generated for the project's subspace."
+          },
+          {
+            "comment": "Use ECMAScript private syntax for remaining eligible internal class members."
+          },
+          {
+            "comment": "Update generated Rush repositories to use the current permissible Node.js 24 release."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "Preserve Rush peer-installation and resolution defaults when PNPM 11 and newer ignore obsolete .npmrc settings, and explain how to configure those settings."
+          },
+          {
+            "comment": "Pass an explicit value when disabling the compatibility database with native PNPM, preventing unintended package extensions and peer dependency changes."
+          },
+          {
+            "comment": "Prepare native PNPM injected-dependency synchronization from the installed target map, preserving peer variants and configured virtual-store paths without assuming legacy lockfile parsing or directory-name limits."
+          },
+          {
+            "comment": "Reject the unsupported --resolution-only option before installation when using PNPM 12 or newer, with guidance for supported diagnostics and update workflows."
+          },
+          {
+            "comment": "Normalize PNPM v9 lockfile importers when a workspace-only or empty graph omits the snapshots section."
+          },
+          {
+            "comment": "Use PNPM 12-compatible store, cache, and state environment variables in rush-pnpm while preserving older PNPM versions and configured overrides."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.181.0",
+      "tag": "@microsoft/rush_v5.181.0",
+      "date": "Tue, 06 Oct 2026 00:04:39 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add Rush daemon support to rush-lib: engines that serve several phased commands and daemon-compatible plugins, per-request hooks and telemetry (`afterExecuteRequestAsync`, `beforeLogRequest`), and experimental `daemon.*` settings. Never cache or skip an operation whose inputs changed during its run. Fix EPIPE crashes and lost output when piped, watch mode missing edits, and custom parameter values that reached the shell unquoted. Allow `disableBuildCache` and Azure `storageEndpoint` in their schemas, keep Azure credentials per endpoint, and limit the bridge cache plugin to selected operations."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.180.0",
+      "tag": "@microsoft/rush_v5.180.0",
+      "date": "Tue, 29 Sep 2026 13:39:28 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Document the experimental reporter opt-in, rollback, output contracts, compatibility boundary, and reproducible demo."
+          },
+          {
+            "comment": "Add repository configuration for opting into and configuring the experimental Rush reporter."
+          },
+          {
+            "comment": "Add pre-major frontend reporter controls with legacy command compatibility, selected-engine gating, and deterministic reporter finalization."
+          },
+          {
+            "comment": "Expose an optional scoped reporter producer API to Rush actions and plugins while preserving legacy terminal output."
+          },
+          {
+            "comment": "Emit shadow Rush lifecycle, phase-aware operation, diagnostic, telemetry, and command-result events without changing legacy terminal output."
+          },
+          {
+            "comment": "Complete shadow reporter parity coverage for event identity, telemetry privacy, exit status, repeated operation phases, and unchanged legacy output."
+          },
+          {
+            "comment": "Emit feature-flagged phase-aware operation registration, status, raw output, stream-close, and completion events while preserving the legacy StreamCollator output path."
+          },
+          {
+            "comment": "Add the opt-in direct build reporter demo path with reporter-owned output, a complete full-detail log, and an immediate legacy rollback."
+          },
+          {
+            "comment": "Add a bounded nonce-protected install-run-rush handoff, replay it before version selection, and bridge cross-version reporter compatibility."
+          },
+          {
+            "comment": "Relay compatible Heft child events through the selected Rush reporter with ordered raw fallback and problem matcher diagnostics."
+          },
+          {
+            "comment": "Preserve immutable errors, diagnose pre-execution parser failures once, and register shadow operations after final watch iteration configuration."
+          },
+          {
+            "comment": "Connect real watch cancellation to the persistent shadow exit-status observer without changing legacy process status, and verify raw stdout/stderr chunk parity."
+          },
+          {
+            "comment": "Document daemon.watch as persistent host observation of warm projects, defaulting to root/config guards only without enabling automatic builds."
+          },
+          {
+            "comment": "Preserve the inherited Windows Path when preparing native daemon operation environments."
+          },
+          {
+            "comment": "Exclude volatile per-shell, terminal, session and daemon-routing environment variables (such as PWD, OLDPWD, SHLVL, TERM and WSL_INTEROP) from workspace input environment fingerprints, via the new `workspaceFingerprintIgnoredEnvironmentVariables` and `getWorkspaceFingerprintEnvironmentEntries` APIs."
+          },
+          {
+            "comment": "Fix a build cache poisoning race: skip writing a build cache entry when an operation's tracked input files changed while it was executing."
+          },
+          {
+            "comment": "Fix pnpm registry credentials being dropped by POSIX shells when `provideNpmrcCredentialsViaEnvironment` is enabled."
+          },
+          {
+            "comment": "Allow operations to write build cache entries when their dependencies were not re-run because a previous iteration of a long-lived graph (such as the Rush daemon) produced a trusted result at the same state hash. Dependencies skipped by the user (e.g. `--only`) still block cache writes."
+          },
+          {
+            "comment": "Document that the daemon warmSetMaxProjects limit only counts projects holding warm resources (active runners or file watchers)."
+          },
+          {
+            "comment": "Exclude `--verbose`, `--parallelism` and `--timeline` from the daemon engine parameter identity and expose them as per-request settings, so these flags no longer force the Rush daemon to reload its warm operation graph."
+          },
+          {
+            "comment": "Preserve the original native Rushx registration path unless an explicit invocation namespace is supplied, and release fixture-owned native parser locks after frontend tests."
+          },
+          {
+            "comment": "Preserve the active repository mutex and its Windows interrupted-owner marker when purging temporary files."
+          },
+          {
+            "comment": "Preserve unexpected aggregate cleanup errors in per-operation runner lifetime handling so dependents do not execute after a failed cleanup notification."
+          },
+          {
+            "comment": "Use LockFile's backing-file path contract to preserve active repository locks and their recovery companions during purge."
+          },
+          {
+            "comment": "Consume reporter verbose and repository opt-in value controls only when command ownership is known, preserving native aliases and declared custom parameters."
+          },
+          {
+            "comment": "Preserve custom bootstrap controls and legacy environment overrides, keep direct command output within reporter-owned destinations, and suppress duplicate watch presentation."
+          },
+          {
+            "comment": "Recognize frontend-owned reporter environment controls when native engines or rushx execute without frontend environment scrubbing."
+          },
+          {
+            "comment": "Preserve custom reporter controls during emergency legacy rollback and honor reserved stdout/stderr output destinations."
+          },
+          {
+            "comment": "Report early initialization failures and defer successful reporter completion until telemetry finalization preserves the command's native outcome."
+          },
+          {
+            "comment": "Fail corrupted negotiated Heft reporter streams while preserving genuine raw fallback, and validate the demo's intentional Windows fallback."
+          },
+          {
+            "comment": "Correct local reporter demo examples to select the built Rush engine instead of an older repository-pinned version, and explain restoration of normal version selection."
+          },
+          {
+            "comment": "Preserve legacy flags after valueless reporter rollback controls and default an unqualified primary file reporter to debug detail."
+          },
+          {
+            "comment": "Preserve machine-readable stdout ownership for additional reporter outputs during engine compatibility handoff."
+          },
+          {
+            "comment": "Resolve the command working directory to its physical path so watch input snapshots work with Windows short names and directory aliases. Preserve real watch cancellation and watcher cleanup coverage for both legacy and shadow reporting."
+          },
+          {
+            "comment": "Resolve Windows lifecycle shells consistently from the request environment, retain asynchronous child ownership through named options, and isolate concurrent Git-selector configuration."
+          },
+          {
+            "comment": "Preserve both resolved reporter-control stripping lists when bootstrap compatibility falls back to legacy output."
+          },
+          {
+            "comment": "Close initialized reporter destinations when bootstrap host creation fails without replacing the original startup error."
+          },
+          {
+            "comment": "Forward startup failures into reporter cancellation before awaiting initialization cleanup."
+          },
+          {
+            "comment": "Preserve reentrant machine reporter output from old engines, reserve bootstrap stdout for owned additional output destinations without claiming custom controls, and classify installation paths as local-sensitive."
+          },
+          {
+            "comment": "Close non-persistent operation runners before dependents execute, including skipped and cached operations, and wait for IPC child streams to close. Preserve the default persistent behavior and existing per-iteration configuration hook."
+          },
+          {
+            "comment": "Release the native phased engine lock while idle and expose iteration-scoped execution leases. Support native rig/inherited project configuration with isolated loaders and request-time graph/cache validation, without modifying shared configuration caches."
+          },
+          {
+            "comment": "Resolve native daemon command working directories physically before enforcing workspace confinement and native project selection, accepting Windows short paths and workspace aliases while rejecting symlink escapes."
+          },
+          {
+            "comment": "Expose the internal operation summary printer so the Rush daemon can print the native end-of-run summary."
+          },
+          {
+            "comment": "Support guarded idle result eviction with detached execution contexts, optional measured IPC runner RSS, and awaited IPC closure without treating an interrupted protocol result as success. Document generation-attached daemon warm policies without changing ordinary native runner persistence."
+          },
+          {
+            "comment": "Allow the standalone Rushx frontend to capture and replay native configuration-discovery lines without changing legacy startup output."
+          },
+          {
+            "comment": "Preserve native Rushx invocation/configuration path namespaces for isolated lifecycle execution, including Windows aliases and registration diagnostics."
+          },
+          {
+            "comment": "Update js-yaml dependency to ~4.3.2 to address security advisories for CPU consumption with certain inputs."
+          },
+          {
+            "comment": "Allow an explicit IPC process factory to reuse native lifecycle environment, stdio and process-tree ownership without passing Node's IPC channel through an intermediate shell. Existing default runner behavior is unchanged."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Allow hosts to discard unstarted graph iterations without executing scripts or closing retained runners, preserving completed results for safe replanning."
+          },
+          {
+            "comment": "Publish validated opt-in daemon configuration and environment overrides. Watch and warm-set settings remain explicitly documented integration seams."
+          },
+          {
+            "comment": "Expose a bounded native phased-command engine factory that reuses Rush command parsing and the all-project operation graph pipeline without CLI process-state mutation, with explicit lifetime cleanup and native lock ownership."
+          },
+          {
+            "comment": "Expose native Rushx parsing and request-local lifecycle execution with owned asynchronous spawning, isolated dotenv preparation, native diagnostics and injected-dependency synchronization."
+          },
+          {
+            "comment": "Add false-default persistent daemon Node runners selected by explicit per-operation daemonIpc descriptors, including the SDK declaration proxy. Preserve raw custom arguments, canonical hashes, native/rebuild/NoOp/shard behavior, and bounded implementation-tree reloads. Keep watch-only IPC unchanged and decode IPC stdout/stderr incrementally."
+          },
+          {
+            "comment": "Expose stable workspace/runtime input fingerprints and safe borrowing of an already-held native preparation lock for generation-scoped engine reload."
+          }
+        ],
+        "none": [
+          {
+            "comment": "Use ECMAScript private syntax for internal class members."
+          },
+          {
+            "comment": "Use ECMAScript private syntax for internal class members."
+          },
+          {
+            "comment": "Preserve command-declared output and log-level parameters on repository-opted-in help, even when their values resemble valid reporter controls."
+          },
+          {
+            "comment": "Remove reporter-owned output and log-level controls from legacy help while preserving custom command options and emergency rollback behavior."
+          },
+          {
+            "comment": "Preserve legacy configuration discovery output when rush.json cannot be loaded, without contaminating explicitly selected reporter output."
+          },
+          {
+            "comment": "Clarify that the frontend reporter handoff contains both the typed event sink and the frontend-assigned session identity."
+          },
+          {
+            "comment": "Preserve unscoped and command-scoped external output in the primary reporter while operation output remains owned by the legacy collator."
+          },
+          {
+            "comment": "Capture successful Git setup output in the real watch regression fixture so Windows line-ending notices do not mark the surrounding test operation as warned. Preserve nonzero Git failures and all native watch assertions."
+          },
+          {
+            "comment": "Document experimental daemon and reporter environment controls and numeric configuration limits, expose the runtime fingerprint cache's cross-package diagnostics, and use ordinal fingerprint ordering."
+          },
+          {
+            "comment": "Add an opt-in hard abort for operation graphs (`abortCurrentIterationAsync({ terminateRunning: true })`) that terminates running shell operation process trees and reports them as Aborted; daemon engine graphs enable it."
+          },
+          {
+            "comment": "Assert IPC cleanup resolves after close without assuming an operating-system-specific delay between exit and close events."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.179.0",
+      "tag": "@microsoft/rush_v5.179.0",
+      "date": "Sat, 05 Sep 2026 00:15:08 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add early validation to `rush install`/`rush update` that immediately fails with a meaningful error message if an undeclared cycle is detected among workspace packages, specifying the cycle path."
+          },
+          {
+            "comment": "Add a per-iteration, host-driven runner persist policy so IPC runners can be kept hot or torn down per operation per iteration, instead of fixing persistence at plugin construction."
+          },
+          {
+            "comment": "Add a new `provideNpmrcCredentialsViaEnvironment` experiment for PNPM 10.34.2 through 10.x and PNPM 11.5.3 through versions earlier than 11.6.0. For these versions, Rush expands `${VAR}` tokens from the generated `.npmrc`, passing credentials using `npm_config_*` environment variables instead of writing them to disk. PNPM 11.6.0 and newer should instead receive URL-scoped `pnpm_config_//...` credentials directly from CI."
+          },
+          {
+            "comment": "Add a new `trimRushEnvironmentVariablesForOperations` experiment that, when enabled, omits environment variables whose names begin with `RUSH_` from the environment forwarded to operation processes (e.g. \"build\", \"test\")."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "In PnpmShrinkwrapFile getIntegrityForImporter, remove the external filter and include workspace-local link: dependencies by recursing into their importer entries, so shrinkwrap-deps.json hashes cover the full dependency tree."
+          },
+          {
+            "comment": "Embed the generated zero-dependency Rush reporter bootstrap protocol in the install-run-rush bundle."
+          },
+          {
+            "comment": "Add the rush-reporter package dependency to the Rush frontend and engine without changing default output."
+          },
+          {
+            "comment": "Fix cross-subspace `workspace:*` dependency failures with pnpm 11."
+          },
+          {
+            "comment": "Fix `rush change --verify` to ignore peer dependency updates that accompany package version bumps."
+          },
+          {
+            "comment": "Fix `file:` dependency context resolution to use canonical dependency keys for pnpm v9/v10."
+          },
+          {
+            "comment": "Allow Rush plugin manifests to declare an optional supported Rush version range."
+          },
+          {
+            "comment": "Allow Ctrl+A and Command+A to select text in Rush serve dashboard fields."
+          },
+          {
+            "comment": "Add an optional internal IOperationGraphEventSink dual-emit hook to OperationGraph/OperationExecutionRecord: structured operation registration/status/header/activity events and an id-tagged per-operation raw output tap, with no change to existing terminal output."
+          }
+        ],
+        "none": [
+          {
+            "comment": "Update class field declarations for ES2022 emit semantics."
+          },
+          {
+            "comment": "Add support for Node 26."
+          },
+          {
+            "comment": "Require Node.js 20.9 or newer for the Rush bootstrap and runtime."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.24.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/rush-reporter\" to `0.2.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.4`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.2.26`"
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.178.1",
+      "tag": "@microsoft/rush_v5.178.1",
+      "date": "Wed, 05 Aug 2026 19:31:07 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Add `useDirectFileTransfersForBuildCache` to the `experiments.json` `rush init` template."
+          },
+          {
+            "comment": "Add catalog support to `rush-pnpm update`."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "Fix an issue where a phased command exited with a nonzero exit code when its overall execution status was successful but not `SUCCESS`. This covers an iteration that scheduled no operations because a plugin consumed the work itself (which broke `rush <command> --drop-graph` in `@rushstack/rush-buildxl-graph-plugin`), as well as an iteration that a plugin short-circuited with a `SKIPPED` or `FROM CACHE` status."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.178.0",
+      "tag": "@microsoft/rush_v5.178.0",
+      "date": "Mon, 20 Jul 2026 17:49:39 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Fix `minimumReleaseAge` and `minimumReleaseAgeExclude` in `pnpm-config.json` being silently ignored because they were written to package.json instead of `pnpm-workspace.yaml`"
+          },
+          {
+            "comment": "Add optional file-based transfer APIs (`tryDownloadCacheEntryToFileAsync`, `tryUploadCacheEntryFromFileAsync`) to `ICloudBuildCacheProvider`, allowing cache plugins to transfer cache entries directly to and from files on disk without buffering entire contents in memory. Implement in `@rushstack/rush-http-build-cache-plugin`, `@rushstack/rush-amazon-s3-build-cache-plugin`, and `@rushstack/rush-azure-storage-build-cache-plugin`. Gated behind the `useDirectFileTransfersForBuildCache` experiment."
+          },
+          {
+            "comment": "Avoid redundant downloads when multiple local Rush processes race to restore the same build cache entry (when useDirectFileTransfersForBuildCache is enabled)."
+          },
+          {
+            "comment": "Replace `@override` with the `override` keyword."
+          },
+          {
+            "comment": "(PLUGIN BREAKING CHANGE) Overhaul watch-mode commands such that the graph is only created once at the start of command invocation, along with a stateful manager object. Plugins may now access the manager object and use it to orchestrate and tap into the build process."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "Pass change file paths as discrete Git arguments when adding commit details during publishing."
+          },
+          {
+            "comment": "Fix an issue where \"rush-pnpm patch-commit\" rewrote the pre-existing \"globalPatchedDependencies\" entries in pnpm-config.json using absolute paths when running with pnpm >= 9."
+          },
+          {
+            "comment": "Fixed an issue where the pnpm `ignoredOptionalDependencies`, `trustPolicy`, `trustPolicyExclude`, and `trustPolicyIgnoreAfterMinutes` settings were written to the `pnpm` field of the generated `package.json` (which pnpm 11 ignores) instead of `pnpm-workspace.yaml`, causing them to be silently ignored under pnpm 11."
+          },
+          {
+            "comment": "Fix pnpm 11 silently ignoring the `globalOverrides`, `globalPackageExtensions`, `globalPeerDependencyRules`, `globalAllowedDeprecatedVersions`, and `globalPatchedDependencies` settings from pnpm-config.json. Because pnpm 11 no longer reads the `pnpm` field of package.json, Rush now writes these settings to the generated `common/temp/pnpm-workspace.yaml` for pnpm 11+ (matching the existing `allowBuilds` relocation), and `rush-pnpm patch-commit`/`patch-remove` now read `patchedDependencies` back from `pnpm-workspace.yaml` for pnpm 11+. Behavior for pnpm 10 and earlier is unchanged."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.177.2",
+      "tag": "@microsoft/rush_v5.177.2",
+      "date": "Wed, 08 Jul 2026 21:27:15 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Upgrade the `pnpm-sync-lib` dependency to 0.3.4."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.177.1",
+      "tag": "@microsoft/rush_v5.177.1",
+      "date": "Sat, 20 Jun 2026 21:37:30 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Bump `ws` in `rush-serve-plugin` to mitigate CVE-2026-48779."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.177.0",
+      "tag": "@microsoft/rush_v5.177.0",
+      "date": "Sat, 20 Jun 2026 00:16:15 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Fix build cache failures when running inside a git linked worktree via a pre-commit hook, caused by GIT_DIR being set to the per-worktree metadata directory"
+          }
+        ],
+        "patch": [
+          {
+            "comment": "Set Redis `connectTimeout` and `socketTimeout` so half-dead TCP connections (NAT/firewall) surface in seconds instead of stalling in-flight commands for many minutes while the kernel waits to give up."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.176.0",
+      "tag": "@microsoft/rush_v5.176.0",
+      "date": "Tue, 09 Jun 2026 02:02:32 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Bump the `ws` dependency to `~8.20.0`."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Add support for pnpm 11's `allowBuilds` field in `pnpm-workspace.yaml`. Rush now correctly handles the pnpm 11 security model where build scripts must be explicitly approved. The new `globalAllowBuilds` field in `pnpm-config.json` replaces the deprecated `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` fields for pnpm 11+. The `rush-pnpm approve-builds` command is also updated to work correctly with pnpm 11."
+          },
+          {
+            "comment": "Include seconds in the generated change file name so that running `rush change` more than once in the same minute no longer silently overwrites the previously generated change file."
+          },
+          {
+            "comment": "Default `rush-pnpm outdated` and `rush-pnpm why` to recursive workspace queries."
+          }
+        ],
+        "patch": [
+          {
+            "comment": "Fix a regression where Rush change-detection treated any `pnpm-config.json` containing comments as unparseable, causing every project to be flagged as impacted."
+          },
+          {
+            "comment": "Route the \"Lockfile was created or deleted\" warning to stderr so that machine-readable output (e.g. `rush list --json`) remains parseable when the lockfile was added or removed in the diff range."
+          },
+          {
+            "comment": "Fix `rush update` not syncing `pnpm-lock.yaml` when a workspace dependency moves from `dependencies` to `devDependencies`."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.175.1",
+      "tag": "@microsoft/rush_v5.175.1",
+      "date": "Mon, 20 Apr 2026 23:31:34 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Fix an issue where `rush list --detailed` did not print horizontal table separators."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.175.0",
+      "tag": "@microsoft/rush_v5.175.0",
+      "date": "Sat, 18 Apr 2026 03:47:29 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Bump the Azure cache plugin dependencies to use `@azure/identity` `~4.13.1` and `@azure/storage-blob` `~12.31.0`."
+          },
+          {
+            "comment": "Remove unused dependencies: replace `glob-escape` with `fast-glob`'s `escapePath`, replace `figures.pointer` with a named const, replace `builtin-modules` with `node:module.isBuiltin()`."
+          },
+          {
+            "comment": "Replace `cli-table` dependency with `TerminalTable` from `@rushstack/terminal`."
+          }
+        ],
+        "none": [
+          {
+            "comment": "Bump semver."
+          },
+          {
+            "comment": "Replace deprecated `inquirer` packages with modern per-prompt `@inquirer/*` family of packages."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.174.0",
+      "tag": "@microsoft/rush_v5.174.0",
+      "date": "Thu, 16 Apr 2026 05:25:41 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "rush-resolver-cache-plugin: add pnpm 10 / lockfile v9 compatibility"
+          },
+          {
+            "comment": "Deprecate `minimumReleaseAge` in `common/config/rush/pnpm-config.json`; use `minimumReleaseAgeMinutes` instead"
+          },
+          {
+            "comment": "Add support for pnpm global catalog detection to `rush change`. Now, when a dependencyis changed in the pnpm global catalog, changelogs will be required for affected published packages."
+          },
+          {
+            "comment": "Fix a bug where the injected dependency state hash updated on devDependency changes that don't impact the lockfile."
+          },
+          {
+            "comment": "Add \"strictChangefileValidation\" experiment and \"--verify-all\" flag for \"rush change\". When the experiment is enabled, \"rush change --verify\" and \"rush change --verify-all\" will report errors if change files reference nonexistent projects or target non-main projects in a lockstepped version policy."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Add support for pnpm `trustPolicy`, `trustPolicyExclude`, and `trustPolicyIgnoreAfterMinutes` settings in `pnpm-config.json`."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.173.0",
+      "tag": "@microsoft/rush_v5.173.0",
+      "date": "Fri, 10 Apr 2026 22:46:54 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Move stale autoinstaller `node_modules` folders into Rush's recycler before asynchronously deleting them, instead of synchronously deleting them in place."
+          },
+          {
+            "comment": "Filter npm-incompatible properties from .npmrc when installing rush-lib via npm, to eliminate spurious \"Unknown env config\" and \"Unknown project config\" warnings."
+          },
+          {
+            "comment": "When cobuilds are remote executing, check them after locally executable tasks."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Add async variants of disk-touching APIs in `PackageJsonEditor` (`loadAsync`, `saveIfModifiedAsync`), `CommonVersionsConfiguration` (`loadFromFileAsync`, `saveAsync`), and `VersionPolicy` (`setDependenciesBeforePublishAsync`, `setDependenciesBeforeCommitAsync`); deprecate corresponding sync methods."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.172.1",
+      "tag": "@microsoft/rush_v5.172.1",
+      "date": "Wed, 25 Mar 2026 01:01:07 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Fix an issue where \"rush deploy\" could fail with EEXIST due to a \"npm-packlist\" regression (GitHub #5720)"
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.172.0",
+      "tag": "@microsoft/rush_v5.172.0",
+      "date": "Tue, 24 Mar 2026 21:52:13 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Add `getCustomParametersByLongName()` and `setHandled()` to `IGlobalCommand`, enabling Rush plugins to handle global command execution and access parsed command-line parameter values."
+          },
+          {
+            "comment": "Add a new \"globalPlugin\" command kind for command-line.json that allows Rush plugins to define global commands without a shellCommand. This command kind can only be used in plugin-provided command-line.json files."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.171.0",
+      "tag": "@microsoft/rush_v5.171.0",
+      "date": "Sat, 21 Mar 2026 03:10:24 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add RUSH_QUIET_MODE environment variable that, when set to `1` or `true`, is equivalent to passing `--quiet` for `rush`, `rushx`, and `install-run-rush.ts`"
+          }
+        ],
+        "patch": [
+          {
+            "comment": "Update OperationExecutionRecord to only set `this.logFilePaths` if the value to be assigned is not `undefined`"
+          },
+          {
+            "comment": "Fix ProblemCollector wiring in OperationExecutionRecord: add preventAutoclose, strip ANSI colors before matching, and always include problemCollector in the terminal pipeline"
+          },
+          {
+            "comment": "Fix weighted concurrency budget being capped by operation count"
+          }
+        ],
+        "none": [
+          {
+            "comment": "Fix an issue where the assets used by `rush init` weren't shipped."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.170.1",
+      "tag": "@microsoft/rush_v5.170.1",
+      "date": "Thu, 12 Mar 2026 22:33:34 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Fix a recent regression that sometimes produced ENOENT errors when installing autoinstallers"
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.170.0",
+      "tag": "@microsoft/rush_v5.170.0",
+      "date": "Thu, 12 Mar 2026 09:15:52 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Add custom endpoint support via a `storageEndpoint` configuration option for the Azure Storage build cache plugin."
+          },
+          {
+            "comment": "Fix autoinstaller plugin loader behavior."
+          },
+          {
+            "comment": "Support percentage weight in operationSettings in rush-project.json file."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.169.3",
+      "tag": "@microsoft/rush_v5.169.3",
+      "date": "Mon, 23 Feb 2026 00:42:39 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Fix .npmrc syncing to common/temp incorrectly caching results, which caused pnpm-specific properties like hoist-pattern to be stripped when the same .npmrc was processed with different options."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.169.2",
+      "tag": "@microsoft/rush_v5.169.2",
+      "date": "Fri, 20 Feb 2026 00:15:23 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Add `\"node\"` condition before `\"import\"` in the `\"exports\"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `\"import\"`. Fixes https://github.com/microsoft/rushstack/issues/5644."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.169.1",
+      "tag": "@microsoft/rush_v5.169.1",
+      "date": "Thu, 19 Feb 2026 01:30:24 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Add missing README for rush-azure-storage-build-cache-plugin and rush-buildxl-graph-plugin. Filter files from publish for rush-bridge-cache-plugin."
+          },
+          {
+            "comment": "Fix an issue where files were missing from the published version of `@rushstack/package-extractor`."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.169.0",
+      "tag": "@microsoft/rush_v5.169.0",
+      "date": "Thu, 19 Feb 2026 00:05:11 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Sort the `additionalFilesForOperation` property in operation settings entries in projects' `config/rush-project.json` files before computing operation hashes to produce a stable hash for caching."
+          },
+          {
+            "comment": "Normalize package layout. CommonJS is now under `lib-commonjs` and DTS is now under `lib-dts`. Imports to `lib` still work as before, handled by the `\"exports\"` field in `package.json`."
+          },
+          {
+            "comment": "Add a new \"omitAppleDoubleFilesFromBuildCache\" experiment. When enabled, the Rush build cache will omit macOS AppleDouble metadata files (._*) from cache archives when a companion file exists in the same directory. This prevents platform-specific metadata files from polluting the shared build cache. The exclusion only applies when running on macOS."
+          },
+          {
+            "comment": "Add a new `dependsOnNodeVersion` setting for operation entries in rush-project.json. When enabled, the Node.js version is included in the build cache hash, ensuring that cached outputs are invalidated when the Node.js version changes. Accepts `true` (alias for `\"patch\"`), `\"major\"`, `\"minor\"`, or `\"patch\"` to control the granularity of version matching."
+          }
+        ]
+      }
+    },
+    {
+      "version": "5.168.0",
+      "tag": "@microsoft/rush_v5.168.0",
+      "date": "Thu, 12 Feb 2026 23:01:10 GMT",
+      "comments": {
+        "none": [
+          {
+            "comment": "Add named exports to support named imports to `@rushstack/rush-sdk`."
+          },
+          {
+            "comment": "Fix `rush change --verify` to ignore version-only changes in package.json files and changes to CHANGELOG.md and CHANGELOG.json files, preventing false positives after `rush version --bump` updates package versions and changelogs."
+          }
+        ]
+      }
+    },
+    {
       "version": "5.167.0",
       "tag": "@microsoft/rush_v5.167.0",
       "date": "Thu, 05 Feb 2026 00:24:16 GMT",

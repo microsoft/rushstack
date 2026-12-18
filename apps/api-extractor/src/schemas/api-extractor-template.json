@@ -38,7 +38,7 @@
    * (REQUIRED) Specifies the .d.ts file to be used as the starting point for analysis.  API Extractor
    * analyzes the symbols exported by this module.
    *
-   * The file extension must be ".d.ts" and not ".ts".
+   * The file extension must be a declaration file (e.g. ".d.ts", ".d.mts", ".d.{extension}.ts"), not ".ts".
    *
    * The path is resolved relative to the folder of the config file that contains the setting; to change this,
    * prepend a folder token such as "<projectFolder>".
@@ -68,6 +68,19 @@
    *   "bundledPackages": [ "@my-company/*" ],
    */
   "bundledPackages": [],
+
+  /**
+   * Omit unused import bindings from alpha, beta, and public .d.ts rollups and API reports.
+   * The untrimmed rollup and complete report are unchanged.
+   *
+   * If an otherwise unused import loads a module augmentation needed by your API, add
+   *   /// <reference types="package-name" preserve="true" />
+   * at the top of your entry point before enabling this option (TypeScript 5.5 or later).
+   * This declares the type dependency without adding a JavaScript import.
+   *
+   * DEFAULT VALUE: false
+   */
+  // "trimUnusedImports": true,
 
   /**
    * Specifies what type of newlines API Extractor should use when writing output files.  By default, the output files

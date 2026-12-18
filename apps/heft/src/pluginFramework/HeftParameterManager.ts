@@ -134,38 +134,38 @@ export interface IHeftParameterManagerOptions {
 }
 
 export class HeftParameterManager {
-  private readonly _options: IHeftParameterManagerOptions;
+  readonly #options: IHeftParameterManagerOptions;
   // plugin definition => parameter accessors and defaults
-  private readonly _heftParametersByDefinition: Map<HeftPluginDefinitionBase, IHeftParameters> = new Map();
+  readonly #heftParametersByDefinition: Map<HeftPluginDefinitionBase, IHeftParameters> = new Map();
   // plugin definition => Map< parameter long name => applied parameter >
-  private readonly _parametersByDefinition: Map<HeftPluginDefinitionBase, Map<string, CommandLineParameter>> =
+  readonly #parametersByDefinition: Map<HeftPluginDefinitionBase, Map<string, CommandLineParameter>> =
     new Map();
   // parameter scope => plugin definition
-  private readonly _pluginDefinitionsByScope: Map<string, HeftPluginDefinitionBase> = new Map();
+  readonly #pluginDefinitionsByScope: Map<string, HeftPluginDefinitionBase> = new Map();
 
-  private _isFinalized: boolean = false;
+  #isFinalized: boolean = false;
 
-  private _defaultParameters: IHeftDefaultParameters | undefined;
+  #defaultParameters: IHeftDefaultParameters | undefined;
   public get defaultParameters(): IHeftDefaultParameters {
-    if (!this._isFinalized) {
+    if (!this.#isFinalized) {
       throw new InternalError('Parameters have not yet been finalized.');
     }
 
-    if (!this._defaultParameters) {
-      this._defaultParameters = {
-        clean: this._options.getIsClean(),
-        debug: this._options.getIsDebug(),
-        verbose: this._options.getIsVerbose(),
-        production: this._options.getIsProduction(),
-        locales: this._options.getLocales(),
-        watch: this._options.getIsWatch()
+    if (!this.#defaultParameters) {
+      this.#defaultParameters = {
+        clean: this.#options.getIsClean(),
+        debug: this.#options.getIsDebug(),
+        verbose: this.#options.getIsVerbose(),
+        production: this.#options.getIsProduction(),
+        locales: this.#options.getLocales(),
+        watch: this.#options.getIsWatch()
       };
     }
-    return this._defaultParameters;
+    return this.#defaultParameters;
   }
 
   public constructor(options: IHeftParameterManagerOptions) {
-    this._options = options;
+    this.#options = options;
   }
 
   /**
@@ -173,11 +173,11 @@ export class HeftParameterManager {
    * command line parameter provider after finalization.
    */
   public addPluginParameters(pluginDefinition: HeftPluginDefinitionBase): void {
-    if (this._isFinalized) {
+    if (this.#isFinalized) {
       throw new InternalError('Parameters have already been finalized.');
     }
-    if (!this._parametersByDefinition.has(pluginDefinition)) {
-      this._parametersByDefinition.set(pluginDefinition, new Map());
+    if (!this.#parametersByDefinition.has(pluginDefinition)) {
+      this.#parametersByDefinition.set(pluginDefinition, new Map());
     }
   }
 
@@ -186,27 +186,44 @@ export class HeftParameterManager {
    * can only be finalized once.
    */
   public finalizeParameters(commandLineParameterProvider: CommandLineParameterProvider): void {
-    if (this._isFinalized) {
+    if (this.#isFinalized) {
       throw new InternalError('Parameters have already been finalized.');
     }
-    this._isFinalized = true;
-    for (const pluginDefinition of this._parametersByDefinition.keys()) {
-      this._addParametersToProvider(pluginDefinition, commandLineParameterProvider);
+    this.#isFinalized = true;
+    for (const pluginDefinition of this.#parametersByDefinition.keys()) {
+      this.#addParametersToProvider(pluginDefinition, commandLineParameterProvider);
     }
+  }
+
+  /**
+   * Validate effective parameter values after parsing and before executing the action.
+   */
+  public validateParameters(): void {
+    const defaultParameters: IHeftDefaultParameters = this.defaultParameters;
+    this.#parametersByDefinition.forEach((parameters, pluginDefinition) => {
+      pluginDefinition.pluginParameters.forEach((definition) => {
+        validateParameter(
+          parameters.get(definition.longName)!,
+          definition,
+          pluginDefinition,
+          defaultParameters
+        );
+      });
+    });
   }
 
   /**
    * Get the finalized parameters for the specified plugin definition.
    */
   public getParametersForPlugin(pluginDefinition: HeftPluginDefinitionBase): IHeftParameters {
-    if (!this._isFinalized) {
+    if (!this.#isFinalized) {
       throw new InternalError('Parameters have not yet been finalized.');
     }
 
-    let heftParameters: IHeftParameters | undefined = this._heftParametersByDefinition.get(pluginDefinition);
+    let heftParameters: IHeftParameters | undefined = this.#heftParametersByDefinition.get(pluginDefinition);
     if (!heftParameters) {
       const parameters: Map<string, CommandLineParameter> | undefined =
-        this._parametersByDefinition.get(pluginDefinition);
+        this.#parametersByDefinition.get(pluginDefinition);
       if (!parameters) {
         throw new InternalError(
           `Parameters from plugin ${JSON.stringify(pluginDefinition.pluginName)} in package ` +
@@ -218,21 +235,21 @@ export class HeftParameterManager {
         ...this.defaultParameters,
 
         getChoiceParameter: (parameterLongName: string) =>
-          this._getParameter(parameters, parameterLongName, CommandLineParameterKind.Choice),
+          this.#getParameter(parameters, parameterLongName, CommandLineParameterKind.Choice),
         getChoiceListParameter: (parameterLongName: string) =>
-          this._getParameter(parameters, parameterLongName, CommandLineParameterKind.ChoiceList),
+          this.#getParameter(parameters, parameterLongName, CommandLineParameterKind.ChoiceList),
         getFlagParameter: (parameterLongName: string) =>
-          this._getParameter(parameters, parameterLongName, CommandLineParameterKind.Flag),
+          this.#getParameter(parameters, parameterLongName, CommandLineParameterKind.Flag),
         getIntegerParameter: (parameterLongName: string) =>
-          this._getParameter(parameters, parameterLongName, CommandLineParameterKind.Integer),
+          this.#getParameter(parameters, parameterLongName, CommandLineParameterKind.Integer),
         getIntegerListParameter: (parameterLongName: string) =>
-          this._getParameter(parameters, parameterLongName, CommandLineParameterKind.IntegerList),
+          this.#getParameter(parameters, parameterLongName, CommandLineParameterKind.IntegerList),
         getStringParameter: (parameterLongName: string) =>
-          this._getParameter(parameters, parameterLongName, CommandLineParameterKind.String),
+          this.#getParameter(parameters, parameterLongName, CommandLineParameterKind.String),
         getStringListParameter: (parameterLongName: string) =>
-          this._getParameter(parameters, parameterLongName, CommandLineParameterKind.StringList)
+          this.#getParameter(parameters, parameterLongName, CommandLineParameterKind.StringList)
       };
-      this._heftParametersByDefinition.set(pluginDefinition, heftParameters);
+      this.#heftParametersByDefinition.set(pluginDefinition, heftParameters);
     }
     return heftParameters;
   }
@@ -244,7 +261,7 @@ export class HeftParameterManager {
    * "--<parameterScope>:<parameterName>". If there is no duplicate parameter, it will also be
    * referenceable by the CLI argument "--<parameterName>".
    */
-  private _addParametersToProvider(
+  #addParametersToProvider(
     pluginDefinition: HeftPluginDefinitionBase,
     commandLineParameterProvider: CommandLineParameterProvider
   ): void {
@@ -255,7 +272,7 @@ export class HeftParameterManager {
       pluginParameters
     } = pluginDefinition;
     const existingDefinitionWithScope: HeftPluginDefinitionBase | undefined =
-      this._pluginDefinitionsByScope.get(parameterScope);
+      this.#pluginDefinitionsByScope.get(parameterScope);
     if (existingDefinitionWithScope && existingDefinitionWithScope !== pluginDefinition) {
       const { pluginName: existingScopePluginName, pluginPackageName: existingScopePluginPackageName } =
         existingDefinitionWithScope;
@@ -267,11 +284,11 @@ export class HeftParameterManager {
           `${JSON.stringify(existingScopePluginPackageName)}.`
       );
     } else {
-      this._pluginDefinitionsByScope.set(parameterScope, pluginDefinition);
+      this.#pluginDefinitionsByScope.set(parameterScope, pluginDefinition);
     }
 
     const definedPluginParametersByName: Map<string, CommandLineParameter> =
-      this._parametersByDefinition.get(pluginDefinition)!;
+      this.#parametersByDefinition.get(pluginDefinition)!;
 
     for (const parameter of pluginParameters) {
       let definedParameter: CommandLineParameter;
@@ -376,7 +393,7 @@ export class HeftParameterManager {
     }
   }
 
-  private _getParameter<T extends CommandLineParameter>(
+  #getParameter<T extends CommandLineParameter>(
     parametersByLongName: Map<string, CommandLineParameter>,
     parameterLongName: string,
     expectedParameterKind: CommandLineParameterKind
@@ -395,5 +412,44 @@ export class HeftParameterManager {
       );
     }
     return parameter as T;
+  }
+}
+
+export function validateParameter(
+  parameter: CommandLineParameter,
+  definition: IParameterJson,
+  pluginDefinition: HeftPluginDefinitionBase,
+  { clean, watch }: Pick<IHeftDefaultParameters, 'clean' | 'watch'>
+): void {
+  const disallowedWithClean: boolean = clean && definition.allowWithClean === false;
+  const disallowedInWatchMode: boolean = watch && definition.allowInWatchMode === false;
+  if (!disallowedWithClean && !disallowedInWatchMode) {
+    return;
+  }
+
+  let isActive: boolean;
+  switch (parameter.kind) {
+    case CommandLineParameterKind.Flag:
+      isActive = parameter.value;
+      break;
+    case CommandLineParameterKind.ChoiceList:
+    case CommandLineParameterKind.IntegerList:
+    case CommandLineParameterKind.StringList:
+      isActive = parameter.values.length > 0;
+      break;
+    default:
+      isActive = parameter.value !== undefined;
+      break;
+  }
+  if (isActive) {
+    const parameterName: string = parameter.scopedLongName || parameter.longName;
+    const mode: string = disallowedWithClean ? '--clean' : 'watch mode';
+    const remedy: string = disallowedWithClean ? 'without --clean' : 'in a non-watch action';
+    throw new Error(
+      `Parameter ${JSON.stringify(parameterName)} from plugin ` +
+        `${JSON.stringify(pluginDefinition.pluginName)} in package ` +
+        `${JSON.stringify(pluginDefinition.pluginPackageName)} cannot be used with ${mode}. ` +
+        `Run ${remedy}, or remove the parameter (including any configured default value).`
+    );
   }
 }

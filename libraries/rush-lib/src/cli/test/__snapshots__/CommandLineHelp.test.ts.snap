@@ -1,4 +1,4 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
 
 exports[`CommandLineHelp prints the global help 1`] = `
 "usage: rush [-h] [-d] [-q] <command> ...
@@ -99,7 +99,10 @@ either the latest version or a version that won't break the
 is specified, the latest version in the range will be used. The version will 
 be automatically prepended with a tilde, unless the \\"--exact\\" or \\"--caret\\" 
 flags are used. The \\"--make-consistent\\" flag can be used to update all 
-packages with the dependency.
+packages with the dependency. With PNPM catalogs, a catalog reference such as 
+\\"catalog:\\" is written instead of a version when the catalog entry matches the 
+requested version (or no version is specified); with \\"--make-consistent\\", the 
+catalog entry is updated.
 
 Optional arguments:
   -h, --help            Show this help message and exit.
@@ -107,14 +110,15 @@ Optional arguments:
                         run after updating the package.json files.
   -p PACKAGE, --package PACKAGE
                         The name of the package which should be added as a 
-                        dependency. A SemVer version specifier can be 
-                        appended after an \\"@\\" sign. WARNING: Symbol 
-                        characters are usually interpreted by your shell, so 
-                        it's recommended to use quotes. For example, write 
-                        \\"rush add --package \\"example@^1.2.3\\"\\" instead of 
-                        \\"rush add --package example@^1.2.3\\". To add multiple 
-                        packages, write \\"rush add --package foo --package 
-                        bar\\".
+                        dependency. A SemVer version specifier or a PNPM 
+                        catalog reference (such as \\"catalog:\\" or 
+                        \\"catalog:tools\\") can be appended after an \\"@\\" sign. 
+                        WARNING: Symbol characters are usually interpreted by 
+                        your shell, so it's recommended to use quotes. For 
+                        example, write \\"rush add --package \\"example@^1.2.3\\"\\" 
+                        instead of \\"rush add --package example@^1.2.3\\". To 
+                        add multiple packages, write \\"rush add --package foo 
+                        --package bar\\".
   --all                 If specified, the dependency will be added to all 
                         projects.
   --variant VARIANT     Run command using a variant installation 
@@ -342,9 +346,10 @@ Optional arguments:
 `;
 
 exports[`CommandLineHelp prints the help for each action: change 1`] = `
-"usage: rush change [-h] [-v] [--no-fetch] [-b BRANCH] [--overwrite] [-c]
-                   [--commit-message COMMIT_MESSAGE] [--email EMAIL] [--bulk]
-                   [--message MESSAGE] [--bump-type {major,minor,patch,none}]
+"usage: rush change [-h] [-v] [--verify-all] [--no-fetch] [-b BRANCH]
+                   [--overwrite] [-c] [--commit-message COMMIT_MESSAGE]
+                   [--email EMAIL] [--bulk] [--message MESSAGE]
+                   [--bump-type {major,minor,patch,none}]
                    
 
 Asks a series of questions and then generates a <branchname>-<timestamp>.json 
@@ -370,6 +375,12 @@ Optional arguments:
   -h, --help            Show this help message and exit.
   -v, --verify          Verify the change file has been generated and that it 
                         is a valid JSON file
+  --verify-all          Validate all change files in the repository, not just 
+                        those added in the current branch. Reports errors for 
+                        change files that reference nonexistent projects or 
+                        target non-main projects in a lockstepped version 
+                        policy. Requires the \\"strictChangefileValidation\\" 
+                        experiment to be enabled.
   --no-fetch            Skips fetching the baseline branch before running 
                         \\"git diff\\" to detect changes.
   -b BRANCH, --target-branch BRANCH
@@ -470,7 +481,7 @@ Optional arguments:
                         contents of the target folder. The newly created 
                         archive file will be placed according to the 
                         designated path, relative to the target folder. 
-                        Supported file extensions: .zip
+                        Supported file extensions: .zip, .tar, .tar.gz, .tgz
   --create-archive-only
                         If specified, \\"rush deploy\\" will only create an 
                         archive containing the contents of the target folder. 
@@ -841,9 +852,8 @@ Optional arguments:
   --check-only          Only check the validity of the shrinkwrap file 
                         without performing an install.
   --resolution-only     Only perform dependency resolution, useful for 
-                        ensuring peer dependendencies are up to date. Note 
-                        that this flag is only supported when using the pnpm 
-                        package manager.
+                        ensuring peer dependencies are up to date. This flag 
+                        is only supported with PNPM versions earlier than 12.
 "
 `;
 
@@ -1424,21 +1434,34 @@ Optional arguments:
 
 exports[`CommandLineHelp prints the help for each action: update-autoinstaller 1`] = `
 "usage: rush update-autoinstaller [-h] --name AUTOINSTALLER_NAME
+                                 [--preserve-lockfile]
+                                 
 
 Use this command to regenerate the shrinkwrap file for an autoinstaller 
-folder.
+folder. By default, Rush deletes the lockfile for a full update. With PNPM 11 
+or newer, configure the autoinstaller in its own pnpm-workspace.yaml. If 
+package.json still contains supported pnpm settings, Rush generates that YAML 
+instead. To manage it yourself, remove the pnpm field and replace the 
+generated file.
 
 Optional arguments:
   -h, --help            Show this help message and exit.
   --name AUTOINSTALLER_NAME
                         The name of the autoinstaller, which must be one of 
                         the folders under common/autoinstallers.
+  --preserve-lockfile   Reconcile package.json using the existing lockfile 
+                        instead of deleting it for a full update. Only 
+                        supported for PNPM and requires an existing lockfile. 
+                        Runs a non-frozen install; this is not a guarantee 
+                        that all existing resolutions remain unchanged. 
+                        Review the lockfile diff.
 "
 `;
 
 exports[`CommandLineHelp prints the help for each action: update-cloud-credentials 1`] = `
 "usage: rush update-cloud-credentials [-h] [-i]
-                                     [--credential CREDENTIAL_STRING] [-d]
+                                     [--credential CREDENTIAL_STRING]
+                                     [--delete]
                                      
 
 (EXPERIMENTAL) If the build caching feature is configured, this command 
@@ -1450,7 +1473,7 @@ Optional arguments:
                         mode, if supported by the provider.
   --credential CREDENTIAL_STRING
                         A static credential, to be cached.
-  -d, --delete          If specified, delete stored credentials.
+  --delete              If specified, delete stored credentials.
 "
 `;
 

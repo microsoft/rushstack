@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
 import { type DependencySpecifier, DependencySpecifierType } from '../../DependencySpecifier';
 import { PnpmShrinkwrapFile, parsePnpm9DependencyKey, parsePnpmDependencyKey } from '../PnpmShrinkwrapFile';
 import { RushConfiguration } from '../../../api/RushConfiguration';
@@ -16,6 +17,85 @@ const VERSION: string = '1.4.0';
 const PRERELEASE_VERSION: string = '1.4.0-prerelease.0';
 
 describe(PnpmShrinkwrapFile.name, () => {
+  describe('lockfiles without package snapshots', () => {
+    it('detects excluded workspace targets by path, including aliases but not external links', () => {
+      const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+        `
+lockfileVersion: '9.0'
+importers:
+  .: {}
+  ../../apps/app:
+    optionalDependencies:
+      alias:
+        specifier: workspace:library@^1
+        version: link:../../packages/library
+  ../../packages/library:
+    devDependencies:
+      external:
+        specifier: link:../external
+        version: link:../external
+`,
+        { subspaceHasNoProjects: false }
+      );
+      const selected: Set<string> = new Set(['../../apps/app']);
+      expect(lockfile.hasUnselectedWorkspaceLinks(selected)).toBe(true);
+      selected.add('../../packages/library');
+      expect(lockfile.hasUnselectedWorkspaceLinks(selected)).toBe(false);
+    });
+
+    it.each(["'9.0'", '9.0'])(
+      'normalizes workspace-only v9 importers with lockfileVersion %s',
+      (lockfileVersion: string) => {
+        const shrinkwrapFile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+          `
+lockfileVersion: ${lockfileVersion}
+importers:
+  .: {}
+  ../../packages/app:
+    dependencies:
+      library:
+        specifier: workspace:*
+        version: link:../library
+    devDependencies:
+      test-library:
+        specifier: workspace:*
+        version: link:../library
+    optionalDependencies:
+      optional-library:
+        specifier: workspace:*
+        version: link:../library
+  ../../packages/library: {}
+`,
+          { subspaceHasNoProjects: false }
+        );
+
+        expect(shrinkwrapFile.getImporter('../../packages/app')).toEqual({
+          dependencies: { library: 'link:../library' },
+          devDependencies: { 'test-library': 'link:../library' },
+          optionalDependencies: { 'optional-library': 'link:../library' },
+          specifiers: {
+            library: 'workspace:*',
+            'test-library': 'workspace:*',
+            'optional-library': 'workspace:*'
+          }
+        });
+        expect(
+          shrinkwrapFile.getIntegrityForImporter('../../packages/app')?.has('../../packages/library')
+        ).toBe(true);
+      }
+    );
+
+    it('normalizes the root importer of an empty v9 subspace', () => {
+      const shrinkwrapFile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+        "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+        { subspaceHasNoProjects: true }
+      );
+
+      expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+      expect(shrinkwrapFile.getImporter('.')).toEqual({ specifiers: {} });
+    });
+  });
+
   describe(parsePnpmDependencyKey.name, () => {
     it('Does not support file:// specifiers', () => {
       const parsedSpecifier: DependencySpecifier | undefined = parsePnpmDependencyKey(
@@ -314,9 +394,375 @@ snapshots:
       // because the sub-dependency (bar) resolved to different versions
       expect(fooIntegrity1).not.toEqual(fooIntegrity2);
     });
+
+    it('includes workspace-local link: dependencies by recursing into their importer entries', () => {
+      // This test verifies that link: (workspace-local) dependencies are no longer filtered out.
+      // The shrinkwrap-deps.json for an importer should include hashes from its workspace
+      // dependencies' importer sections, all the way down the tree.
+      //
+      // In a real Rush repo (no subspaces), importer keys start with '../../' and
+      // link: paths start with '../'.
+      //
+      // Topology: project-1 -> (link:) project-2 -> lodash@4.17.21
+
+      const shrinkwrapContent: string = `
+lockfileVersion: '9.0'
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+importers:
+  .:
+    {}
+  ../../project-1:
+    dependencies:
+      project-2:
+        specifier: workspace:*
+        version: link:../project-2
+  ../../project-2:
+    dependencies:
+      lodash:
+        specifier: ^4.17.0
+        version: 4.17.21
+packages:
+  lodash@4.17.21:
+    resolution:
+      integrity: sha512-lodash==
+snapshots:
+  lodash@4.17.21: {}
+`;
+
+      const shrinkwrapFile = PnpmShrinkwrapFile.loadFromString(shrinkwrapContent, {
+        subspaceHasNoProjects: false
+      });
+
+      PnpmShrinkwrapFile.clearCache();
+
+      const proj1IntegrityMap = shrinkwrapFile.getIntegrityForImporter('../../project-1');
+
+      expect(proj1IntegrityMap).toBeDefined();
+
+      // project-1's integrity map should include project-2's importer entry
+      expect(proj1IntegrityMap!.has('../../project-2')).toBe(true);
+
+      // It should also include the transitive external dependency of project-2
+      expect(proj1IntegrityMap!.has('lodash@4.17.21')).toBe(true);
+
+      // The integrity map for project-2 itself should also be populated
+      const proj2IntegrityMap = shrinkwrapFile.getIntegrityForImporter('../../project-2');
+      expect(proj2IntegrityMap).toBeDefined();
+      expect(proj2IntegrityMap!.has('../../project-2')).toBe(true);
+      expect(proj2IntegrityMap!.has('lodash@4.17.21')).toBe(true);
+    });
+
+    it('produces different hashes when a workspace-local dependency changes', () => {
+      // This test verifies that changing the dependencies of a workspace-local package
+      // causes the dependent importer's integrity to differ.
+      //
+      // Topology: project-1 -> (link:) project-2 -> lodash@4.17.x (version differs between cases)
+
+      const buildContent = (lodashVersion: string): string => `
+lockfileVersion: '9.0'
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+importers:
+  .:
+    {}
+  ../../project-1:
+    dependencies:
+      project-2:
+        specifier: workspace:*
+        version: link:../project-2
+  ../../project-2:
+    dependencies:
+      lodash:
+        specifier: ^4.17.0
+        version: ${lodashVersion}
+packages:
+  lodash@${lodashVersion}:
+    resolution:
+      integrity: sha512-lodash-${lodashVersion}==
+snapshots:
+  lodash@${lodashVersion}: {}
+`;
+
+      const shrinkwrapFile1 = PnpmShrinkwrapFile.loadFromString(buildContent('4.17.21'), {
+        subspaceHasNoProjects: false
+      });
+      const shrinkwrapFile2 = PnpmShrinkwrapFile.loadFromString(buildContent('4.17.20'), {
+        subspaceHasNoProjects: false
+      });
+
+      PnpmShrinkwrapFile.clearCache();
+
+      const proj1IntegrityMap1 = shrinkwrapFile1.getIntegrityForImporter('../../project-1');
+      const proj1IntegrityMap2 = shrinkwrapFile2.getIntegrityForImporter('../../project-1');
+
+      expect(proj1IntegrityMap1).toBeDefined();
+      expect(proj1IntegrityMap2).toBeDefined();
+
+      // The self-hash of project-1 does NOT change because the root importer object itself is
+      // identical in both cases (it still references link:../project-2). However, project-2's
+      // integrity hash should differ because its lodash dependency resolved to a different version.
+      const proj2Integrity1 = proj1IntegrityMap1!.get('../../project-2');
+      const proj2Integrity2 = proj1IntegrityMap2!.get('../../project-2');
+
+      expect(proj2Integrity1).toBeDefined();
+      expect(proj2Integrity2).toBeDefined();
+      expect(proj2Integrity1).not.toEqual(proj2Integrity2);
+    });
+
+    it('scenario 1: workspace project 1 -> workspace project 2 -> external dep 1 -> external dep 2', () => {
+      // Tests the full chain: project-1 links to project-2, project-2 depends on ext-a,
+      // and ext-a transitively depends on ext-b. All four should appear in project-1's integrity map.
+
+      const shrinkwrapContent: string = `
+lockfileVersion: '9.0'
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+importers:
+  .:
+    {}
+  ../../project-1:
+    dependencies:
+      project-2:
+        specifier: workspace:*
+        version: link:../project-2
+  ../../project-2:
+    dependencies:
+      ext-a:
+        specifier: ^1.0.0
+        version: 1.0.0
+packages:
+  ext-a@1.0.0:
+    resolution:
+      integrity: sha512-ext-a==
+  ext-b@1.0.0:
+    resolution:
+      integrity: sha512-ext-b==
+snapshots:
+  ext-a@1.0.0:
+    dependencies:
+      ext-b: 1.0.0
+  ext-b@1.0.0: {}
+`;
+
+      const shrinkwrapFile = PnpmShrinkwrapFile.loadFromString(shrinkwrapContent, {
+        subspaceHasNoProjects: false
+      });
+
+      PnpmShrinkwrapFile.clearCache();
+
+      const proj1IntegrityMap = shrinkwrapFile.getIntegrityForImporter('../../project-1');
+
+      expect(proj1IntegrityMap).toBeDefined();
+      // project-2's importer entry
+      expect(proj1IntegrityMap!.has('../../project-2')).toBe(true);
+      // ext-a (direct dep of project-2)
+      expect(proj1IntegrityMap!.has('ext-a@1.0.0')).toBe(true);
+      // ext-b (transitive dep through ext-a)
+      expect(proj1IntegrityMap!.has('ext-b@1.0.0')).toBe(true);
+    });
+
+    it('scenario 2: workspace project 1 -> external dep 1 -> (link:) workspace project 2 -> external dep 2', () => {
+      // Tests that when an external package's snapshot has a link: dependency pointing back into
+      // the workspace, the linked workspace project's integrity is fully captured.
+      //
+      // project-1 depends on ext-a (external).
+      // ext-a's snapshot has a link: dep that resolves to project-2 (a workspace project).
+      // project-2 depends on ext-b (external).
+      // All four entries should appear in project-1's integrity map.
+
+      const shrinkwrapContent: string = `
+lockfileVersion: '9.0'
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+importers:
+  .:
+    {}
+  ../../project-1:
+    dependencies:
+      ext-a:
+        specifier: ^1.0.0
+        version: 1.0.0
+  ../../project-2:
+    dependencies:
+      ext-b:
+        specifier: ^2.0.0
+        version: 2.0.0
+packages:
+  ext-a@1.0.0:
+    resolution:
+      integrity: sha512-ext-a==
+  ext-b@2.0.0:
+    resolution:
+      integrity: sha512-ext-b==
+snapshots:
+  ext-a@1.0.0:
+    dependencies:
+      project-2: link:../../project-2
+  ext-b@2.0.0: {}
+`;
+
+      const shrinkwrapFile = PnpmShrinkwrapFile.loadFromString(shrinkwrapContent, {
+        subspaceHasNoProjects: false
+      });
+
+      PnpmShrinkwrapFile.clearCache();
+
+      const proj1IntegrityMap = shrinkwrapFile.getIntegrityForImporter('../../project-1');
+
+      expect(proj1IntegrityMap).toBeDefined();
+      // ext-a (direct external dep of project-1)
+      expect(proj1IntegrityMap!.has('ext-a@1.0.0')).toBe(true);
+      // project-2 (workspace project, reached via link: in ext-a's snapshot)
+      expect(proj1IntegrityMap!.has('../../project-2')).toBe(true);
+      // ext-b (external dep of project-2, reached transitively through the link:)
+      expect(proj1IntegrityMap!.has('ext-b@2.0.0')).toBe(true);
+    });
   });
 
   describe('Check is workspace project modified', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['7.33.7', 'ms', '^2.1.0', { 'ms@2': '2.1.2' }, '2.1.2', '^2.1.0'],
+      ['7.33.7', 'ms', '^2.1.0', { 'ms@~2.1.0': '2.1.2' }, '^2.1.0', '2.1.2'],
+      ['8.14.0', 'ms', '^2.1.0', { 'ms@~2.1.0': '2.1.2' }, '2.1.2', '^2.1.0'],
+      ['8.14.0', 'ms', '^2.1.0', { '@scope/app>ms': '2.1.2' }, '2.1.2', '^2.1.0'],
+      ['9.15.9', 'ms', '^2.1.0', { 'ms@^2.0.0': '2.1.2' }, '2.1.2', '^2.1.0'],
+      ['10.27.0', 'ms', '^2.1.0', { 'ms@>2.0.0': '2.1.2' }, '2.1.2', '^2.1.0'],
+      ['12.24.0', '@sc/ms', '^2.1.0', { '@scope/app@>=1>@sc/ms@>=2': '2.1.2' }, '2.1.2', '^2.1.0'],
+      ['12.24.0', 'ms', '^2.1.0', { 'other>ms': '2.1.2' }, '^2.1.0', '2.1.2'],
+      ['12.24.0', 'ms', '^2.1.0', { '@scope/app@2>ms': '2.1.2' }, '^2.1.0', '2.1.2'],
+      ['12.24.0', 'ms', '^2.1.0', { '@scope/app>ms@3': '2.1.2' }, '^2.1.0', '2.1.2'],
+      ['12.24.0', 'ms', 'latest', { 'ms@*': '2.1.2' }, 'latest', '2.1.2'],
+      ['12.24.0', 'ms', 'latest', { 'ms@latest': '2.1.2' }, '2.1.2', 'latest'],
+      ['12.24.0', 'ms', '^3.0.0', { 'ms@': '2.1.2' }, '^3.0.0', '2.1.2'],
+      ['12.24.0', 'ms', '^2.1.0', { 'ms@2': '2.1.1', '@scope/app>ms': '2.1.2' }, '2.1.2', '2.1.1'],
+      ['12.24.0', 'ms', '^2.1.0', { 'ms@2': '2.1.1', 'other>ms': '2.1.2' }, '2.1.1', '2.1.2'],
+      ['12.24.0', 'ms', '^2.1.0', { '@scope/app>ms': '2.1.1', '@scope/app@1>ms': '2.1.2' }, '2.1.2', '2.1.1'],
+      [
+        '12.24.0',
+        'ms',
+        '^2.1.0',
+        { 'ms@2': 'link:../vendor/ms' },
+        'link:../../common/vendor/ms',
+        'link:../vendor/ms'
+      ],
+      ['10.27.0', 'ms', '^2.1.0', { 'ms@2': '2.1.2', ms: '2.1.1' }, '2.1.1', '2.1.2'],
+      ['11.29.0', 'ms', '^2.1.0', { 'ms@2': '2.1.2', ms: '2.1.1' }, '2.1.2', '2.1.1'],
+      ['12.20.0', 'ms', '^2.1.0', { 'ms@2': '2.1.1', 'ms@~2.1': '2.1.2' }, '2.1.1', '2.1.2'],
+      ['12.24.0', 'ms', '^2.1.0', { 'ms@2': '2.1.1', 'ms@~2.1': '2.1.2' }, '2.1.2', '2.1.1'],
+      ['12.24.0', 'ms', '^2.1.0', { 'ms@>=2.1': '2.1.1', 'ms@<2.2': '2.1.2' }, '2.1.1', '2.1.2'],
+      ['12.24.0', 'typescript', 'catalog:', { 'typescript@5': '5.8.3' }, '5.8.3', 'catalog:'],
+      ['12.24.0', 'typescript', 'catalog:', { 'typescript@4': '4.9.5' }, 'catalog:', '4.9.5'],
+      ['11.29.0', 'eslint', 'catalog:tools', { 'eslint@9': '9.37.0' }, '9.37.0', 'catalog:tools'],
+      ['10.27.0', 'eslint', 'catalog:tools', { 'eslint@9': '9.37.0' }, 'catalog:tools', '9.37.0']
+    ] as const)(
+      'checks PNPM %s %s@%s with overrides %j',
+      async (pnpmVersion, name, version, overrides, expected, stale) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: '@scope/app',
+          version: '1.0.0',
+          dependencies: { [name]: version }
+        });
+        const lockfileVersion = pnpmVersion.startsWith('7.')
+          ? '5.4'
+          : pnpmVersion.startsWith('8.')
+            ? '6.0'
+            : '9.0';
+        for (const specifier of [expected, stale]) {
+          const importer =
+            lockfileVersion === '5.4'
+              ? { specifiers: { [name]: specifier }, dependencies: { [name]: '2.1.2' } }
+              : { dependencies: { [name]: { specifier, version: '2.1.2' } } };
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({ lockfileVersion, overrides, importers: { '../../apps/app-a': importer } }),
+            { subspaceHasNoProjects: false }
+          );
+          await expect(
+            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+          ).resolves.toBe(specifier === stale);
+        }
+      }
+    );
+
+    it.each([
+      ['8.15.9', 'link:../vendor/tool', 'link:../../common/vendor/tool', false],
+      ['9.15.9', 'file:../vendor/tool.tgz', 'file:../../common/vendor/tool.tgz', false],
+      ['9.15.9', 'file:../vendor/tool.tgz', 'file:../vendor/tool.tgz', true],
+      ['9.15.9', 'link:../../apps/foo/child', 'link:child', false],
+      ['9.15.9', 'file:/vendor/tool.tgz', 'file:/vendor/tool.tgz', false],
+      ['10.34.9', 'file:~/vendor/tool.tgz', 'file:../../common/temp/~/vendor/tool.tgz', false],
+      ['11.27.0', 'link:~/vendor/tool', 'link:../../common/temp/~/vendor/tool', false],
+      ['11.27.0', 'link:~/vendor/tool', 'link:~/vendor/tool', true],
+      ['11.27.1', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
+      ['11.27.1', 'link:~/vendor/tool', 'link:../../common/temp/~/vendor/tool', true],
+      ['11.27.1', 'file:~\\vendor\\tool.tgz', 'file:~\\vendor\\tool.tgz', false],
+      ['12.8.0', 'file:~/vendor/tool.tgz', 'file:~/vendor/tool.tgz', false],
+      ['12.8.0', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
+      ['12.8.0', 'file:~\\vendor\\tool.tgz', 'file:~/vendor/tool.tgz', false],
+      ['12.24.0', 'link:~\\vendor\\tool', 'link:~/vendor/tool', false]
+    ] as const)(
+      'checks PNPM %s override %s against importer specifier %s',
+      async (pnpmVersion, override, specifier, modified) => {
+        const project: RushConfigurationProject = getMockRushProject();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        const subspace: Subspace = project.rushConfiguration.defaultSubspace;
+        const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+          `
+lockfileVersion: '${pnpmVersion.startsWith('8.') ? '6.0' : '9.0'}'
+overrides:
+  typescript: '${override}'
+importers:
+  ../../apps/foo:
+    dependencies:
+      tslib: { specifier: '~2.3.1', version: 2.3.1 }
+    devDependencies:
+      typescript: { specifier: '${specifier}', version: '${specifier}' }
+`,
+          { subspaceHasNoProjects: false }
+        );
+        await expect(lockfile.isWorkspaceProjectModifiedAsync(project, subspace, undefined)).resolves.toBe(
+          modified
+        );
+      }
+    );
+
+    it.each(['../vendor/tool.tgz', '~/vendor/tool.tgz'])(
+      'checks PNPM 8 file:%s against the absolute native target',
+      async (relativeTarget) => {
+        const project: RushConfigurationProject = getMockRushProject();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '8.15.9');
+        const subspace: Subspace = project.rushConfiguration.defaultSubspace;
+        const target: string = path.resolve(subspace.getSubspaceTempFolderPath(), relativeTarget);
+        const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+          `
+lockfileVersion: '6.0'
+overrides:
+  typescript: file:${relativeTarget}
+importers:
+  ../../apps/foo:
+    dependencies:
+      tslib: { specifier: '~2.3.1', version: 2.3.1 }
+    devDependencies:
+      typescript: { specifier: ${JSON.stringify(`file:${target}`)}, version: 'file:${relativeTarget}' }
+`,
+          { subspaceHasNoProjects: false }
+        );
+        await expect(lockfile.isWorkspaceProjectModifiedAsync(project, subspace, undefined)).resolves.toBe(
+          false
+        );
+      }
+    );
+
     describe('pnpm lockfile major version 5', () => {
       it('can detect not modified', async () => {
         const project = getMockRushProject();
@@ -352,36 +798,6 @@ snapshots:
         const project = getMockRushProject();
         const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v5/overrides-not-modified.yaml`,
-          project.rushConfiguration.defaultSubspace
-        );
-        await expect(
-          pnpmShrinkwrapFile.isWorkspaceProjectModifiedAsync(
-            project,
-            project.rushConfiguration.defaultSubspace,
-            undefined
-          )
-        ).resolves.toBe(false);
-      });
-
-      it('can detect versioned overrides', async () => {
-        const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
-          `${__dirname}/yamlFiles/pnpm-lock-v5/versioned-overrides-not-modified.yaml`,
-          project.rushConfiguration.defaultSubspace
-        );
-        await expect(
-          pnpmShrinkwrapFile.isWorkspaceProjectModifiedAsync(
-            project,
-            project.rushConfiguration.defaultSubspace,
-            undefined
-          )
-        ).resolves.toBe(false);
-      });
-
-      it('can detect nested dependency overrides', async () => {
-        const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
-          `${__dirname}/yamlFiles/pnpm-lock-v5/nested-overrides-not-modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
         await expect(
@@ -429,36 +845,6 @@ snapshots:
         const project = getMockRushProject();
         const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v6/overrides-not-modified.yaml`,
-          project.rushConfiguration.defaultSubspace
-        );
-        await expect(
-          pnpmShrinkwrapFile.isWorkspaceProjectModifiedAsync(
-            project,
-            project.rushConfiguration.defaultSubspace,
-            undefined
-          )
-        ).resolves.toBe(false);
-      });
-
-      it('can detect versioned overrides', async () => {
-        const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
-          `${__dirname}/yamlFiles/pnpm-lock-v6/versioned-overrides-not-modified.yaml`,
-          project.rushConfiguration.defaultSubspace
-        );
-        await expect(
-          pnpmShrinkwrapFile.isWorkspaceProjectModifiedAsync(
-            project,
-            project.rushConfiguration.defaultSubspace,
-            undefined
-          )
-        ).resolves.toBe(false);
-      });
-
-      it('can detect nested dependency overrides', async () => {
-        const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
-          `${__dirname}/yamlFiles/pnpm-lock-v6/nested-overrides-not-modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
         await expect(
@@ -532,36 +918,6 @@ snapshots:
         ).resolves.toBe(false);
       });
 
-      it('can detect versioned overrides', async () => {
-        const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
-          `${__dirname}/yamlFiles/pnpm-lock-v9/versioned-overrides-not-modified.yaml`,
-          project.rushConfiguration.defaultSubspace
-        );
-        await expect(
-          pnpmShrinkwrapFile.isWorkspaceProjectModifiedAsync(
-            project,
-            project.rushConfiguration.defaultSubspace,
-            undefined
-          )
-        ).resolves.toBe(false);
-      });
-
-      it('can detect nested dependency overrides', async () => {
-        const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
-          `${__dirname}/yamlFiles/pnpm-lock-v9/nested-overrides-not-modified.yaml`,
-          project.rushConfiguration.defaultSubspace
-        );
-        await expect(
-          pnpmShrinkwrapFile.isWorkspaceProjectModifiedAsync(
-            project,
-            project.rushConfiguration.defaultSubspace,
-            undefined
-          )
-        ).resolves.toBe(false);
-      });
-
       it('can handle the inconsistent version of a package declared in dependencies and devDependencies', async () => {
         const project = getMockRushProject2();
         const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
@@ -575,6 +931,38 @@ snapshots:
             undefined
           )
         ).resolves.toBe(false);
+      });
+
+      it('can detect not modified when dependencies reference catalogs', async () => {
+        // preferredVersions must not cause the pnpmfile to rewrite the "catalog:" specifiers
+        const project = getMockRushProjectWithCatalogs();
+        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+          `${__dirname}/yamlFiles/pnpm-lock-v9/catalogs-not-modified.yaml`,
+          project.rushConfiguration.defaultSubspace
+        );
+        await expect(
+          pnpmShrinkwrapFile.isWorkspaceProjectModifiedAsync(
+            project,
+            project.rushConfiguration.defaultSubspace,
+            undefined
+          )
+        ).resolves.toBe(false);
+      });
+
+      it('can detect a devDependency that is still listed under dependencies in the importer', async () => {
+        // Regression: moving a dep from dependencies to devDependencies should be detected as modified.
+        const project = getMockRushProject();
+        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+          `${__dirname}/yamlFiles/pnpm-lock-v9/stale-dev-in-dependencies.yaml`,
+          project.rushConfiguration.defaultSubspace
+        );
+        await expect(
+          pnpmShrinkwrapFile.isWorkspaceProjectModifiedAsync(
+            project,
+            project.rushConfiguration.defaultSubspace,
+            undefined
+          )
+        ).resolves.toBe(true);
       });
 
       it('sha1 integrity can be handled when disallowInsecureSha1', async () => {
@@ -635,7 +1023,7 @@ snapshots:
             project.rushConfiguration.defaultSubspace,
             terminal
           )
-        ).toThrowError(AlreadyReportedError);
+        ).toThrow(AlreadyReportedError);
         expect(terminalProvider.getAllOutputAsChunks({ asLines: true })).toMatchSnapshot();
       });
     });
@@ -668,6 +1056,16 @@ function getMockRushProject2(): RushConfigurationProject {
   const project = rushConfiguration.projectsByName.get('bar');
   if (!project) {
     throw new Error(`Can not get project "bar"`);
+  }
+  return project;
+}
+
+function getMockRushProjectWithCatalogs(): RushConfigurationProject {
+  const rushFilename: string = `${__dirname}/repoWithCatalogs/rush.json`;
+  const rushConfiguration = RushConfiguration.loadFromConfigurationFile(rushFilename);
+  const project = rushConfiguration.projectsByName.get('app-a');
+  if (!project) {
+    throw new Error(`Can not get project "app-a"`);
   }
   return project;
 }

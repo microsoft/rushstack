@@ -7,6 +7,7 @@ import { JsonFile, type JsonObject, Path, type IPackageJson, Objects } from '@ru
 
 import type { PackageManagerName } from './packageManager/PackageManager';
 import type { RushConfiguration } from './RushConfiguration';
+import { EnvironmentConfiguration } from './EnvironmentConfiguration';
 import * as objectUtilities from '../utilities/objectUtilities';
 import type { Subspace } from './Subspace';
 import { Selection } from '../logic/Selection';
@@ -43,6 +44,10 @@ export interface ILastInstallFlagJson {
    */
   storePath?: string;
   /**
+   * True when RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE is enabled.
+   */
+  pnpmGlobalVirtualStore?: boolean;
+  /**
    * An experimental flag used by cleanInstallAfterNpmrcChanges
    */
   npmrcHash?: string;
@@ -63,6 +68,22 @@ export interface ILastInstallFlagJson {
    * pnpm-sync-lib version
    */
   pnpmSync?: string;
+  /**
+   * Fingerprint of the PNPM workspace settings used to install an autoinstaller.
+   */
+  pnpmWorkspaceHash?: string;
+  /**
+   * PNPM layout arguments used to install the autoinstaller. Older installations may have used a shared store.
+   */
+  pnpmInstallArgs?: string[];
+  /**
+   * Fingerprint of the autoinstaller's PNPM lockfile, including when there is no workspace YAML.
+   */
+  pnpmLockfileHash?: string;
+  /**
+   * Fingerprint of the autoinstaller's active default PNPM hook file.
+   */
+  pnpmfileHash?: string;
 }
 
 interface ILockfileValidityCheckOptions {
@@ -89,8 +110,8 @@ export class LastInstallFlag extends FlagFile<Partial<ILastInstallFlagJson>> {
   /**
    * Returns true if the file exists and the contents match the current state.
    */
-  public async isValidAsync(): Promise<boolean> {
-    return await this._isValidAsync(false, {});
+  public override async isValidAsync(): Promise<boolean> {
+    return await this.#isValidAsync(false, {});
   }
 
   /**
@@ -102,17 +123,24 @@ export class LastInstallFlag extends FlagFile<Partial<ILastInstallFlagJson>> {
   public async checkValidAndReportStoreIssuesAsync(
     options: ILockfileValidityCheckOptions & { rushVerb: string }
   ): Promise<boolean> {
-    return this._isValidAsync(true, options);
+    return this.#isValidAsync(true, options);
   }
 
-  private async _isValidAsync(
+  public async tryLoadStateAsync(): Promise<Partial<ILastInstallFlagJson> | undefined> {
+    try {
+      return await JsonFile.loadAsync(this.path);
+    } catch (err) {
+      // A missing or corrupt marker cannot establish a successful prior install.
+      return undefined;
+    }
+  }
+
+  async #isValidAsync(
     checkValidAndReportStoreIssues: boolean,
     { rushVerb = 'update', statePropertiesToIgnore }: ILockfileValidityCheckOptions = {}
   ): Promise<boolean> {
-    let oldState: JsonObject;
-    try {
-      oldState = await JsonFile.loadAsync(this.path);
-    } catch (err) {
+    const oldState: Partial<ILastInstallFlagJson> | undefined = await this.tryLoadStateAsync();
+    if (!oldState) {
       return false;
     }
 
@@ -149,19 +177,19 @@ export class LastInstallFlag extends FlagFile<Partial<ILastInstallFlagJson>> {
                   `New Path: ${normalizedNewStorePath}`
               );
             }
-          }
-          // check whether new selected projects are installed
-          if (newState.selectedProjectNames) {
-            if (!oldState.selectedProjectNames) {
-              // used to be a full install
-              return true;
-            } else if (
-              Selection.union(newState.selectedProjectNames, oldState.selectedProjectNames).size ===
-              oldState.selectedProjectNames.length
-            ) {
-              // current selected projects are included in old selected projects
-              return true;
+            const oldPnpmGlobalVirtualStore: boolean = oldState.pnpmGlobalVirtualStore === true;
+            const newPnpmGlobalVirtualStore: boolean = newState.pnpmGlobalVirtualStore === true;
+            if (oldPnpmGlobalVirtualStore !== newPnpmGlobalVirtualStore) {
+              // Recreate node_modules automatically when switching virtual store layouts.
+              return false;
             }
+          }
+          // A subset is reusable only if the rest of the installation state still matches.
+          // In particular, switching PNPM versions must recycle the incompatible modules layout.
+          const { selectedProjectNames: previous, ...oldSettings } = oldState;
+          const { selectedProjectNames: selected, ...newSettings } = newState;
+          if (selected && Objects.areDeepEqual(oldSettings, newSettings)) {
+            return !previous || Selection.union(selected, previous).size === previous.length;
           }
         }
       }
@@ -209,6 +237,9 @@ export function getCommonTempFlag(
     currentState.storePath = rushConfiguration.pnpmOptions.pnpmStorePath;
     if (rushConfiguration.pnpmOptions.useWorkspaces) {
       currentState.workspaces = rushConfiguration.pnpmOptions.useWorkspaces;
+      if (EnvironmentConfiguration.enablePnpmGlobalVirtualStore) {
+        currentState.pnpmGlobalVirtualStore = true;
+      }
     }
   }
 

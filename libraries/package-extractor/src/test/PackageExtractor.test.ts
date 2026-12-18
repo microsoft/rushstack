@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import path from 'node:path';
+import fs from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
 
 import { Executable, FileSystem, Sort } from '@rushstack/node-core-library';
@@ -19,14 +20,17 @@ const project1PackageName: string = 'package-extractor-test-01';
 const project2PackageName: string = 'package-extractor-test-02';
 const project3PackageName: string = 'package-extractor-test-03';
 const project4PackageName: string = 'package-extractor-test-04';
+const project5PackageName: string = 'package-extractor-test-05';
 const project1RelativePath: string = path.join('build-tests', project1PackageName);
 const project2RelativePath: string = path.join('build-tests', project2PackageName);
 const project3RelativePath: string = path.join('build-tests', project3PackageName);
 const project4RelativePath: string = path.join('build-tests', project4PackageName);
+const project5RelativePath: string = path.join('build-tests', project5PackageName);
 const project1Path: string = path.join(repoRoot, project1RelativePath);
 const project2Path: string = path.resolve(repoRoot, project2RelativePath);
 const project3Path: string = path.resolve(repoRoot, project3RelativePath);
 const project4Path: string = path.resolve(repoRoot, project4RelativePath);
+const project5Path: string = path.resolve(repoRoot, project5RelativePath);
 
 function getDefaultProjectConfigurations(): IExtractorProjectConfiguration[] {
   return [
@@ -48,6 +52,41 @@ function getDefaultProjectConfigurations(): IExtractorProjectConfiguration[] {
 describe(PackageExtractor.name, () => {
   const terminal = new Terminal(new StringBufferTerminalProvider());
   const packageExtractor = new PackageExtractor();
+
+  it('removes archive-only staging when extraction fails after copying a file', async () => {
+    const targetFolder: string = `${extractorTargetFolder}/archive-copy-failure`;
+    const archiveTempFolder: string = `${extractorTargetFolder}/archive-copy-failure-temp`;
+    await FileSystem.ensureEmptyFolderAsync(archiveTempFolder);
+    const copyFileAsync: typeof fs.promises.copyFile = fs.promises.copyFile;
+    const copySpy = jest
+      .spyOn(fs.promises, 'copyFile')
+      .mockImplementation(async (source, destination, mode) => {
+        await copyFileAsync(source, destination, mode);
+        throw new Error('copy failed after writing');
+      });
+    try {
+      await expect(
+        packageExtractor.extractAsync({
+          mainProjectName: project1PackageName,
+          sourceRootFolder: repoRoot,
+          targetRootFolder: targetFolder,
+          overwriteExisting: true,
+          projectConfigurations: getDefaultProjectConfigurations(),
+          terminal,
+          createArchiveOnly: true,
+          createArchiveFilePath: 'deploy.tgz',
+          archiveTempFolder,
+          includeNpmIgnoreFiles: true,
+          linkCreation: 'none'
+        })
+      ).rejects.toThrow('copy failed after writing');
+      expect(copySpy).toHaveBeenCalled();
+      expect(await FileSystem.readFolderItemNamesAsync(archiveTempFolder)).toEqual([]);
+      expect(await FileSystem.readFolderItemNamesAsync(targetFolder)).toEqual([]);
+    } finally {
+      copySpy.mockRestore();
+    }
+  });
 
   it('should extract project', async () => {
     const targetFolder: string = path.join(extractorTargetFolder, 'extractor-output-01');
@@ -156,7 +195,7 @@ describe(PackageExtractor.name, () => {
         projectConfigurations: [],
         linkCreation: 'default'
       })
-    ).rejects.toThrowError('Main project "project-that-not-exist" was not found in the list of projects');
+    ).rejects.toThrow('Main project "project-that-not-exist" was not found in the list of projects');
   });
 
   it('should throw error if contains symlink outsides targetRootFolder', async () => {
@@ -179,7 +218,7 @@ describe(PackageExtractor.name, () => {
         createArchiveOnly: false,
         includeNpmIgnoreFiles: true
       })
-    ).rejects.toThrowError(/Symlink targets not under folder/);
+    ).rejects.toThrow(/Symlink targets not under folder/);
   });
 
   it('should exclude specified dependencies', async () => {
@@ -618,5 +657,14 @@ describe(PackageExtractor.name, () => {
     Sort.sortBy(metadata.links, (x) => x.linkPath);
     Sort.sortBy(metadata.projects, (x) => x.path);
     expect(metadata).toMatchSnapshot();
+  });
+
+  it('should normalize and remove duplicate file paths', async () => {
+    await FileSystem.writeFileAsync(path.join(project5Path, 'dist', 'index.js'), '', {
+      ensureFolderExists: true
+    });
+    const result = await PackageExtractor.getPackageIncludedFilesAsync(project5Path);
+    // To make the test work on both Windows and *nix, need to normalize the paths to posix style
+    expect(result.map(path.posix.normalize)).toEqual(['dist/index.js', 'package.json']);
   });
 });

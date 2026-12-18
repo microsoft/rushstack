@@ -1,6 +1,211 @@
 # Change Log - @rushstack/heft-storybook-plugin
 
-This log was last generated on Sat, 07 Feb 2026 01:13:26 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.6.17
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 1.6.16
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 1.6.15
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 1.6.14
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 1.6.13
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 1.6.12
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 1.6.11
+Mon, 28 Sep 2026 20:08:26 GMT
+
+_Version update only_
+
+## 1.6.10
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 1.6.9
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 1.6.8
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 1.6.7
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 1.6.6
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 1.6.5
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 1.6.4
+Tue, 21 Jul 2026 02:53:22 GMT
+
+_Version update only_
+
+## 1.6.3
+Fri, 17 Jul 2026 00:16:00 GMT
+
+_Version update only_
+
+## 1.6.2
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 1.6.1
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 1.6.0
+Mon, 08 Jun 2026 15:15:49 GMT
+
+### Minor changes
+
+- Add `--port` flag to pass a specific dev server port through to the Storybook CLI in serve mode
+
+## 1.5.0
+Mon, 25 May 2026 15:14:31 GMT
+
+### Minor changes
+
+- Add `quiet` option to control whether --quiet is passed to the Storybook CLI, and add `--no-open` flag to suppress automatic browser launch in serve mode
+
+## 1.4.11
+Mon, 20 Apr 2026 23:31:13 GMT
+
+_Version update only_
+
+## 1.4.10
+Mon, 20 Apr 2026 15:15:24 GMT
+
+_Version update only_
+
+## 1.4.9
+Sat, 18 Apr 2026 03:47:10 GMT
+
+_Version update only_
+
+## 1.4.8
+Sat, 18 Apr 2026 00:15:17 GMT
+
+_Version update only_
+
+## 1.4.7
+Fri, 17 Apr 2026 15:14:57 GMT
+
+_Version update only_
+
+## 1.4.6
+Fri, 10 Apr 2026 22:46:34 GMT
+
+_Version update only_
+
+## 1.4.5
+Thu, 09 Apr 2026 00:15:07 GMT
+
+_Version update only_
+
+## 1.4.4
+Sat, 04 Apr 2026 00:14:00 GMT
+
+_Version update only_
+
+## 1.4.3
+Thu, 02 Apr 2026 00:14:38 GMT
+
+_Version update only_
+
+## 1.4.2
+Wed, 01 Apr 2026 15:13:38 GMT
+
+_Version update only_
+
+## 1.4.1
+Tue, 31 Mar 2026 15:14:15 GMT
+
+_Version update only_
+
+## 1.4.0
+Sat, 14 Mar 2026 00:13:47 GMT
+
+### Minor changes
+
+- Add `disableTelemetry` option to set STORYBOOK_DISABLE_TELEMETRY=1 when invoking Storybook; always set COREPACK_ENABLE_AUTO_PIN=0 in the subprocess environment
+
+## 1.3.7
+Mon, 09 Mar 2026 15:14:08 GMT
+
+_Version update only_
+
+## 1.3.6
+Wed, 25 Feb 2026 21:39:42 GMT
+
+_Version update only_
+
+## 1.3.5
+Wed, 25 Feb 2026 00:34:29 GMT
+
+_Version update only_
+
+## 1.3.4
+Tue, 24 Feb 2026 01:13:27 GMT
+
+_Version update only_
+
+## 1.3.3
+Mon, 23 Feb 2026 00:42:21 GMT
+
+_Version update only_
+
+## 1.3.2
+Fri, 20 Feb 2026 16:14:49 GMT
+
+_Version update only_
+
+## 1.3.1
+Fri, 20 Feb 2026 00:15:04 GMT
+
+### Patches
+
+- Add `"node"` condition before `"import"` in the `"exports"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `"import"`. Fixes https://github.com/microsoft/rushstack/issues/5644.
+
+## 1.3.0
+Thu, 19 Feb 2026 00:04:52 GMT
+
+### Minor changes
+
+- Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `"exports"` field in `package.json`.
 
 ## 1.2.9
 Sat, 07 Feb 2026 01:13:26 GMT

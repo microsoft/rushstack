@@ -1,6 +1,201 @@
 # Change Log - @rushstack/webpack4-localization-plugin
 
-This log was last generated on Sat, 07 Feb 2026 01:13:26 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.20.36
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.20.35
+Wed, 09 Dec 2026 01:19:41 GMT
+
+### Patches
+
+- Upgrade minimatch to ~11.0.9, which fixes GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4. The range also allows 11.0.10, which fixes GHSA-3924-r96c-gp9w.
+
+## 0.20.34
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 0.20.33
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 0.20.32
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 0.20.31
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 0.20.30
+Mon, 28 Sep 2026 20:08:27 GMT
+
+_Version update only_
+
+## 0.20.29
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 0.20.28
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 0.20.27
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 0.20.26
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 0.20.25
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 0.20.24
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 0.20.23
+Tue, 04 Aug 2026 00:17:24 GMT
+
+_Version update only_
+
+## 0.20.22
+Tue, 21 Jul 2026 02:53:22 GMT
+
+_Version update only_
+
+## 0.20.21
+Fri, 17 Jul 2026 00:16:00 GMT
+
+_Version update only_
+
+## 0.20.20
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 0.20.19
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 0.20.18
+Mon, 08 Jun 2026 15:15:50 GMT
+
+_Version update only_
+
+## 0.20.17
+Mon, 20 Apr 2026 23:31:13 GMT
+
+_Version update only_
+
+## 0.20.16
+Mon, 20 Apr 2026 15:15:24 GMT
+
+_Version update only_
+
+## 0.20.15
+Sat, 18 Apr 2026 03:47:10 GMT
+
+_Version update only_
+
+## 0.20.14
+Sat, 18 Apr 2026 00:15:17 GMT
+
+_Version update only_
+
+## 0.20.13
+Fri, 17 Apr 2026 15:14:57 GMT
+
+_Version update only_
+
+## 0.20.12
+Fri, 10 Apr 2026 22:46:34 GMT
+
+_Version update only_
+
+## 0.20.11
+Thu, 09 Apr 2026 00:15:07 GMT
+
+_Version update only_
+
+## 0.20.10
+Sat, 04 Apr 2026 00:14:00 GMT
+
+_Version update only_
+
+## 0.20.9
+Wed, 01 Apr 2026 15:13:38 GMT
+
+_Version update only_
+
+## 0.20.8
+Tue, 31 Mar 2026 15:14:15 GMT
+
+_Version update only_
+
+## 0.20.7
+Mon, 09 Mar 2026 15:14:08 GMT
+
+### Patches
+
+- Bump `minimatch` version from `10.2.1` to `10.2.3` to address CVE-2026-27903.
+
+## 0.20.6
+Wed, 25 Feb 2026 21:39:42 GMT
+
+_Version update only_
+
+## 0.20.5
+Wed, 25 Feb 2026 00:34:30 GMT
+
+_Version update only_
+
+## 0.20.4
+Tue, 24 Feb 2026 01:13:27 GMT
+
+_Version update only_
+
+## 0.20.3
+Mon, 23 Feb 2026 00:42:21 GMT
+
+_Version update only_
+
+## 0.20.2
+Fri, 20 Feb 2026 16:14:49 GMT
+
+### Patches
+
+- Bump minimatch from 10.1.2 to 10.2.1
+
+## 0.20.1
+Fri, 20 Feb 2026 00:15:04 GMT
+
+### Patches
+
+- Add `"node"` condition before `"import"` in the `"exports"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `"import"`. Fixes https://github.com/microsoft/rushstack/issues/5644.
+
+## 0.20.0
+Thu, 19 Feb 2026 00:04:53 GMT
+
+### Minor changes
+
+- Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `"exports"` field in `package.json`.
 
 ## 0.19.14
 Sat, 07 Feb 2026 01:13:26 GMT

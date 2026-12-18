@@ -11,14 +11,19 @@ import { LookupByPath, type IPrefixMatch } from '@rushstack/lookup-by-path';
  */
 export interface ISerializedResolveContext {
   /**
-   * The path to the root folder of this context.
+   * The package or link target root folder for this context.
    * This path is normalized to use `/` as the separator and should not end with a trailing `/`.
    */
   root: string;
   /**
-   * The name of this package. Used to inject a self-reference into the dependency map.
+   * The name of this package, if any. Used to inject a self-reference into the dependency map.
    */
-  name: string;
+  name?: string;
+  /**
+   * Whether the root has a package.json file. Defaults to true. If false, paths within this
+   * target inherit their description-file scope from the enclosing context.
+   */
+  hasDescriptionFile?: boolean;
   /**
    * Map of declared dependencies (if any) to the ordinal of the corresponding context.
    */
@@ -48,6 +53,25 @@ export interface IResolverCacheFile {
 }
 
 /**
+ * Resolver cache format for package-root links. Older consumers cannot interpret these contexts and must
+ * not treat them as the legacy array format.
+ * @beta
+ */
+export interface IResolverCacheFileV2 {
+  /**
+   * The base path. All paths in context entries are prefixed by this path.
+   */
+  basePath: string;
+  /**
+   * The versioned context collection.
+   */
+  contexts: {
+    version: 2;
+    entries: ISerializedResolveContext[];
+  };
+}
+
+/**
  * A context for resolving dependencies in a workspace.
  * @beta
  */
@@ -59,8 +83,9 @@ export interface IResolveContext {
   /**
    * Find the context that corresponds to a module specifier, when requested in the current context.
    * @param request - The module specifier to resolve
+   * @param includeSelf - Whether to include the implicit package self-reference. Defaults to true.
    */
-  findDependency(request: string): IPrefixMatch<IResolveContext> | undefined;
+  findDependency(request: string, includeSelf?: boolean): IPrefixMatch<IResolveContext> | undefined;
 }
 
 /**
@@ -71,7 +96,7 @@ export interface IWorkspaceLayoutCacheOptions {
   /**
    * The parsed cache data. File reading is left as an exercise for the caller.
    */
-  cacheData: IResolverCacheFile;
+  cacheData: IResolverCacheFile | IResolverCacheFileV2;
   /**
    * The directory separator used in the `path` field of the resolver inputs.
    * Will usually be `path.sep`.
@@ -121,6 +146,14 @@ export class WorkspaceLayoutCache {
     }
 
     const { basePath } = cacheData;
+    let serializedContexts: ISerializedResolveContext[];
+    if (Array.isArray(cacheData.contexts)) {
+      serializedContexts = cacheData.contexts;
+    } else if (cacheData.contexts?.version === 2 && Array.isArray(cacheData.contexts.entries)) {
+      serializedContexts = cacheData.contexts.entries;
+    } else {
+      throw new Error('Unsupported resolver cache context format.');
+    }
     const resolveContexts: ResolveContext[] = [];
     const contextLookup: LookupByPath<IResolveContext> = new LookupByPath(undefined, resolverPathSeparator);
 
@@ -138,49 +171,82 @@ export class WorkspaceLayoutCache {
 
     // Internal class due to coupling to `resolveContexts`
     class ResolveContext implements IResolveContext {
-      private readonly _serialized: ISerializedResolveContext;
-      private _descriptionFileRoot: string | undefined;
-      private _dependencies: LookupByPath<IResolveContext> | undefined;
+      readonly #serialized: ISerializedResolveContext;
+      #descriptionFileRoot: string | undefined;
+      #dependencies: LookupByPath<IResolveContext> | undefined;
 
       public constructor(serialized: ISerializedResolveContext) {
-        this._serialized = serialized;
-        this._descriptionFileRoot = undefined;
-        this._dependencies = undefined;
+        this.#serialized = serialized;
+        this.#descriptionFileRoot = undefined;
+        this.#dependencies = undefined;
       }
 
       public get descriptionFileRoot(): string {
-        if (!this._descriptionFileRoot) {
-          const merged: string = `${basePath}${this._serialized.root}`;
-          this._descriptionFileRoot = normalizeToPlatform?.(merged) ?? merged;
+        if (!this.#descriptionFileRoot) {
+          const merged: string = `${basePath}${this.#serialized.root}`;
+          this.#descriptionFileRoot = normalizeToPlatform?.(merged) ?? merged;
         }
-        return this._descriptionFileRoot;
+        return this.#descriptionFileRoot;
       }
 
-      public findDependency(request: string): IPrefixMatch<IResolveContext> | undefined {
-        if (!this._dependencies) {
+      public findDependency(
+        request: string,
+        includeSelf: boolean = true
+      ): IPrefixMatch<IResolveContext> | undefined {
+        if (!this.#dependencies) {
           // Lazy initialize this object since most packages won't be requested.
           const dependencies: LookupByPath<IResolveContext> = new LookupByPath(undefined, '/');
 
-          const { name, deps } = this._serialized;
+          const { name, deps } = this.#serialized;
 
           // Handle the self-reference scenario
-          dependencies.setItem(name, this);
+          if (name) {
+            dependencies.setItem(name, this);
+          }
           if (deps) {
             for (const [key, ordinal] of Object.entries(deps)) {
               // This calls into the array of instances that is owned by WorkpaceLayoutCache
               dependencies.setItem(key, resolveContexts[ordinal]);
             }
           }
-          this._dependencies = dependencies;
+          this.#dependencies = dependencies;
         }
 
-        return this._dependencies.findLongestPrefixMatch(request);
+        const match: IPrefixMatch<IResolveContext> | undefined =
+          this.#dependencies.findLongestPrefixMatch(request);
+        if (!includeSelf && match?.value === this) {
+          // An explicit alias or an ancestor node_modules/<name> can resolve the package
+          // independently of the manifest's implicit self-reference.
+          const { deps, root } = this.#serialized;
+          const packageName: string = request.slice(0, match.index);
+          if (
+            !(deps && Object.hasOwn(deps, packageName)) &&
+            !`/${basePath}${root}`.endsWith(`/node_modules/${packageName}`)
+          ) {
+            return undefined;
+          }
+        }
+        return match;
       }
     }
 
-    for (const serialized of cacheData.contexts) {
-      const resolveContext: ResolveContext = new ResolveContext(serialized);
-      resolveContexts.push(resolveContext);
+    for (const serialized of serializedContexts) {
+      resolveContexts.push(new ResolveContext(serialized));
+    }
+
+    // A nested package root must take precedence over an enclosing context's nested file entry.
+    // Sort only lookup registration, not the ordinal-indexed dependency contexts.
+    const registrationOrder: number[] = Array.from(serializedContexts.keys()).sort(
+      (a, b) => serializedContexts[a].root.length - serializedContexts[b].root.length
+    );
+    for (const index of registrationOrder) {
+      const serialized: ISerializedResolveContext = serializedContexts[index];
+      const resolveContext: ResolveContext = resolveContexts[index];
+
+      if (serialized.hasDescriptionFile === false) {
+        // The enclosing context already describes this target and its nested package.json files.
+        continue;
+      }
 
       contextLookup.setItemFromSegments(
         concat<string>(

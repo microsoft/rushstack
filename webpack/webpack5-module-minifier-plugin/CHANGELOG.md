@@ -1,6 +1,221 @@
 # Change Log - @rushstack/webpack5-module-minifier-plugin
 
-This log was last generated on Sat, 07 Feb 2026 01:13:26 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 5.9.6
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 5.9.5
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 5.9.4
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 5.9.3
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 5.9.2
+Fri, 30 Oct 2026 06:31:27 GMT
+
+_Version update only_
+
+## 5.9.1
+Thu, 29 Oct 2026 21:44:28 GMT
+
+### Patches
+
+- Ensure runtime-only chunks are submitted for minification instead of being skipped when no ordinary JavaScript modules are present.
+
+## 5.9.0
+Tue, 27 Oct 2026 00:20:25 GMT
+
+### Minor changes
+
+- Add an opt-in `inlineShortLicenses` option to inline complete license comments when they are smaller than the companion-file reference banner, and preserve license banners for chunks containing only inlined modules.
+
+## 5.8.32
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 5.8.31
+Mon, 28 Sep 2026 20:08:27 GMT
+
+_Version update only_
+
+## 5.8.30
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 5.8.29
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 5.8.28
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 5.8.27
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 5.8.26
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 5.8.25
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 5.8.24
+Tue, 21 Jul 2026 02:53:23 GMT
+
+_Version update only_
+
+## 5.8.23
+Fri, 17 Jul 2026 00:16:00 GMT
+
+_Version update only_
+
+## 5.8.22
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 5.8.21
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 5.8.20
+Mon, 08 Jun 2026 15:15:50 GMT
+
+_Version update only_
+
+## 5.8.19
+Mon, 20 Apr 2026 23:31:13 GMT
+
+_Version update only_
+
+## 5.8.18
+Mon, 20 Apr 2026 15:15:25 GMT
+
+_Version update only_
+
+## 5.8.17
+Sat, 18 Apr 2026 03:47:10 GMT
+
+_Version update only_
+
+## 5.8.16
+Sat, 18 Apr 2026 00:15:17 GMT
+
+_Version update only_
+
+## 5.8.15
+Fri, 17 Apr 2026 15:14:57 GMT
+
+_Version update only_
+
+## 5.8.14
+Fri, 10 Apr 2026 22:46:34 GMT
+
+_Version update only_
+
+## 5.8.13
+Thu, 09 Apr 2026 00:15:07 GMT
+
+_Version update only_
+
+## 5.8.12
+Sat, 04 Apr 2026 00:14:00 GMT
+
+_Version update only_
+
+## 5.8.11
+Thu, 02 Apr 2026 00:14:38 GMT
+
+_Version update only_
+
+## 5.8.10
+Wed, 01 Apr 2026 15:13:38 GMT
+
+_Version update only_
+
+## 5.8.9
+Tue, 31 Mar 2026 15:14:15 GMT
+
+_Version update only_
+
+## 5.8.8
+Tue, 10 Mar 2026 15:13:12 GMT
+
+_Version update only_
+
+## 5.8.7
+Mon, 09 Mar 2026 15:14:08 GMT
+
+_Version update only_
+
+## 5.8.6
+Wed, 25 Feb 2026 21:39:42 GMT
+
+_Version update only_
+
+## 5.8.5
+Wed, 25 Feb 2026 00:34:30 GMT
+
+_Version update only_
+
+## 5.8.4
+Tue, 24 Feb 2026 01:13:27 GMT
+
+_Version update only_
+
+## 5.8.3
+Mon, 23 Feb 2026 00:42:21 GMT
+
+_Version update only_
+
+## 5.8.2
+Fri, 20 Feb 2026 16:14:49 GMT
+
+_Version update only_
+
+## 5.8.1
+Fri, 20 Feb 2026 00:15:04 GMT
+
+### Patches
+
+- Add `"node"` condition before `"import"` in the `"exports"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `"import"`. Fixes https://github.com/microsoft/rushstack/issues/5644.
+
+## 5.8.0
+Thu, 19 Feb 2026 00:04:53 GMT
+
+### Minor changes
+
+- Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `"exports"` field in `package.json`.
+
+## 5.7.0
+Thu, 12 Feb 2026 23:00:53 GMT
+
+### Minor changes
+
+- Add support for webpack's ECMAScript method shorthand format. The plugin now detects when modules are emitted using method shorthand syntax (without 'function' keyword or arrow syntax) and wraps them appropriately for minification.
 
 ## 5.6.14
 Sat, 07 Feb 2026 01:13:26 GMT

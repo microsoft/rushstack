@@ -4,13 +4,21 @@
 import path from 'node:path';
 import fs from 'node:fs';
 
-import { Async, FileSystem, Path, type FileSystemStats } from '@rushstack/node-core-library';
+import {
+  Async,
+  FileSystem,
+  Path,
+  type FileSystemStats,
+  type PosixModeBits
+} from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
 import { ArchiveManager } from './ArchiveManager';
 import type { IExtractorOptions, LinkCreationMode } from './PackageExtractor';
 import type { ILinkInfo, SymlinkAnalyzer } from './SymlinkAnalyzer';
 import { remapSourcePathForTargetFolder } from './Utils';
+
+let _archiveTempFolderCounter: number = 0;
 
 export interface IIncludeAssetOptions {
   sourceFilePath?: string;
@@ -45,16 +53,18 @@ export interface IFinalizeOptions {
 }
 
 export class AssetHandler {
-  private readonly _terminal: ITerminal;
-  private readonly _sourceRootFolder: string;
-  private readonly _targetRootFolder: string;
-  private readonly _createArchiveOnly: boolean;
-  private readonly _symlinkAnalyzer: SymlinkAnalyzer;
-  private readonly _archiveManager: ArchiveManager | undefined;
-  private readonly _archiveFilePath: string | undefined;
-  private readonly _linkCreationMode: LinkCreationMode;
-  private readonly _includedAssetPaths: Set<string> = new Set<string>();
-  private _isFinalized: boolean = false;
+  readonly #terminal: ITerminal;
+  readonly #sourceRootFolder: string;
+  readonly #targetRootFolder: string;
+  readonly #createArchiveOnly: boolean;
+  readonly #symlinkAnalyzer: SymlinkAnalyzer;
+  readonly #archiveManager: ArchiveManager | undefined;
+  readonly #archiveFilePath: string | undefined;
+  readonly #archiveTempFolder: string;
+  readonly #stageArchiveAssets: boolean;
+  readonly #linkCreationMode: LinkCreationMode;
+  readonly #includedAssetPaths: Set<string> = new Set<string>();
+  #isFinalized: boolean = false;
 
   public constructor(options: IAssetHandlerOptions) {
     const {
@@ -64,24 +74,31 @@ export class AssetHandler {
       linkCreation,
       symlinkAnalyzer,
       createArchiveFilePath,
-      createArchiveOnly = false
+      createArchiveOnly = false,
+      archiveTempFolder
     } = options;
-    this._terminal = terminal;
-    this._sourceRootFolder = sourceRootFolder;
-    this._targetRootFolder = targetRootFolder;
-    this._symlinkAnalyzer = symlinkAnalyzer;
+    this.#terminal = terminal;
+    this.#sourceRootFolder = sourceRootFolder;
+    this.#targetRootFolder = targetRootFolder;
+    // Disambiguate deployments started in the same millisecond or in different processes.
+    this.#archiveTempFolder = path.resolve(
+      archiveTempFolder ?? `${sourceRootFolder}/common/temp`,
+      `deploy-archive-${Date.now()}-${process.pid}-${_archiveTempFolderCounter++}`
+    );
+    this.#stageArchiveAssets =
+      createArchiveOnly &&
+      !!createArchiveFilePath &&
+      ArchiveManager.getArchiveFormat(createArchiveFilePath) !== 'zip';
+    this.#symlinkAnalyzer = symlinkAnalyzer;
     if (createArchiveFilePath) {
-      if (path.extname(createArchiveFilePath) !== '.zip') {
-        throw new Error('Only archives with the .zip file extension are currently supported.');
-      }
-      this._archiveFilePath = path.resolve(targetRootFolder, createArchiveFilePath);
-      this._archiveManager = new ArchiveManager();
+      this.#archiveFilePath = path.resolve(targetRootFolder, createArchiveFilePath);
+      this.#archiveManager = new ArchiveManager(ArchiveManager.getArchiveFormat(this.#archiveFilePath));
     }
-    if (createArchiveOnly && !this._archiveManager) {
+    if (createArchiveOnly && !this.#archiveManager) {
       throw new Error('createArchiveOnly cannot be true if createArchiveFilePath is not provided');
     }
-    this._createArchiveOnly = createArchiveOnly;
-    this._linkCreationMode = linkCreation || 'default';
+    this.#createArchiveOnly = createArchiveOnly;
+    this.#linkCreationMode = linkCreation || 'default';
   }
 
   public async includeAssetAsync(options: IIncludeAssetPathOptions): Promise<void>;
@@ -91,108 +108,129 @@ export class AssetHandler {
     const { sourceFileContent, targetFilePath, ignoreIfExisting = false } = options;
     let { sourceFilePath } = options;
 
-    if (this._isFinalized) {
+    if (this.#isFinalized) {
       throw new Error('includeAssetAsync() cannot be called after finalizeAsync()');
     }
-    if (!sourceFilePath && !sourceFileContent) {
-      if (!Path.isUnder(targetFilePath, this._targetRootFolder)) {
+    if (!sourceFilePath && sourceFileContent === undefined) {
+      if (!Path.isUnder(targetFilePath, this.#targetRootFolder)) {
         throw new Error('The existing asset path must be under the target root folder');
       }
       sourceFilePath = targetFilePath;
     }
-    if (sourceFilePath && sourceFileContent) {
+    if (sourceFilePath && sourceFileContent !== undefined) {
       throw new Error('Either sourceFilePath or sourceFileContent must be provided, but not both');
     }
-    if (this._includedAssetPaths.has(targetFilePath)) {
+    if (this.#includedAssetPaths.has(targetFilePath)) {
       if (ignoreIfExisting) {
         return;
       }
       throw new Error(`The asset at path "${targetFilePath}" has already been included`);
     }
 
-    if (!this._createArchiveOnly) {
+    const targetRelativeFilePath: string = path.relative(this.#targetRootFolder, targetFilePath);
+    if (path.isAbsolute(targetRelativeFilePath) || /^\.\.(?:[\\/]|$)/.test(targetRelativeFilePath)) {
+      throw new Error('The asset path must be under the target root folder');
+    }
+
+    const writePath: string = this.#createArchiveOnly
+      ? path.resolve(this.#archiveTempFolder, targetRelativeFilePath)
+      : targetFilePath;
+    if (!this.#createArchiveOnly || this.#stageArchiveAssets || sourceFileContent !== undefined) {
       // Ignore when the source file is the same as the target file, as it's a no-op
-      if (sourceFilePath && sourceFilePath !== targetFilePath) {
+      if (sourceFilePath && sourceFilePath !== writePath) {
         // Use the fs.copyFile API instead of FileSystem.copyFileAsync() since copyFileAsync performs
         // a needless stat() call to determine if it's a file or folder, and we already know it's a file.
         try {
-          await fs.promises.copyFile(sourceFilePath, targetFilePath, fs.constants.COPYFILE_EXCL);
+          await fs.promises.copyFile(sourceFilePath, writePath, fs.constants.COPYFILE_EXCL);
         } catch (e: unknown) {
           if (!FileSystem.isNotExistError(e as Error)) {
             throw e;
           }
           // The parent folder may not exist, so ensure it exists before trying to copy again
-          await FileSystem.ensureFolderAsync(path.dirname(targetFilePath));
-          await fs.promises.copyFile(sourceFilePath, targetFilePath, fs.constants.COPYFILE_EXCL);
+          await FileSystem.ensureFolderAsync(path.dirname(writePath));
+          await fs.promises.copyFile(sourceFilePath, writePath, fs.constants.COPYFILE_EXCL);
         }
-      } else if (sourceFileContent) {
-        await FileSystem.writeFileAsync(targetFilePath, sourceFileContent, {
+      } else if (sourceFileContent !== undefined) {
+        await FileSystem.writeFileAsync(writePath, sourceFileContent, {
           ensureFolderExists: true
         });
+        if (this.#createArchiveOnly) {
+          await FileSystem.changePosixModeBitsAsync(writePath, 0o755 as PosixModeBits);
+        }
       }
     }
 
-    if (this._archiveManager) {
-      const targetRelativeFilePath: string = path.relative(this._targetRootFolder, targetFilePath);
-      if (sourceFilePath) {
-        await this._archiveManager.addToArchiveAsync({
-          filePath: sourceFilePath,
-          archivePath: targetRelativeFilePath
-        });
-      } else if (sourceFileContent) {
-        await this._archiveManager.addToArchiveAsync({
-          fileData: sourceFileContent,
-          archivePath: targetRelativeFilePath
-        });
-      }
+    if (this.#archiveManager) {
+      await this.#archiveManager.addToArchiveAsync({
+        filePath:
+          this.#createArchiveOnly && !this.#stageArchiveAssets && sourceFilePath ? sourceFilePath : writePath,
+        archivePath: targetRelativeFilePath
+      });
     }
 
-    this._includedAssetPaths.add(targetFilePath);
+    this.#includedAssetPaths.add(targetFilePath);
   }
 
   public get assetPaths(): string[] {
-    return [...this._includedAssetPaths];
+    return [...this.#includedAssetPaths];
+  }
+
+  public async cleanupAsync(): Promise<void> {
+    if (this.#createArchiveOnly) {
+      await FileSystem.deleteFolderAsync(this.#archiveTempFolder);
+    }
   }
 
   public async finalizeAsync(options?: IFinalizeOptions): Promise<void> {
     const { onAfterExtractSymlinksAsync } = options ?? {};
 
-    if (this._isFinalized) {
+    if (this.#isFinalized) {
       throw new Error('finalizeAsync() has already been called');
     }
 
-    if (this._linkCreationMode === 'default') {
-      this._terminal.writeLine('Creating symlinks');
-      const linksToCopy: ILinkInfo[] = this._symlinkAnalyzer.reportSymlinks();
-      await Async.forEachAsync(linksToCopy, async (linkToCopy: ILinkInfo) => {
-        await this._extractSymlinkAsync(linkToCopy);
-      });
+    try {
+      if (this.#linkCreationMode === 'default') {
+        this.#terminal.writeLine('Creating symlinks');
+        const linksToCopy: ILinkInfo[] = this.#symlinkAnalyzer.reportSymlinks();
+        await Async.forEachAsync(linksToCopy, async (linkToCopy: ILinkInfo) => {
+          await this.#extractSymlinkAsync(linkToCopy);
+        });
+      }
+
+      await onAfterExtractSymlinksAsync?.();
+
+      if (this.#archiveManager && this.#archiveFilePath) {
+        if (this.#stageArchiveAssets) {
+          await FileSystem.ensureFolderAsync(this.#archiveTempFolder);
+        }
+
+        this.#terminal.writeLine(`Creating archive at "${this.#archiveFilePath}"`);
+        await this.#archiveManager.createArchiveAsync(this.#archiveFilePath, {
+          terminal: this.#terminal,
+          sourceFolder: this.#createArchiveOnly ? this.#archiveTempFolder : this.#targetRootFolder
+        });
+      }
+
+      this.#isFinalized = true;
+    } finally {
+      await this.cleanupAsync();
     }
-
-    await onAfterExtractSymlinksAsync?.();
-
-    if (this._archiveManager && this._archiveFilePath) {
-      this._terminal.writeLine(`Creating archive at "${this._archiveFilePath}"`);
-      await this._archiveManager.createArchiveAsync(this._archiveFilePath);
-    }
-
-    this._isFinalized = true;
   }
 
   /**
    * Create a symlink as described by the ILinkInfo object.
    */
-  private async _extractSymlinkAsync(linkInfo: ILinkInfo): Promise<void> {
+  async #extractSymlinkAsync(linkInfo: ILinkInfo): Promise<void> {
     const { kind, linkPath, targetPath } = {
       ...linkInfo,
       linkPath: remapSourcePathForTargetFolder({
-        sourceRootFolder: this._sourceRootFolder,
-        targetRootFolder: this._targetRootFolder,
+        sourceRootFolder: this.#sourceRootFolder,
+        targetRootFolder: this.#targetRootFolder,
         sourcePath: linkInfo.linkPath
       }),
       targetPath: remapSourcePathForTargetFolder({
-        sourceRootFolder: this._sourceRootFolder,
-        targetRootFolder: this._targetRootFolder,
+        sourceRootFolder: this.#sourceRootFolder,
+        targetRootFolder: this.#targetRootFolder,
         sourcePath: linkInfo.targetPath
       })
     };

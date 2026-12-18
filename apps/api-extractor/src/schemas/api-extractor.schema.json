@@ -31,6 +31,12 @@
       }
     },
 
+    "trimUnusedImports": {
+      "description": "Omit unused import bindings from alpha, beta, and public .d.ts rollups and API reports. Before enabling, explicitly reference any package whose module augmentations are needed even when its bindings are not used.",
+      "type": "boolean",
+      "default": false
+    },
+
     "newlineKind": {
       "description": "Specifies what type of newlines API Extractor should use when writing output files.  By default, the output files will be written with Windows-style newlines.  To use POSIX-style newlines, specify \"lf\" instead. To use the OS's default newline kind, specify \"os\".",
       "type": "string",

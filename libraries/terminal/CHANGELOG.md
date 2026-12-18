@@ -1,6 +1,128 @@
 # Change Log - @rushstack/terminal
 
-This log was last generated on Wed, 07 Jan 2026 01:12:24 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 0.24.11
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.24.10
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.24.9
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 0.24.8
+Fri, 30 Oct 2026 21:34:20 GMT
+
+_Version update only_
+
+## 0.24.7
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 0.24.6
+Mon, 28 Sep 2026 20:08:26 GMT
+
+_Version update only_
+
+## 0.24.5
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 0.24.4
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 0.24.3
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 0.24.2
+Fri, 17 Jul 2026 00:15:59 GMT
+
+### Patches
+
+- Replace `@override` with the `override` keyword.
+
+## 0.24.1
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 0.24.0
+Mon, 20 Apr 2026 23:31:13 GMT
+
+### Minor changes
+
+- Add borderColor and headingColor styling options to `TerminalTable`
+- Add borderColor and messageColor styling options to `PrintUtilities.printMessageInBox`
+- Add `TerminalTable.printToTerminal()` function.
+
+### Patches
+
+- Fix `TerminalTable` rendering spurious border lines when separator characters are set to empty strings
+- Add row separators between data rows in `TerminalTable`.
+
+## 0.23.0
+Sat, 18 Apr 2026 03:47:09 GMT
+
+### Minor changes
+
+- Add `TerminalTable` class for rendering fixed-column tables in terminal output, with correct handling of ANSI escape sequences when calculating column widths.
+
+## 0.22.7
+Sat, 18 Apr 2026 00:15:17 GMT
+
+_Version update only_
+
+## 0.22.6
+Fri, 17 Apr 2026 15:14:57 GMT
+
+_Version update only_
+
+## 0.22.5
+Thu, 09 Apr 2026 00:15:07 GMT
+
+_Version update only_
+
+## 0.22.4
+Tue, 31 Mar 2026 15:14:14 GMT
+
+_Version update only_
+
+## 0.22.3
+Wed, 25 Feb 2026 00:34:30 GMT
+
+_Version update only_
+
+## 0.22.2
+Tue, 24 Feb 2026 01:13:27 GMT
+
+_Version update only_
+
+## 0.22.1
+Fri, 20 Feb 2026 00:15:04 GMT
+
+### Patches
+
+- Add `"node"` condition before `"import"` in the `"exports"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `"import"`. Fixes https://github.com/microsoft/rushstack/issues/5644.
+
+## 0.22.0
+Thu, 19 Feb 2026 00:04:53 GMT
+
+### Minor changes
+
+- Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `"exports"` field in `package.json`.
 
 ## 0.21.0
 Wed, 07 Jan 2026 01:12:24 GMT

@@ -1,6 +1,198 @@
 # Change Log - @microsoft/api-documenter
 
-This log was last generated on Sat, 07 Feb 2026 01:13:26 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 7.30.23
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 7.30.22
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 7.30.21
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 7.30.20
+Fri, 30 Oct 2026 21:34:20 GMT
+
+_Version update only_
+
+## 7.30.19
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 7.30.18
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 7.30.17
+Mon, 28 Sep 2026 20:08:26 GMT
+
+### Patches
+
+- Update js-yaml dependency to ~4.3.2 to address security advisories for CPU consumption with certain inputs.
+
+## 7.30.16
+Tue, 22 Sep 2026 17:35:41 GMT
+
+### Patches
+
+- Update the `@microsoft/tsdoc` dependency to `~0.17.0`.
+
+## 7.30.15
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 7.30.14
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 7.30.13
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 7.30.12
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 7.30.11
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 7.30.10
+Tue, 21 Jul 2026 02:53:22 GMT
+
+_Version update only_
+
+## 7.30.9
+Fri, 17 Jul 2026 00:15:59 GMT
+
+### Patches
+
+- Replace `@override` with the `override` keyword.
+
+## 7.30.8
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 7.30.7
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 7.30.6
+Mon, 08 Jun 2026 15:15:49 GMT
+
+_Version update only_
+
+## 7.30.5
+Mon, 20 Apr 2026 23:31:13 GMT
+
+_Version update only_
+
+## 7.30.4
+Mon, 20 Apr 2026 15:15:24 GMT
+
+_Version update only_
+
+## 7.30.3
+Sat, 18 Apr 2026 03:47:09 GMT
+
+_Version update only_
+
+## 7.30.2
+Sat, 18 Apr 2026 00:15:16 GMT
+
+_Version update only_
+
+## 7.30.1
+Fri, 17 Apr 2026 15:14:57 GMT
+
+_Version update only_
+
+## 7.30.0
+Fri, 10 Apr 2026 22:46:34 GMT
+
+### Minor changes
+
+- Add support for @defaultValue in Markdown and Yaml documenters
+
+## 7.29.11
+Thu, 09 Apr 2026 00:15:07 GMT
+
+_Version update only_
+
+## 7.29.10
+Sat, 04 Apr 2026 00:14:00 GMT
+
+_Version update only_
+
+## 7.29.9
+Wed, 01 Apr 2026 15:13:38 GMT
+
+_Version update only_
+
+## 7.29.8
+Tue, 31 Mar 2026 15:14:14 GMT
+
+_Version update only_
+
+## 7.29.7
+Mon, 09 Mar 2026 15:14:08 GMT
+
+_Version update only_
+
+## 7.29.6
+Wed, 25 Feb 2026 21:39:42 GMT
+
+_Version update only_
+
+## 7.29.5
+Wed, 25 Feb 2026 00:34:29 GMT
+
+_Version update only_
+
+## 7.29.4
+Tue, 24 Feb 2026 01:13:27 GMT
+
+_Version update only_
+
+## 7.29.3
+Mon, 23 Feb 2026 00:42:21 GMT
+
+_Version update only_
+
+## 7.29.2
+Fri, 20 Feb 2026 16:14:49 GMT
+
+_Version update only_
+
+## 7.29.1
+Fri, 20 Feb 2026 00:15:03 GMT
+
+### Patches
+
+- Add `"node"` condition before `"import"` in the `"exports"` map so that Node.js uses the CJS output (which handles extensionless imports), while bundlers still use ESM via `"import"`. Fixes https://github.com/microsoft/rushstack/issues/5644.
+
+## 7.29.0
+Thu, 19 Feb 2026 00:04:52 GMT
+
+### Minor changes
+
+- Normalize package layout. CommonJS is now under `lib-commonjs`, DTS is now under `lib-dts`, and ESM is now under `lib-esm`. Imports to `lib` still work as before, handled by the `"exports"` field in `package.json`.
 
 ## 7.28.9
 Sat, 07 Feb 2026 01:13:26 GMT
