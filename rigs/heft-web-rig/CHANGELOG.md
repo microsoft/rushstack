@@ -1,6 +1,133 @@
 # Change Log - @rushstack/heft-web-rig
 
-This log was last generated on Thu, 30 Apr 2026 00:15:22 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.5.2
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 1.5.1
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 1.5.0
+Fri, 27 Nov 2026 02:53:51 GMT
+
+### Minor changes
+
+- Bump the webpack dependency to ~5.113.0.
+
+## 1.4.42
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 1.4.41
+Fri, 30 Oct 2026 06:31:27 GMT
+
+_Version update only_
+
+## 1.4.40
+Tue, 27 Oct 2026 15:19:39 GMT
+
+_Version update only_
+
+## 1.4.39
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 1.4.38
+Wed, 14 Oct 2026 00:20:26 GMT
+
+_Version update only_
+
+## 1.4.37
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 1.4.36
+Mon, 28 Sep 2026 20:08:27 GMT
+
+_Version update only_
+
+## 1.4.35
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 1.4.34
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 1.4.33
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 1.4.32
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 1.4.31
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 1.4.30
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 1.4.29
+Tue, 04 Aug 2026 00:17:24 GMT
+
+_Version update only_
+
+## 1.4.28
+Tue, 21 Jul 2026 02:53:23 GMT
+
+_Version update only_
+
+## 1.4.27
+Fri, 17 Jul 2026 00:15:59 GMT
+
+_Version update only_
+
+## 1.4.26
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 1.4.25
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 1.4.24
+Wed, 10 Jun 2026 00:15:42 GMT
+
+_Version update only_
+
+## 1.4.23
+Mon, 08 Jun 2026 15:15:50 GMT
+
+_Version update only_
+
+## 1.4.22
+Tue, 02 Jun 2026 07:30:20 GMT
+
+_Version update only_
+
+## 1.4.21
+Fri, 29 May 2026 18:25:51 GMT
+
+_Version update only_
 
 ## 1.4.20
 Thu, 30 Apr 2026 00:15:22 GMT

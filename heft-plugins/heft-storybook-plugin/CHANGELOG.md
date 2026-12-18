@@ -1,6 +1,105 @@
 # Change Log - @rushstack/heft-storybook-plugin
 
-This log was last generated on Mon, 20 Apr 2026 23:31:13 GMT and should not be manually modified.
+This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+
+## 1.6.17
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 1.6.16
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 1.6.15
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 1.6.14
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 1.6.13
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 1.6.12
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 1.6.11
+Mon, 28 Sep 2026 20:08:26 GMT
+
+_Version update only_
+
+## 1.6.10
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 1.6.9
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 1.6.8
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 1.6.7
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 1.6.6
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 1.6.5
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 1.6.4
+Tue, 21 Jul 2026 02:53:22 GMT
+
+_Version update only_
+
+## 1.6.3
+Fri, 17 Jul 2026 00:16:00 GMT
+
+_Version update only_
+
+## 1.6.2
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 1.6.1
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 1.6.0
+Mon, 08 Jun 2026 15:15:49 GMT
+
+### Minor changes
+
+- Add `--port` flag to pass a specific dev server port through to the Storybook CLI in serve mode
+
+## 1.5.0
+Mon, 25 May 2026 15:14:31 GMT
+
+### Minor changes
+
+- Add `quiet` option to control whether --quiet is passed to the Storybook CLI, and add `--no-open` flag to suppress automatic browser launch in serve mode
 
 ## 1.4.11
 Mon, 20 Apr 2026 23:31:13 GMT

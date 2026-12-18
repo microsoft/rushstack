@@ -1,8 +1,8 @@
 parameters:
   - name: delayMinutes
-    displayName: 'Minutes to wait for packages to propagate before running'
+    displayName: 'Minutes to wait for packages to propagate through CFS'
     type: number
-    default: 5
+    default: 1440
 
 name: 'Post-publish $(Date:yyyyMMdd).$(Rev:r) (triggered by $(resources.triggeringAlias))'
 
@@ -10,22 +10,26 @@ variables:
   - name: FORCE_COLOR
     value: 1
 
-# This pipeline is triggered only by pipeline resources (npm publish pipelines),
+# This pipeline is triggered only by pipeline resources (esrp publish pipelines),
 # not by CI pushes or PR builds.
 trigger: none
 pr: none
 
 resources:
   pipelines:
-    - pipeline: npmPublish
-      source: 'rushstack NPM Publish'
+    - pipeline: esrpPublishRushstack
+      source: 'rushstack-esrp-publish'
+      project: GitHubProjectsPublish
+      branch: refs/heads/main
       trigger:
         enabled: true
         branches:
           include:
             - refs/heads/main
-    - pipeline: npmPublishRush
-      source: 'rushstack NPM Publish (rush)'
+    - pipeline: esrpPublishRush
+      source: 'rushstack-esrp-publish-rush'
+      project: GitHubProjectsPublish
+      branch: refs/heads/main
       trigger:
         enabled: true
         branches:
@@ -45,6 +49,8 @@ resources:
 extends:
   template: v1/1ES.Official.PipelineTemplate.yml@1esPipelines
   parameters:
+    settings:
+      networkIsolationPolicy: CFSClean,CFSClean2,CFSClean3,DefaultDeny
     sdl:
       sourceRepositoriesToScan:
         exclude:
@@ -54,15 +60,15 @@ extends:
       os: windows
     stages:
       # ──────────────────────────────────────────────────────────────────────────
-      # Stage 0: Wait for packages to propagate to the npm registry
+      # Stage 0: Wait for packages to propagate through CFS
       # ──────────────────────────────────────────────────────────────────────────
       - stage: WaitForPropagation
-        displayName: 'Wait for npm propagation'
+        displayName: 'Wait for CFS package propagation'
         jobs:
           - job:
             displayName: 'Delay'
             pool: server
-            timeoutInMinutes: 120
+            timeoutInMinutes: 1500
             steps:
               - task: Delay@1
                 displayName: 'Wait ${{ parameters.delayMinutes }} minute(s)'
@@ -111,6 +117,8 @@ extends:
                     --verbose
                   DisplayName: 'Rush Build (repo-toolbox)'
 
+              # Resource-triggered runs check out the publishing pipeline's commit, so local package
+              # versions match the versions that were just published without waiting for feed propagation.
               - template: /common/config/azure-pipelines/templates/run-repo-toolbox.yaml@self
                 parameters:
                   Arguments: 'bump-decoupled-local-dependencies'
@@ -181,7 +189,7 @@ extends:
       # ──────────────────────────────────────────────────────────────────────────
       - stage: UpdateApiDocs
         displayName: 'Update API documentation'
-        dependsOn: WaitForPropagation
+        dependsOn: []
         variables:
           BranchName: 'automated/update-api-docs'
           CommitMessage: 'docs: update API documentation'
@@ -197,7 +205,7 @@ extends:
 
               - template: /common/config/azure-pipelines/templates/install-node.yaml@self
                 parameters:
-                  NodeMajorVersion: 24
+                  NodeVersion: '24.22.1'
 
               - template: /common/config/azure-pipelines/templates/install-run-rush.yaml@self
                 parameters:
@@ -222,8 +230,8 @@ extends:
                 displayName: 'Download API review files'
                 inputs:
                   source: specific
-                  project: GitHubProjects
-                  pipeline: 'rushstack NPM Publish'
+                  project: GitHubProjectsPublish
+                  pipeline: 'rushstack-esrp-publish'
                   preferTriggeringPipeline: true
                   runVersion: latest
                   artifact: api

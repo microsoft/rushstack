@@ -1,6 +1,103 @@
 # Change Log - @rushstack/webpack-workspace-resolve-plugin
 
-This log was last generated on Mon, 20 Apr 2026 23:31:13 GMT and should not be manually modified.
+This log was last generated on Fri, 18 Dec 2026 12:01:13 GMT and should not be manually modified.
+
+## 0.7.0
+Fri, 18 Dec 2026 12:01:13 GMT
+
+### Minor changes
+
+- Support version 2 resolver caches for package-root links and preserve nested package scopes regardless of cache order. An unnamed package.json blocks the enclosing package's implicit self-reference but still allows normal node_modules resolution. Upgrade the webpack plugin before generating version 2 caches.
+
+## 0.6.35
+Tue, 15 Dec 2026 06:04:48 GMT
+
+_Version update only_
+
+## 0.6.34
+Wed, 09 Dec 2026 01:19:41 GMT
+
+_Version update only_
+
+## 0.6.33
+Fri, 27 Nov 2026 02:53:51 GMT
+
+_Version update only_
+
+## 0.6.32
+Fri, 30 Oct 2026 21:34:21 GMT
+
+_Version update only_
+
+## 0.6.31
+Tue, 27 Oct 2026 00:20:25 GMT
+
+_Version update only_
+
+## 0.6.30
+Tue, 06 Oct 2026 00:04:37 GMT
+
+_Version update only_
+
+## 0.6.29
+Mon, 28 Sep 2026 20:08:27 GMT
+
+_Version update only_
+
+## 0.6.28
+Tue, 22 Sep 2026 17:35:41 GMT
+
+_Version update only_
+
+## 0.6.27
+Mon, 14 Sep 2026 22:42:32 GMT
+
+_Version update only_
+
+## 0.6.26
+Sat, 05 Sep 2026 00:15:08 GMT
+
+_Version update only_
+
+## 0.6.25
+Fri, 21 Aug 2026 15:16:34 GMT
+
+_Version update only_
+
+## 0.6.24
+Thu, 20 Aug 2026 00:16:38 GMT
+
+_Version update only_
+
+## 0.6.23
+Fri, 14 Aug 2026 00:18:07 GMT
+
+_Version update only_
+
+## 0.6.22
+Tue, 21 Jul 2026 02:53:23 GMT
+
+_Version update only_
+
+## 0.6.21
+Fri, 17 Jul 2026 00:16:00 GMT
+
+_Version update only_
+
+## 0.6.20
+Thu, 16 Jul 2026 00:16:13 GMT
+
+_Version update only_
+
+## 0.6.19
+Sat, 13 Jun 2026 00:16:19 GMT
+
+_Version update only_
+
+## 0.6.18
+Mon, 08 Jun 2026 15:15:50 GMT
+
+_Version update only_
 
 ## 0.6.17
 Mon, 20 Apr 2026 23:31:13 GMT

@@ -7,6 +7,7 @@ import type { ISerializedResolveContext } from '@rushstack/webpack-workspace-res
 
 import type { IDependencyEntry, IResolverContext } from './types';
 import type { IPnpmVersionHelpers } from './pnpm/pnpmVersionHelpers';
+import { removeDepPathSuffix } from './pnpm/depPath/ambiguousEscapes';
 
 /**
  * Computes the root folder for a dependency from a reference to it in another package
@@ -23,21 +24,40 @@ export function resolveDependencyKey(
   specifier: string,
   context: IResolverContext,
   helpers: IPnpmVersionHelpers,
-  packageKeys?: { has(key: string): boolean }
+  packages?: ReadonlyMap<string, { name?: string }>,
+  virtualStoreDir?: string
 ): string {
   if (specifier.startsWith('link:')) {
+    if (specifier.startsWith('link:<root>/')) {
+      const target: string = specifier.slice('link:<root>/'.length);
+      if (
+        context.isProject ||
+        !target
+          .split('/')
+          .every((segment) => segment && segment !== '.' && segment !== '..' && !/[\\:]/.test(segment))
+      ) {
+        throw new Error(`Invalid package-root link "${specifier}" in ${context.descriptionFileRoot}`);
+      }
+      return `${context.descriptionFileRoot}/${target}`;
+    }
     return path.posix.join(
       context.isProject ? context.descriptionFileRoot : lockfileFolder,
       specifier.slice(5)
     );
-  } else if (specifier.startsWith('file:')) {
-    return getDescriptionFileRootFromKey(lockfileFolder, specifier, helpers.depPathToFilename, key);
-  } else {
-    const resolvedKey: string = packageKeys?.has(specifier)
-      ? specifier
-      : helpers.buildDependencyKey(key, specifier);
-    return getDescriptionFileRootFromKey(lockfileFolder, resolvedKey, helpers.depPathToFilename);
   }
+
+  // A v6 tarball locator doesn't encode its package name, and the importer's alias can differ.
+  const referencedPackage: { name?: string } | undefined = packages?.get(specifier);
+  const resolvedKey: string = referencedPackage ? specifier : helpers.buildDependencyKey(key, specifier);
+  const name: string | undefined =
+    referencedPackage?.name ?? (specifier.startsWith('file:') ? key : undefined);
+  return getDescriptionFileRootFromKey(
+    lockfileFolder,
+    resolvedKey,
+    helpers.depPathToFilename,
+    name,
+    virtualStoreDir
+  );
 }
 
 /**
@@ -52,7 +72,8 @@ export function getDescriptionFileRootFromKey(
   lockfileFolder: string,
   key: string,
   depPathToFilename: (depPath: string) => string,
-  name?: string
+  name?: string,
+  virtualStoreDir: string = `${lockfileFolder}/node_modules/.pnpm`
 ): string {
   if (!key.startsWith('file:') && !name) {
     const offset: number = key.startsWith('/') ? 1 : 0;
@@ -62,7 +83,7 @@ export function getDescriptionFileRootFromKey(
     throw new Error(`Missing package name for ${key}`);
   }
 
-  const originFolder: string = `${lockfileFolder}/node_modules/.pnpm/${depPathToFilename(key)}/node_modules`;
+  const originFolder: string = `${virtualStoreDir}/${depPathToFilename(key)}/node_modules`;
   const descriptionFileRoot: string = `${originFolder}/${name}`;
   return descriptionFileRoot;
 }
@@ -72,7 +93,9 @@ export function resolveDependencies(
   collection: Record<string, IDependencyEntry>,
   context: IResolverContext,
   helpers: IPnpmVersionHelpers,
-  packageKeys?: { has(key: string): boolean }
+  packages?: ReadonlyMap<string, { name?: string }>,
+  virtualStoreDir?: string,
+  optional: boolean = false
 ): void {
   for (const [key, value] of Object.entries(collection)) {
     const version: string = typeof value === 'string' ? value : value.version;
@@ -82,10 +105,17 @@ export function resolveDependencies(
       version,
       context,
       helpers,
-      packageKeys
+      packages,
+      virtualStoreDir
     );
 
     context.deps.set(key, resolved);
+    if (version.startsWith('link:<root>/')) {
+      (context.packageRootLinks ??= new Map()).set(key, {
+        target: version.slice('link:<root>/'.length),
+        optional
+      });
+    }
   }
 }
 
@@ -104,9 +134,7 @@ export function extractNameAndVersionFromKey(key: string): { name: string; versi
     return undefined;
   }
   const name: string = key.slice(offset, versionAtIndex);
-  const parenIndex: number = key.indexOf('(', versionAtIndex);
-  const version: string =
-    parenIndex !== -1 ? key.slice(versionAtIndex + 1, parenIndex) : key.slice(versionAtIndex + 1);
+  const version: string = removeDepPathSuffix(key).slice(versionAtIndex + 1);
   return { name, version };
 }
 
@@ -123,7 +151,7 @@ export function createContextSerializer(
   commonPathPrefix: string
 ): (entry: [string, IResolverContext]) => ISerializedResolveContext {
   return ([descriptionFileRoot, context]: [string, IResolverContext]): ISerializedResolveContext => {
-    const { deps, name, nestedPackageDirs } = context;
+    const { deps, name, nestedPackageDirs, hasDescriptionFile } = context;
 
     let hasAnyDeps: boolean = false;
     const serializedDeps: ISerializedResolveContext['deps'] = {};
@@ -140,13 +168,10 @@ export function createContextSerializer(
       hasAnyDeps = true;
     }
 
-    if (!name) {
-      throw new Error(`Missing name for ${descriptionFileRoot}`);
-    }
-
     const serializedContext: ISerializedResolveContext = {
-      name,
+      name: name || undefined,
       root: descriptionFileRoot.slice(commonPathPrefix.length),
+      hasDescriptionFile,
       dirInfoFiles: nestedPackageDirs?.length ? nestedPackageDirs : undefined,
       deps: hasAnyDeps ? serializedDeps : undefined
     };

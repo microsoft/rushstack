@@ -28,6 +28,12 @@ export class PnpmPackageManager extends PackageManager {
     super(version, 'pnpm', RushConstants.pnpmV3ShrinkwrapFilename);
 
     const parsedVersion: semver.SemVer = new semver.SemVer(version);
+    if (parsedVersion.major === 12 && semver.lt(parsedVersion, '12.8.0')) {
+      throw new Error(
+        `Rush requires PNPM 12.8.0 or newer when using PNPM 12. ` +
+          `Earlier releases can create broken workspace symlinks for Rush projects outside the workspace root.`
+      );
+    }
 
     if (parsedVersion.major >= 6) {
       // Introduced in version 6.0.0

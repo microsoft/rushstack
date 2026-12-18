@@ -1,6 +1,6 @@
 {
   "name": "@rushstack/debug-certificate-manager",
-  "version": "1.7.18",
+  "version": "1.7.36",
   "description": "Cross-platform functionality to create debug ssl certificates.",
   "main": "./lib-commonjs/index.js",
   "module": "./lib-esm/index.js",
@@ -33,14 +33,18 @@
     "type": "git",
     "directory": "libraries/debug-certificate-manager"
   },
+  "engines": {
+    "node": ">=20.9.0"
+  },
   "scripts": {
     "build": "heft build --clean",
-    "_phase:build": "heft run --only build -- --clean"
+    "_phase:build": "heft run --only build -- --clean",
+    "_phase:pack": "rush-pnpm pack"
   },
   "dependencies": {
     "@rushstack/node-core-library": "workspace:*",
     "@rushstack/terminal": "workspace:*",
-    "node-forge": "~1.4.0"
+    "node-forge": "~1.4.4"
   },
   "devDependencies": {
     "@rushstack/heft": "workspace:*",

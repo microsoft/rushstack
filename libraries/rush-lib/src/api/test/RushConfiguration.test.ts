@@ -3,15 +3,16 @@
 
 import * as path from 'node:path';
 
-import { JsonFile, Path, Text } from '@rushstack/node-core-library';
+import { JsonFile, Path } from '@rushstack/node-core-library';
 import { RushConfiguration } from '../RushConfiguration';
 import type { ApprovedPackagesPolicy } from '../ApprovedPackagesPolicy';
 import { RushConfigurationProject } from '../RushConfigurationProject';
 import { EnvironmentConfiguration } from '../EnvironmentConfiguration';
 import { DependencyType } from '../PackageJsonEditor';
+import { PnpmPackageManager } from '../packageManager/PnpmPackageManager';
 
 function normalizePathForComparison(pathToNormalize: string): string {
-  return Text.replaceAll(pathToNormalize, '\\', '/').toUpperCase();
+  return Path.convertToSlashes(pathToNormalize).toUpperCase();
 }
 
 function assertPathProperty(validatedPropertyName: string, absolutePath: string, relativePath: string): void {
@@ -20,6 +21,19 @@ function assertPathProperty(validatedPropertyName: string, absolutePath: string,
 }
 
 describe(RushConfiguration.name, () => {
+  it.each(['12.0.0', '12.1.0', '12.7.0'])(
+    'rejects PNPM %s before creating an install with unreliable workspace links',
+    (version: string) => {
+      expect(() => new PnpmPackageManager(version)).toThrow('requires PNPM 12.8.0 or newer');
+    }
+  );
+  it.each(['9.15.9', '10.34.9', '11.29.0', '12.8.0', '12.24.0'])(
+    'accepts supported PNPM %s',
+    (version: string) => {
+      expect(() => new PnpmPackageManager(version)).not.toThrow();
+    }
+  );
+
   let _oldEnv: typeof process.env;
 
   beforeEach(() => {
@@ -226,7 +240,7 @@ describe(RushConfiguration.name, () => {
 
   describe('PNPM Store Paths', () => {
     afterEach(() => {
-      EnvironmentConfiguration['_pnpmStorePathOverride'] = undefined;
+      EnvironmentConfiguration.reset();
     });
 
     const PNPM_STORE_PATH_ENV: string = 'RUSH_PNPM_STORE_PATH';
@@ -312,7 +326,7 @@ describe(RushConfiguration.name, () => {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         `${__dirname}/repo/rush-pnpm.json`
       );
-      jest.spyOn(JsonFile, 'save').mockImplementation(() => {
+      jest.spyOn(JsonFile, 'saveAsync').mockImplementation(async () => {
         /* no-op*/
         return true;
       });

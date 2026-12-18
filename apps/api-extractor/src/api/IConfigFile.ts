@@ -450,7 +450,7 @@ export interface IConfigFile {
    *
    * @remarks
    *
-   * The file extension must be ".d.ts" and not ".ts".
+   * The file extension must be a declaration file (e.g. ".d.ts", ".d.mts", ".d.\{extension\}.ts"), not ".ts".
    * The path is resolved relative to the "projectFolder" location.
    */
   mainEntryPointFilePath: string;
@@ -482,6 +482,19 @@ export interface IConfigFile {
    * local files for `library1`.
    */
   bundledPackages?: string[];
+
+  /**
+   * Omit unused import bindings from alpha, beta, and public .d.ts rollups and API reports.
+   * The untrimmed rollup and complete report always keep all imports.
+   *
+   * @remarks
+   * An unused binding can still load a module augmentation. If the public API depends on one,
+   * add `/// <reference types="package-name" preserve="true" />` at the top of the entry point
+   * before enabling this option (TypeScript 5.5 or later). This does not emit a JavaScript import.
+   *
+   * @defaultValue `false`
+   */
+  trimUnusedImports?: boolean;
 
   /**
    * Specifies what type of newlines API Extractor should use when writing output files.

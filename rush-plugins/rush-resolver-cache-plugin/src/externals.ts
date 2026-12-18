@@ -8,13 +8,13 @@ import type { PnpmShrinkwrapFile as PnpmShrinkwrapFileType } from '@rushstack/ru
 // eslint-disable-next-line @typescript-eslint/naming-convention
 declare const ___rush___rushLibModule: typeof import('@rushstack/rush-sdk');
 
-const { Operation, OperationStatus } = ___rush___rushLibModule;
+const { Operation, OperationStatus, EnvironmentConfiguration } = ___rush___rushLibModule;
 // eslint-disable-next-line @typescript-eslint/no-redeclare
 type Operation = OperationType;
 // eslint-disable-next-line @typescript-eslint/no-redeclare
 type OperationStatus = OperationStatusType;
 
-export { Operation, OperationStatus };
+export { Operation, OperationStatus, EnvironmentConfiguration };
 
 // Support this plugin being webpacked.
 const req: typeof require = typeof __non_webpack_require__ === 'function' ? __non_webpack_require__ : require;
@@ -46,3 +46,5 @@ export const { Async } = importDependency<typeof import('@rushstack/node-core-li
 export const { FileSystem } = importDependency<typeof import('@rushstack/node-core-library/lib/FileSystem')>(
   `@rushstack/node-core-library/lib/FileSystem`
 );
+// Used to read the node_modules/.modules.yaml file that pnpm writes
+export const { load: loadYaml } = importDependency<{ load: (content: string) => unknown }>('js-yaml');

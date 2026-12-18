@@ -12,7 +12,14 @@ import type { VersionPolicy, LockStepVersionPolicy } from './VersionPolicy';
 import type { PackageJsonEditor } from './PackageJsonEditor';
 import { RushConstants } from '../logic/RushConstants';
 import { PackageNameParsers } from './PackageNameParsers';
-import { DependencySpecifier, DependencySpecifierType } from '../logic/DependencySpecifier';
+import { type DependencySpecifier, DependencySpecifierType } from '../logic/DependencySpecifier';
+import { getEffectivePnpmOptions } from '../logic/pnpm/EffectivePnpmOptions';
+import { invalidateProjectGraphByPnpmOptions } from '../logic/pnpm/PnpmOptionsConfiguration';
+import { PNPM_CATALOG_PROTOCOL } from '../logic/pnpm/PnpmCatalogReference';
+import {
+  getProjectDependencySpecifier,
+  tryGetProjectDependency
+} from '../logic/pnpm/ProjectDependencySpecifier';
 import { SaveCallbackPackageJsonEditor } from './SaveCallbackPackageJsonEditor';
 import type { Subspace } from './Subspace';
 
@@ -66,12 +73,12 @@ export interface IRushConfigurationProjectOptions {
  * @public
  */
 export class RushConfigurationProject {
-  private readonly _shouldPublish: boolean;
+  readonly #shouldPublish: boolean;
 
-  private _versionPolicy: VersionPolicy | undefined = undefined;
-  private _dependencyProjects: Set<RushConfigurationProject> | undefined = undefined;
-  private _consumingProjects: Set<RushConfigurationProject> | undefined = undefined;
-  private _packageJson: IPackageJson;
+  #versionPolicy: VersionPolicy | undefined = undefined;
+  #dependencyProjects: Set<RushConfigurationProject> | undefined = undefined;
+  #consumingProjects: Set<RushConfigurationProject> | undefined = undefined;
+  #packageJson: IPackageJson;
 
   /**
    * The name of the NPM package.  An error is reported if this name is not
@@ -139,7 +146,7 @@ export class RushConfigurationProject {
    * The parsed NPM "package.json" file from projectFolder.
    */
   public get packageJson(): IPackageJson {
-    return this._packageJson;
+    return this.#packageJson;
   }
 
   /**
@@ -242,7 +249,7 @@ export class RushConfigurationProject {
     try {
       const packageJsonText: string = FileSystem.readFile(packageJsonFilename);
       // JSON.parse is native and runs in less than 1/2 the time of jju.parse. package.json is required to be strict JSON by NodeJS.
-      this._packageJson = JSON.parse(packageJsonText);
+      this.#packageJson = JSON.parse(packageJsonText);
     } catch (error) {
       if (FileSystem.isNotExistError(error as Error)) {
         throw new Error(`Could not find package.json for ${packageName} at ${packageJsonFilename}`);
@@ -300,8 +307,8 @@ export class RushConfigurationProject {
       filename: packageJsonFilename,
       onSaved: (newObject) => {
         // Just update the in-memory copy, don't bother doing the validation again
-        this._packageJson = newObject;
-        this._dependencyProjects = undefined; // Reset the cached dependency projects
+        this.#packageJson = newObject;
+        this.#dependencyProjects = undefined; // Reset the cached dependency projects
       }
     });
 
@@ -324,11 +331,11 @@ export class RushConfigurationProject {
         this.decoupledLocalDependencies.add(cyclicDependencyProject);
       }
     }
-    this._shouldPublish = !!projectJson.shouldPublish;
+    this.#shouldPublish = !!projectJson.shouldPublish;
     this.skipRushCheck = !!projectJson.skipRushCheck;
     this.versionPolicyName = projectJson.versionPolicyName;
 
-    if (this._shouldPublish && this.packageJson.private) {
+    if (this.#shouldPublish && this.packageJson.private) {
       throw new Error(
         `The project "${packageName}" specifies "shouldPublish": true, ` +
           `but the package.json file specifies "private": true.`
@@ -402,10 +409,11 @@ export class RushConfigurationProject {
    * referenced from this project.
    */
   public get dependencyProjects(): ReadonlySet<RushConfigurationProject> {
-    let dependencyProjects: Set<RushConfigurationProject> | undefined = this._dependencyProjects;
+    let dependencyProjects: Set<RushConfigurationProject> | undefined = this.#dependencyProjects;
     if (!dependencyProjects) {
-      this._dependencyProjects = dependencyProjects = new Set();
-      const { packageJson } = this;
+      this.#dependencyProjects = dependencyProjects = new Set();
+      const { packageJson, rushConfiguration } = this;
+      let usesCatalogs: boolean = false;
       for (const dependencySet of [
         packageJson.dependencies,
         packageJson.devDependencies,
@@ -413,15 +421,25 @@ export class RushConfigurationProject {
       ]) {
         if (dependencySet) {
           for (const [dependency, version] of Object.entries(dependencySet)) {
-            const dependencySpecifier: DependencySpecifier = DependencySpecifier.parseWithCache(
+            if (
+              dependencySet === packageJson.dependencies &&
+              packageJson.optionalDependencies &&
+              Object.prototype.hasOwnProperty.call(packageJson.optionalDependencies, dependency)
+            ) {
+              continue;
+            }
+            usesCatalogs ||= version.startsWith(PNPM_CATALOG_PROTOCOL);
+            const dependencySpecifier: DependencySpecifier = getProjectDependencySpecifier(
+              this,
               dependency,
               version
             );
-            const dependencyName: string =
-              dependencySpecifier.aliasTarget?.packageName ?? dependencySpecifier.packageName;
             // Skip if we can't find the local project or it's a cyclic dependency
-            const localProject: RushConfigurationProject | undefined =
-              this.rushConfiguration.getProjectByName(dependencyName);
+            const localProject: RushConfigurationProject | undefined = tryGetProjectDependency(
+              this,
+              dependency,
+              version
+            );
             if (localProject && !this.decoupledLocalDependencies.has(dependency)) {
               // Set the value if it's a workspace project, or if we have a local project and the semver is satisfied
               switch (dependencySpecifier.specifierType) {
@@ -441,6 +459,18 @@ export class RushConfigurationProject {
           }
         }
       }
+
+      if (usesCatalogs && rushConfiguration.isPnpm) {
+        const { pnpmOptions } = getEffectivePnpmOptions(this.subspace, rushConfiguration);
+        if (!invalidateProjectGraphByPnpmOptions.has(pnpmOptions)) {
+          invalidateProjectGraphByPnpmOptions.set(pnpmOptions, () => {
+            for (const project of rushConfiguration.projects) {
+              project.#dependencyProjects = undefined;
+              project.#consumingProjects = undefined;
+            }
+          });
+        }
+      }
     }
     return dependencyProjects;
   }
@@ -454,23 +484,23 @@ export class RushConfigurationProject {
    * graph to find all projects which will be impacted by changes to this project.
    */
   public get consumingProjects(): ReadonlySet<RushConfigurationProject> {
-    if (!this._consumingProjects) {
+    if (!this.#consumingProjects) {
       // Force initialize all dependency relationships
       // This needs to operate on every project in the set because the relationships are only specified
       // in the consuming project
       const { projects } = this.rushConfiguration;
 
       for (const project of projects) {
-        project._consumingProjects = new Set();
+        project.#consumingProjects = new Set();
       }
 
       for (const project of projects) {
         for (const dependency of project.dependencyProjects) {
-          dependency._consumingProjects!.add(project);
+          dependency.#consumingProjects!.add(project);
         }
       }
     }
-    return this._consumingProjects!;
+    return this.#consumingProjects!;
   }
 
   /**
@@ -479,7 +509,7 @@ export class RushConfigurationProject {
    * should be published during `rush publish`.
    */
   public get shouldPublish(): boolean {
-    return this._shouldPublish || !!this.versionPolicyName;
+    return this.#shouldPublish || !!this.versionPolicyName;
   }
 
   /**
@@ -487,14 +517,14 @@ export class RushConfigurationProject {
    * @beta
    */
   public get versionPolicy(): VersionPolicy | undefined {
-    if (!this._versionPolicy) {
+    if (!this.#versionPolicy) {
       if (this.versionPolicyName && this.rushConfiguration.versionPolicyConfiguration) {
-        this._versionPolicy = this.rushConfiguration.versionPolicyConfiguration.getVersionPolicy(
+        this.#versionPolicy = this.rushConfiguration.versionPolicyConfiguration.getVersionPolicy(
           this.versionPolicyName
         );
       }
     }
-    return this._versionPolicy;
+    return this.#versionPolicy;
   }
 
   /**

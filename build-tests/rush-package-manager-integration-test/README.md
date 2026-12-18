@@ -1,6 +1,6 @@
 # Rush Package Manager Integration Tests
 
-This directory contains integration tests for verifying Rush works correctly with different package managers after the tar 7.x upgrade.
+This directory contains integration tests for verifying Rush works correctly with different package managers.
 
 ## Background
 
@@ -10,9 +10,16 @@ Rush's npm and yarn modes use temp project tarballs (stored in `common/temp/proj
 
 These tests ensure the tar 7.x upgrade works correctly with these workflows.
 
+The PNPM test additionally verifies Rush's workspace install integration with PNPM's global virtual store.
+
 ## Tests
 
 The test suite is written in TypeScript using `@rushstack/node-core-library` for cross-platform compatibility.
+
+### testLinkIdentity.ts
+Verifies local dependency links through physical and aliased repository paths, while rejecting wrong
+and missing targets. Both sides of the target comparison use native-backed realpath resolution so
+Windows short-name aliases do not cause false failures.
 
 ### testNpmMode.ts
 Tests Rush npm mode by:
@@ -30,12 +37,20 @@ Tests Rush yarn mode by:
 - Running `rush install`
 - Running `rush build` (verifies everything works end-to-end)
 
+### testPnpmGlobalVirtualStore.ts
+Tests Rush pnpm workspace mode with global virtual store by:
+- Initializing a Rush repo with `pnpmVersion` configured
+- Enabling `useWorkspaces` and setting `RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE=1`
+- Running `rush update`
+- Running `rush install`
+- Verifying the generated workspace file, shared PNPM store, dependency links, and build output
+
 ## Prerequisites
 
 Before running these tests:
 1. Build Rush locally: `rush build --to rush`
 2. Build this test project: `rush build --to rush-package-manager-integration-test`
-3. Ensure you have Node.js 18+ installed
+3. Ensure you have Node.js 20+ installed
 
 ## Running the Tests
 
@@ -62,6 +77,7 @@ These integration tests verify:
 - ✓ Tarballs are extracted correctly during `rush install`
 - ✓ File permissions are preserved (tar filter function works)
 - ✓ Dependencies are linked properly between projects
+- ✓ PNPM global virtual store is passed through to a real workspace install
 - ✓ The complete workflow (update → install → build) succeeds
 - ✓ Built code executes correctly
 
@@ -70,6 +86,7 @@ These integration tests verify:
 Each test creates a temporary Rush repository in `/tmp/rush-package-manager-test/`:
 - `/tmp/rush-package-manager-test/npm-test-repo/` - npm mode test repository
 - `/tmp/rush-package-manager-test/yarn-test-repo/` - yarn mode test repository
+- `/tmp/rush-package-manager-test/pnpm-global-virtual-store-test-repo/` - pnpm global virtual store test repository
 
 These directories are cleaned up at the start of each test run.
 
@@ -86,6 +103,7 @@ The tests use:
 The tar library is used in:
 - `libraries/rush-lib/src/logic/TempProjectHelper.ts` - Creates tarballs
 - `libraries/rush-lib/src/logic/npm/NpmLinkManager.ts` - Extracts tarballs
+- `libraries/rush-lib/src/logic/installManager/WorkspaceInstallManager.ts` - Generates PNPM workspace files
 
 ## Troubleshooting
 

@@ -1,6 +1,6 @@
 {
   "name": "playwright-local-browser-server",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "repository": {
     "type": "git",
     "url": "https://github.com/microsoft/rushstack.git",
@@ -34,6 +34,7 @@
     "build": "heft build --clean",
     "build:watch": "heft build-watch",
     "start": "heft start",
+    "test:vscode": "node ./lib/vscodeTest/runTest.js",
     "_phase:build": "heft run --only build -- --clean",
     "_phase:test": ""
   },
@@ -47,6 +48,11 @@
       {
         "command": "playwright-local-browser-server.stop",
         "title": "Stop Playwright Browser Tunnel",
+        "category": "Playwright"
+      },
+      {
+        "command": "playwright-local-browser-server.restart",
+        "title": "Restart Playwright Browser Tunnel",
         "category": "Playwright"
       },
       {
@@ -99,7 +105,7 @@
     "@rushstack/node-core-library": "workspace:*",
     "@rushstack/terminal": "workspace:*",
     "@rushstack/vscode-shared": "workspace:*",
-    "playwright-core": "~1.56.1",
+    "playwright-core": "~1.62.1",
     "tslib": "~2.8.1"
   },
   "devDependencies": {
@@ -108,7 +114,8 @@
     "@rushstack/heft": "workspace:*",
     "@types/node": "20.17.19",
     "@types/vscode": "1.103.0",
-    "@types/webpack-env": "1.18.8"
+    "@types/webpack-env": "1.18.8",
+    "@vscode/test-electron": "^1.6.2"
   },
   "sideEffects": false
 }

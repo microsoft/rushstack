@@ -1,6 +1,6 @@
 {
   "name": "@rushstack/webpack4-localization-plugin",
-  "version": "0.20.17",
+  "version": "0.20.36",
   "description": "This plugin facilitates localization with Webpack.",
   "main": "./lib-commonjs/index.js",
   "module": "./lib-esm/index.js",
@@ -33,9 +33,13 @@
     "url": "https://github.com/microsoft/rushstack.git",
     "directory": "webpack/webpack4-localization-plugin"
   },
+  "engines": {
+    "node": ">=20.9.0"
+  },
   "scripts": {
     "build": "heft build --clean",
-    "_phase:build": "heft run --only build -- --clean"
+    "_phase:build": "heft run --only build -- --clean",
+    "_phase:pack": "rush-pnpm pack"
   },
   "peerDependencies": {
     "@rushstack/set-webpack-public-path-plugin": "^4.1.16",
@@ -60,7 +64,7 @@
     "@rushstack/terminal": "workspace:*",
     "@types/tapable": "1.0.6",
     "loader-utils": "1.4.2",
-    "minimatch": "10.2.3"
+    "minimatch": "~11.0.9"
   },
   "devDependencies": {
     "@rushstack/heft": "workspace:*",

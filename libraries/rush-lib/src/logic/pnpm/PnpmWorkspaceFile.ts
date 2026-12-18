@@ -5,12 +5,15 @@ import * as path from 'node:path';
 
 import { escapePath as globEscape } from 'fast-glob';
 
-import { Sort, Import, Path } from '@rushstack/node-core-library';
+import { FileSystem, Sort, Path } from '@rushstack/node-core-library';
 
 import { BaseWorkspaceFile } from '../base/BaseWorkspaceFile';
-import { PNPM_SHRINKWRAP_YAML_FORMAT } from './PnpmYamlCommon';
-
-const yamlModule: typeof import('js-yaml') = Import.lazy('js-yaml', require);
+import { PNPM_WORKSPACE_YAML_FORMAT } from './PnpmYamlCommon';
+import type {
+  IPnpmPackageExtension,
+  IPnpmPeerDependencyRules,
+  PnpmTrustPolicy
+} from './PnpmOptionsConfiguration';
 
 /**
  * This interface represents the raw pnpm-workspace.YAML file
@@ -23,6 +26,10 @@ const yamlModule: typeof import('js-yaml') = Import.lazy('js-yaml', require);
  *      "default": {
  *        "react": "^18.0.0"
  *      }
+ *    },
+ *    "allowBuilds": {
+ *      "esbuild": true,
+ *      "fsevents": false
  *    }
  *  }
  */
@@ -30,20 +37,101 @@ interface IPnpmWorkspaceYaml {
   /** The list of local package directories */
   packages: string[];
   /** Catalog definitions for centralized version management */
-  catalogs?: Record<string, Record<string, string>>;
-  /** Per-package build permission map. True permits build scripts, false blocks them. (pnpm 10.26.0+) */
-  allowBuilds?: Record<string, boolean>;
+  catalogs: Record<string, Record<string, string>> | undefined;
   /**
-   * When true, installation exits with non-zero if any dependencies have unreviewed build scripts.
-   * (pnpm 10.3.0+)
+   * Controls which packages are allowed to run build scripts. A value of `true` means the
+   * package is allowed to run build scripts; `false` means it is explicitly denied.
+   * Packages with build scripts not listed here will cause pnpm to fail with ERR_PNPM_IGNORED_BUILDS.
+   * (SUPPORTED ONLY IN PNPM 11.0.0 AND NEWER)
    */
-  strictDepBuilds?: boolean;
+  allowBuilds: Record<string, boolean> | undefined;
   /**
-   * When true, all build scripts from dependencies run automatically without requiring approval.
-   * (pnpm 10.9.0+)
+   * Dependency version overrides. In pnpm 11+ this replaces the `pnpm.overrides` field of
+   * `package.json`, which pnpm no longer reads.
+   * (SUPPORTED ONLY IN PNPM 11.0.0 AND NEWER)
    */
-  dangerouslyAllowAllBuilds?: boolean;
+  overrides: Record<string, string> | undefined;
+  /**
+   * Extensions applied to the `package.json` of matched dependencies. In pnpm 11+ this replaces
+   * the `pnpm.packageExtensions` field of `package.json`, which pnpm no longer reads.
+   * (SUPPORTED ONLY IN PNPM 11.0.0 AND NEWER)
+   */
+  packageExtensions: Record<string, IPnpmPackageExtension> | undefined;
+  /**
+   * Rules for suppressing peer dependency validation errors. In pnpm 11+ this replaces the
+   * `pnpm.peerDependencyRules` field of `package.json`, which pnpm no longer reads.
+   * (SUPPORTED ONLY IN PNPM 11.0.0 AND NEWER)
+   */
+  peerDependencyRules: IPnpmPeerDependencyRules | undefined;
+  /**
+   * Suppresses installation warnings for deprecated package versions. In pnpm 11+ this replaces
+   * the `pnpm.allowedDeprecatedVersions` field of `package.json`, which pnpm no longer reads.
+   * (SUPPORTED ONLY IN PNPM 11.0.0 AND NEWER)
+   */
+  allowedDeprecatedVersions: Record<string, string> | undefined;
+  /**
+   * Patches applied to dependencies. In pnpm 11+ this replaces the `pnpm.patchedDependencies`
+   * field of `package.json`, which pnpm no longer reads.
+   * (SUPPORTED ONLY IN PNPM 11.0.0 AND NEWER)
+   */
+  patchedDependencies: Record<string, string> | undefined;
+  /**
+   * Optional dependencies whose names are listed here are skipped during installation. In pnpm 11+
+   * this replaces the `pnpm.ignoredOptionalDependencies` field of `package.json`, which pnpm no
+   * longer reads.
+   * (SUPPORTED ONLY IN PNPM 9.0.0 AND NEWER)
+   */
+  ignoredOptionalDependencies: string[] | undefined;
+  /**
+   * The trust policy applied when installing packages. In pnpm 11+ this replaces the
+   * `pnpm.trustPolicy` field of `package.json`, which pnpm no longer reads.
+   * (SUPPORTED ONLY IN PNPM 10.21.0 AND NEWER)
+   */
+  trustPolicy: PnpmTrustPolicy | undefined;
+  /**
+   * Package selectors excluded from the trust policy check. In pnpm 11+ this replaces the
+   * `pnpm.trustPolicyExclude` field of `package.json`, which pnpm no longer reads.
+   * (SUPPORTED ONLY IN PNPM 10.22.0 AND NEWER)
+   */
+  trustPolicyExclude: string[] | undefined;
+  /**
+   * Ignore the trust policy check for packages published more than this many minutes ago. In
+   * pnpm 11+ this replaces the `pnpm.trustPolicyIgnoreAfter` field of `package.json`, which pnpm
+   * no longer reads.
+   * (SUPPORTED ONLY IN PNPM 10.27.0 AND NEWER)
+   */
+  trustPolicyIgnoreAfter: number | undefined;
+  /**
+   * The minimum number of minutes that must pass after a version is published before pnpm will install it.
+   * (SUPPORTED ONLY IN PNPM 10.16.0 AND NEWER)
+   */
+  minimumReleaseAge: number | undefined;
+  /**
+   * List of package names or patterns that are excluded from the minimumReleaseAge check.
+   * (SUPPORTED ONLY IN PNPM 10.16.0 AND NEWER)
+   */
+  minimumReleaseAgeExclude: string[] | undefined;
+  /**
+   * The path to the "global pnpmfile" that Rush generates when subspaces are enabled, which rewrites
+   * cross-subspace `workspace:*` dependency specifiers to `link:` specifiers. pnpm 11+ only reads
+   * auth/registry settings from `.npmrc`, so the `global-pnpmfile=` line Rush writes there is
+   * silently ignored; for pnpm 11+ the path is emitted here instead. Without it, installation of a
+   * subspace with cross-subspace dependencies fails with ERR_PNPM_WORKSPACE_PKG_NOT_FOUND.
+   * (USED ONLY IN PNPM 11.0.0 AND NEWER)
+   */
+  globalPnpmfile: string | undefined;
+  /**
+   * Places the virtual store under the configured PNPM store instead of under the workspace
+   * node_modules folder.
+   * (SUPPORTED ONLY IN PNPM 10.12.1 AND NEWER)
+   */
+  enableGlobalVirtualStore: boolean | undefined;
 }
+
+/**
+ * The pnpm settings that can be provided when constructing a {@link PnpmWorkspaceFile}.
+ */
+export type PnpmWorkspaceFileSettings = Partial<Omit<IPnpmWorkspaceYaml, 'packages'>>;
 
 export class PnpmWorkspaceFile extends BaseWorkspaceFile {
   /**
@@ -51,79 +139,116 @@ export class PnpmWorkspaceFile extends BaseWorkspaceFile {
    */
   public readonly workspaceFilename: string;
 
-  private _workspacePackages: Set<string>;
-  private _catalogs: Record<string, Record<string, string>> | undefined;
-  private _allowBuilds: Record<string, boolean> | undefined;
-  private _strictDepBuilds: boolean | undefined;
-  private _dangerouslyAllowAllBuilds: boolean | undefined;
+  readonly #workspacePackages: Set<string>;
+  public catalogs: IPnpmWorkspaceYaml['catalogs'];
+  public allowBuilds: IPnpmWorkspaceYaml['allowBuilds'];
+  public overrides: IPnpmWorkspaceYaml['overrides'];
+  public packageExtensions: IPnpmWorkspaceYaml['packageExtensions'];
+  public peerDependencyRules: IPnpmWorkspaceYaml['peerDependencyRules'];
+  public allowedDeprecatedVersions: IPnpmWorkspaceYaml['allowedDeprecatedVersions'];
+  public patchedDependencies: IPnpmWorkspaceYaml['patchedDependencies'];
+  public ignoredOptionalDependencies: IPnpmWorkspaceYaml['ignoredOptionalDependencies'];
+  public trustPolicy: IPnpmWorkspaceYaml['trustPolicy'];
+  public trustPolicyExclude: IPnpmWorkspaceYaml['trustPolicyExclude'];
+  public trustPolicyIgnoreAfter: IPnpmWorkspaceYaml['trustPolicyIgnoreAfter'];
+  public minimumReleaseAge: IPnpmWorkspaceYaml['minimumReleaseAge'];
+  public minimumReleaseAgeExclude: IPnpmWorkspaceYaml['minimumReleaseAgeExclude'];
+  public globalPnpmfile: IPnpmWorkspaceYaml['globalPnpmfile'];
+  public enableGlobalVirtualStore: IPnpmWorkspaceYaml['enableGlobalVirtualStore'];
+  /**
+   * Additional settings from `pnpmWorkspaceSettings` in pnpm-config.json.
+   * The settings managed by this class take precedence.
+   */
+  public additionalSettings: Record<string, unknown> | undefined;
 
   /**
    * The PNPM workspace file is used to specify the location of workspaces relative to the root
    * of your PNPM install.
+   *
+   * @param workspaceYamlFilename - The path to the `pnpm-workspace.yaml` file
+   * @param settings - Optional pnpm settings to initialize the file with
    */
-  public constructor(workspaceYamlFilename: string) {
+  public constructor(workspaceYamlFilename: string, settings?: PnpmWorkspaceFileSettings) {
     super();
 
     this.workspaceFilename = workspaceYamlFilename;
     // Ignore any existing file since this file is generated and we need to handle deleting packages
     // If we need to support manual customization, that should be an additional parameter for "base file"
-    this._workspacePackages = new Set<string>();
-    this._catalogs = undefined;
-    this._allowBuilds = undefined;
-    this._strictDepBuilds = undefined;
-    this._dangerouslyAllowAllBuilds = undefined;
+    this.#workspacePackages = new Set<string>();
+
+    if (settings) {
+      Object.assign(this, settings);
+    }
   }
 
   /**
-   * Sets the catalog definitions for the workspace.
-   * @param catalogs - A map of catalog name to package versions
-   */
-  public setCatalogs(catalogs: Record<string, Record<string, string>> | undefined): void {
-    this._catalogs = catalogs;
-  }
-
-  /**
-   * Sets the `allowBuilds` map for the workspace. Each key is a package name and each value
-   * is `true` (permit build scripts) or `false` (block build scripts).
+   * Reads an existing `pnpm-workspace.yaml` file and returns a {@link PnpmWorkspaceFile} whose
+   * settings properties are populated from its contents.
    *
    * @remarks
-   * This writes to the `allowBuilds` field in `pnpm-workspace.yaml`, which requires pnpm 10.26.0+.
+   * The workspace `packages` list is not loaded; the returned instance is intended for reading the
+   * generated pnpm settings (such as `allowBuilds` and `patchedDependencies`), not for
+   * re-serialization.
    *
-   * @param allowBuilds - A map of package name to boolean permission flag
+   * @param workspaceYamlFilename - The path to the `pnpm-workspace.yaml` file
    */
-  public setAllowBuilds(allowBuilds: Record<string, boolean> | undefined): void {
-    this._allowBuilds = allowBuilds;
+  public static async tryLoadAsync(workspaceYamlFilename: string): Promise<PnpmWorkspaceFile | undefined> {
+    let workspaceYamlContent: string;
+    try {
+      workspaceYamlContent = await FileSystem.readFileAsync(workspaceYamlFilename);
+    } catch (error) {
+      if (FileSystem.isNotExistError(error)) {
+        return undefined;
+      } else {
+        throw error;
+      }
+    }
+
+    const yamlModule: typeof import('js-yaml') = await import('js-yaml');
+    const workspaceYaml: IPnpmWorkspaceYaml | undefined = yamlModule.load(workspaceYamlContent) as
+      | IPnpmWorkspaceYaml
+      | undefined;
+
+    const workspaceFile: PnpmWorkspaceFile = new PnpmWorkspaceFile(workspaceYamlFilename);
+    if (workspaceYaml) {
+      const {
+        catalogs,
+        allowBuilds,
+        overrides,
+        packageExtensions,
+        peerDependencyRules,
+        allowedDeprecatedVersions,
+        patchedDependencies,
+        ignoredOptionalDependencies,
+        trustPolicy,
+        trustPolicyExclude,
+        trustPolicyIgnoreAfter,
+        minimumReleaseAge,
+        minimumReleaseAgeExclude,
+        globalPnpmfile,
+        enableGlobalVirtualStore
+      } = workspaceYaml;
+      workspaceFile.catalogs = catalogs;
+      workspaceFile.allowBuilds = allowBuilds;
+      workspaceFile.overrides = overrides;
+      workspaceFile.packageExtensions = packageExtensions;
+      workspaceFile.peerDependencyRules = peerDependencyRules;
+      workspaceFile.allowedDeprecatedVersions = allowedDeprecatedVersions;
+      workspaceFile.patchedDependencies = patchedDependencies;
+      workspaceFile.ignoredOptionalDependencies = ignoredOptionalDependencies;
+      workspaceFile.trustPolicy = trustPolicy;
+      workspaceFile.trustPolicyExclude = trustPolicyExclude;
+      workspaceFile.trustPolicyIgnoreAfter = trustPolicyIgnoreAfter;
+      workspaceFile.minimumReleaseAge = minimumReleaseAge;
+      workspaceFile.minimumReleaseAgeExclude = minimumReleaseAgeExclude;
+      workspaceFile.globalPnpmfile = globalPnpmfile;
+      workspaceFile.enableGlobalVirtualStore = enableGlobalVirtualStore;
+    }
+
+    return workspaceFile;
   }
 
-  /**
-   * Sets the `strictDepBuilds` flag for the workspace. When `true`, installation exits with a
-   * non-zero exit code if any dependencies have unreviewed build scripts.
-   *
-   * @remarks
-   * This writes to the `strictDepBuilds` field in `pnpm-workspace.yaml`, which requires pnpm 10.3.0+.
-   *
-   * @param strictDepBuilds - Whether to enforce strict build script review
-   */
-  public setStrictDepBuilds(strictDepBuilds: boolean | undefined): void {
-    this._strictDepBuilds = strictDepBuilds;
-  }
-
-  /**
-   * Sets the `dangerouslyAllowAllBuilds` flag for the workspace. When `true`, all build scripts
-   * from all dependencies run automatically without requiring approval.
-   *
-   * @remarks
-   * This writes to the `dangerouslyAllowAllBuilds` field in `pnpm-workspace.yaml`, which requires
-   * pnpm 10.9.0+.
-   *
-   * @param dangerouslyAllowAllBuilds - Whether to allow all build scripts unconditionally
-   */
-  public setDangerouslyAllowAllBuilds(dangerouslyAllowAllBuilds: boolean | undefined): void {
-    this._dangerouslyAllowAllBuilds = dangerouslyAllowAllBuilds;
-  }
-
-  /** @override */
-  public addPackage(packagePath: string): void {
+  public override addPackage(packagePath: string): void {
     // Ensure the path is relative to the pnpm-workspace.yaml file
     if (path.isAbsolute(packagePath)) {
       packagePath = path.relative(path.dirname(this.workspaceFilename), packagePath);
@@ -131,34 +256,57 @@ export class PnpmWorkspaceFile extends BaseWorkspaceFile {
 
     // Glob can't handle Windows paths
     const globPath: string = Path.convertToSlashes(packagePath);
-    this._workspacePackages.add(globEscape(globPath));
+    this.#workspacePackages.add(globEscape(globPath));
   }
 
-  /** @override */
-  protected serialize(): string {
+  protected override async serializeAsync(): Promise<string> {
+    const workspacePackages: Set<string> = this.#workspacePackages;
+    const {
+      catalogs,
+      allowBuilds,
+      overrides,
+      packageExtensions,
+      peerDependencyRules,
+      allowedDeprecatedVersions,
+      patchedDependencies,
+      ignoredOptionalDependencies,
+      trustPolicy,
+      trustPolicyExclude,
+      trustPolicyIgnoreAfter,
+      minimumReleaseAge,
+      minimumReleaseAgeExclude,
+      globalPnpmfile,
+      enableGlobalVirtualStore,
+      additionalSettings
+    } = this;
     // Ensure stable sort order when serializing
-    Sort.sortSet(this._workspacePackages);
-
+    Sort.sortSet(workspacePackages);
     const workspaceYaml: IPnpmWorkspaceYaml = {
-      packages: Array.from(this._workspacePackages)
+      ...additionalSettings,
+      packages: Array.from(workspacePackages),
+      // js-yaml omits mapping entries whose value is `undefined`, so no guard is needed here.
+      // An explicitly-set empty object is passed through as-is.
+      catalogs,
+      allowBuilds,
+      overrides,
+      packageExtensions,
+      peerDependencyRules,
+      allowedDeprecatedVersions,
+      patchedDependencies,
+      ignoredOptionalDependencies,
+      trustPolicy,
+      trustPolicyExclude,
+      trustPolicyIgnoreAfter,
+      minimumReleaseAge,
+      minimumReleaseAgeExclude,
+      globalPnpmfile,
+      enableGlobalVirtualStore: enableGlobalVirtualStore ? true : undefined
     };
 
-    if (this._catalogs && Object.keys(this._catalogs).length > 0) {
-      workspaceYaml.catalogs = this._catalogs;
-    }
-
-    if (this._allowBuilds && Object.keys(this._allowBuilds).length > 0) {
-      workspaceYaml.allowBuilds = this._allowBuilds;
-    }
-
-    if (this._strictDepBuilds !== undefined) {
-      workspaceYaml.strictDepBuilds = this._strictDepBuilds;
-    }
-
-    if (this._dangerouslyAllowAllBuilds !== undefined) {
-      workspaceYaml.dangerouslyAllowAllBuilds = this._dangerouslyAllowAllBuilds;
-    }
-
-    return yamlModule.dump(workspaceYaml, PNPM_SHRINKWRAP_YAML_FORMAT);
+    const yamlModule: typeof import('js-yaml') = await import('js-yaml');
+    // Sort only the top-level keys; PNPM applies overlapping selectors in declaration order.
+    const entries: [string, unknown][] = Object.entries(workspaceYaml);
+    Sort.sortBy(entries, ([key]) => key);
+    return yamlModule.dump(Object.fromEntries(entries), PNPM_WORKSPACE_YAML_FORMAT);
   }
 }
