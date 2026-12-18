@@ -529,7 +529,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
     /** The contents of pnpm-config.json, which intentionally has no "$schema" property by default */
     pnpmConfig: Record<string, unknown>;
     /** The "allowBuilds" that PNPM wrote to the generated pnpm-workspace.yaml */
-    workspaceAllowBuilds?: Record<string, boolean>;
+    workspaceAllowBuilds?: Record<string, boolean | string>;
     /** The "pnpm" field that PNPM 10 wrote to the generated package.json */
     packageJsonPnpm?: Record<string, unknown>;
     /** Whether the update that follows an approval regenerates the pnpm-workspace.yaml (default: true) */
@@ -672,6 +672,60 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
       expect(doRushUpdateAsync).not.toHaveBeenCalled();
       expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toEqual(originalConfig);
+    });
+
+    it('does not record the placeholders that PNPM writes for the packages that it has not asked about', async () => {
+      const { parserOptions, allowBuildsSeenByUpdate } = await setupAsync({
+        pnpmVersion: '11.29.0',
+        pnpmConfig: { useWorkspaces: true },
+        workspaceAllowBuilds: {
+          [TARBALL_SELECTOR]: true,
+          'pending-package': 'set this to true or false'
+        }
+      });
+
+      await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+
+      // The schema requires booleans, so a placeholder would make every later Rush command fail to load the file
+      expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ [TARBALL_SELECTOR]: true });
+      expect(allowBuildsSeenByUpdate).toEqual([{ [TARBALL_SELECTOR]: true }]);
+      expect(() =>
+        RushConfiguration.loadFromConfigurationFile(
+          `${TEST_TEMP_FOLDER}/rush.json`
+        ).defaultSubspace.getPnpmOptions()
+      ).not.toThrow();
+    });
+
+    it('does not update anything when PNPM only added placeholders', async () => {
+      const { parserOptions, doRushUpdateAsync } = await setupAsync({
+        pnpmVersion: '11.29.0',
+        pnpmConfig: { useWorkspaces: true, globalAllowBuilds: { esbuild: true } },
+        workspaceAllowBuilds: { esbuild: true, 'pending-package': 'set this to true or false' }
+      });
+
+      await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+
+      expect(doRushUpdateAsync).not.toHaveBeenCalled();
+      expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ esbuild: true });
+    });
+
+    it('keeps the value in pnpm-config.json when an out-of-date pnpm-workspace.yaml disagrees', async () => {
+      const { parserOptions, terminalProvider } = await setupAsync({
+        pnpmVersion: '12.24.0',
+        pnpmConfig: { useWorkspaces: true, globalAllowBuilds: { denied: false, allowed: true } },
+        // For example, the pnpm-config.json changed after the last "rush update"
+        workspaceAllowBuilds: { denied: true, allowed: false, [TARBALL_SELECTOR]: true }
+      });
+
+      await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+
+      expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({
+        denied: false,
+        allowed: true,
+        [TARBALL_SELECTOR]: true
+      });
+      expect(terminalProvider.getWarningOutput()).toContain('"denied": true');
+      expect(terminalProvider.getWarningOutput()).toContain('"allowed": false');
     });
 
     it('replaces the legacy lists, which cannot be combined with globalAllowBuilds', async () => {

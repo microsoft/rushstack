@@ -898,11 +898,26 @@ export class RushPnpmCommandLineParser {
       }
     }
 
-    // Approving never removes an entry, so a settings mismatch cannot make the policy less restrictive
+    // The entries in pnpm-config.json win over the generated pnpm-workspace.yaml, which can be out of date, and
+    // approving never removes one, so a mismatch cannot make the policy less restrictive.
     const approvedAllowBuilds: Record<string, boolean> = {};
-    for (const allowBuilds of [currentAllowBuilds, workspaceFile?.allowBuilds]) {
-      for (const [packageName, allowed] of Object.entries(allowBuilds ?? {})) {
+    for (const [packageName, allowed] of Object.entries(currentAllowBuilds ?? {})) {
+      approvedAllowBuilds[packageName] = allowed;
+    }
+    for (const [packageName, allowed] of Object.entries<unknown>(workspaceFile?.allowBuilds ?? {})) {
+      // PNPM 11 marks the packages that it has not asked about yet with a "set this to true or false" string
+      if (typeof allowed !== 'boolean') {
+        continue;
+      }
+
+      if (approvedAllowBuilds[packageName] === undefined) {
         approvedAllowBuilds[packageName] = allowed;
+      } else if (approvedAllowBuilds[packageName] !== allowed) {
+        this.#terminal.writeWarningLine(
+          `PNPM recorded "${packageName}": ${allowed}, but "globalAllowBuilds" in ` +
+            `${RushConstants.pnpmConfigFilename} has ${approvedAllowBuilds[packageName]}.  ` +
+            `Rush kept the value in ${RushConstants.pnpmConfigFilename}; edit that file to change it.`
+        );
       }
     }
 
