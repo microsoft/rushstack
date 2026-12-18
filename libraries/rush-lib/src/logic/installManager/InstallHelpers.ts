@@ -435,17 +435,26 @@ export class InstallHelpers {
     workspaceDir: string,
     source: string
   ): void {
+    const pnpmMajor: number = semver.major(pnpmVersion);
+    if (pnpmMajor <= 10) {
+      // Older versions report npmrc keys in kebab-case, unlike pnpm-workspace.yaml.
+      settings = Object.fromEntries(
+        Object.entries(settings).map(([key, value]) => [toCamelCase(key), value])
+      );
+    }
     const { lockfile, lockfileDir, mergeGitBranchLockfilesBranchPattern } = settings;
     const lockfileOptions: object | undefined =
       typeof lockfile === 'object' && lockfile !== null && !Array.isArray(lockfile) ? lockfile : undefined;
+    // PNPM 10 can disable writes using either internal option. PNPM 11 still honors saveLockfile.
+    const requiredSettings: string[] = ['lockfile', 'packageLock', 'sharedWorkspaceLockfile'];
+    if (pnpmMajor <= 11) {
+      requiredSettings.push('saveLockfile');
+    }
+    if (pnpmMajor <= 10) {
+      requiredSettings.push('useLockfile');
+    }
     // PNPM versions interpret string booleans differently, even when quoted in the workspace YAML.
-    for (const settingName of [
-      'lockfile',
-      'packageLock',
-      'sharedWorkspaceLockfile',
-      'gitBranchLockfile',
-      'mergeGitBranchLockfiles'
-    ]) {
+    for (const settingName of [...requiredSettings, 'gitBranchLockfile', 'mergeGitBranchLockfiles']) {
       const value: unknown = settings[settingName];
       if (
         value !== undefined &&
@@ -458,11 +467,9 @@ export class InstallHelpers {
         );
       }
     }
-    if (lockfile === false || settings.packageLock === false || settings.sharedWorkspaceLockfile === false) {
-      throw new Error(
-        `Settings in ${source} cannot disable the shared PNPM lockfile. ` +
-          `Check "lockfile", "packageLock" and "sharedWorkspaceLockfile".`
-      );
+    const disabled: string | undefined = requiredSettings.find((name) => settings[name] === false);
+    if (disabled) {
+      throw new Error(`The "${disabled}" setting in ${source} cannot disable the shared PNPM lockfile.`);
     }
     if (
       settings.gitBranchLockfile === true ||

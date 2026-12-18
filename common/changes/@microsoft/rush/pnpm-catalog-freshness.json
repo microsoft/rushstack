@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Fix `rush install` and `rush install --check-only` accepting stale PNPM catalogs, including injected dependencies across installation variants. Run `rush update --variant <name>` once for each named variant with injected dependencies to record its hash.",
+      "comment": "Fix `rush install` and `rush install --check-only` accepting stale PNPM catalogs. Repositories using both installation variants and injected dependencies must run `rush update` for the default installation and `rush update --variant <name>` for each named variant once after upgrading.",
       "type": "patch"
     }
   ],

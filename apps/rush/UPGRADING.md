@@ -76,9 +76,14 @@ for each affected named variant. Include subspaces that inject a project using t
 if their own catalog definitions did not change. The injected project's catalog references are resolved
 before PNPM writes the consumer's lockfile.
 
-Rush now records injected dependency hashes separately for named variants in `repo-state.json`. Run
-`rush update --variant <name>` once for each existing named variant with injected dependencies and
-commit the updated state. Default installations keep the existing hash field.
+If your repository uses **both installation variants and injected dependencies**, run `rush update`
+for the default installation and `rush update --variant <name>` for each named variant once after
+upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older versions stored
+the hash from whichever variant was updated last, so even a matching hash cannot confirm that the
+default lockfile is current. Repositories without named variants keep their existing injected hash.
+
+Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
+on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
