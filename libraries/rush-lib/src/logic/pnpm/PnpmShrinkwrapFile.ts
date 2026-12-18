@@ -1074,7 +1074,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     // Use a new PackageJsonEditor since it will classify each dependency type, making tracking the
     // found versions much simpler.
     transformedPackageJson = this.#pnpmfileConfiguration.transform(transformedPackageJson);
-    const { dependencyList, devDependencyList, dependencyMetaList } = PackageJsonEditor.fromObject(
+    const editor: PackageJsonEditor = PackageJsonEditor.fromObject(
       transformedPackageJson,
       project.packageJsonEditor.filePath
     );
@@ -1084,7 +1084,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       transformedPackageJson,
       getEffectivePnpmCatalogs(subspace, project.rushConfiguration)
     );
-    const allDependencies: PackageJsonDependency[] = [...dependencyList, ...devDependencyList];
+    const allDependencies: PackageJsonDependency[] = [...editor.dependencyList, ...editor.devDependencyList];
 
     if (this.shrinkwrapFileMajorVersion < ShrinkwrapFileMajorVersion.V6) {
       // PNPM <= v7
@@ -1169,11 +1169,17 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const importerDevDependencies: Set<string> = new Set(Object.keys(importer.devDependencies ?? {}));
       const importerDependenciesMeta: Set<string> = new Set(Object.keys(importer.dependenciesMeta ?? {}));
 
-      const satisfiedNonDevDependencies: Set<string> = new Set();
+      const shadowedDevDependencies: Set<string> = new Set();
+      const excludeLinksFromLockfile: boolean =
+        getEffectivePnpmOptions(subspace, project.rushConfiguration).pnpmOptions.pnpmWorkspaceSettings
+          ?.excludeLinksFromLockfile === true && semver.gte(pnpmVersion, '10.6.0');
 
       for (const dependency of allDependencies) {
         const { name, version } = dependency;
-        const override: string | undefined = resolveOverride(dependency);
+        if (dependency.dependencyType === DependencyType.Dev && shadowedDevDependencies.has(name)) {
+          continue;
+        }
+        let override: string | undefined = resolveOverride(dependency);
         if (override === '-' && semver.gte(pnpmVersion, '9.12.0')) {
           // Do not consume a removed edge: any leftover importer entry makes the lockfile stale.
           continue;
@@ -1191,6 +1197,32 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           dependencyType = DependencyType.Regular;
         }
         const isPeer: boolean = dependencyType === DependencyType.Peer;
+        if (!isPeer && excludeLinksFromLockfile && (override ?? version).startsWith('link:')) {
+          if (this.#shrinkwrapJson.settings?.excludeLinksFromLockfile === false) {
+            return true;
+          }
+          if (semver.lt(pnpmVersion, '12.0.0')) {
+            // PNPM 10/11 applies precedence before filtering links. Even an omitted link shadows a dev edge.
+            shadowedDevDependencies.add(name);
+            continue;
+          }
+
+          // PNPM 12's frozen check filters links first, exposing any surviving dev or auto-installed peer.
+          if (
+            dependency.dependencyType !== DependencyType.Peer ||
+            !project.rushConfiguration.pnpmOptions.autoInstallPeers
+          ) {
+            continue;
+          }
+          const devDependency: PackageJsonDependency | undefined = editor.tryGetDevDependency(name);
+          if (devDependency) {
+            const devSpecifier: string = resolveOverride(devDependency) ?? devDependency.version;
+            if (devSpecifier !== '-' && !devSpecifier.startsWith('link:')) {
+              continue;
+            }
+          }
+          override = undefined;
+        }
         let specifierFromLockfile: IPnpmVersionSpecifier | undefined;
         switch (dependencyType) {
           case DependencyType.Optional: {
@@ -1205,16 +1237,12 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             specifierFromLockfile = importer.devDependencies?.[name];
             if (specifierFromLockfile) {
               // A peer must not consume a declared dev dependency that may itself be removed.
-              if (!isPeer || transformedPackageJson.devDependencies?.[name] === undefined) {
+              if (!isPeer || !editor.tryGetDevDependency(name)) {
                 importerDevDependencies.delete(name);
               }
               break;
             }
             if (!isPeer) {
-              // PNPM records only the higher-priority declaration, even when the dev version differs.
-              if (satisfiedNonDevDependencies.has(name)) {
-                continue;
-              }
               return true;
             }
           }
@@ -1245,8 +1273,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           }
 
           let expected: string = Path.convertToSlashes(override ?? version);
-          if (override?.startsWith('file:') || override?.startsWith('link:')) {
-            const protocol: string = override.slice(0, 5);
+          const isBarePath: boolean =
+            !!override?.startsWith('.') && semver.satisfies(pnpmVersion, '>=11.27.1 <12 || >=12.6.0');
+          if (override && (isBarePath || override.startsWith('file:') || override.startsWith('link:'))) {
+            const protocol: string = isBarePath ? '' : override.slice(0, 5);
             const target: string = override.slice(protocol.length);
             // PNPM 11.27.1 started preserving home-relative overrides verbatim. PNPM 12 normalizes slashes.
             if (/^~[\\/]/.test(target) && semver.gte(pnpmVersion, '11.27.1')) {
@@ -1261,18 +1291,22 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
                 protocol === 'file:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6
                   ? `file:${absoluteTarget}`
                   : protocol + Path.convertToSlashes(path.relative(project.projectFolder, absoluteTarget));
+              if (isBarePath && !expected.startsWith('.')) {
+                // A bare child path needs "./" so it cannot be read as a hosted Git shorthand.
+                expected = expected ? `./${expected}` : '.';
+              }
             }
           }
           if (specifier !== expected && !isPeer) {
             return true;
           }
-          if (dependencyType !== DependencyType.Dev) {
-            satisfiedNonDevDependencies.add(name);
+          if (dependencyType === DependencyType.Regular || dependencyType === DependencyType.Optional) {
+            shadowedDevDependencies.add(name);
           }
         }
       }
 
-      for (const { name, injected } of dependencyMetaList) {
+      for (const { name, injected } of editor.dependencyMetaList) {
         if (importer.dependenciesMeta?.[name]?.injected === injected) {
           importerDependenciesMeta.delete(name);
         }

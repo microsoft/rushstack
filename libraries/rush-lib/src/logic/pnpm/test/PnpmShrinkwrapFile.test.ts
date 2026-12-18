@@ -827,6 +827,86 @@ snapshots:
       }
     );
 
+    const omitted = {};
+    const dev = { devDependencies: { ms: { specifier: '2.1.3', version: '2.1.3' } } };
+    const auto = { dependencies: { ms: { specifier: '2.1.1', version: '2.1.1' } } };
+    it.each([
+      ['10.27.0', false, true, omitted],
+      ['11.29.0', false, false, omitted],
+      ['11.29.0', true, false, omitted],
+      ['11.29.0', false, true, omitted],
+      ['12.15.0', false, false, omitted],
+      ['12.15.0', true, false, auto],
+      ['12.15.0', false, true, dev],
+      ['12.24.0', false, true, dev]
+    ] as const)(
+      'checks excluded PNPM %s peer link with autoInstallPeers=%s and dev dependency=%s',
+      async (pnpmVersion, autoInstallPeers, hasDev, expected) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        const settings = { excludeLinksFromLockfile: true, autoInstallPeers };
+        jest.replaceProperty(project.subspace.getPnpmOptions()!, 'pnpmWorkspaceSettings', {
+          excludeLinksFromLockfile: true
+        });
+        jest.replaceProperty(project.rushConfiguration.pnpmOptions, 'autoInstallPeers', autoInstallPeers);
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          peerDependencies: { ms: '2.1.1' },
+          ...(hasDev && { devDependencies: { ms: '2.1.3' } })
+        });
+        for (const importer of [omitted, dev, auto]) {
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              settings,
+              overrides: { 'ms@2.1.1': 'link:../vendor/ms' },
+              importers: { '../../apps/app-a': importer }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          await expect(
+            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+          ).resolves.toBe(importer !== expected);
+        }
+      }
+    );
+
+    it.each([
+      ['link:../vendor/ms', false, 'link:../../common/vendor/ms'],
+      ['file:../vendor/ms', true, 'file:../../common/vendor/ms'],
+      ['../vendor/ms', false, '../../common/vendor/ms']
+    ] as const)(
+      'checks promoted peer path %s with excludeLinksFromLockfile=%s',
+      async (override, excludeLinksFromLockfile, expected) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '11.29.0');
+        jest.replaceProperty(project.subspace.getPnpmOptions()!, 'pnpmWorkspaceSettings', {
+          excludeLinksFromLockfile
+        });
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          peerDependencies: { ms: '2.1.1' }
+        });
+        for (const specifier of [expected, override, undefined]) {
+          const importer = specifier ? { dependencies: { ms: { specifier, version: expected } } } : {};
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              settings: { excludeLinksFromLockfile },
+              overrides: { ms: override },
+              importers: { '../../apps/app-a': importer }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          await expect(
+            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+          ).resolves.toBe(specifier !== expected);
+        }
+      }
+    );
+
     it.each([
       ['8.15.9', 'link:../vendor/tool', 'link:../../common/vendor/tool', false],
       ['9.15.9', 'file:../vendor/tool.tgz', 'file:../../common/vendor/tool.tgz', false],
@@ -839,6 +919,13 @@ snapshots:
       ['11.27.1', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
       ['11.27.1', 'link:~/vendor/tool', 'link:../../common/temp/~/vendor/tool', true],
       ['11.27.1', 'file:~\\vendor\\tool.tgz', 'file:~\\vendor\\tool.tgz', false],
+      ['11.27.0', '../vendor/tool', '../vendor/tool', false],
+      ['11.27.1', '../vendor/tool', '../../common/vendor/tool', false],
+      ['12.5.0', '../vendor/tool', '../vendor/tool', false],
+      ['12.6.0', '../vendor/tool', '../../common/vendor/tool', false],
+      ['12.6.0', '../../apps/foo/sub/tool', './sub/tool', false],
+      ['12.6.0', '../../apps/foo/sub/tool', 'sub/tool', true],
+      ['12.6.0', '../../apps/foo', '.', false],
       ['12.8.0', 'file:~/vendor/tool.tgz', 'file:~/vendor/tool.tgz', false],
       ['12.8.0', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
       ['12.8.0', 'file:~\\vendor\\tool.tgz', 'file:~/vendor/tool.tgz', false],
