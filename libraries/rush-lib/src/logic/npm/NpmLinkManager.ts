@@ -92,10 +92,9 @@ export class NpmLinkManager extends BaseLinkManager {
       const packageJsonFilename: string = path.join(extractedFolder, 'package', FileConstants.PackageJson);
 
       Utilities.createFolderWithRetry(extractedFolder);
-      tar.extract({
+      tar.extractSync({
         cwd: extractedFolder,
-        file: tarballFile,
-        sync: true
+        file: tarballFile
       });
 
       // Example: "C:\MyRepo\common\temp\node_modules\@rush-temp\project1"

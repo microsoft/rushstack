@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Update rush-lib to tar ~8.1.5 to address security advisories affecting tar 7 in Rush installs.",
+      "type": "patch",
+      "packageName": "@microsoft/rush"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

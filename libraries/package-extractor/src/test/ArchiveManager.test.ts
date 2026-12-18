@@ -22,18 +22,13 @@ interface ITarEntry {
 
 async function readTarAsync(archivePath: string): Promise<Map<string, ITarEntry>> {
   const entries: Map<string, ITarEntry> = new Map();
-  await tar.list({
-    file: archivePath,
-    onReadEntry: (entry) => {
-      const chunks: Buffer[] = [];
-      entry.on('data', (chunk: Buffer) => chunks.push(chunk));
-      entry.on('end', () => {
-        const { path: entryPath, type, mode, linkpath } = entry;
-        entries.set(entryPath, { type, mode, linkpath, data: Buffer.concat(chunks) });
-      });
-    }
-  });
 
+  async function onEntryAsync(entry: tar.ReadEntry): Promise<void> {
+    const { path: entryPath, type, mode, linkpath } = entry;
+    entries.set(entryPath, { type, mode, linkpath, data: Buffer.from(await entry.bytes()) });
+  }
+
+  await tar.list({ file: archivePath, onEntry: onEntryAsync });
   return entries;
 }
 
