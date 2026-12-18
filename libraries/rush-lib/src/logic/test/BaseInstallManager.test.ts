@@ -977,6 +977,22 @@ importers:
       reruns: false
     },
     {
+      description: 'default install when only another subspace switched to canary',
+      installLockfile: COMMITTED_SHRINKWRAP,
+      filtered: false,
+      nextVariant: 'canary',
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'canary install when only another subspace switched to default',
+      installLockfile: COMMITTED_SHRINKWRAP,
+      filtered: false,
+      installedVariant: 'canary',
+      markerExists: true,
+      reruns: true
+    },
+    {
       description: 'filtered install that pruned an unrelated importer',
       committedLockfile: LINKED_SHRINKWRAP,
       installLockfile: LINKED_SHRINKWRAP.replace('  ../../other: {}\n', ''),
@@ -994,7 +1010,16 @@ importers:
     }
   ])(
     'handles the next update after a $description',
-    async ({ committedLockfile, installLockfile, filtered, legacyMarker, markerExists, reruns }) => {
+    async ({
+      committedLockfile,
+      installLockfile,
+      filtered,
+      legacyMarker,
+      markerExists,
+      reruns,
+      installedVariant,
+      nextVariant
+    }) => {
       await FileSystem.writeFileAsync(COMMITTED_SHRINKWRAP_PATH, committedLockfile ?? COMMITTED_SHRINKWRAP, {
         ensureFolderExists: true
       });
@@ -1029,7 +1054,9 @@ importers:
         commonRushConfigFolder: `${TEST_FOLDER}/common/config/rush`,
         rushConfigurationJson: { suppressRushIsPublicVersionCheck: true },
         experimentsConfiguration: { configuration: {} },
-        subspacesFeatureEnabled: false,
+        subspacesFeatureEnabled: !!(installedVariant || nextVariant),
+        subspaces: [subspace],
+        variants: new Set(['canary']),
         shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)'
       } as unknown as RushConfiguration;
       const commonOptions = {
@@ -1044,7 +1071,6 @@ importers:
         offline: false,
         networkConcurrency: undefined,
         collectLogFile: false,
-        variant: undefined,
         maxInstallAttempts: 1,
         selectedProjects: new Set([
           { packageName: 'project', projectFolder, subspace } as RushConfigurationProject
@@ -1058,6 +1084,7 @@ importers:
           {
             ...commonOptions,
             allowShrinkwrapUpdates,
+            variant: allowShrinkwrapUpdates ? nextVariant : installedVariant,
             pnpmFilterArgumentValues: isFiltered ? ['project'] : []
           }
         );

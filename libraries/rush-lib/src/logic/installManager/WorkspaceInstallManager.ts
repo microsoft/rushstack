@@ -118,6 +118,7 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
  */
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
+  #validatedEnvironment: NodeJS.ProcessEnv | undefined;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -144,7 +145,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   protected override async prepareCommonTempAsync(
     subspace: Subspace,
     shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined
-  ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
+  ): Promise<{
+    shrinkwrapIsUpToDate: boolean;
+    shrinkwrapWarnings: string[];
+    validateAfterHookAsync?: () => Promise<void>;
+  }> {
     // Block use of the RUSH_TEMP_FOLDER environment variable
     if (EnvironmentConfiguration.rushTempFolderOverride !== undefined) {
       throw new Error(
@@ -559,6 +564,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
 
+    this.#validatedEnvironment = undefined;
+    const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
     if (
       allowShrinkwrapUpdates &&
       pnpmMajor >= 9 &&
@@ -566,30 +573,44 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       ((!shrinkwrapFile && subspace.getProjects().length > 0) ||
         catalogsChanged ||
         injectedInputsChanged ||
-        (!!(catalogsHash || injectedHash) && (!shrinkwrapIsUpToDate || this.options.recheckShrinkwrap)))
+        (!!(catalogsHash || injectedHash) && needsUpdate))
     ) {
       // Check before BaseInstallManager replaces the temporary lockfiles. Injected catalog ranges aren't in
       // the consumer's lockfile, and a compatible edit may legitimately keep it byte-identical.
       await this.#validateEffectiveLockfileSettingsAsync(subspace);
+      if (this.options.beforeInstallAsync && needsUpdate) {
+        return {
+          shrinkwrapIsUpToDate,
+          shrinkwrapWarnings,
+          validateAfterHookAsync: async () => {
+            this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(subspace);
+          }
+        };
+      }
     }
 
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
+  }
+
+  #getPackageManagerEnvironment(subspace: Subspace): NodeJS.ProcessEnv {
+    return InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, {
+      ...this.options,
+      npmrcFolder: subspace.getSubspaceTempFolderPath()
+    });
   }
 
   /**
    * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
    * installation will use. The effective configuration is not printed, since it can contain credentials.
    */
-  async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<void> {
+  async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+    const environment: NodeJS.ProcessEnv = this.#getPackageManagerEnvironment(subspace);
     const { stdout, exitCode } = await Utilities.executeCommandAndCaptureOutputAsync({
       command: this.rushConfiguration.packageManagerToolFilename,
       args: ['config', 'list', '--json'],
       workingDirectory,
-      environment: InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, {
-        ...this.options,
-        npmrcFolder: workingDirectory
-      }),
+      environment,
       ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration),
       captureExitCodeAndSignal: true
     });
@@ -612,6 +633,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       workingDirectory,
       'the effective PNPM configuration (including environment variables)'
     );
+    return environment;
   }
 
   protected override async canSkipInstallAsync(
@@ -654,10 +676,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Example: "C:\MyRepo\common\temp\npm-local\node_modules\.bin\npm"
     const packageManagerFilename: string = this.rushConfiguration.packageManagerToolFilename;
 
-    const packageManagerEnv: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
-      this.rushConfiguration,
-      { ...this.options, npmrcFolder: subspace.getSubspaceTempFolderPath() }
-    );
+    const packageManagerEnv: NodeJS.ProcessEnv =
+      this.#validatedEnvironment ?? this.#getPackageManagerEnvironment(subspace);
     const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
       InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration);
     if (ConsoleTerminalProvider.supportsColor) {

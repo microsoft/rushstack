@@ -3,7 +3,14 @@
 
 import { pnpmSyncGetJsonVersion } from 'pnpm-sync-lib';
 
-import { JsonFile, type JsonObject, Path, type IPackageJson, Objects } from '@rushstack/node-core-library';
+import {
+  JsonFile,
+  type JsonNull,
+  type JsonObject,
+  Path,
+  type IPackageJson,
+  Objects
+} from '@rushstack/node-core-library';
 
 import type { PackageManagerName } from './packageManager/PackageManager';
 import type { RushConfiguration } from './RushConfiguration';
@@ -55,6 +62,10 @@ export interface ILastInstallFlagJson {
    * True when "useWorkspaces" is true in rush.json
    */
   workspaces?: boolean;
+  /**
+   * The variant installed in this subspace. Null identifies the default, distinct from older flags.
+   */
+  variant?: string | JsonNull;
   /**
    * True when user explicitly specify "--ignore-scripts" CLI parameter or deferredInstallationScripts
    */

@@ -84,8 +84,16 @@ default lockfile is current. Repositories without named variants keep their exis
 To remove all of the variants, refresh the default installation first; once the last variant is removed,
 the default installation needs one more `rush update`.
 
+`rush install --check-only` no longer selects an installed variant. In repositories using subspaces and
+variants, Rush records the installed variant in each subspace's `last-install.flag`. The first install
+after upgrading replaces older flags. If an update stops partway through, the next install can tell
+which subspaces still need to switch variants.
+
 Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
-on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`.
+on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`. If a `beforeInstall`
+plugin changes PNPM settings, Rush rechecks them before replacing lockfiles on affected updates.
+The hook receives the requested variant as its third argument; the installed variant still reflects the
+previous installation until this check passes.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

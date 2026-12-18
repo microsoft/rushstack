@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
+import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
@@ -156,6 +156,7 @@ describe(WorkspaceInstallManager.name, () => {
       const rushJsonPath: string = `${repoPath}/rush.json`;
       const rushJson: Record<string, unknown> = await JsonFile.loadAsync(rushJsonPath);
       rushJson.pnpmVersion = options.pnpmVersion ?? '10.12.1';
+      rushJson.suppressRushIsPublicVersionCheck = true;
       if (options.injected) {
         rushJson.variants = [{ variantName: 'canary', description: 'Canary' }];
         await FileSystem.ensureFolderAsync(
@@ -182,7 +183,7 @@ describe(WorkspaceInstallManager.name, () => {
       rushConfiguration: RushConfiguration,
       subspace: Subspace = rushConfiguration.defaultSubspace,
       variant?: string,
-      fullUpgrade: boolean = false
+      overrides: Partial<IInstallManagerOptions> = {}
     ): TestWorkspaceInstallManager {
       const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
       const options: IInstallManagerOptions = {
@@ -191,7 +192,7 @@ describe(WorkspaceInstallManager.name, () => {
         checkOnly: false,
         bypassPolicy: false,
         noLink: false,
-        fullUpgrade,
+        fullUpgrade: false,
         recheckShrinkwrap: false,
         offline: false,
         networkConcurrency: undefined,
@@ -201,7 +202,8 @@ describe(WorkspaceInstallManager.name, () => {
         pnpmFilterArgumentValues: [],
         selectedProjects: new Set(rushConfiguration.projects),
         subspace,
-        terminal
+        terminal,
+        ...overrides
       };
       const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
 
@@ -251,11 +253,8 @@ importers:
       });
     });
 
-    function getInjectedLockfile(): PnpmShrinkwrapFile {
-      // Preparation here runs without the global shim, so the importer still uses workspace:*.
-      // Only the consumer's catalog appears in the lockfile.
-      return PnpmShrinkwrapFile.loadFromString(
-        `lockfileVersion: '9.0'
+    // Only the consumer's catalog appears in the lockfile. The global shim rewrites workspace:* to file:.
+    const injectedLockfile: string = `lockfileVersion: '9.0'
 catalogs: { default: { lodash: { specifier: ^3.10.1, version: 3.10.1 } } }
 importers:
   .: {}
@@ -265,9 +264,15 @@ importers:
       lodash: { specifier: 'catalog:', version: 3.10.1 }
     dependenciesMeta:
       catalog-provider: { injected: true }
-`,
-        { subspaceHasNoProjects: false }
-      );
+`;
+
+    const installedInjectedLockfile: string = injectedLockfile.replace(
+      'workspace:*',
+      'file:../catalog-provider'
+    );
+
+    function getInjectedLockfile(): PnpmShrinkwrapFile {
+      return PnpmShrinkwrapFile.loadFromString(injectedLockfile, { subspaceHasNoProjects: false });
     }
 
     it('does not certify the default lockfile with a legacy hash, even after updating canary', async () => {
@@ -382,25 +387,111 @@ importers:
       ).rejects.toThrow('cannot disable the shared PNPM lockfile');
     });
 
-    it('preserves the installed variant and temporary lockfiles when a full variant update is refused', async () => {
+    async function prepareInstalledSubspaceAsync(): Promise<{
+      config: RushConfiguration;
+      subspace: Subspace;
+      installedLockfile: string;
+    }> {
       const config: RushConfiguration = await prepareFixtureRepoAsync({ injected: true });
       const subspace: Subspace = config.getSubspace('consumer-subspace');
-      const tempFolder: string = subspace.getSubspaceTempFolderPath();
-      const installedLockfile: string = `${tempFolder}/node_modules/.pnpm/lock.yaml`;
+      const installedLockfile: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm/lock.yaml`;
       await FileSystem.writeFileAsync(installedLockfile, 'installed', { ensureFolderExists: true });
       await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), 'wanted');
       await JsonFile.saveAsync({ variant: null }, config.currentVariantJsonFilePath);
       jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
-      configQuery.mockResolvedValue(configResult({ lockfile: false }));
+      return { config, subspace, installedLockfile };
+    }
 
-      await expect(createInstallManager(config, subspace, 'canary', true).doInstallAsync()).rejects.toThrow(
-        'cannot disable the shared PNPM lockfile'
+    it.each(['missing lockfile', 'successful check-only'])(
+      'preserves the installed variant and lockfiles on a %s',
+      async (scenario) => {
+        const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
+        subspace.getRepoState().refreshState(config, subspace, 'canary');
+        const checkOnly: boolean = scenario === 'successful check-only';
+        const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
+          allowShrinkwrapUpdates: false,
+          checkOnly
+        });
+        if (checkOnly) {
+          await FileSystem.writeFileAsync(
+            subspace.getCommittedShrinkwrapFilePath('canary'),
+            installedInjectedLockfile
+          );
+          await manager.doInstallAsync();
+        } else {
+          await expect(manager.doInstallAsync()).rejects.toThrow(AlreadyReportedError);
+        }
+        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
+        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+        expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
+      }
+    );
+
+    it.each(['before', 'during'])(
+      'preserves the installed variant and lockfiles when writes are disabled %s the full update hook',
+      async (when) => {
+        const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
+        if (when === 'before') {
+          configQuery.mockResolvedValue(configResult({ lockfile: false }));
+        }
+        const beforeInstallAsync = jest.fn(async () => {
+          configQuery.mockResolvedValue(configResult({ lockfile: false }));
+        });
+
+        await expect(
+          createInstallManager(config, subspace, 'canary', {
+            fullUpgrade: true,
+            beforeInstallAsync
+          }).doInstallAsync()
+        ).rejects.toThrow('cannot disable the shared PNPM lockfile');
+
+        expect(beforeInstallAsync).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
+        expect(await config.getCurrentlyInstalledVariantAsync()).toBeUndefined();
+        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
+        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+        expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
+      }
+    );
+
+    it('rejects a beforeInstall hook disabling lockfile writes after an injected catalog edit', async () => {
+      const config: RushConfiguration = await prepareFixtureRepoAsync({
+        injected: true,
+        pnpmVersion: '12.24.0'
+      });
+      const consumer: Subspace = config.getSubspace('consumer-subspace');
+      await FileSystem.ensureFolderAsync(consumer.getSubspaceTempFolderPath());
+      await FileSystem.writeFileAsync(consumer.getCommittedShrinkwrapFilePath(), installedInjectedLockfile);
+      consumer.getRepoState().refreshState(config, consumer);
+      const originalState: string = await FileSystem.readFileAsync(consumer.getRepoStateFilePath());
+      config.pnpmOptions.globalCatalogs!.default.semver = '~7.6.0';
+      await config.pnpmOptions.updateGlobalCatalogsAsync(config.pnpmOptions.globalCatalogs);
+
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      const reloaded: RushConfiguration = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
+      const manager: TestWorkspaceInstallManager = createInstallManager(
+        reloaded,
+        reloaded.getSubspace('consumer-subspace'),
+        undefined,
+        {
+          beforeInstallAsync: async () => {
+            process.env.PNPM_CONFIG_LOCKFILE = 'false';
+            configQuery.mockResolvedValue(configResult({ lockfile: false }));
+          }
+        }
       );
 
-      expect(await config.getCurrentlyInstalledVariantAsync()).toBeUndefined();
-      expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
-      expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
+      await expect(manager.doInstallAsync()).rejects.toThrow('cannot disable the shared PNPM lockfile');
+      expect(configQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          environment: expect.objectContaining({ PNPM_CONFIG_LOCKFILE: 'false' })
+        })
+      );
+      expect(install).not.toHaveBeenCalled();
+      expect(await FileSystem.readFileAsync(consumer.getRepoStateFilePath())).toBe(originalState);
+      expect(await FileSystem.readFileAsync(consumer.getCommittedShrinkwrapFilePath())).toBe(
+        installedInjectedLockfile
+      );
     });
 
     it.each([
@@ -425,7 +516,9 @@ importers:
 
         configQuery.mockResolvedValue(configResult({ lockfile: false }));
         await expect(
-          createInstallManager(config, subspace, undefined, full).prepareCommonTempForTestAsync(subspace)
+          createInstallManager(config, subspace, undefined, {
+            fullUpgrade: full
+          }).prepareCommonTempForTestAsync(subspace)
         ).rejects.toThrow('cannot disable the shared PNPM lockfile');
       }
     );
