@@ -1,6 +1,7 @@
 // DO NOT MODIFY THIS FILE MANUALLY BUT DO COMMIT IT. It is generated and used by Rush.
 {
-  "pnpmShrinkwrapHash": "d11731af9520d3987dd487f367ee2c7a41e33187",
+  "pnpmShrinkwrapHash": "3a6da8ca4544f0a98fd2e8a3958b442ce9101824",
   "preferredVersionsHash": "550b4cee0bef4e97db6c6aad726df5149d20e7d9",
-  "packageJsonInjectedDependenciesHash": "ceeccac4ab085cd463a0ebb1bd6a7c8cf86c9fcc"
+  "packageJsonInjectedDependenciesHash": "842301160f863c9eb98c45a34415acbd1fbf2789",
+  "pnpmCatalogsHash": "155b618d36cb2e73a741bb6251e67811bae1848f"
 }
