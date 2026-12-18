@@ -9,7 +9,9 @@ import { EnvironmentConfiguration } from '../../api/EnvironmentConfiguration';
 import type { IInputsSnapshot } from '../incremental/InputsSnapshot';
 import type { IOperationExecutionResult } from './IOperationExecutionResult';
 import {
-  haveInputFilesChanged,
+  getInputFilesRewrittenInPlace,
+  getInputFilesWithChangedSignatures,
+  haveNewInputFiles,
   haveSnapshotHashesChangedAsync,
   hasUntrackedGitFiles,
   type IInputFilesState
@@ -63,6 +65,12 @@ export type InputFilesChangeKind = 'none' | 'snapshot-hashes' | 'file-state';
 
 /**
  * Returns how an operation's input files changed after the inputs snapshot read them, if they changed.
+ *
+ * @remarks
+ * A build (or a code generator that runs before the operation) can rewrite a tracked input file with identical
+ * bytes. Only the modification time changes then, and the content still has the hash that the cache key was derived
+ * from, so the operation's outputs are those the cache entry describes. Such a file is not reported as a change,
+ * which keeps the build cache writable and dependent operations cacheable.
  */
 export async function getInputFilesChangeKindSinceSnapshotAsync({
   inputFilesState,
@@ -70,7 +78,10 @@ export async function getInputFilesChangeKindSinceSnapshotAsync({
   getGitPath,
   isNewInput
 }: IInputFilesChangeCheckOptions): Promise<InputFilesChangeKind> {
-  const { rootDirectory, filesChangedDuringSnapshot } = inputFilesState;
+  const { rootDirectory, filesChangedDuringSnapshot, filesDeletedDuringSnapshot } = inputFilesState;
+  if (filesDeletedDuringSnapshot.length > 0) {
+    return 'file-state';
+  }
   if (
     filesChangedDuringSnapshot.length > 0 &&
     (await haveSnapshotHashesChangedAsync(
@@ -82,7 +93,22 @@ export async function getInputFilesChangeKindSinceSnapshotAsync({
   ) {
     return 'snapshot-hashes';
   }
-  return haveInputFilesChanged(inputFilesState, isNewInput) ? 'file-state' : 'none';
+  // A file that was overwritten in place keeps the size and inode that the inputs snapshot hashed, so if its content
+  // still has that hash, the outputs are those the cache entry describes, even though the modification time changed.
+  // Compare the content of such a file before reporting the change. If the hash is unavailable, or Git cannot hash the
+  // file, the comparison conservatively reports a change.
+  const filesRewrittenInPlace: string[] = getInputFilesRewrittenInPlace(inputFilesState);
+  if (
+    filesRewrittenInPlace.length > 0 &&
+    (await haveSnapshotHashesChangedAsync(getGitPath(), rootDirectory, filesRewrittenInPlace, snapshotHashes))
+  ) {
+    return 'file-state';
+  }
+  // Any other difference counts as a change: a file that was deleted, created, replaced by a rename, or resized
+  if (getInputFilesWithChangedSignatures(inputFilesState).length > 0) {
+    return 'file-state';
+  }
+  return haveNewInputFiles(inputFilesState, isNewInput) ? 'file-state' : 'none';
 }
 
 /**

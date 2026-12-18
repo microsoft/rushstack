@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Fix the build cache refusing a write, and dependent operations losing cacheability, when a build rewrites a tracked input file with identical content.",
+      "type": "patch",
+      "packageName": "@microsoft/rush"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "39011904+Goldloli@users.noreply.github.com"
+}
