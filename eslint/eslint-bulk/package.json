@@ -1,7 +1,7 @@
 {
   "name": "@rushstack/eslint-bulk",
   "version": "0.5.36",
-  "description": "Roll out new ESLint rules in a large monorepo without cluttering up your code with \"eslint-ignore-next-line\"",
+  "description": "Roll out new ESLint rules in a large monorepo without cluttering up your code with \"eslint-disable-next-line\"",
   "exports": {
     "./lib/*": {
       "types": "./lib-dts/*.d.ts",
