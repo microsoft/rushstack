@@ -298,6 +298,13 @@ export class InstallHelpers {
               'Remove this field or upgrade to pnpm 10.26.0 or newer.'
           )
         );
+      } else if (!rushConfiguration.pnpmOptions.useWorkspaces) {
+        // PNPM reads "allowBuilds" only from pnpm-workspace.yaml, which Rush generates only for workspaces
+        throw new Error(
+          `The "globalAllowBuilds" field in ${pnpmConfigLocation} requires "useWorkspaces": true, ` +
+            `because PNPM reads it from pnpm-workspace.yaml and Rush would otherwise not pass it to PNPM. ` +
+            `Enable "useWorkspaces", or use "globalOnlyBuiltDependencies" and "globalNeverBuiltDependencies" instead.`
+        );
       } else {
         allowBuilds = globalAllowBuilds;
       }

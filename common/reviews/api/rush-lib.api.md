@@ -1691,9 +1691,13 @@ export class PhasedCommandHooks {
 
 // @public
 export class PnpmOptionsConfiguration extends PackageManagerOptionsConfigurationBase {
+    // @internal
+    _addIgnoredBuiltDependenciesAsync(packageNames: readonly string[]): Promise<void>;
     readonly alwaysFullInstall: boolean | undefined;
     readonly alwaysInjectDependenciesFromOtherSubspaces: boolean | undefined;
     readonly autoInstallPeers: boolean | undefined;
+    // @internal
+    _checkGlobalAllowBuildsUpdateAsync(allowBuilds: Record<string, boolean> | undefined): Promise<void>;
     get globalAllowBuilds(): Record<string, boolean> | undefined;
     readonly globalAllowedDeprecatedVersions: Record<string, string> | undefined;
     get globalCatalogs(): Record<string, Record<string, string>> | undefined;
@@ -1717,7 +1721,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     readonly pnpmLockfilePolicies: IPnpmLockfilePolicies | undefined;
     readonly pnpmStore: PnpmStoreLocation;
     readonly pnpmStorePath: string;
-    readonly pnpmWorkspaceSettings: Record<string, unknown> | undefined;
+    get pnpmWorkspaceSettings(): Record<string, unknown> | undefined;
     readonly preventManualShrinkwrapChanges: boolean;
     readonly resolutionMode: PnpmResolutionMode | undefined;
     readonly strictPeerDependencies: boolean;

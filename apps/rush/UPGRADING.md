@@ -13,10 +13,12 @@ the new field.
    `globalCatalogs` and `globalAllowBuilds` fields for catalogs and build-script approvals.
    Move the packages from `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` into
    `globalAllowBuilds` (PNPM 10.26 and newer accept it too); Rush rejects a `pnpm-config.json`
-   that specifies both. `rush-pnpm approve-builds` records its approvals in the subspace's own
-   `pnpm-config.json`, and refuses to run for a subspace that falls back to a shared
+   that specifies both. `globalAllowBuilds` requires `useWorkspaces`. `rush-pnpm approve-builds`
+   records its approvals and denials in the subspace's own `pnpm-config.json` (leaving a file that
+   it `extends` unchanged), and refuses to run for a subspace that falls back to a shared
    `common/config/rush/pnpm-config.json`, because that would also allow the build scripts in the
-   other subspaces.
+   other subspaces. It records only what PNPM changed, so a package that you removed from
+   `globalAllowBuilds` is not approved again by a later approval.
    See the credential migration below for private registries.
 2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
    `gitBranchLockfile`, or `mergeGitBranchLockfilesBranchPattern` in `pnpmWorkspaceSettings`.

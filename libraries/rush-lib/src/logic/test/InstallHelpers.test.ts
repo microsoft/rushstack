@@ -808,12 +808,14 @@ describe(InstallHelpers.name, () => {
 
     function resolveWithBuildSettings(
       version: string,
-      pnpmConfigJson: Record<string, unknown>
+      pnpmConfigJson: Record<string, unknown>,
+      useWorkspaces: boolean = true
     ): { resolved: IResolvedPnpmSettings; warnings: string } {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         `${__dirname}/pnpmWorkspaceSettings/rush.json`
       );
       Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: version });
+      Object.defineProperty(rushConfiguration.pnpmOptions, 'useWorkspaces', { value: useWorkspaces });
       const pnpmOptions: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonObject(
         pnpmConfigJson,
         rushConfiguration.commonTempFolder
@@ -845,6 +847,33 @@ describe(InstallHelpers.name, () => {
         expect(warnings).not.toContain('globalAllowBuilds');
       }
     );
+
+    it('rejects globalAllowBuilds without useWorkspaces, where Rush does not generate pnpm-workspace.yaml', () => {
+      // PNPM 10 reads "allowBuilds" only from pnpm-workspace.yaml, so it would be silently ignored
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', { globalAllowBuilds: { esbuild: true } }, false)
+      ).toThrow(/"globalAllowBuilds".*requires "useWorkspaces": true.*"globalOnlyBuiltDependencies"/);
+    });
+
+    it('still accepts the legacy build lists without useWorkspaces', () => {
+      const { resolved } = resolveWithBuildSettings(
+        '10.27.0',
+        { globalOnlyBuiltDependencies: ['esbuild'] },
+        false
+      );
+
+      expect(resolved.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['esbuild']);
+    });
+
+    it('only warns about globalAllowBuilds before PNPM 10.26, whether or not useWorkspaces is enabled', () => {
+      const { warnings } = resolveWithBuildSettings(
+        '10.25.0',
+        { globalAllowBuilds: { esbuild: true } },
+        false
+      );
+
+      expect(warnings).toContain('upgrade to pnpm 10.26.0 or newer');
+    });
 
     it('ignores globalAllowBuilds with a warning before PNPM 10.26', () => {
       const { resolved, warnings } = resolveWithBuildSettings('10.25.0', {
