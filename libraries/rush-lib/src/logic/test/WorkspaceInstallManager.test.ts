@@ -27,10 +27,6 @@ class TestWorkspaceInstallManager extends WorkspaceInstallManager {
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
     return super.prepareCommonTempAsync(subspace, shrinkwrapFile);
   }
-
-  public installForTestAsync(): Promise<void> {
-    return this.installAsync(false, this.options.subspace);
-  }
 }
 
 describe(WorkspaceInstallManager.name, () => {
@@ -115,6 +111,16 @@ describe(WorkspaceInstallManager.name, () => {
     const fixtureRepoPath: string = `${__dirname}/repoWithSubspacesCatalogs`;
     const tempFolderPath: string = `${__dirname}/temp/${WorkspaceInstallManager.name}`;
 
+    let configQuery: jest.SpyInstance;
+    const configResult = (
+      settings: object
+    ): { stdout: string; stderr: string; exitCode: number; signal: null } => ({
+      stdout: JSON.stringify(settings),
+      stderr: '',
+      exitCode: 0,
+      signal: null
+    });
+
     beforeEach(async () => {
       jest.replaceProperty(process, 'env', { ...process.env });
       delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
@@ -122,6 +128,9 @@ describe(WorkspaceInstallManager.name, () => {
       EnvironmentConfiguration.reset();
       EnvironmentConfiguration.validate({ doNotNormalizePaths: true });
       await FileSystem.ensureEmptyFolderAsync(tempFolderPath);
+      configQuery = jest
+        .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
+        .mockResolvedValue(configResult({}));
     });
 
     afterEach(async () => {
@@ -279,8 +288,14 @@ importers:
       expect(await isCurrentAsync(config, subspace)).toBe(false);
       subspace.getRepoState().refreshState(config, subspace, 'canary');
       expect(await isCurrentAsync(config, subspace)).toBe(false);
+      // Removing the variants must not restore trust in the legacy default hash.
+      expect(await isCurrentAsync(legacy, consumer)).toBe(false);
       subspace.getRepoState().refreshState(config, subspace);
       expect(await isCurrentAsync(config, subspace)).toBe(true);
+      // After the variants are removed, one default update records the hash without the variant prefix.
+      expect(await isCurrentAsync(legacy, consumer)).toBe(false);
+      consumer.getRepoState().refreshState(legacy, consumer);
+      expect(await isCurrentAsync(legacy, consumer)).toBe(true);
     });
 
     it.each([
@@ -318,33 +333,22 @@ importers:
           shrinkwrapIsUpToDate: true,
           shrinkwrapWarnings: []
         });
+        expect(configQuery).not.toHaveBeenCalled();
         const staleManager: TestWorkspaceInstallManager = createInstallManager(reloaded, subspace, stale);
         await expect(staleManager.prepareCommonTempForTestAsync(subspace, lockfile)).resolves.toEqual({
           shrinkwrapIsUpToDate: false,
           shrinkwrapWarnings: [expect.stringContaining('injected dependencies')]
         });
-
-        const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const query = jest.spyOn(Utilities, 'executeCommandAndCaptureOutputAsync');
-        await currentManager.installForTestAsync();
-        expect(query).not.toHaveBeenCalled();
-        run.mockClear();
-        query.mockResolvedValue({
-          stdout: JSON.stringify(settings),
-          stderr: '',
-          exitCode: 0,
-          signal: null
-        });
-        await expect(staleManager.installForTestAsync()).rejects.toThrow(
-          'cannot disable the shared PNPM lockfile'
-        );
-        expect(query).toHaveBeenCalledWith(
+        expect(configQuery).toHaveBeenCalledWith(
           expect.objectContaining({
             args: ['config', 'list', '--json'],
             workingDirectory: subspace.getSubspaceTempFolderPath()
           })
         );
-        expect(run).not.toHaveBeenCalled();
+        configQuery.mockResolvedValue(configResult(settings));
+        await expect(staleManager.prepareCommonTempForTestAsync(subspace, lockfile)).rejects.toThrow(
+          'cannot disable the shared PNPM lockfile'
+        );
       }
     );
 
@@ -366,25 +370,43 @@ importers:
       }
     );
 
-    it.each([false, true])('preflights direct catalog updates before installing (full=%s)', async (full) => {
+    it('preflights direct catalog updates while preparing', async () => {
       const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
       const subspace: Subspace = config.defaultSubspace;
-      const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, undefined, full);
       subspace.getRepoState().refreshState(config, subspace);
-      if (!full) {
-        await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: '^19.0.0' } });
-      }
-      await manager.prepareCommonTempForTestAsync(subspace, full ? undefined : getShrinkwrapFile('catalog:'));
-      const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-      jest.spyOn(Utilities, 'executeCommandAndCaptureOutputAsync').mockResolvedValue({
-        stdout: '{"lockfile":false}',
-        stderr: '',
-        exitCode: 0,
-        signal: null
-      });
-      await expect(manager.installForTestAsync()).rejects.toThrow('cannot disable the shared PNPM lockfile');
-      expect(run).not.toHaveBeenCalled();
+      await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: '^19.0.0' } });
+      configQuery.mockResolvedValue(configResult({ lockfile: false }));
+      await expect(
+        createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('catalog:'))
+      ).rejects.toThrow('cannot disable the shared PNPM lockfile');
     });
+
+    it.each([
+      { pnpmVersion: '9.15.9', full: true },
+      { pnpmVersion: '10.27.0', full: false },
+      { pnpmVersion: '11.29.0', full: true },
+      { pnpmVersion: '12.24.0', full: true }
+    ])(
+      'preflights PNPM $pnpmVersion updates without a lockfile and without catalogs (full=$full)',
+      async ({ pnpmVersion, full }) => {
+        const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion });
+        const subspace: Subspace = config.defaultSubspace;
+        const { packageJsonEditor } = config.getProjectByName('a')!;
+        packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
+        await packageJsonEditor.saveIfModifiedAsync();
+        await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync(undefined);
+        subspace.getRepoState().refreshState(config, subspace);
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.3.1'))
+        ).resolves.toEqual({ shrinkwrapIsUpToDate: true, shrinkwrapWarnings: [] });
+        expect(configQuery).not.toHaveBeenCalled();
+
+        configQuery.mockResolvedValue(configResult({ lockfile: false }));
+        await expect(
+          createInstallManager(config, subspace, undefined, full).prepareCommonTempForTestAsync(subspace)
+        ).rejects.toThrow('cannot disable the shared PNPM lockfile');
+      }
+    );
 
     it.each([
       { change: 'changed', before: '^18.0.0', after: '^19.0.0' },

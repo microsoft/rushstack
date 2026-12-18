@@ -81,6 +81,8 @@ for the default installation and `rush update --variant <name>` for each named v
 upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older versions stored
 the hash from whichever variant was updated last, so even a matching hash cannot confirm that the
 default lockfile is current. Repositories without named variants keep their existing injected hash.
+To remove all of the variants, refresh the default installation first; once the last variant is removed,
+the default installation needs one more `rush update`.
 
 Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
 on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`.

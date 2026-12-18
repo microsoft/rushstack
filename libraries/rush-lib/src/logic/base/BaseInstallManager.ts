@@ -83,6 +83,15 @@ function isPnpmLockfileDeterministic(rushConfiguration: RushConfiguration): bool
 }
 
 /**
+ * Whether "rush update" requires PNPM to write the shared lockfile for a workspace with projects.
+ * Without it, Rush would delete the committed lockfile.
+ */
+function requiresPnpmWorkspaceLockfileOutput(rushConfiguration: RushConfiguration): boolean {
+  const { isPnpm, pnpmOptions, packageManagerToolVersion } = rushConfiguration;
+  return isPnpm && !!pnpmOptions?.useWorkspaces && semver.gte(packageManagerToolVersion, '9.0.0');
+}
+
+/**
  * This class implements common logic between "rush install" and "rush update".
  */
 export abstract class BaseInstallManager {
@@ -1290,7 +1299,11 @@ ${gitLfsHookHandling}
       shrinkwrapFilePath: tempShrinkwrapFilePath,
       subspaceHasNoProjects
     });
-    if (!shrinkwrapFile && !subspaceHasNoProjects && isPnpmLockfileDeterministic(this.rushConfiguration)) {
+    if (
+      !shrinkwrapFile &&
+      !subspaceHasNoProjects &&
+      requiresPnpmWorkspaceLockfileOutput(this.rushConfiguration)
+    ) {
       throw new Error(
         `PNPM did not generate the shared workspace lockfile at "${tempShrinkwrapFilePath}". ` +
           `Rush will not overwrite "${shrinkwrapFilePath}".`

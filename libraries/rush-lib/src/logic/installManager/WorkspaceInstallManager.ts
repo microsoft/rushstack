@@ -30,7 +30,7 @@ import {
 } from '../../api/PackageJsonEditor';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushConstants } from '../RushConstants';
-import { type IExecuteCommandAndCaptureOutputOptions, Utilities } from '../../utilities/Utilities';
+import { Utilities } from '../../utilities/Utilities';
 import { InstallHelpers, type IResolvedPnpmSettings } from './InstallHelpers';
 import type { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import type { RepoStateFile } from '../RepoStateFile';
@@ -118,7 +118,6 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
  */
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
-  #checkLockfileSettings: boolean = false;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -259,7 +258,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       `Total amount of time spent to hash related package.json files in the injected installation case: ${stopwatch.toString()}`
     );
 
-    const recordedInjectedHash: string | undefined = repoState._getInjectedDependenciesHash(variant);
+    const recordedInjectedHash: string | undefined = repoState._getInjectedDependenciesHash(
+      variant,
+      this.rushConfiguration.variants
+    );
     const injectedInputsChanged: boolean = injectedHash !== recordedInjectedHash;
     if (injectedHash && injectedInputsChanged) {
       shrinkwrapWarnings.push(
@@ -557,14 +559,59 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
 
-    this.#checkLockfileSettings =
+    if (
       allowShrinkwrapUpdates &&
       pnpmMajor >= 9 &&
-      (catalogsChanged ||
+      // A full update or a missing or unreadable lockfile removes the temporary lockfiles before installing.
+      ((!shrinkwrapFile && subspace.getProjects().length > 0) ||
+        catalogsChanged ||
         injectedInputsChanged ||
-        (!!(catalogsHash || injectedHash) && (!shrinkwrapIsUpToDate || this.options.recheckShrinkwrap)));
+        (!!(catalogsHash || injectedHash) && (!shrinkwrapIsUpToDate || this.options.recheckShrinkwrap)))
+    ) {
+      // Check before BaseInstallManager replaces the temporary lockfiles. Injected catalog ranges aren't in
+      // the consumer's lockfile, and a compatible edit may legitimately keep it byte-identical.
+      await this.#validateEffectiveLockfileSettingsAsync(subspace);
+    }
 
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
+  }
+
+  /**
+   * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
+   * installation will use. The effective configuration is not printed, since it can contain credentials.
+   */
+  async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<void> {
+    const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+    const { stdout, exitCode } = await Utilities.executeCommandAndCaptureOutputAsync({
+      command: this.rushConfiguration.packageManagerToolFilename,
+      args: ['config', 'list', '--json'],
+      workingDirectory,
+      environment: InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, {
+        ...this.options,
+        npmrcFolder: workingDirectory
+      }),
+      ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration),
+      captureExitCodeAndSignal: true
+    });
+    if (exitCode !== 0) {
+      throw new Error('Unable to check lockfile settings: "pnpm config list --json" failed.');
+    }
+    let settings: Record<string, unknown>;
+    try {
+      settings = JSON.parse(stdout);
+    } catch {
+      // Do not include excerpts of the user's PNPM configuration in the error.
+      throw new Error('Unable to read the lockfile settings from "pnpm config list --json".');
+    }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+      throw new Error('Expected "pnpm config list --json" to return a configuration object.');
+    }
+    InstallHelpers.validatePnpmLockfileSettings(
+      settings,
+      this.rushConfiguration.packageManagerToolVersion,
+      workingDirectory,
+      'the effective PNPM configuration (including environment variables)'
+    );
   }
 
   protected override async canSkipInstallAsync(
@@ -617,50 +664,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       packageManagerEnv.FORCE_COLOR = '1';
     }
 
-    const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-    const commonNodeModulesFolder: string = `${workingDirectory}/${RushConstants.nodeModulesFolderName}`;
-    const pnpmConfigOptions: Omit<
-      IExecuteCommandAndCaptureOutputOptions,
-      'args' | 'captureExitCodeAndSignal'
-    > = {
-      command: packageManagerFilename,
-      workingDirectory,
-      environment: packageManagerEnv,
-      ...executionOptions
-    };
-    if (this.#checkLockfileSettings) {
-      // Injected catalog ranges aren't in the consumer's lockfile, and a compatible edit may
-      // legitimately keep it byte-identical. Verify that PNPM will target the shared lockfile.
-      const { stdout, exitCode } = await Utilities.executeCommandAndCaptureOutputAsync({
-        ...pnpmConfigOptions,
-        args: ['config', 'list', '--json'],
-        captureExitCodeAndSignal: true
-      });
-      if (exitCode !== 0) {
-        throw new Error('Unable to check lockfile settings: "pnpm config list --json" failed.');
-      }
-      let settings: Record<string, unknown>;
-      try {
-        settings = JSON.parse(stdout);
-      } catch {
-        // Do not include excerpts of the user's PNPM configuration in the error.
-        throw new Error('Unable to read the lockfile settings from "pnpm config list --json".');
-      }
-      if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-        throw new Error('Expected "pnpm config list --json" to return a configuration object.');
-      }
-      InstallHelpers.validatePnpmLockfileSettings(
-        settings,
-        this.rushConfiguration.packageManagerToolVersion,
-        workingDirectory,
-        'the effective PNPM configuration (including environment variables)'
-      );
-    }
+    const commonNodeModulesFolder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`;
+
     if (this.#directLinks && semver.major(this.rushConfiguration.packageManagerToolVersion) === 12) {
+      const workingDirectory: string = subspace.getSubspaceTempFolderPath();
       await checkExternalVirtualStoreLayoutAsync(workingDirectory, (key) =>
         Utilities.executeCommandAndCaptureOutputAsync({
-          ...pnpmConfigOptions,
-          args: ['config', 'get', '--json', key]
+          command: packageManagerFilename,
+          args: ['config', 'get', '--json', key],
+          workingDirectory,
+          environment: packageManagerEnv,
+          ...executionOptions
         })
       );
     }

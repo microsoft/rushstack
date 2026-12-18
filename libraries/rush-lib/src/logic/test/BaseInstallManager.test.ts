@@ -696,17 +696,20 @@ snapshots:
     expect(warnings).toContain('Run "rush update"');
   });
 
-  it('preserves the committed lockfile when PNPM 12 generates no shared lockfile', async () => {
-    await expect(
-      saveShrinkwrapAsync({
-        pnpmVersion: '12.15.0',
-        allowShrinkwrapUpdates: true,
-        shrinkwrapIsUpToDate: false,
-        tempShrinkwrap: undefined
-      })
-    ).rejects.toThrow('PNPM did not generate the shared workspace lockfile');
-    expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
-  });
+  it.each(['9.15.9', '10.27.0', '11.29.0', '12.15.0'])(
+    'preserves the committed lockfile when PNPM %s generates no shared lockfile',
+    async (pnpmVersion) => {
+      await expect(
+        saveShrinkwrapAsync({
+          pnpmVersion,
+          allowShrinkwrapUpdates: true,
+          shrinkwrapIsUpToDate: false,
+          tempShrinkwrap: undefined
+        })
+      ).rejects.toThrow('PNPM did not generate the shared workspace lockfile');
+      expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
+    }
+  );
 
   it('rejects stale catalog specifiers before saving the lockfile on update', async () => {
     const tempShrinkwrap: string = `lockfileVersion: '9.0'

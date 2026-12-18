@@ -97,9 +97,23 @@ export class RepoStateFile {
     return this.#packageJsonInjectedDependenciesHash;
   }
 
-  /** @internal */
-  public _getInjectedDependenciesHash(variant: string | undefined): string | undefined {
-    return variant ? this.#injectedHashesByVariant.get(variant) : this.#packageJsonInjectedDependenciesHash;
+  /**
+   * Returns the recorded injected dependencies hash that applies to the specified variant.
+   * @internal
+   */
+  public _getInjectedDependenciesHash(
+    variant: string | undefined,
+    configuredVariants: ReadonlySet<string>
+  ): string | undefined {
+    if (variant) {
+      return this.#injectedHashesByVariant.get(variant);
+    }
+    // Without variants, the default hash has no variant prefix, so it can match a value that older Rush
+    // versions recorded for a named variant. Hashes for removed variants show that this can be the case.
+    if (!configuredVariants.size && this.#injectedHashesByVariant.size) {
+      return undefined;
+    }
+    return this.#packageJsonInjectedDependenciesHash;
   }
 
   /**
@@ -231,7 +245,10 @@ export class RepoStateFile {
 
       // The subspace shim expands injected catalog references before PNPM sees them. Each lockfile
       // needs its own record of those inputs, even though variants share this repo-state.json.
-      if (packageJsonInjectedDependenciesHash !== this._getInjectedDependenciesHash(variant)) {
+      const recordedHash: string | undefined = variant
+        ? this.#injectedHashesByVariant.get(variant)
+        : this.#packageJsonInjectedDependenciesHash;
+      if (packageJsonInjectedDependenciesHash !== recordedHash) {
         if (!variant) {
           this.#packageJsonInjectedDependenciesHash = packageJsonInjectedDependenciesHash;
         } else if (packageJsonInjectedDependenciesHash) {
