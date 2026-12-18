@@ -132,19 +132,18 @@ function useMockChild(child: MockChildProcess, buildExitCode?: number): void {
   });
 }
 
-describe('StorybookPlugin', () => {
+describe(StorybookPlugin.name, () => {
   const realChildren: { child: child_process.ChildProcess; closed: Promise<void> }[] = [];
-  let originalTelemetry: string | undefined;
-  let originalCorepack: string | undefined;
 
   beforeEach(() => {
-    originalTelemetry = process.env.STORYBOOK_DISABLE_TELEMETRY;
-    originalCorepack = process.env.COREPACK_ENABLE_AUTO_PIN;
+    jest.replaceProperty(process, 'env', { ...process.env });
     forkMock.mockReset();
     jest.spyOn(SubprocessTerminator, 'killProcessTreeOnExit').mockImplementation(() => {});
     jest
       .spyOn(Import, 'resolvePackage')
-      .mockImplementation(({ packageName }) => (packageName === 'storybook' ? '/storybook' : PROJECT_FOLDER));
+      .mockImplementation(({ packageName }) =>
+        packageName === 'test-storykit' ? PROJECT_FOLDER : '/storybook'
+      );
     jest.spyOn(Import, 'resolvePackageAsync').mockResolvedValue(APP_FOLDER);
     jest.spyOn(Import, 'resolveModule').mockReturnValue(CLI_PATH);
     jest.spyOn(JsonFile, 'loadAsync').mockResolvedValue({ bin: './dist/bin/dispatcher.js' });
@@ -163,26 +162,20 @@ describe('StorybookPlugin', () => {
         await closed;
       })
     );
-    for (const [name, value] of [
-      ['STORYBOOK_DISABLE_TELEMETRY', originalTelemetry],
-      ['COREPACK_ENABLE_AUTO_PIN', originalCorepack]
-    ] as const) {
-      if (value === undefined) {
-        delete process.env[name];
-      } else {
-        process.env[name] = value;
-      }
-    }
-
     jest.restoreAllMocks();
   });
 
   it.each([
-    ['storybook10', './dist/bin/dispatcher.js'],
-    ['storybook10', { sb: './dist/bin/dispatcher.js' }],
-    ['storybook11', './dist/bin/dispatcher.js'],
-    ['storybook11', { sb: './dist/bin/dispatcher.js' }]
-  ] as const)('builds with %s and bin %j', async (version, bin) => {
+    ['storybook6', { 'build-storybook': './dist/bin/dispatcher.js' }, '@storybook/react', []],
+    ['storybook7', { sb: './dist/bin/dispatcher.js' }, '@storybook/cli', ['build']],
+    ['storybook8', { sb: './dist/bin/dispatcher.js' }, 'storybook', ['build']],
+    ['storybook9', './dist/bin/dispatcher.js', 'storybook', ['build']],
+    ['storybook9', { sb: './dist/bin/dispatcher.js' }, 'storybook', ['build']],
+    ['storybook10', './dist/bin/dispatcher.js', 'storybook', ['build']],
+    ['storybook10', { sb: './dist/bin/dispatcher.js' }, 'storybook', ['build']],
+    ['storybook11', './dist/bin/dispatcher.js', 'storybook', ['build']],
+    ['storybook11', { sb: './dist/bin/dispatcher.js' }, 'storybook', ['build']]
+  ] as const)('builds with %s and bin %j', async (version, bin, cliPackageName, command) => {
     jest.mocked(JsonFile.loadAsync).mockResolvedValue({ bin });
     const child: MockChildProcess = new MockChildProcess();
     useMockChild(child, 0);
@@ -196,13 +189,18 @@ describe('StorybookPlugin', () => {
     expect(Import.resolvePackage).toHaveBeenCalledWith(
       expect.objectContaining({ packageName: 'test-storykit', allowSelfReference: true })
     );
+    expect(Import.resolvePackage).toHaveBeenCalledWith({
+      packageName: cliPackageName,
+      baseFolderPath: PROJECT_FOLDER,
+      useNodeJSResolver: true
+    });
     expect(Import.resolveModule).toHaveBeenCalledWith({
       modulePath: './dist/bin/dispatcher.js',
       baseFolderPath: '/storybook'
     });
     expect(forkMock).toHaveBeenCalledWith(
       CLI_PATH,
-      ['build', '--output-dir', 'dist-storybook', '--webpack-stats-json', '--quiet'],
+      [...command, '--output-dir', 'dist-storybook', '--webpack-stats-json', '--quiet'],
       expect.objectContaining({ cwd: PROJECT_FOLDER })
     );
     expect(SubprocessTerminator.killProcessTreeOnExit).toHaveBeenCalledWith(
@@ -223,6 +221,7 @@ describe('StorybookPlugin', () => {
       const child: MockChildProcess = new MockChildProcess();
       useMockChild(child);
       const originalArgv: string[] = process.argv;
+      const originalEnvironment: NodeJS.ProcessEnv = { ...process.env };
       const session: ITestSession = createSession(version, true, { cwdPackageName: 'storybook-app' });
 
       await session.runAsync();
@@ -244,8 +243,7 @@ describe('StorybookPlugin', () => {
         })
       );
       expect(process.argv).toBe(originalArgv);
-      expect(process.env.STORYBOOK_DISABLE_TELEMETRY).toBe(originalTelemetry);
-      expect(process.env.COREPACK_ENABLE_AUTO_PIN).toBe(originalCorepack);
+      expect(process.env).toEqual(originalEnvironment);
       expect(FileSystem.createSymbolicLinkJunctionAsync).toHaveBeenCalledTimes(1);
       expect(JsonFile.loadAsync).toHaveBeenCalledTimes(1);
 

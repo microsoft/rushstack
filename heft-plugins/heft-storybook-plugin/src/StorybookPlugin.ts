@@ -411,8 +411,8 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
     logger.terminal.writeVerboseLine(`Found "${cliPackageName}" in ` + storyBookCliPackage);
 
     const storyBookPackagePackageJsonFile: string = path.join(storyBookCliPackage, FileConstants.PackageJson);
-    const packageJson: IPackageJson = await JsonFile.loadAsync(storyBookPackagePackageJsonFile);
-    if (!packageJson.bin) {
+    const { bin }: IPackageJson = await JsonFile.loadAsync(storyBookPackagePackageJsonFile);
+    if (!bin) {
       throw new Error(
         `The cli package "${cliPackageName}" does not provide a 'bin' executables in the 'package.json'`
       );
@@ -420,22 +420,21 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
 
     const [moduleExecutableName, ...moduleDefaultArgs] = storyBookCliConfig.command[buildMode];
     const modulePath: string | undefined = (() => {
-      if (
-        (storybookCliVersion === StorybookCliVersion.STORYBOOK9 ||
-          storybookCliVersion === StorybookCliVersion.STORYBOOK10 ||
-          storybookCliVersion === StorybookCliVersion.STORYBOOK11) &&
-        typeof packageJson.bin === 'string'
-      ) {
-        return packageJson.bin;
+      if (typeof bin === 'object') {
+        return bin[moduleExecutableName];
       }
 
-      if (typeof packageJson.bin !== 'string') {
-        return packageJson.bin[moduleExecutableName];
-      } else {
-        throw new Error(
-          `The cli package "${cliPackageName}" provides a 'bin' executables in the 'package.json' but it is a string`
-        );
+      if (
+        storybookCliVersion === StorybookCliVersion.STORYBOOK9 ||
+        storybookCliVersion === StorybookCliVersion.STORYBOOK10 ||
+        storybookCliVersion === StorybookCliVersion.STORYBOOK11
+      ) {
+        return bin;
       }
+
+      throw new Error(
+        `The cli package "${cliPackageName}" provides a 'bin' executables in the 'package.json' but it is a string`
+      );
     })();
     logger.terminal.writeVerboseLine(
       `Found storybook "${modulePath}" for "${buildMode}" mode in "${cliPackageName}"`
