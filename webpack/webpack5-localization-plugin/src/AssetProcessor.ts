@@ -107,7 +107,10 @@ export async function processLocalizedAssetCachedAsync(
     await cacheItem.storePromise(output);
   }
 
-  const { localizedFiles, processedAssets } = output;
+  const { processedAssets } = output;
+  // Copy the map, because the realContentHash step renames its entries in place.
+  // Without the copy, a later build that reads this item from the cache gets the renamed filenames.
+  const localizedFiles: Record<string, string> = { ...output.localizedFiles };
 
   (chunk as ILocalizedWebpackChunk).localizedFiles = localizedFiles;
 
