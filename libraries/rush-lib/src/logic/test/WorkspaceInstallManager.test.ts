@@ -5,6 +5,7 @@ import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
+import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
@@ -16,10 +17,14 @@ import { PurgeManager } from '../PurgeManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
+import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 
 class TestWorkspaceInstallManager extends WorkspaceInstallManager {
-  public async prepareCommonTempForTestAsync(subspace: Subspace): Promise<void> {
-    await super.prepareCommonTempAsync(subspace, undefined);
+  public prepareCommonTempForTestAsync(
+    subspace: Subspace,
+    shrinkwrapFile?: PnpmShrinkwrapFile
+  ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
+    return super.prepareCommonTempAsync(subspace, shrinkwrapFile);
   }
 }
 
@@ -178,6 +183,56 @@ describe(WorkspaceInstallManager.name, () => {
         options
       );
     }
+
+    it.each([
+      { change: 'changed', before: '^18.0.0', after: '^19.0.0' },
+      { change: 'added', before: undefined, after: '^18.0.0' },
+      { change: 'removed', before: '^18.0.0', after: undefined }
+    ])('detects $change PNPM catalogs with unchanged workspace importers', async ({ before, after }) => {
+      const rushConfiguration: RushConfiguration = await prepareFixtureRepoAsync({});
+      const subspace: Subspace = rushConfiguration.defaultSubspace;
+      const installManager: TestWorkspaceInstallManager = createInstallManager(rushConfiguration);
+      // Adding or removing the entire catalog must not leave a dangling catalog: reference.
+      const reactSpecifier: string = before && after ? 'catalog:' : '18.3.1';
+      const { packageJsonEditor } = rushConfiguration.getProjectByName('a')!;
+      packageJsonEditor.addOrUpdateDependency('react', reactSpecifier, DependencyType.Regular);
+      await packageJsonEditor.saveIfModifiedAsync();
+
+      const shrinkwrapFile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+        `lockfileVersion: '9.0'
+importers:
+  .: {}
+  ../../../a:
+    dependencies:
+      react: { specifier: '${reactSpecifier}', version: 18.3.1 }
+  ../../../b:
+    dependencies:
+      foo: { specifier: ~1.0.0, version: 1.0.0 }
+  ../../../c:
+    dependencies:
+      b: { specifier: 'workspace:*', version: 'link:../b' }
+`,
+        { subspaceHasNoProjects: false }
+      );
+      const setCatalogAsync = async (react: string | undefined): Promise<void> => {
+        await subspace
+          .getPnpmOptions()!
+          .updateGlobalCatalogsAsync(react ? { default: { react } } : undefined);
+      };
+
+      await setCatalogAsync(before);
+      subspace.getRepoState().refreshState(rushConfiguration, subspace);
+      await expect(installManager.prepareCommonTempForTestAsync(subspace, shrinkwrapFile)).resolves.toEqual({
+        shrinkwrapIsUpToDate: true,
+        shrinkwrapWarnings: []
+      });
+
+      await setCatalogAsync(after);
+      await expect(installManager.prepareCommonTempForTestAsync(subspace, shrinkwrapFile)).resolves.toEqual({
+        shrinkwrapIsUpToDate: false,
+        shrinkwrapWarnings: ['PNPM catalogs from pnpm-config.json have been modified.']
+      });
+    });
 
     it('writes enableGlobalVirtualStore through the workspace install prepare path', async () => {
       process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE] = '1';

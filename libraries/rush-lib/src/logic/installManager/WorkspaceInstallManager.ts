@@ -222,8 +222,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
     }
 
-    // If preferred versions have been updated, or if the repo-state.json is invalid,
-    // we can't be certain of the state of the shrinkwrap
+    // Check inputs that can change without changing the dependency specifiers in package.json.
     const repoState: RepoStateFile = subspace.getRepoState();
     if (!repoState.isValid) {
       shrinkwrapWarnings.push(
@@ -236,6 +235,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         shrinkwrapWarnings.push(
           `Preferred versions from ${RushConstants.commonVersionsFilename} have been modified.`
         );
+        shrinkwrapIsUpToDate = false;
+      }
+
+      if (repoState.pnpmCatalogsHash !== subspace.getPnpmCatalogsHash()) {
+        shrinkwrapWarnings.push(`PNPM catalogs from ${RushConstants.pnpmConfigFilename} have been modified.`);
         shrinkwrapIsUpToDate = false;
       }
 
