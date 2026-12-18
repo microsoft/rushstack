@@ -6,9 +6,9 @@ import './mockRushCommandLineParser';
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 
-import { FileSystem } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
-import { Autoinstaller } from '../../logic/Autoinstaller';
+import { Autoinstaller, type IAutoinstallerUpdateOptions } from '../../logic/Autoinstaller';
 import { LastInstallFlag } from '../../api/LastInstallFlag';
 import { InstallHelpers } from '../../logic/installManager/InstallHelpers';
 import { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
@@ -387,9 +387,14 @@ describe(Autoinstaller.name, () => {
     }
   );
 
-  it.each(['isolated', 'hoisted'])(
-    'recycles only local modules before replacing the lockfile when migrating a PNPM %s store',
-    async (nodeLinker) => {
+  it.each([
+    ['isolated', false],
+    ['hoisted', false],
+    ['isolated', true],
+    ['hoisted', true]
+  ] as const)(
+    'recycles only local modules when migrating a PNPM %s store (preserveLockfile: %s)',
+    async (nodeLinker, preserveLockfile) => {
       const { parser, repoPath } = await getCommandLineParserInstanceAsync(
         'pluginWithBuildCommandRepo',
         'update'
@@ -419,22 +424,27 @@ describe(Autoinstaller.name, () => {
       jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
       jest.spyOn(Utilities, 'syncNpmrc').mockImplementation(() => undefined);
       const install = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async () => {
-        await FileSystem.writeFileAsync(autoinstaller.shrinkwrapFilePath, 'new lock');
+        if (preserveLockfile) {
+          await expect(FileSystem.readFileAsync(autoinstaller.shrinkwrapFilePath)).resolves.toBe('old lock');
+        } else {
+          expect(await FileSystem.existsAsync(autoinstaller.shrinkwrapFilePath)).toBe(false);
+          await FileSystem.writeFileAsync(autoinstaller.shrinkwrapFilePath, 'new lock');
+        }
       });
 
       jest.spyOn(AsyncRecycler.prototype, 'moveFolder').mockImplementationOnce(() => {
         throw new Error('Cannot recycle modules');
       });
-      await expect(autoinstaller.updateAsync()).rejects.toThrow('Cannot recycle modules');
+      await expect(autoinstaller.updateAsync({ preserveLockfile })).rejects.toThrow('Cannot recycle modules');
       await expect(FileSystem.readFileAsync(autoinstaller.shrinkwrapFilePath)).resolves.toBe('old lock');
       expect(install).not.toHaveBeenCalled();
 
-      await autoinstaller.updateAsync();
+      await autoinstaller.updateAsync({ preserveLockfile });
       expect(await FileSystem.existsAsync(modules)).toBe(false);
       await expect(FileSystem.readFileAsync(sharedLock)).resolves.toBe('shared lock');
 
       await FileSystem.writeFileAsync(manifest, 'virtualStoreDir: .pnpm\n', { ensureFolderExists: true });
-      await autoinstaller.updateAsync();
+      await autoinstaller.updateAsync({ preserveLockfile });
       expect(await FileSystem.existsAsync(manifest)).toBe(true);
       expect(install).toHaveBeenCalledTimes(2);
     }
@@ -613,5 +623,132 @@ describe(Autoinstaller.name, () => {
         })
       );
     }
+  });
+
+  describe('updateAsync', () => {
+    async function createAutoinstallerAsync(): Promise<Autoinstaller> {
+      const { parser } = await getCommandLineParserInstanceAsync('repo', 'update-autoinstaller');
+      const autoinstaller: Autoinstaller = new Autoinstaller({
+        autoinstallerName: 'tools',
+        rushConfiguration: parser.rushConfiguration,
+        rushGlobalFolder: parser.rushGlobalFolder,
+        restrictConsoleOutput: true
+      });
+      await JsonFile.saveAsync(
+        { name: 'tools', version: '1.0.0', dependencies: { 'example-tool': '1.0.0' } },
+        autoinstaller.packageJsonPath,
+        { ensureFolderExists: true }
+      );
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      jest.spyOn(Utilities, 'syncNpmrc').mockImplementation(() => undefined);
+      return autoinstaller;
+    }
+
+    it.each([undefined, { preserveLockfile: false }, { preserveLockfile: true }])(
+      'only retains both PNPM lockfiles when explicitly requested: %j',
+      async (options: IAutoinstallerUpdateOptions | undefined) => {
+        const autoinstaller: Autoinstaller = await createAutoinstallerAsync();
+        const internalLockfilePath: string = `${autoinstaller.folderFullPath}/node_modules/.pnpm/lock.yaml`;
+        await FileSystem.writeFileAsync(autoinstaller.shrinkwrapFilePath, 'old lockfile\r\n');
+        await FileSystem.writeFileAsync(internalLockfilePath, 'old internal lockfile\r\n', {
+          ensureFolderExists: true
+        });
+
+        const executeSpy = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async (cmd) => {
+          const expectedArgs: string[] = ['install'];
+          if (options?.preserveLockfile) {
+            expect(await FileSystem.readFileAsync(autoinstaller.shrinkwrapFilePath)).toBe('old lockfile\r\n');
+            expect(await FileSystem.readFileAsync(internalLockfilePath)).toBe('old internal lockfile\r\n');
+            expectedArgs.push(
+              '--ignore-workspace',
+              '--no-frozen-lockfile',
+              '--lockfile',
+              '--lockfile-dir',
+              '.',
+              '--config.use-lockfile=true',
+              '--config.save-lockfile=true',
+              '--config.git-branch-lockfile=false',
+              '--config.merge-git-branch-lockfiles=false'
+            );
+          } else {
+            expect(await FileSystem.existsAsync(autoinstaller.shrinkwrapFilePath)).toBe(false);
+            expect(await FileSystem.existsAsync(internalLockfilePath)).toBe(false);
+          }
+          expect(cmd).toEqual(
+            expect.objectContaining({
+              args: [...expectedArgs, '--virtual-store-dir', path.join('node_modules', '.pnpm')],
+              workingDirectory: autoinstaller.folderFullPath,
+              keepEnvironment: true,
+              useShell: true
+            })
+          );
+          await FileSystem.writeFileAsync(autoinstaller.shrinkwrapFilePath, 'new lockfile\n');
+        });
+
+        await autoinstaller.updateAsync(options);
+
+        expect(executeSpy).toHaveBeenCalledTimes(1);
+        expect(Utilities.syncNpmrc).toHaveBeenCalledWith(
+          expect.objectContaining({
+            targetNpmrcFolder: autoinstaller.folderFullPath,
+            supportEnvVarFallbackSyntax: true
+          })
+        );
+        expect(
+          await FileSystem.existsAsync(`${autoinstaller.folderFullPath}/node_modules/rush-autoinstaller.flag`)
+        ).toBe(false);
+      }
+    );
+
+    it('requires an existing lockfile instead of silently performing a full update', async () => {
+      const autoinstaller: Autoinstaller = await createAutoinstallerAsync();
+      const executeSpy = jest.spyOn(Utilities, 'executeCommandAsync');
+
+      await expect(autoinstaller.updateAsync({ preserveLockfile: true })).rejects.toThrow(
+        'requires an existing lockfile'
+      );
+      expect(executeSpy).not.toHaveBeenCalled();
+      expect(Utilities.syncNpmrc).not.toHaveBeenCalled();
+    });
+
+    it('propagates installation failures without deleting the existing lockfile', async () => {
+      const autoinstaller: Autoinstaller = await createAutoinstallerAsync();
+      await FileSystem.writeFileAsync(autoinstaller.shrinkwrapFilePath, 'old lockfile\n');
+      jest.spyOn(Utilities, 'executeCommandAsync').mockRejectedValue(new Error('install failed'));
+
+      await expect(autoinstaller.updateAsync({ preserveLockfile: true })).rejects.toThrow('install failed');
+      expect(await FileSystem.readFileAsync(autoinstaller.shrinkwrapFilePath)).toBe('old lockfile\n');
+    });
+
+    it.each(['npm', 'yarn'])(
+      'rejects preservation with %s before installing anything',
+      async (packageManager) => {
+        const { parser } = await getCommandLineParserInstanceAsync('repo', 'update-autoinstaller');
+        Object.assign(parser.rushConfiguration, { isPnpm: false, packageManager });
+        const ensureSpy = jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync');
+        const autoinstaller: Autoinstaller = new Autoinstaller({
+          autoinstallerName: 'tools',
+          rushConfiguration: parser.rushConfiguration,
+          rushGlobalFolder: parser.rushGlobalFolder
+        });
+
+        await expect(autoinstaller.updateAsync({ preserveLockfile: true })).rejects.toThrow(
+          'only supported when using PNPM'
+        );
+        expect(ensureSpy).not.toHaveBeenCalled();
+      }
+    );
+  });
+
+  it.each([false, true])('passes the CLI preserve-lockfile option through: %s', async (preserveLockfile) => {
+    const { parser } = await getCommandLineParserInstanceAsync('repo', 'update-autoinstaller');
+    process.argv.push('--name', 'tools', ...(preserveLockfile ? ['--preserve-lockfile'] : []));
+    const updateSpy = jest.spyOn(Autoinstaller.prototype, 'updateAsync').mockResolvedValue(undefined);
+    const prepareSpy = jest.spyOn(Autoinstaller.prototype, 'prepareAsync').mockResolvedValue(undefined);
+
+    await expect(parser.executeAsync()).resolves.toBe(true);
+
+    expect(updateSpy).toHaveBeenCalledWith({ preserveLockfile });
+    expect(prepareSpy).not.toHaveBeenCalled();
   });
 });

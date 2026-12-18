@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 
 import {
+  EnvironmentMap,
   FileSystem,
   type IPackageJson,
   JsonFile,
@@ -86,6 +87,15 @@ export interface IAutoinstallerOptions {
   rushConfiguration: RushConfiguration;
   rushGlobalFolder: RushGlobalFolder;
   restrictConsoleOutput?: boolean;
+}
+
+export interface IAutoinstallerUpdateOptions {
+  /**
+   * Reconcile package.json using the existing PNPM lockfile instead of deleting it for a full update.
+   * Requires an existing lockfile. PNPM may still change resolutions as needed; review the resulting diff.
+   * The default is false.
+   */
+  preserveLockfile?: boolean;
 }
 
 export class Autoinstaller {
@@ -242,7 +252,12 @@ export class Autoinstaller {
     }
   }
 
-  public async updateAsync(): Promise<void> {
+  public async updateAsync(options: IAutoinstallerUpdateOptions = {}): Promise<void> {
+    const preserveLockfile: boolean = options.preserveLockfile ?? false;
+    if (preserveLockfile && !this.#rushConfiguration.isPnpm) {
+      throw new Error('The --preserve-lockfile option is only supported when using PNPM.');
+    }
+
     InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(this.#rushConfiguration);
     await InstallHelpers.ensureLocalPackageManagerAsync(
       this.#rushConfiguration,
@@ -273,7 +288,13 @@ export class Autoinstaller {
           this.packageJsonPath
       );
     }
-    await this.#syncPnpmWorkspaceFileAsync(packageJson);
+    const oldFileContents: string | undefined = await readOptionalFileAsync(this.shrinkwrapFilePath);
+    if (preserveLockfile && oldFileContents === undefined) {
+      throw new Error(
+        'The --preserve-lockfile option requires an existing lockfile: ' + this.shrinkwrapFilePath
+      );
+    }
+    const pnpmWorkspaceHash: string | undefined = await this.#syncPnpmWorkspaceFileAsync(packageJson);
 
     if (this.#rushConfiguration.isPnpm) {
       // PNPM can prompt to purge node_modules on a store change and abort without a TTY.
@@ -291,10 +312,7 @@ export class Autoinstaller {
       }
     }
 
-    let oldFileContents: string = '';
-
-    if (await FileSystem.existsAsync(this.shrinkwrapFilePath)) {
-      oldFileContents = FileSystem.readFile(this.shrinkwrapFilePath, { convertLineEndings: NewlineKind.Lf });
+    if (!preserveLockfile && oldFileContents !== undefined) {
       this.#logIfConsoleOutputIsNotRestricted('Deleting ' + this.shrinkwrapFilePath);
       await FileSystem.deleteFileAsync(this.shrinkwrapFilePath);
       if (this.#rushConfiguration.isPnpm) {
@@ -323,11 +341,38 @@ export class Autoinstaller {
       )
     });
 
+    const installArgs: string[] = ['install'];
+    let environment: NodeJS.ProcessEnv | undefined = this.#getPackageManagerEnvironment(this.folderFullPath);
+    if (preserveLockfile) {
+      // The existing file would still pass the existence check if PNPM installed an ancestor workspace.
+      if (pnpmWorkspaceHash === undefined) {
+        installArgs.push('--ignore-workspace');
+      } else {
+        const pnpmEnvironment: EnvironmentMap = new EnvironmentMap(environment ?? process.env);
+        pnpmEnvironment.set('NPM_CONFIG_WORKSPACE_DIR', this.folderFullPath);
+        pnpmEnvironment.set('PNPM_CONFIG_WORKSPACE_DIR', this.folderFullPath);
+        environment = pnpmEnvironment.toObject();
+      }
+
+      // Override inherited settings as well as local ones. PNPM 10 can also take useLockfile and
+      // saveLockfile directly from pnpm-workspace.yaml, independently of the lockfile option.
+      installArgs.push(
+        '--no-frozen-lockfile',
+        '--lockfile',
+        '--lockfile-dir',
+        '.',
+        '--config.use-lockfile=true',
+        '--config.save-lockfile=true',
+        '--config.git-branch-lockfile=false',
+        '--config.merge-git-branch-lockfiles=false'
+      );
+    }
+
     await Utilities.executeCommandAsync({
       command: this.#rushConfiguration.packageManagerToolFilename,
-      args: ['install', ...this.#getVirtualStoreArgs()],
+      args: [...installArgs, ...this.#getVirtualStoreArgs()],
       workingDirectory: this.folderFullPath,
-      environment: this.#getPackageManagerEnvironment(this.folderFullPath),
+      environment,
       keepEnvironment: true,
       useShell: InstallHelpers.getPackageManagerExecutionOptions(this.#rushConfiguration).useShell
     });
@@ -355,7 +400,7 @@ export class Autoinstaller {
     const newFileContents: string = await FileSystem.readFileAsync(this.shrinkwrapFilePath, {
       convertLineEndings: NewlineKind.Lf
     });
-    if (oldFileContents !== newFileContents) {
+    if ((oldFileContents ?? '') !== newFileContents) {
       this.#logIfConsoleOutputIsNotRestricted(
         Colorize.green('The shrinkwrap file has been updated.') + '  Please commit the updated file:'
       );
