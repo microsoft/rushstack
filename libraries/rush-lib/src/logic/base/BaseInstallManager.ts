@@ -532,30 +532,9 @@ export abstract class BaseInstallManager {
       }
     }
 
-    // Write a file indicating which variant is being installed.
-    // This will be used by bulk scripts to determine the correct Shrinkwrap file to track.
-    const currentVariantJsonFilePath: string = this.rushConfiguration.currentVariantJsonFilePath;
-    const currentVariantJson: ICurrentVariantJson = {
-      variant: variant ?? null
-    };
-
-    // Determine if the variant is already current by updating current-variant.json.
-    // If nothing is written, the variant has not changed.
-    const variantIsUpToDate: boolean = !(await JsonFile.saveAsync(
-      currentVariantJson,
-      currentVariantJsonFilePath,
-      {
-        onlyIfChanged: true
-      }
-    ));
-    this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
-
     if (this.options.variant) {
       terminal.writeLine();
       terminal.writeLine(Colorize.bold(`Using variant '${this.options.variant}' for installation.`));
-    } else if (!variantIsUpToDate && !variant && this.rushConfiguration.variants.size > 0) {
-      terminal.writeLine();
-      terminal.writeLine(Colorize.bold('Using the default variant for installation.'));
     }
 
     const extraNpmrcLines: string[] = [];
@@ -748,6 +727,20 @@ export abstract class BaseInstallManager {
 
     if (hasErrors) {
       throw new AlreadyReportedError();
+    }
+
+    // Bulk scripts use this file to select the installed lockfile. Don't switch variants if preflight fails.
+    const currentVariantJson: ICurrentVariantJson = { variant: variant ?? null };
+    const variantIsUpToDate: boolean = !(await JsonFile.saveAsync(
+      currentVariantJson,
+      this.rushConfiguration.currentVariantJsonFilePath,
+      { onlyIfChanged: true }
+    ));
+    this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
+
+    if (!variantIsUpToDate && !variant && this.rushConfiguration.variants.size > 0) {
+      terminal.writeLine();
+      terminal.writeLine(Colorize.bold('Using the default variant for installation.'));
     }
 
     return { shrinkwrapIsUpToDate, npmrcHash, projectImpactGraphIsUpToDate, variantIsUpToDate };

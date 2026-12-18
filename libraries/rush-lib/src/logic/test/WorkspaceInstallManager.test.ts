@@ -9,6 +9,7 @@ import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
+import { InstallHelpers } from '../installManager/InstallHelpers';
 import {
   WorkspaceInstallManager,
   validateGlobalVirtualStoreOptionsAndGetWarning
@@ -379,6 +380,27 @@ importers:
       await expect(
         createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('catalog:'))
       ).rejects.toThrow('cannot disable the shared PNPM lockfile');
+    });
+
+    it('preserves the installed variant and temporary lockfiles when a full variant update is refused', async () => {
+      const config: RushConfiguration = await prepareFixtureRepoAsync({ injected: true });
+      const subspace: Subspace = config.getSubspace('consumer-subspace');
+      const tempFolder: string = subspace.getSubspaceTempFolderPath();
+      const installedLockfile: string = `${tempFolder}/node_modules/.pnpm/lock.yaml`;
+      await FileSystem.writeFileAsync(installedLockfile, 'installed', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), 'wanted');
+      await JsonFile.saveAsync({ variant: null }, config.currentVariantJsonFilePath);
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      configQuery.mockResolvedValue(configResult({ lockfile: false }));
+
+      await expect(createInstallManager(config, subspace, 'canary', true).doInstallAsync()).rejects.toThrow(
+        'cannot disable the shared PNPM lockfile'
+      );
+
+      expect(await config.getCurrentlyInstalledVariantAsync()).toBeUndefined();
+      expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
+      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+      expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
     });
 
     it.each([
