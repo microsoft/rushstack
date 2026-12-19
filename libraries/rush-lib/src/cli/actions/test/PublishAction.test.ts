@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
+import { EnvironmentConfiguration } from '../../../api/EnvironmentConfiguration';
 import { InstallHelpers } from '../../../logic/installManager/InstallHelpers';
 import * as PolicyValidator from '../../../logic/policy/PolicyValidator';
 import { PublishGit } from '../../../logic/PublishGit';
@@ -30,6 +31,7 @@ describe('rush publish package manager initialization', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    EnvironmentConfiguration.reset();
     process.exitCode = oldExitCode;
     if (oldPath === undefined) {
       delete process.env.PATH;
