@@ -10,8 +10,6 @@ import { EnvironmentVariableNames } from '../api/EnvironmentConfiguration';
 
 /** The resource name of Rush's repository lock, which Rush takes in the common temp folder. */
 const REPOSITORY_LOCK_NAME: string = 'rush';
-/** The repository whose lock a phased command holds while its projects run `rush-pnpm pack`. */
-export const PHASED_COMMAND_LOCK_FOLDER_ENV_VAR: string = '_RUSH_PHASED_COMMAND_LOCK_FOLDER';
 /** The name of each lock file of the repository lock on Linux and macOS. On Windows, `rush.lock` names no process. */
 const LOCK_FILE_NAME_REGEXP: RegExp = /^rush#(\d+)\.lock$/;
 /** How often a command that waits tries again to take the lock, as `LockFile.acquireAsync` does. */

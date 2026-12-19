@@ -88,6 +88,27 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
     await expect(checkAsync(120, '../external')).rejects.toThrow(/virtualStoreDirMaxLength from 60 to 120/);
   });
 
+  it.each(['9.15.9', '10.11.0', '12.24.0'])(
+    'recognizes a private store at the default global links path on PNPM %s',
+    async (version) => {
+      await JsonFile.saveAsync(
+        {
+          nodeLinker: 'isolated',
+          packageManager: `pnpm@${version}`,
+          storeDir: '../../external',
+          virtualStoreDir: '../../external/links',
+          virtualStoreDirMaxLength: 60
+        },
+        manifest
+      );
+      if (version === '12.24.0') {
+        await JsonFile.saveAsync({ settings: { enableGlobalVirtualStore: false } }, workspaceState);
+      }
+      await FileSystem.ensureFolderAsync(path.join(store, 'links', 'old-package'));
+      await expect(checkAsync(120, '../external/links')).rejects.toThrow(/virtualStoreDirMaxLength/);
+    }
+  );
+
   it('recognizes the fixed PNPM 8 limit without guessing for an unknown installation', async () => {
     const layout = { nodeLinker: 'isolated', virtualStoreDir: '../../external' };
     await JsonFile.saveAsync({ ...layout, packageManager: 'pnpm@8.14.0' }, manifest);

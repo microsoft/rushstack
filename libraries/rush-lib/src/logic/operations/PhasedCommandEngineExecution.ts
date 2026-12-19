@@ -6,6 +6,7 @@ import { LockFile } from '@rushstack/node-core-library';
 import type { IPhasedCommandEngine } from '../../api/PhasedCommandEngine';
 import { PhasedCommandEngineBusyError } from '../../api/PhasedCommandEngineBusyError';
 import { NATIVE_COMMAND_INVALIDATION_REASON } from './IncrementalExecutionState';
+import { beginPhasedExecution } from './PhasedCommandLock';
 
 /**
  * Owns the native process lock only while a host is reconciling or executing one graph iteration.
@@ -31,12 +32,14 @@ export class PhasedCommandEngineExecution implements AsyncDisposable {
 
     const lock: LockFile | undefined = LockFile.tryAcquire(this.#lockFolder, 'rush');
     if (!lock) throw new PhasedCommandEngineBusyError();
+    let endPhasedExecution: () => void;
     try {
       // Native CLI actions leave their process lock file behind on exit. Their work may have
       // changed ignored outputs, so do not trust the previous in-memory success records.
       if (lock.dirtyWhenAcquired) {
         this.#engine.operationGraph.invalidateOperations(undefined, NATIVE_COMMAND_INVALIDATION_REASON);
       }
+      endPhasedExecution = beginPhasedExecution(this.#engine.operationGraph, this.#lockFolder);
     } catch (error) {
       lock.release();
       throw error;
@@ -49,7 +52,11 @@ export class PhasedCommandEngineExecution implements AsyncDisposable {
     let releasePromise: Promise<void> | undefined;
     const releaseAsync: () => Promise<void> = async () => {
       try {
-        lock.release();
+        try {
+          endPhasedExecution();
+        } finally {
+          lock.release();
+        }
       } catch (error) {
         this.#releaseError = error;
         throw error;

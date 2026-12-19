@@ -45,7 +45,7 @@ import type { IOperationGraphOptions, IOperationGraphTelemetry } from '../../log
 import { OperationGraph } from '../../logic/operations/OperationGraph';
 import type { IPhasedCommandTelemetryFields } from '../../logic/operations/PhasedCommandTelemetry';
 import { RushConstants } from '../../logic/RushConstants';
-import { PHASED_COMMAND_LOCK_FOLDER_ENV_VAR } from '../../logic/RepositoryLockWait';
+import { beginPhasedExecution, setPhasedCommandEnvironment } from '../../logic/operations/PhasedCommandLock';
 import { EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { BuildCacheConfiguration } from '../../api/BuildCacheConfiguration';
@@ -862,6 +862,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     const generateFullGraph: boolean = !!onEngine || (isWatch && this.#includeAllProjectsInWatchGraph);
     let transferredEngine: boolean = false;
     let ownedGraph: OperationGraph | undefined;
+    let endPhasedExecution: (() => void) | undefined;
     let stopOnClosedOutput: (() => void) | undefined;
 
     try {
@@ -1131,8 +1132,12 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       const graph: OperationGraph = new OperationGraph(operations, graphOptions);
       ownedGraph = graph;
       if (this.rushConfiguration.isPnpm && !this.command.safeForSimultaneousRushProcesses) {
+        const folder: string = this.rushConfiguration.commonTempFolder;
+        if (!onEngine) {
+          endPhasedExecution = beginPhasedExecution(graph, folder);
+        }
         graph.hooks.createEnvironmentForOperation.tap('PhasedScriptAction', (environment) => {
-          environment[PHASED_COMMAND_LOCK_FOLDER_ENV_VAR] = this.rushConfiguration.commonTempFolder;
+          setPhasedCommandEnvironment(graph, folder, environment);
           return environment;
         });
       }
@@ -1275,6 +1280,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     } finally {
       // A reader that exits after the command's operations have settled cancels nothing; the exit code still says so.
       stopOnClosedOutput?.();
+      endPhasedExecution?.();
       if (onEngine && !transferredEngine && ownedGraph) {
         await disposeEngineGraphAsync(ownedGraph, cobuildConfiguration);
       } else if (cobuildConfiguration && !transferredEngine) {

@@ -46,6 +46,7 @@ import { FlagFile } from '../../api/FlagFile';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import {
   checkExternalVirtualStoreLayoutAsync,
+  MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE,
   readIsolatedPnpmLayoutAsync,
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
@@ -77,11 +78,11 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
     usePnpmSyncForInjectedDependencies
   } = options;
 
-  if (semver.lt(pnpmVersion, '10.12.1')) {
+  if (semver.lt(pnpmVersion, MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE)) {
     throw new Error(
       `Your version of PNPM (${pnpmVersion}) doesn't support the ` +
         `${EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE} environment variable. ` +
-        'Unset this environment variable or upgrade to PNPM 10.12.1 or newer.'
+        `Unset this environment variable or upgrade to PNPM ${MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE} or newer.`
     );
   }
 

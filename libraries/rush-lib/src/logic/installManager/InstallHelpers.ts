@@ -33,6 +33,7 @@ import {
 } from '../../utilities/npmrcUtilities';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
+import { clearPhasedCommandEnvironment } from '../operations/PhasedCommandLock';
 
 export interface ICommonPackageJsonPnpmSection {
   overrides?: typeof PnpmOptionsConfiguration.prototype.globalOverrides;
@@ -595,6 +596,7 @@ export class InstallHelpers {
       );
     }
 
+    clearPhasedCommandEnvironment(packageManagerEnvironment);
     return packageManagerEnvironment;
   }
 

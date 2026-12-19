@@ -564,23 +564,25 @@ importers:
       }
     );
 
-    it.each(['isolated', 'global'])(
+    it.each(['isolated', 'global', 'nested', 'pnpm9'])(
       'checks only private virtual stores on rollback after a hook replaces the %s store',
       async (kind) => {
         const { config, subspace, flag } = await prepareVariantSwitchAsync('10.27.0');
         const temp = subspace.getSubspaceTempFolderPath();
         const linkFlag = `${temp}/last-link.flag`;
         await JsonFile.saveAsync({}, linkFlag);
+        const folder = kind === 'nested' ? 'project-vs' : 'links';
         await JsonFile.saveAsync(
           {
             nodeLinker: 'isolated',
-            virtualStoreDir: '../store/links',
+            packageManager: kind === 'pnpm9' ? 'pnpm@9.15.9' : 'pnpm@10.27.0',
+            virtualStoreDir: `../store/${folder}`,
             virtualStoreDirMaxLength: 60,
-            storeDir: kind === 'global' ? '../store' : '../content'
+            storeDir: kind === 'isolated' ? '../content' : '../store'
           },
           `${temp}/node_modules/.modules.yaml`
         );
-        const store = `${temp}/store/links`;
+        const store = `${temp}/store/${folder}`;
         await FileSystem.ensureFolderAsync(`${store}/old-package`);
         const manager = createInstallManager(config, subspace, 'canary', {
           allowShrinkwrapUpdates: false,

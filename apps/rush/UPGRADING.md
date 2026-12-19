@@ -100,8 +100,8 @@ isolated external virtual store. Rush does not track changes to a shared global 
 before running it. Some PNPM versions can delete packages during `dedupe --check` or run project
 scripts for commands such as `build --help`. Only standalone `-h`, `--help`, `-v` and `--version`
 skip locking. A phased command that already holds the lock can still run `rush-pnpm pack` in
-parallel across projects. Rush keeps the lock through any follow-up update and reports a failure
-if that update fails even if PNPM succeeded.
+parallel across projects while that command is active. Rush keeps the lock through any follow-up
+update and reports a failure if that update fails even if PNPM succeeded.
 
 `rush-pnpm patch-commit`, `patch-remove` and `approve-builds` require a `pnpm-config.json` in the
 selected subspace's configuration folder. If a subspace only inherits the common configuration,
@@ -109,7 +109,10 @@ Rush now stops before running PNPM rather than applying changes it cannot save f
 This also applies to commands such as `pm approve-builds`. If Rush cannot identify the command
 behind a prefix, put the command first, for example `rush-pnpm update --latest` instead of putting
 options between `pm` and `update`. The `upgrade` alias syncs catalog changes back to `pnpm-config.json`
-just like `update` and `up`. Help, version and unchanged catalog results do not overwrite local edits.
+just like `update` and `up`. Rush applies only the entries PNPM changed, preserving unrelated edits.
+If a catalog update fails, fix the error and retry the same command. Rush restores the previous
+generated workspace file so the retry can detect the changes. Help and version requests do not
+copy stale patch, approval or catalog settings back to the configuration.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

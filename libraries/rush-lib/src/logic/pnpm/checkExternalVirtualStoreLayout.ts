@@ -3,6 +3,8 @@
 
 import * as path from 'node:path';
 
+import * as semver from 'semver';
+
 import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 
 import { RushConstants } from '../RushConstants';
@@ -24,6 +26,7 @@ interface IPnpmWorkspaceState {
 }
 
 const PNPM_WORKSPACE_STATE_FILENAME: string = '.pnpm-workspace-state-v1.json';
+export const MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE: string = '10.12.1';
 
 /**
  * PNPM's global virtual store is shared by every checkout that uses the same content-addressable store,
@@ -35,22 +38,30 @@ async function usesGlobalVirtualStoreAsync(
   installed: IModulesManifest,
   virtualStoreDir: string
 ): Promise<boolean> {
-  if (
-    typeof installed.storeDir === 'string' &&
-    Path.isUnder(virtualStoreDir, path.resolve(modulesFolder, installed.storeDir))
-  ) {
-    return true;
+  const version: string | null =
+    typeof installed.packageManager === 'string' && installed.packageManager.startsWith('pnpm@')
+      ? semver.valid(installed.packageManager.slice('pnpm@'.length))
+      : null;
+  if (version && semver.lt(version, MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE)) {
+    return false;
   }
   let state: IPnpmWorkspaceState | undefined;
   try {
     state = await JsonFile.loadAsync(path.join(modulesFolder, PNPM_WORKSPACE_STATE_FILENAME));
   } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return false;
+    if (!FileSystem.isNotExistError(error)) {
+      throw error;
     }
-    throw error;
   }
-  return state?.settings?.enableGlobalVirtualStore === true;
+  const enabled: unknown = state?.settings?.enableGlobalVirtualStore;
+  if (typeof enabled === 'boolean') {
+    return enabled;
+  }
+  // Without an explicit setting, only the canonical links directory indicates a shared store.
+  return (
+    typeof installed.storeDir === 'string' &&
+    Path.isEqual(virtualStoreDir, path.resolve(modulesFolder, installed.storeDir, 'links'))
+  );
 }
 
 export async function readPnpmModulesManifestAsync(
