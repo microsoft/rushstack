@@ -1127,13 +1127,16 @@ snapshots:
       }
     );
 
+    const isWindows = process.platform === 'win32';
+    const driveTarget = isWindows ? 'C:\\vendor\\ms' : '../../common/temp/C:/vendor/ms';
     it.each([
       ['link:../vendor/ms', false, 'link:../../common/vendor/ms'],
       ['file:../vendor/ms', true, 'file:../../common/vendor/ms'],
       ['../vendor/ms', false, '../../common/vendor/ms'],
       ['C:\\vendor\\ms', false, 'C:\\vendor\\ms'],
-      ['link:C:\\vendor\\ms', false, 'link:C:\\vendor\\ms'],
-      ['file:C:\\vendor\\ms', false, 'file:C:\\vendor\\ms']
+      ['link:C:\\vendor\\ms', false, `link:${driveTarget}`],
+      ['file:C:\\vendor\\ms', false, `file:${driveTarget}`],
+      ['link:\\vendor\\ms', false, isWindows ? 'link:\\vendor\\ms' : 'link:../../common/temp/vendor/ms']
     ] as const)(
       'checks promoted peer path %s with excludeLinksFromLockfile=%s',
       async (override, excludeLinksFromLockfile, expected) => {
@@ -1177,11 +1180,14 @@ snapshots:
       ['11.27.1', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
       ['11.27.1', 'link:~/vendor/tool', 'link:../../common/temp/~/vendor/tool', true],
       ['11.27.1', 'file:~\\vendor\\tool.tgz', 'file:~\\vendor\\tool.tgz', false],
-      ['10.27.0', 'file:C:\\vendor\\tool', 'file:C:\\vendor\\tool', false],
+      ['10.27.0', 'file:C:\\vendor\\tool', 'file:C:\\vendor\\tool', !isWindows],
+      ['10.27.0', 'file:C:\\vendor\\tool', 'file:../../common/temp/C:/vendor/tool', isWindows],
+      ['11.29.0', 'link:C:/vendor/tool', 'link:C:/vendor/tool', !isWindows],
+      ['11.29.0', 'link:C:/vendor/tool', 'link:../../common/temp/C:/vendor/tool', isWindows],
       ['11.27.0', '\\vendor\\tool', '\\vendor\\tool', false],
-      ['11.27.1', '\\vendor\\tool', '/vendor/tool', false],
-      ['11.29.0', '\\\\srv\\share\\tool', '//srv/share/tool', false],
-      ['11.29.0', '\\\\srv\\share\\tool', '\\\\srv\\share\\tool', true],
+      ['11.27.1', '\\vendor\\tool', '/vendor/tool', !isWindows],
+      ['11.29.0', '\\\\srv\\share\\tool', '//srv/share/tool', !isWindows],
+      ['11.29.0', '\\\\srv\\share\\tool', '\\\\srv\\share\\tool', isWindows],
       ['12.5.0', '\\vendor\\tool', '\\vendor\\tool', false],
       ['12.6.0', '\\vendor\\tool', '/vendor/tool', false],
       ['12.15.0', 'C:\\vendor\\tool', 'C:\\vendor\\tool', false],

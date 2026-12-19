@@ -1259,6 +1259,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         excludeLinksFromLockfile = this.getEffectiveLinkExclusion(configured);
       }
 
+      // JS PNPM uses the host's path rules. PNPM 12 also recognizes Windows roots on POSIX.
+      const isPnpm12: boolean = semver.gte(pnpmVersion, '12.0.0');
+      const { isAbsolute, sep } = isPnpm12 ? path.win32 : path;
       const shadowedDevDependencies: Set<string> = new Set();
       for (const dependency of allDependencies) {
         const { name, version } = dependency;
@@ -1285,7 +1288,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         const isPeer: boolean = dependencyType === DependencyType.Peer;
         const isLink: boolean = !isPeer && (override ?? version).startsWith('link:');
         const excludeLink: boolean = isLink && excludeLinksFromLockfile;
-        const allowRetainedLink: boolean = excludeLink && semver.lt(pnpmVersion, '12.0.0');
+        const allowRetainedLink: boolean = excludeLink && !isPnpm12;
         if (allowRetainedLink) {
           // PNPM 10/11 filters links after applying precedence, even if the lockfile retained the link.
           shadowedDevDependencies.add(name);
@@ -1358,7 +1361,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           let expected: string = override ?? (isLink ? version : Path.convertToSlashes(version));
           const isBarePath: boolean =
             !!override &&
-            /^[./\\]/.test(override) &&
+            (override[0] === '.' || override[0] === '/' || override[0] === sep) &&
             semver.satisfies(pnpmVersion, '>=11.27.1 <12 || >=12.6.0');
           if (override && (isBarePath || override.startsWith('file:') || override.startsWith('link:'))) {
             const protocol: string = isBarePath ? '' : override.slice(0, 5);
@@ -1367,10 +1370,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               protocol === 'link:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
             // PNPM 12 normalizes absolute file:/link: targets, but not bare drive-letter paths.
             if (
-              (!legacyLink && path.win32.isAbsolute(target)) ||
+              (!legacyLink && isAbsolute(target)) ||
               (/^~[\\/]/.test(target) && semver.gte(pnpmVersion, '11.27.1'))
             ) {
-              if (isBarePath || semver.gte(pnpmVersion, '12.0.0')) {
+              if (isBarePath || isPnpm12) {
                 expected = Path.convertToSlashes(override);
               }
             } else {
@@ -1380,7 +1383,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               expected =
                 protocol === 'file:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6
                   ? `file:${absoluteTarget}`
-                  : protocol + Path.convertToSlashes(path.relative(project.projectFolder, absoluteTarget));
+                  : protocol + path.relative(project.projectFolder, absoluteTarget).replace(/[\\/]+/g, '/');
               if (isBarePath && !expected.startsWith('.')) {
                 // A bare child path needs "./" so it cannot be read as a hosted Git shorthand.
                 expected = expected ? `./${expected}` : '.';
