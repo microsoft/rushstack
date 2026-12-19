@@ -13,7 +13,6 @@ import {
   SubprocessTerminator,
   FileConstants,
   type IPackageJson,
-  InternalError,
   JsonFile
 } from '@rushstack/node-core-library';
 import { TerminalStreamWritable, type ITerminal, TerminalProviderSeverity } from '@rushstack/terminal';
@@ -62,7 +61,9 @@ enum StorybookCliVersion {
   STORYBOOK6 = 'storybook6',
   STORYBOOK7 = 'storybook7',
   STORYBOOK8 = 'storybook8',
-  STORYBOOK9 = 'storybook9'
+  STORYBOOK9 = 'storybook9',
+  STORYBOOK10 = 'storybook10',
+  STORYBOOK11 = 'storybook11'
 }
 
 /**
@@ -116,6 +117,10 @@ export interface IStorybookPluginOptions {
    *    "sb build" for static builds, or "sb dev" for dev server mode.
    *     The output folder will be specified using the "--output-dir" CLI parameter.
    *
+   * - "storybook8", "storybook9", "storybook10", "storybook11": Heft invokes the "storybook"
+   *    package's CLI with "build" or "dev". Storybook 10 and 11 dev servers run in a subprocess
+   *    to support their asynchronous ES module entry points.
+   *
    *  @defaultValue `storybook7`
    */
   cliCallingConvention?: `${StorybookCliVersion}`;
@@ -125,8 +130,8 @@ export interface IStorybookPluginOptions {
    * It will be resolved from the folder of your storykit package.
    *
    * @defaultValue
-   *  The default is `@storybook/cli` when `cliCallingConvention` is  `storybook7`
-   *  and `@storybook/react` when `cliCallingConvention` is  `storybook6`
+   *  The default is `@storybook/react` for `storybook6`, `@storybook/cli` for `storybook7`,
+   *  and `storybook` for `storybook8` through `storybook11`.
    */
   cliPackageName?: string;
 
@@ -224,6 +229,20 @@ const DEFAULT_STORYBOOK_CLI_CONFIG: Record<StorybookCliVersion, IStorybookCliCal
       watch: ['sb', 'dev'],
       build: ['sb', 'build']
     }
+  },
+  [StorybookCliVersion.STORYBOOK10]: {
+    packageName: 'storybook',
+    command: {
+      watch: ['sb', 'dev'],
+      build: ['sb', 'build']
+    }
+  },
+  [StorybookCliVersion.STORYBOOK11]: {
+    packageName: 'storybook',
+    command: {
+      watch: ['sb', 'dev'],
+      build: ['sb', 'build']
+    }
   }
 };
 
@@ -235,6 +254,9 @@ const PORT_FLAG_NAME: '--port' = '--port';
 
 /** @public */
 export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPluginOptions> {
+  #devServerProcess: child_process.ChildProcess | undefined;
+  #devServerCleanupError: Error | undefined;
+
   /**
    * Generate typings for Sass files before TypeScript compilation.
    */
@@ -309,6 +331,10 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
       );
 
       taskSession.hooks.run.tapPromise(PLUGIN_NAME, async (runOptions: IHeftTaskRunHookOptions) => {
+        if (this.#isDevServerRunning()) {
+          return;
+        }
+
         const runStorybookOptions: IRunStorybookOptions = await this.#prepareStorybookAsync({
           logger,
           taskSession,
@@ -361,6 +387,7 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
       storykitFolderPath = Import.resolvePackage({
         packageName: storykitPackageName,
         baseFolderPath: heftConfiguration.buildFolderPath,
+        allowSelfReference: true,
         useNodeJSResolver: true
       });
     } catch (ex) {
@@ -385,8 +412,8 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
     logger.terminal.writeVerboseLine(`Found "${cliPackageName}" in ` + storyBookCliPackage);
 
     const storyBookPackagePackageJsonFile: string = path.join(storyBookCliPackage, FileConstants.PackageJson);
-    const packageJson: IPackageJson = await JsonFile.loadAsync(storyBookPackagePackageJsonFile);
-    if (!packageJson.bin) {
+    const { bin }: IPackageJson = await JsonFile.loadAsync(storyBookPackagePackageJsonFile);
+    if (!bin) {
       throw new Error(
         `The cli package "${cliPackageName}" does not provide a 'bin' executables in the 'package.json'`
       );
@@ -394,32 +421,25 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
 
     const [moduleExecutableName, ...moduleDefaultArgs] = storyBookCliConfig.command[buildMode];
     const modulePath: string | undefined = (() => {
-      if (storybookCliVersion === StorybookCliVersion.STORYBOOK9 && typeof packageJson.bin === 'string') {
-        return packageJson.bin;
+      if (typeof bin === 'object') {
+        return bin[moduleExecutableName];
       }
 
-      if (typeof packageJson.bin !== 'string') {
-        return packageJson.bin[moduleExecutableName];
-      } else {
-        throw new Error(
-          `The cli package "${cliPackageName}" provides a 'bin' executables in the 'package.json' but it is a string`
-        );
+      if (
+        storybookCliVersion === StorybookCliVersion.STORYBOOK9 ||
+        storybookCliVersion === StorybookCliVersion.STORYBOOK10 ||
+        storybookCliVersion === StorybookCliVersion.STORYBOOK11
+      ) {
+        return bin;
       }
+
+      throw new Error(
+        `The cli package "${cliPackageName}" provides a 'bin' executables in the 'package.json' but it is a string`
+      );
     })();
     logger.terminal.writeVerboseLine(
       `Found storybook "${modulePath}" for "${buildMode}" mode in "${cliPackageName}"`
     );
-
-    // Example: "/path/to/my-project/node_modules/my-storykit/node_modules"
-    const storykitModuleFolderPath: string = `${storykitFolderPath}/node_modules`;
-    const storykitModuleFolderExists: boolean = await FileSystem.existsAsync(storykitModuleFolderPath);
-    if (!storykitModuleFolderExists) {
-      throw new Error(
-        `The ${taskSession.taskName} task cannot start because the storykit module folder does not exist:\n` +
-          storykitModuleFolderPath +
-          '\nDid you forget to install it?'
-      );
-    }
 
     // We only want to specify a different output dir when operating in build mode
     const outputFolder: string | undefined =
@@ -446,21 +466,35 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
     // Example: "/path/to/my-project/.storybook"
     const dotStorybookFolderPath: string = `${heftConfiguration.buildFolderPath}/.storybook`;
     await FileSystem.ensureFolderAsync(dotStorybookFolderPath);
-
-    // Example: "/path/to/my-project/.storybook/node_modules"
     const dotStorybookModuleFolderPath: string = `${dotStorybookFolderPath}/node_modules`;
 
-    // Example:
-    //   LINK FROM: "/path/to/my-project/.storybook/node_modules"
-    //   TARGET:    "/path/to/my-project/node_modules/my-storykit/node_modules"
-    //
-    // For node_modules links it's standard to use createSymbolicLinkJunction(), which avoids
-    // administrator elevation on Windows; on other operating systems it will create a symbolic link.
-    await FileSystem.createSymbolicLinkJunctionAsync({
-      newLinkPath: dotStorybookModuleFolderPath,
-      linkTargetPath: storykitModuleFolderPath,
-      alreadyExistsBehavior: AlreadyExistsBehavior.Overwrite
-    });
+    if (storykitPackageName === heftConfiguration.projectPackageJson.name) {
+      try {
+        if ((await FileSystem.getLinkStatisticsAsync(dotStorybookModuleFolderPath)).isSymbolicLink()) {
+          await FileSystem.deleteFileAsync(dotStorybookModuleFolderPath);
+        }
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error as Error)) {
+          throw error;
+        }
+      }
+    } else {
+      const storykitModuleFolderPath: string = `${storykitFolderPath}/node_modules`;
+      if (!(await FileSystem.existsAsync(storykitModuleFolderPath))) {
+        throw new Error(
+          `The ${taskSession.taskName} task cannot start because the storykit module folder does not exist:\n` +
+            storykitModuleFolderPath +
+            '\nDid you forget to install it?'
+        );
+      }
+
+      // Separate storykits supply .storybook dependencies; self-storykits use normal Node resolution.
+      await FileSystem.createSymbolicLinkJunctionAsync({
+        newLinkPath: dotStorybookModuleFolderPath,
+        linkTargetPath: storykitModuleFolderPath,
+        alreadyExistsBehavior: AlreadyExistsBehavior.Overwrite
+      });
+    }
 
     return {
       ...options,
@@ -524,7 +558,7 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
       storybookArgs.push('--docs');
     }
 
-    if (isServeMode && isNoOpenMode) {
+    if (isServeMode && isNoOpenMode && storybookCliVersion !== StorybookCliVersion.STORYBOOK11) {
       storybookArgs.push('--no-open');
     }
 
@@ -541,7 +575,11 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
       storybookEnv.STORYBOOK_DISABLE_TELEMETRY = '1';
     }
 
-    if (isServeMode) {
+    if (
+      isServeMode &&
+      storybookCliVersion !== StorybookCliVersion.STORYBOOK10 &&
+      storybookCliVersion !== StorybookCliVersion.STORYBOOK11
+    ) {
       // Instantiate storybook runner synchronously for incremental builds
       // this ensure that the process is not killed when heft watcher detects file changes
       this.#invokeSync(
@@ -557,7 +595,8 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
         resolvedModulePath,
         storybookArgs,
         workingDirectory,
-        storybookEnv
+        storybookEnv,
+        isServeMode
       );
     }
   }
@@ -574,8 +613,13 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
     command: string,
     args: string[],
     cwd: string,
-    env: NodeJS.ProcessEnv
+    env: NodeJS.ProcessEnv,
+    isServeMode: boolean = false
   ): Promise<void> {
+    if (isServeMode && this.#isDevServerRunning()) {
+      return;
+    }
+
     return await new Promise<void>((resolve, reject) => {
       const forkedProcess: child_process.ChildProcess = child_process.fork(command, args, {
         execArgv: process.execArgv,
@@ -585,13 +629,100 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
         ...SubprocessTerminator.RECOMMENDED_OPTIONS
       });
 
-      SubprocessTerminator.killProcessTreeOnExit(forkedProcess, SubprocessTerminator.RECOMMENDED_OPTIONS);
+      let hasSpawned: boolean = false;
+      let hasReportedError: boolean = false;
+      let hasProcessEnded: boolean = false;
 
-      const childPid: number | undefined = forkedProcess.pid;
-      if (childPid === undefined) {
-        throw new InternalError(`Failed to spawn child process`);
+      const clearDevServer: () => void = () => {
+        if (this.#devServerProcess === forkedProcess) {
+          this.#devServerProcess = undefined;
+        }
+      };
+
+      const reportError: (error: Error) => void = (error) => {
+        if (!hasReportedError) {
+          hasReportedError = true;
+          if (isServeMode && hasSpawned) {
+            logger.emitError(error);
+          } else {
+            reject(error);
+          }
+        }
+      };
+
+      const onProcessEnd: (exitCode: number | null, signal: NodeJS.Signals | null) => void = (
+        exitCode,
+        signal
+      ) => {
+        if (hasProcessEnded) {
+          return;
+        }
+
+        hasProcessEnded = true;
+        if (isServeMode && hasSpawned && process.platform !== 'win32' && forkedProcess.pid !== undefined) {
+          try {
+            // SubprocessTerminator skips exited leaders, but their process groups may still have workers.
+            process.kill(-forkedProcess.pid, 'SIGKILL');
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+              const cleanupError: Error = new Error(
+                `Unable to terminate the Storybook dev server process group ${forkedProcess.pid}. ` +
+                  'Stop its remaining processes before restarting Heft.',
+                { cause: error }
+              );
+              this.#devServerCleanupError = cleanupError;
+              reportError(cleanupError);
+              return;
+            }
+          }
+        }
+
+        clearDevServer();
+        if (isServeMode) {
+          const reason: string = signal ? `terminated by signal ${signal}` : `exited with code ${exitCode}`;
+          reportError(
+            new Error(
+              `Storybook dev server (PID ${forkedProcess.pid}) unexpectedly ${reason}. ` +
+                'It will restart on the next Heft rebuild.'
+            )
+          );
+        } else if (exitCode) {
+          reportError(new Error(`Storybook exited with code ${exitCode}`));
+        } else if (signal) {
+          reportError(new Error(`Storybook terminated by signal ${signal}`));
+        } else if (!hasReportedError) {
+          resolve();
+        }
+      };
+
+      forkedProcess.on('error', (error: Error) => {
+        if (!hasSpawned) {
+          clearDevServer();
+        }
+
+        reportError(new Error(`Storybook returned error: ${error.message}`, { cause: error }));
+      });
+
+      forkedProcess.once('spawn', () => {
+        hasSpawned = true;
+        logger.terminal.writeVerboseLine(`Started storybook process #${forkedProcess.pid}`);
+        if (isServeMode) {
+          resolve();
+        }
+      });
+
+      forkedProcess.once('exit', (exitCode: number | null, signal: NodeJS.Signals | null) => {
+        if (isServeMode) {
+          onProcessEnd(exitCode, signal);
+        }
+      });
+      forkedProcess.once('close', onProcessEnd);
+
+      if (isServeMode) {
+        this.#devServerProcess = forkedProcess;
       }
-      logger.terminal.writeVerboseLine(`Started storybook process #${childPid}`);
+
+      SubprocessTerminator.killProcessTreeOnExit(forkedProcess, SubprocessTerminator.RECOMMENDED_OPTIONS);
 
       // Apply the pipe here instead of doing it in the forked process args due to a bug in Node
       // We will output stderr to the normal stdout stream since all output is piped through
@@ -601,28 +732,8 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
         terminal,
         severity: TerminalProviderSeverity.log
       });
-      forkedProcess.stdout!.pipe(terminalOutStream);
-      forkedProcess.stderr!.pipe(terminalOutStream);
-
-      let processFinished: boolean = false;
-      forkedProcess.on('error', (error: Error) => {
-        processFinished = true;
-        reject(new Error(`Storybook returned error: ${error}`));
-      });
-
-      forkedProcess.on('close', (exitCode: number | null, signal: NodeJS.Signals | null) => {
-        if (processFinished) {
-          return;
-        }
-        processFinished = true;
-        if (exitCode) {
-          reject(new Error(`Storybook exited with code ${exitCode}`));
-        } else if (signal) {
-          reject(new Error(`Storybook terminated by signal ${signal}`));
-        } else {
-          resolve();
-        }
-      });
+      forkedProcess.stdout?.pipe(terminalOutStream);
+      forkedProcess.stderr?.pipe(terminalOutStream);
     });
   }
 
@@ -676,5 +787,14 @@ export default class StorybookPlugin implements IHeftTaskPlugin<IStorybookPlugin
 
   #getStorybookVersion(options: IStorybookPluginOptions): `${StorybookCliVersion}` {
     return options.cliCallingConvention ?? DEFAULT_STORYBOOK_VERSION;
+  }
+
+  #isDevServerRunning(): boolean {
+    if (this.#devServerCleanupError) {
+      throw this.#devServerCleanupError;
+    }
+
+    const child: child_process.ChildProcess | undefined = this.#devServerProcess;
+    return child !== undefined && child.exitCode === null && child.signalCode === null;
   }
 }

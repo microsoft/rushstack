@@ -1,0 +1,23 @@
+{
+  "name": "heft-storybook-v10-test",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Regression test for the Heft Storybook 10 integration",
+  "scripts": {
+    "build": "heft build --clean --storybook",
+    "storybook": "heft build-watch --serve --storybook --no-open",
+    "_phase:build": "heft run --only build -- --clean --storybook"
+  },
+  "devDependencies": {
+    "@rushstack/heft": "workspace:*",
+    "@rushstack/heft-storybook-plugin": "workspace:*",
+    "@rushstack/heft-webpack5-plugin": "workspace:*",
+    "@storybook/react-webpack5": "10.6.10",
+    "react": "~19.2.3",
+    "react-dom": "~19.2.3",
+    "storybook": "10.6.10",
+    "typescript": "6.0.3",
+    "webpack": "~5.113.0"
+  }
+}
