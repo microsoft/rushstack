@@ -594,6 +594,43 @@ describe(PnpmOptionsConfiguration.name, () => {
       await expect(pnpmConfiguration._checkGlobalAllowBuildsUpdateAsync({})).resolves.toBeUndefined();
     });
 
+    it.each([
+      {
+        settingName: 'globalOnlyBuiltDependencies',
+        emptyValue: [],
+        updateAsync: (pnpmConfiguration: PnpmOptionsConfiguration) =>
+          pnpmConfiguration.updateGlobalOnlyBuiltDependenciesAsync([])
+      },
+      {
+        settingName: 'globalAllowBuilds',
+        emptyValue: {},
+        updateAsync: (pnpmConfiguration: PnpmOptionsConfiguration) =>
+          pnpmConfiguration.updateGlobalAllowBuildsAsync({})
+      }
+    ])(
+      'saves an empty $settingName that it was asked to save',
+      async ({
+        settingName,
+        emptyValue,
+        updateAsync
+      }: {
+        settingName: string;
+        emptyValue: unknown;
+        updateAsync: (pnpmConfiguration: PnpmOptionsConfiguration) => Promise<void>;
+      }) => {
+        const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
+
+        await updateAsync(pnpmConfiguration);
+
+        expect(await JsonFile.loadAsync(testConfigPath)).toEqual({
+          useWorkspaces: true,
+          [settingName]: emptyValue
+        });
+        // What Rush saved is not a change that somebody else made
+        expect(pnpmConfiguration._getBuildSettingsChangedOnDisk()).toEqual([]);
+      }
+    );
+
     describe('in a file that extends another file', () => {
       const PARENT_CONFIG_PATH: string = `${TEST_TEMP_FOLDER}/base.json`;
       const CHILD_CONFIG_PATH: string = `${TEST_TEMP_FOLDER}/subspace/pnpm-config.json`;
@@ -804,19 +841,32 @@ describe(PnpmOptionsConfiguration.name, () => {
         ).toBeUndefined();
       });
 
-      it('does not bring back an inherited list that the file hides when it adds to the legacy list', async () => {
-        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
-          { globalOnlyBuiltDependencies: ['esbuild'] },
-          { globalOnlyBuiltDependencies: null }
-        );
-        const childContent: string = await FileSystem.readFileAsync(CHILD_CONFIG_PATH);
+      it.each([{ inheritedList: ['esbuild'] }, { inheritedList: [] }])(
+        'keeps hiding the inherited list $inheritedList when it adds to the legacy list that the file hides',
+        async ({ inheritedList }: { inheritedList: string[] }) => {
+          const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+            { globalOnlyBuiltDependencies: inheritedList },
+            { globalOnlyBuiltDependencies: null }
+          );
 
-        await expect(pnpmConfiguration.updateGlobalOnlyBuiltDependenciesAsync(['node-gyp'])).rejects.toThrow(
-          /"globalOnlyBuiltDependencies".*hides.*file that it extends/
-        );
+          await pnpmConfiguration._checkGlobalOnlyBuiltDependenciesUpdateAsync([]);
+          await pnpmConfiguration.updateGlobalOnlyBuiltDependenciesAsync(['node-gyp']);
 
-        expect(await FileSystem.readFileAsync(CHILD_CONFIG_PATH)).toEqual(childContent);
-      });
+          expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+            extends: '../base.json',
+            '$globalOnlyBuiltDependencies.inheritanceType': 'replace',
+            globalOnlyBuiltDependencies: ['node-gyp']
+          });
+          expect(TestUtilities.stripAnnotations(loadChild().globalOnlyBuiltDependencies)).toEqual([
+            'node-gyp'
+          ]);
+          // A package that the other file lists later stays hidden as well
+          await JsonFile.saveAsync({ globalOnlyBuiltDependencies: ['from-parent'] }, PARENT_CONFIG_PATH);
+          expect(TestUtilities.stripAnnotations(loadChild().globalOnlyBuiltDependencies)).toEqual([
+            'node-gyp'
+          ]);
+        }
+      );
 
       it('migrates the legacy lists that the file itself defines', async () => {
         const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
@@ -1133,6 +1183,93 @@ describe(PnpmOptionsConfiguration.name, () => {
         expect(TestUtilities.stripAnnotations(pnpmConfiguration.pnpmWorkspaceSettings)).toEqual(
           expectedSettings
         );
+      });
+
+      it('keeps hiding the ignored packages of the other file when it adds ignored packages while there are none', async () => {
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          { pnpmWorkspaceSettings: { ignoredBuiltDependencies: [] } },
+          {
+            '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+            pnpmWorkspaceSettings: { ignoredBuiltDependencies: null }
+          }
+        );
+
+        await pnpmConfiguration._addIgnoredBuiltDependenciesAsync(['declined']);
+
+        expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+          extends: '../base.json',
+          '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+          pnpmWorkspaceSettings: {
+            '$ignoredBuiltDependencies.inheritanceType': 'replace',
+            ignoredBuiltDependencies: ['declined']
+          }
+        });
+        // A package that the other file ignores later stays hidden
+        await JsonFile.saveAsync(
+          { pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['from-parent'] } },
+          PARENT_CONFIG_PATH
+        );
+        expect(TestUtilities.stripAnnotations(loadChild().pnpmWorkspaceSettings)).toEqual({
+          ignoredBuiltDependencies: ['declined']
+        });
+      });
+
+      it('does not pass the inheritance types that the other file no longer uses to PNPM', async () => {
+        await loadChildAsync(
+          { useWorkspaces: true },
+          {
+            '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+            pnpmWorkspaceSettings: {
+              '$ignoredBuiltDependencies.inheritanceType': 'replace',
+              ignoredBuiltDependencies: ['declined'],
+              nested: { '$list.inheritanceType': 'append', list: ['entry'] }
+            }
+          }
+        );
+
+        expect(TestUtilities.stripAnnotations(loadChild().pnpmWorkspaceSettings)).toEqual({
+          ignoredBuiltDependencies: ['declined'],
+          nested: { list: ['entry'] }
+        });
+      });
+
+      it('verifies the new content in a private folder, without changing or adding files next to the file', async () => {
+        // A file that the verification copy would have used, and that the file extends
+        const parentFilename: string = `pnpm-config.${process.pid}.verify.json`;
+        const parentPath: string = `${path.dirname(CHILD_CONFIG_PATH)}/${parentFilename}`;
+        await JsonFile.saveAsync({ globalAllowBuilds: { old: true } }, parentPath, {
+          ensureFolderExists: true
+        });
+        await JsonFile.saveAsync({ extends: `./${parentFilename}` }, CHILD_CONFIG_PATH);
+        const parentContent: string = await FileSystem.readFileAsync(parentPath);
+        const pnpmConfiguration: PnpmOptionsConfiguration = loadChild();
+
+        const originalLoad: typeof PnpmOptionsConfiguration.loadFromJsonFileOrThrow =
+          PnpmOptionsConfiguration.loadFromJsonFileOrThrow.bind(PnpmOptionsConfiguration);
+        const folderItemsSeenByLoads: string[][] = [];
+        const loadSpy: jest.SpyInstance = jest
+          .spyOn(PnpmOptionsConfiguration, 'loadFromJsonFileOrThrow')
+          .mockImplementation((jsonFilePath: string, commonTempFolder: string) => {
+            folderItemsSeenByLoads.push(
+              FileSystem.readFolderItemNames(path.dirname(CHILD_CONFIG_PATH)).sort()
+            );
+            return originalLoad(jsonFilePath, commonTempFolder);
+          });
+        try {
+          await pnpmConfiguration.updateGlobalAllowBuildsAsync({ old: true, probe: true });
+        } finally {
+          loadSpy.mockRestore();
+        }
+
+        expect(folderItemsSeenByLoads.length).toBeGreaterThan(0);
+        for (const folderItems of folderItemsSeenByLoads) {
+          expect(folderItems).toEqual([parentFilename, 'pnpm-config.json'].sort());
+        }
+        expect(await FileSystem.readFileAsync(parentPath)).toEqual(parentContent);
+        expect(TestUtilities.stripAnnotations(loadChild().globalAllowBuilds)).toEqual({
+          old: true,
+          probe: true
+        });
       });
     });
 

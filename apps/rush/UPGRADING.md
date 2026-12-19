@@ -24,16 +24,24 @@ the new field.
    `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`; PNPM 10 does not build a package that is
    already installed when its approval changes, so run `rush install --purge` afterwards (or migrate to
    `globalAllowBuilds` with PNPM 10.26 or newer). The command stops before running PNPM if it could not
-   record the result, for example for `globalNeverBuiltDependencies` without
-   `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy list that a file it `extends` defines
-   (even one that is not a list) would become visible again. An `inheritanceType` that you set on
-   these settings is honored (`replace` is kept, `merge` keeps the entries and `null` masks that the file
-   has, and a setting that the file hides with `null` is written with `replace`, so that it does not
-   bring back what the file hid). The `inheritanceType` is removed together with a setting that the
-   command removes, and the settings that the file `extends` are not validated on their own, only
-   the merged result. Before it changes the file, Rush loads the new content with the real loader
-   and refuses to save it unless the settings that result from merging it with the files that it
-   `extends` are exactly the requested ones.
+   record the result, for example when `pnpm-config.json` cannot be written, for
+   `globalNeverBuiltDependencies` without `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy
+   list that a file it `extends` defines (even one that is not a list) would become visible again. If
+   saving fails after PNPM ran, the command fails and lists what PNPM recorded, so that you can add it
+   yourself; running the command again may not ask about the same packages. An `inheritanceType`
+   that you set on these settings is honored (`replace` is kept, `merge` keeps the entries and `null`
+   masks that the file has). A list, map or `pnpmWorkspaceSettings` that the file hides with `null`,
+   including `ignoredBuiltDependencies` hidden inside merged `pnpmWorkspaceSettings`, is written with
+   `replace` when it gets a value, even if the inherited value is empty, so that it keeps hiding what
+   the file `extends`, also entries that are added there later. The `inheritanceType` is removed
+   together with a setting that the command removes, and the settings that the file `extends` are not
+   validated on their own, only the merged result. Rush does not pass `$<name>.inheritanceType` keys
+   in `pnpmWorkspaceSettings` to PNPM, even when the file that it `extends` no longer defines the
+   settings that they apply to. Before it changes the file, Rush loads the new content with the real
+   loader from a private temporary folder (it creates no file next to `pnpm-config.json`) and refuses
+   to save it unless the settings that result from merging it with the files that it `extends` are
+   exactly the requested ones. An explicit empty list or map is saved as such, because it is not the
+   same as no setting.
    See the credential migration below for private registries.
 2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
    `gitBranchLockfile`, or `mergeGitBranchLockfilesBranchPattern` in `pnpmWorkspaceSettings`.

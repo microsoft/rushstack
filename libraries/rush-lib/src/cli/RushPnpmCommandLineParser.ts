@@ -536,6 +536,7 @@ export class RushPnpmCommandLineParser {
           // Reject before PNPM runs, because it would run the approved build scripts without Rush recording them
           const approveBuildsPnpmOptions: PnpmOptionsConfiguration =
             this.#getApproveBuildsPnpmOptionsOrThrow();
+          await approveBuildsPnpmOptions._checkCanSaveAsync();
           const isPnpm11OrNewer: boolean =
             parseInt(this.#rushConfiguration.packageManagerToolVersion, 10) >= 11;
           if (
@@ -1015,14 +1016,20 @@ export class RushPnpmCommandLineParser {
 
       let isChanged: boolean = false;
       if (approvals.length > 0) {
-        await pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...currentOnly, ...approvals]);
+        await this.#saveDecisionsAsync(
+          approvals.map((packageName) => `"${packageName}": true`),
+          () => pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...currentOnly, ...approvals])
+        );
         isChanged = true;
       }
       if (denials.length > 0) {
         // "globalNeverBuiltDependencies" cannot be combined with "globalOnlyBuiltDependencies" in PNPM 10.
         // The install decides whether the settings apply, and it uses the setting of the whole repository.
         if (this.#rushConfiguration.pnpmOptions.useWorkspaces && semver.gte(pnpmVersion, '10.6.0')) {
-          await pnpmOptions._addIgnoredBuiltDependenciesAsync(denials);
+          await this.#saveDecisionsAsync(
+            denials.map((packageName) => `"${packageName}": false`),
+            () => pnpmOptions._addIgnoredBuiltDependenciesAsync(denials)
+          );
           isChanged = true;
         } else {
           this.#terminal.writeWarningLine(
@@ -1094,7 +1101,9 @@ export class RushPnpmCommandLineParser {
     this.#throwIfBuildSettingsChanged(pnpmOptions, newDecisions);
 
     // Update allowBuilds to pnpm configuration file
-    await pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds);
+    await this.#saveDecisionsAsync(newDecisions, () =>
+      pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds)
+    );
 
     // Rerun installation to update
     await this.#doRushUpdateAsync();
@@ -1124,8 +1133,19 @@ export class RushPnpmCommandLineParser {
       throw new Error(
         `The ${changedSettings.map((name) => `"${name}"`).join(', ')} in ` +
           `${pnpmOptions.jsonFilename ?? RushConstants.pnpmConfigFilename} changed while PNPM was running, so ` +
-          `Rush did not save the decisions of PNPM, which would overwrite that change.  PNPM recorded ` +
-          `${decisions.join(', ')}.  Run the command again, or add them to the file yourself.`
+          `Rush did not save the decisions of PNPM, which would overwrite that change.  ` +
+          getUnsavedDecisionsAdvice(decisions)
+      );
+    }
+  }
+
+  // PNPM has already recorded its decisions when Rush saves them, so a failure must say what to save
+  async #saveDecisionsAsync(decisions: readonly string[], saveAsync: () => Promise<void>): Promise<void> {
+    try {
+      await saveAsync();
+    } catch (e) {
+      throw new Error(
+        `Rush did not save the decisions of PNPM: ${(e as Error).message}  ${getUnsavedDecisionsAdvice(decisions)}`
       );
     }
   }
@@ -1212,6 +1232,15 @@ function getNeverBuiltDependenciesConflictMessage(): string {
     `"globalNeverBuiltDependencies" together with "globalOnlyBuiltDependencies".  Move the packages of ` +
     `"globalNeverBuiltDependencies" into "globalAllowBuilds" with the value false (PNPM 10.26.0 or newer) or ` +
     `into "ignoredBuiltDependencies" in "pnpmWorkspaceSettings", and remove "globalNeverBuiltDependencies".`
+  );
+}
+
+// PNPM already recorded its decisions in the files that Rush generated, so running "rush-pnpm approve-builds"
+// again may not ask about the same packages
+function getUnsavedDecisionsAdvice(decisions: readonly string[]): string {
+  return (
+    `PNPM recorded ${decisions.join(', ')}.  Add them to ${RushConstants.pnpmConfigFilename} yourself, ` +
+    'because running the command again may not ask about them.'
   );
 }
 

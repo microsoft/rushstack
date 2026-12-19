@@ -3,7 +3,7 @@
 
 import * as path from 'node:path';
 
-import { FileSystem, JsonFile } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, PosixModeBits } from '@rushstack/node-core-library';
 import { TestUtilities } from '@rushstack/heft-config-file';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
@@ -1231,7 +1231,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(context.terminalProvider.getWarningOutput()).not.toContain('Rush refreshed');
     });
 
-    it('fails when the approval could not be saved', async () => {
+    it('fails when the approval could not be saved, and names what PNPM recorded', async () => {
       const context: IApproveBuildsTestContext = await setupAsync({
         pnpmVersion: '12.24.0',
         pnpmConfig: { useWorkspaces: true }
@@ -1239,7 +1239,14 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       jest.spyOn(JsonFile, 'saveAsync').mockRejectedValue(new Error('disk full'));
 
       expect(await runAsync(context, 0)).toEqual({ exitCode: 1 });
-      expect(context.terminalProvider.getErrorOutput()).toContain('disk full');
+      const errorOutput: string = context.terminalProvider
+        .getErrorOutput({ normalizeSpecialCharacters: false })
+        .replace(/\s+/g, ' ');
+      expect(errorOutput).toContain('disk full');
+      // PNPM may not ask again, because it already recorded the approval in the generated files
+      expect(errorOutput).toContain(
+        `PNPM recorded "${TARBALL_SELECTOR}": true. Add them to pnpm-config.json yourself`
+      );
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
     });
 
@@ -1487,6 +1494,29 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       })
     ).rejects.toThrow(/cannot proceed without a pnpm-config\.json file/);
   });
+
+  // A superuser can write to a read-only file
+  (process.getuid?.() === 0 ? it.skip : it).each(['10.25.0', '12.24.0'])(
+    'is rejected before PNPM %s runs when pnpm-config.json cannot be written',
+    async (pnpmVersion: string) => {
+      await JsonFile.saveAsync({ useWorkspaces: true }, PNPM_CONFIG_FILENAME);
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${TEST_TEMP_FOLDER}/rush.json`
+      );
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: pnpmVersion });
+      FileSystem.changePosixModeBits(PNPM_CONFIG_FILENAME, PosixModeBits.AllRead);
+      try {
+        await expect(
+          RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds', '--yes'], {
+            rushConfiguration,
+            subspace: rushConfiguration.defaultSubspace
+          })
+        ).rejects.toThrow(/Cannot save .*pnpm-config\.json because it cannot be written/);
+      } finally {
+        FileSystem.changePosixModeBits(PNPM_CONFIG_FILENAME, PosixModeBits.AllRead + PosixModeBits.UserWrite);
+      }
+    }
+  );
 });
 
 describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () => {
