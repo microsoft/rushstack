@@ -30,7 +30,7 @@ describe(InstallAction.name, () => {
       rushConfiguration,
       cwd: rushConfiguration.rushJsonFolder,
       terminal: new Terminal(new StringBufferTerminalProvider()),
-      rushSession: { getReporter: () => undefined }
+      rushSession: { getReporter: () => undefined, hooks: { beforeInstall: { isUsed: () => false } } }
     } as unknown as RushCommandLineParser);
     Object.defineProperty(action.getFlagParameter('--resolution-only'), 'value', { value: resolutionOnly });
 

@@ -26,6 +26,7 @@ import { NodeJsCompatibility } from '../logic/NodeJsCompatibility';
 import { RushConstants } from '../logic/RushConstants';
 import { RushGlobalFolder } from '../api/RushGlobalFolder';
 import { PurgeManager } from '../logic/PurgeManager';
+import { acquireRepositoryLockAsync } from '../logic/RepositoryLockWait';
 import type { IBuiltInPluginConfiguration } from '../pluginFramework/PluginLoader/BuiltInPluginLoader';
 import type { BaseInstallManager } from '../logic/base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../logic/base/BaseInstallManagerTypes';
@@ -46,6 +47,13 @@ import { initializeDotEnv } from '../logic/dotenv';
 
 const RUSH_SKIP_CHECKS_PARAMETER: string = '--rush-skip-checks';
 const RUSH_PNPM_RECURSIVE_DEFAULT_COMMANDS: Set<string> = new Set(['outdated', 'why']);
+const RUSH_PNPM_UPDATE_COMMANDS: Set<string> = new Set([
+  'patch-commit',
+  'patch-remove',
+  'approve-builds',
+  'update',
+  'up'
+]);
 
 function _hasRecursiveFlag(pnpmArgs: string[]): boolean {
   return pnpmArgs.some((arg) => arg === '-r' || arg === '--recursive' || arg.startsWith('--recursive='));
@@ -86,7 +94,7 @@ export interface IRushPnpmCommandLineParserTestOptions {
   terminal: ITerminal;
 }
 
-function _reportErrorAndSetExitCode(error: Error, terminal: ITerminal, debugEnabled: boolean): never {
+function _reportError(error: Error, terminal: ITerminal, debugEnabled: boolean): void {
   if (!(error instanceof AlreadyReportedError)) {
     const prefix: string = 'ERROR: ';
     terminal.writeErrorLine('\n' + PrintUtilities.wrapWords(prefix + error.message));
@@ -97,7 +105,10 @@ function _reportErrorAndSetExitCode(error: Error, terminal: ITerminal, debugEnab
     // would show for an uncaught error
     terminal.writeErrorLine('\n' + error.stack);
   }
+}
 
+function _reportErrorAndSetExitCode(error: Error, terminal: ITerminal, debugEnabled: boolean): never {
+  _reportError(error, terminal, debugEnabled);
   process.exit(process.exitCode ?? 1);
 }
 
@@ -109,6 +120,7 @@ export class RushPnpmCommandLineParser {
   readonly #debugEnabled: boolean;
   #subspace: Subspace;
   readonly #doRushUpdateAsyncOverride: (() => Promise<void>) | undefined;
+  #mayHaveChangedOutputs: boolean = false;
 
   private constructor(
     options: IRushPnpmCommandLineParserOptions,
@@ -257,6 +269,20 @@ export class RushPnpmCommandLineParser {
   }
 
   /**
+   * Exercises the whole command, including the synchronization that follows it, with controlled dependencies.
+   * @internal
+   */
+  public static async _runForTestingAsync(testOptions: IRushPnpmCommandLineParserTestOptions): Promise<void> {
+    const parser: RushPnpmCommandLineParser = new RushPnpmCommandLineParser(
+      {},
+      testOptions.terminal,
+      false,
+      testOptions
+    );
+    await parser.executeAsync();
+  }
+
+  /**
    * Exercises post-execution synchronization with controlled dependencies.
    * @internal
    */
@@ -293,8 +319,37 @@ export class RushPnpmCommandLineParser {
     // promise exception), so we start with the assumption that the exit code is 1
     // and set it to 0 only on success.
     process.exitCode = 1;
-    await this.#executeAsync();
+    try {
+      if (!this.#commandName || !RUSH_PNPM_UPDATE_COMMANDS.has(this.#commandName)) {
+        await this.#executeAndSyncAsync();
+        return;
+      }
 
+      // Rush installs can temporarily stage another variant's lockfiles. Hold the same lock
+      // through both PNPM and any Rush update triggered by synchronizing its changes.
+      const { lock } = await acquireRepositoryLockAsync({
+        lockFolder: this.#rushConfiguration.commonTempFolder,
+        wait: undefined,
+        terminal: this.#terminal
+      });
+      if (!lock) {
+        throw new Error('Another Rush command is already running in this repository.');
+      }
+      try {
+        await this.#executeAndSyncAsync();
+      } finally {
+        // Preserve the daemon's invalidation signal for earlier native commands and this one.
+        lock.release(!lock.dirtyWhenAcquired && !this.#mayHaveChangedOutputs);
+      }
+    } catch (error) {
+      // PNPM may have succeeded, but the command also needs to record and apply its decisions.
+      process.exitCode = 1;
+      _reportError(error as Error, this.#terminal, this.#debugEnabled);
+    }
+  }
+
+  async #executeAndSyncAsync(): Promise<void> {
+    await this.#executeAsync();
     if (process.exitCode === 0) {
       await this.#postExecuteAsync();
     }
@@ -605,6 +660,8 @@ export class RushPnpmCommandLineParser {
       }
     }
 
+    // A failed PNPM command can also have modified node_modules.
+    this.#mayHaveChangedOutputs = true;
     try {
       const { exitCode } = await Utilities.executeCommandAsync({
         command: rushConfiguration.packageManagerToolFilename,

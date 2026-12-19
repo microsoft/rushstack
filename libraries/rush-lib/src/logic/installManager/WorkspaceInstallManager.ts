@@ -46,6 +46,7 @@ import { FlagFile } from '../../api/FlagFile';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import {
   checkExternalVirtualStoreLayoutAsync,
+  readIsolatedPnpmLayoutAsync,
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
@@ -586,7 +587,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       recheckLockfileSettings = !!this.options.beforeInstallAsync && needsUpdate;
     }
 
-    const checkExternalStore: boolean = pnpmMajor === 12 && !!previousLayout?.isExternal;
+    const checkExternalStore: boolean =
+      pnpmMajor === 12 &&
+      !!this.#directLinks &&
+      (!!previousLayout?.isExternal || !!this.options.beforeInstallAsync);
     let validateBeforeInstallAsync: (() => Promise<void>) | undefined;
     if (recheckLockfileSettings || checkExternalStore) {
       validateBeforeInstallAsync = async () => {
@@ -595,18 +599,29 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           : this.#getPackageManagerEnvironment(subspace);
         if (checkExternalStore) {
           const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-          await checkExternalVirtualStoreLayoutAsync(
-            workingDirectory,
-            (key) =>
-              Utilities.executeCommandAndCaptureOutputAsync({
-                command: this.rushConfiguration.packageManagerToolFilename,
-                args: ['config', 'get', '--json', key],
-                workingDirectory,
-                environment,
-                ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
-              }),
-            previousLayout
-          );
+          const getConfigAsync = (key: string): Promise<string> =>
+            Utilities.executeCommandAndCaptureOutputAsync({
+              command: this.rushConfiguration.packageManagerToolFilename,
+              args: ['config', 'get', '--json', key],
+              workingDirectory,
+              environment,
+              ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
+            });
+          if (previousLayout?.isExternal) {
+            await checkExternalVirtualStoreLayoutAsync(workingDirectory, getConfigAsync, previousLayout);
+          }
+          if (this.options.beforeInstallAsync) {
+            // A plugin can restore cached node_modules, even on an initially clean checkout.
+            const restored: IInstalledLayout | undefined =
+              await readIsolatedPnpmLayoutAsync(workingDirectory);
+            if (
+              restored?.isExternal &&
+              (restored.virtualStoreDir !== previousLayout?.virtualStoreDir ||
+                restored.virtualStoreDirMaxLength !== previousLayout.virtualStoreDirMaxLength)
+            ) {
+              await checkExternalVirtualStoreLayoutAsync(workingDirectory, getConfigAsync, restored);
+            }
+          }
         }
         this.#validatedEnvironment = environment;
       };

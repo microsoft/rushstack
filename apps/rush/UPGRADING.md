@@ -26,9 +26,10 @@ the new field.
    virtual store** when changing PNPM layout settings such as `virtualStoreDirMaxLength`. Keep the old
    store for rollback. The content-addressable store (`storeDir` or `RUSH_PNPM_STORE_PATH`) can be
    reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
-   Rush checks for an in-place external store resize after `beforeInstall` plugins run and before
-   starting the PNPM 12 install. If Rush refuses the resize, it keeps the previous temporary lockfile,
-   installed variant and success flag. Do not rely on this check after removing the install metadata.
+   Rush checks for an in-place external store resize before starting the PNPM 12 install. This includes
+   layouts restored from a cache by a `beforeInstall` plugin. If Rush refuses the resize, it keeps
+   the previous temporary lockfile, installed variant and success flag. Do not rely on this check
+   after removing the install metadata.
    PNPM 12 can report a successful frozen install and create the new folders while dependencies
    still point at the old ones. Recreating only the subspace's
    `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
@@ -87,9 +88,14 @@ To remove all of the variants, refresh the default installation first; once the 
 the default installation needs one more `rush update`.
 
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
-Resolution restores the previous temporary lockfiles even on failure and does not run `afterInstall`
+Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
 plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
-packages. Local links and pnpm-sync metadata also stay unchanged.
+packages. Local links and pnpm-sync metadata also stay unchanged. If Rush is interrupted or cannot
+restore the files, run `rush install` before running `rush link` or building again.
+
+Run `rush-pnpm patch-commit`, `patch-remove`, `approve-builds`, `update` and `up` separately from other
+Rush commands that take the repository lock. These commands keep the lock until Rush has saved and
+applied the changes. If the follow-up update fails, the command reports failure even if PNPM succeeded.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

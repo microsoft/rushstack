@@ -269,33 +269,40 @@ export abstract class BaseInstallManager {
       }
 
       const { beforeInstallAsync } = this.options;
-      if (resolutionOnly) {
-        // Resolution can use a different variant. Neither `rush link` nor afterInstall plugins
-        // should see that variant as installed.
-        await this.#withProvisionalShrinkwrapsAsync(subspace, hasShrinkwrap, async () => {
-          await beforeInstallAsync?.(subspace);
-          await this.installAsync(false, subspace);
-        });
-        return;
-      }
-
-      const validateAndClearFlagsAsync = async (): Promise<void> => {
+      const provisional: boolean = !!resolutionOnly || !!(validateBeforeInstallAsync && beforeInstallAsync);
+      if (provisional) {
+        // The hook and PNPM must see the requested lockfiles, but only a real installation
+        // that passes validation may keep them.
+        await this.#withProvisionalShrinkwrapsAsync(
+          subspace,
+          hasShrinkwrap,
+          commonTempInstallFlag,
+          async () => {
+            await beforeInstallAsync?.(subspace);
+            if (resolutionOnly) {
+              await this.installAsync(false, subspace);
+            } else {
+              await validateBeforeInstallAsync?.();
+            }
+          }
+        );
+        if (resolutionOnly) {
+          return;
+        }
+      } else {
         await validateBeforeInstallAsync?.();
         // A failed sync must not leave a success flag for an incomplete installation.
         await commonTempInstallFlag.clearAsync();
         await this.#commonTempLinkFlag.clearAsync();
-      };
-
-      if (validateBeforeInstallAsync && beforeInstallAsync) {
-        // The hook must see the requested lockfiles, but it may change PNPM settings and cause
-        // validation to fail. Keep the previous files until validation and flag removal succeed.
-        await this.#withProvisionalShrinkwrapsAsync(subspace, hasShrinkwrap, async () => {
-          await beforeInstallAsync(subspace);
-          await validateAndClearFlagsAsync();
-        });
-      } else {
-        await validateAndClearFlagsAsync();
         this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
+      }
+      if (provisional || (cleanInstall && this.rushConfiguration.isPnpm)) {
+        // Discard only our backups, including any left by an interrupted diagnostic.
+        await Promise.all(
+          this.#getProvisionalFiles(subspace, commonTempInstallFlag, true).map((file) =>
+            FileSystem.deleteFileAsync(`${file}.rush-backup`)
+          )
+        );
       }
       await this.#publishInstallStateAsync(subspace, hasShrinkwrap);
 
@@ -1438,22 +1445,36 @@ ${gitLfsHookHandling}
     }
   }
 
+  #getProvisionalFiles(
+    subspace: Subspace,
+    installFlag: LastInstallFlag,
+    includePreinstall: boolean
+  ): string[] {
+    // Invalidate success first. A crash or failed rollback must not let a later install skip
+    // or "rush link" compute fingerprints from the diagnostic variant's lockfile.
+    const files: string[] = [
+      installFlag.path,
+      this.#commonTempLinkFlag.path,
+      subspace.getTempShrinkwrapFilename()
+    ];
+    if (includePreinstall) {
+      files.push(subspace.getTempShrinkwrapPreinstallFilePath());
+    }
+    return files;
+  }
+
   async #withProvisionalShrinkwrapsAsync(
     subspace: Subspace,
     hasShrinkwrap: boolean,
+    installFlag: LastInstallFlag,
     actionAsync: () => Promise<void>
   ): Promise<void> {
-    // Rename instead of copying: the previous files can differ from the committed variant
-    // after a filtered install, and rollback must preserve their timestamps.
-    const files: string[] = [subspace.getTempShrinkwrapFilename()];
-    if (hasShrinkwrap) {
-      files.push(subspace.getTempShrinkwrapPreinstallFilePath());
-    }
     const backups: Map<string, string | undefined> = new Map();
     let keepChanges: boolean = false;
     try {
-      for (const file of files) {
-        const backup: string = `${file}.${crypto.randomUUID()}.tmp`;
+      for (const file of this.#getProvisionalFiles(subspace, installFlag, hasShrinkwrap)) {
+        // Renaming preserves the exact content and timestamp, even after a filtered install.
+        const backup: string = `${file}.rush-backup`;
         try {
           await rename(file, backup);
           backups.set(file, backup);
@@ -1468,19 +1489,16 @@ ${gitLfsHookHandling}
       await actionAsync();
       keepChanges = !this.options.resolutionOnly;
     } finally {
-      await Promise.all(
-        Array.from(backups, async ([file, backup]) => {
-          if (keepChanges) {
-            if (backup) {
-              await unlink(backup);
-            }
-          } else if (backup) {
+      if (!keepChanges) {
+        // Restore in reverse order so neither flag is published until both files are back.
+        for (const [file, backup] of Array.from(backups).reverse()) {
+          if (backup) {
             await rename(backup, file);
           } else {
             await FileSystem.deleteFileAsync(file);
           }
-        })
-      );
+        }
+      }
     }
   }
 
