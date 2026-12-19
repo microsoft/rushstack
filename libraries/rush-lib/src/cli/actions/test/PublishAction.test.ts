@@ -4,7 +4,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { FileSystem, JsonFile } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 
 import { EnvironmentConfiguration } from '../../../api/EnvironmentConfiguration';
 import { InstallHelpers } from '../../../logic/installManager/InstallHelpers';
@@ -17,12 +17,14 @@ describe('rush publish package manager initialization', () => {
   let repoPath: string;
   let oldPath: string | undefined;
   let oldExitCode: typeof process.exitCode;
+  let acquireLock: jest.SpiedFunction<typeof LockFile.tryAcquire>;
 
   beforeEach(() => {
     oldPath = process.env.PATH;
     oldExitCode = process.exitCode;
     repoPath = mkdtempSync(path.join(os.tmpdir(), 'rush-publish-test-'));
     FileSystem.ensureFolder(path.join(repoPath, 'common/config/rush'));
+    acquireLock = jest.spyOn(LockFile, 'tryAcquire');
     jest.spyOn(PolicyValidator, 'validatePolicyAsync').mockResolvedValue(undefined);
     jest.spyOn(PublishGit.prototype, 'hasTagAsync').mockResolvedValue(false);
     jest.spyOn(PublishGit.prototype, 'addTagAsync').mockResolvedValue(undefined);
@@ -30,6 +32,7 @@ describe('rush publish package manager initialization', () => {
   });
 
   afterEach(() => {
+    const lockResults = acquireLock.mock.results.slice();
     jest.restoreAllMocks();
     EnvironmentConfiguration.reset();
     process.exitCode = oldExitCode;
@@ -37,6 +40,13 @@ describe('rush publish package manager initialization', () => {
       delete process.env.PATH;
     } else {
       process.env.PATH = oldPath;
+    }
+    // The CLI normally keeps its repository lock until the process exits. This
+    // test stays in-process, so close the handle before removing the fixture.
+    for (const { type, value } of lockResults) {
+      if (type === 'return' && value && !value.isReleased) {
+        value.release();
+      }
     }
     rmSync(repoPath, { recursive: true, force: true });
   });
