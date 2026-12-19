@@ -73,7 +73,7 @@ describe('rush publish package manager initialization', () => {
       expect(initialized).toBe(true);
       expect(options.shouldExecute).toBe(true);
       expect(options.command).toBe(parser.rushConfiguration.packageManagerToolFilename);
-      expect(options.args[0]).toBe('publish');
+      expect(options.args?.[0]).toBe('publish');
     });
 
     await parser.executeWithoutErrorHandlingAsync(['publish', '--include-all', '--force', '--publish']);
