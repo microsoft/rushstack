@@ -122,9 +122,11 @@ and newer, saving approvals migrates legacy build lists to `globalAllowBuilds`, 
 denials. Undecided packages stay pending. If the follow-up install fails after saving approvals, Rush
 keeps the latest pending list. Review newly reported packages or fix the error and run `rush update`.
 
-Patch commands update only changed files and mappings. Open patch edits survive clean follow-up
-installs triggered by patches, approvals or catalog updates. If a follow-up install is interrupted,
-`rush-pnpm` restores the edits on the next run. If both `.pnpm_patches.rush-backup` and
+Patch commands update only changed files and mappings. Open patch edits survive clean installs and
+updates. On PNPM 10, `patch-remove` moves the old default edit directory to the path Rush reports,
+so you can start a fresh patch without losing unsaved work. If an install is interrupted, retry
+the patch commit or run `rush update` for the same variant. Restoring edits during a query or help
+request does not refresh the lockfile or clear the pending update. If both `.pnpm_patches.rush-backup` and
 `node_modules/.pnpm_patches` exist in the subspace's temp folder, Rush stops rather than overwrite
 newer work. Reconcile both folders, including `state.json`, before retrying.
 

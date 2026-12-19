@@ -52,6 +52,7 @@ import {
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
+import { getPnpmPatchRefreshFlag, PnpmPatchEdits } from '../pnpm/PnpmPatchEdits';
 import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 
 export interface IPnpmModules {
@@ -125,6 +126,7 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
+  #pendingPatchRefresh: FlagFile | undefined;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -139,7 +141,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       throw new AlreadyReportedError();
     }
 
-    await super.doInstallAsync();
+    if (this.options.checkOnly || this.options.resolutionOnly) {
+      await super.doInstallAsync();
+      return;
+    }
+
+    const edits: PnpmPatchEdits = new PnpmPatchEdits(this.options.subspace.getSubspaceTempFolderPath());
+    await edits.preserveAsync(() => super.doInstallAsync());
+    if (this.options.allowShrinkwrapUpdates) {
+      await this.#pendingPatchRefresh?.clearAsync();
+    }
   }
 
   /**
@@ -236,6 +247,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     // Check inputs that can change without changing the dependency specifiers in package.json.
+    const patchRefresh: FlagFile = getPnpmPatchRefreshFlag(subspace.getSubspaceTempFolderPath(), variant);
+    this.#pendingPatchRefresh = (await FileSystem.existsAsync(patchRefresh.path)) ? patchRefresh : undefined;
+    if (this.#pendingPatchRefresh) {
+      shrinkwrapWarnings.push('The lockfile still needs to be refreshed after a PNPM patch change.');
+      shrinkwrapIsUpToDate = false;
+    }
     const repoState: RepoStateFile = subspace.getRepoState();
     const catalogsHash: string | undefined = subspace.getPnpmCatalogsHash();
     // Variants share repo-state.json, but each has its own lockfile.
@@ -579,6 +596,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       pnpmMajor >= 9 &&
       // A full update or a missing or unreadable lockfile removes the temporary lockfiles before installing.
       ((!shrinkwrapFile && subspace.getProjects().length > 0) ||
+        this.#pendingPatchRefresh ||
         catalogsChanged ||
         injectedInputsChanged ||
         (!!(catalogsHash || injectedHash) && needsUpdate))

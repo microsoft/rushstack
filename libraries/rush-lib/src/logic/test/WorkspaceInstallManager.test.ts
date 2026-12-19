@@ -465,6 +465,48 @@ importers:
       return { ...fixture, flag };
     }
 
+    it('keeps recovered edits through a clean update and clears only a published patch refresh', async () => {
+      const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
+      const temp = subspace.getSubspaceTempFolderPath();
+      const edits = `${temp}/node_modules/.pnpm_patches`;
+      const marker = `${temp}/.pnpm-patch-refresh-canary.flag`;
+      const defaultMarker = `${temp}/.pnpm-patch-refresh.flag`;
+      await FileSystem.deleteFileAsync(flag.path);
+      await FileSystem.writeFileAsync(marker, '');
+      await FileSystem.writeFileAsync(defaultMarker, '');
+      await FileSystem.writeFileAsync(`${edits}/state.json`, '{}', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(`${edits}/b/index.js`, 'edit', { ensureFolderExists: true });
+      const command = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockRejectedValueOnce(new Error('install failed'))
+        .mockResolvedValue(undefined);
+      const update = (): Promise<void> => createInstallManager(config, subspace, 'canary').doInstallAsync();
+      await expect(
+        createInstallManager(config, subspace, 'canary', {
+          checkOnly: true,
+          allowShrinkwrapUpdates: false
+        }).doInstallAsync()
+      ).rejects.toThrow(AlreadyReportedError);
+      configQuery.mockResolvedValue(configResult({ lockfile: false }));
+      await expect(update()).rejects.toThrow('cannot disable the shared PNPM lockfile');
+      configQuery.mockResolvedValue(configResult({}));
+      expect(await FileSystem.existsAsync(marker)).toBe(true);
+      expect(command).not.toHaveBeenCalled();
+      await expect(update()).rejects.toThrow('install failed');
+      expect(await FileSystem.existsAsync(marker)).toBe(true);
+      expect(await FileSystem.readFileAsync(`${edits}/b/index.js`)).toBe('edit');
+      const sync = jest.spyOn(Utilities, 'syncFile');
+      await update();
+      expect(sync).toHaveBeenCalledWith(
+        subspace.getTempShrinkwrapFilename(),
+        subspace.getCommittedShrinkwrapFilePath('canary')
+      );
+      expect(await FileSystem.existsAsync(marker)).toBe(false);
+      expect(await FileSystem.existsAsync(defaultMarker)).toBe(true);
+      expect(await FileSystem.readFileAsync(`${edits}/state.json`)).toBe('{}');
+      expect(await FileSystem.readFileAsync(`${edits}/b/index.js`)).toBe('edit');
+    });
+
     it.each(['fresh install', 'variant switch'])(
       'exposes the requested lockfiles to beforeInstall on a PNPM 12 %s',
       async (scenario) => {
