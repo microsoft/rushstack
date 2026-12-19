@@ -66,6 +66,21 @@ export function getEffectivePnpmCatalogs(
   return globalCatalogs;
 }
 
+/** PNPM 11 replaces the two legacy build lists with per-package decisions. */
+export function getEffectiveAllowBuilds({
+  globalAllowBuilds,
+  globalOnlyBuiltDependencies,
+  globalNeverBuiltDependencies
+}: PnpmOptionsConfiguration): Record<string, boolean> | undefined {
+  if (globalAllowBuilds || (!globalOnlyBuiltDependencies && !globalNeverBuiltDependencies)) {
+    return globalAllowBuilds;
+  }
+  return Object.fromEntries([
+    ...(globalOnlyBuiltDependencies ?? []).map((pkg) => [pkg, true]),
+    ...(globalNeverBuiltDependencies ?? []).map((pkg) => [pkg, false])
+  ]);
+}
+
 /**
  * Returns the other subspaces that read their settings from the same pnpm-config.json as `subspace`.
  */

@@ -23,7 +23,7 @@ import { type IExecuteCommandOptions, Utilities } from '../../utilities/Utilitie
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
 import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
-import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
+import { getEffectiveAllowBuilds, getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import { merge } from '../../utilities/objectUtilities';
 import {
   getNpmrcEnvironmentVariables,
@@ -289,24 +289,7 @@ export class InstallHelpers {
     // For pnpm 11+, "allowBuilds" replaces onlyBuiltDependencies/neverBuiltDependencies
     let allowBuilds: Record<string, boolean> | undefined;
     if (isPnpm11) {
-      if (globalAllowBuilds) {
-        allowBuilds = globalAllowBuilds;
-      } else if (globalOnlyBuiltDependencies || globalNeverBuiltDependencies) {
-        // Backward compatibility: convert globalOnlyBuiltDependencies/globalNeverBuiltDependencies
-        // to allowBuilds format for pnpm 11+
-        allowBuilds = {};
-        if (globalOnlyBuiltDependencies) {
-          for (const pkg of globalOnlyBuiltDependencies) {
-            allowBuilds[pkg] = true;
-          }
-        }
-
-        if (globalNeverBuiltDependencies) {
-          for (const pkg of globalNeverBuiltDependencies) {
-            allowBuilds[pkg] = false;
-          }
-        }
-      }
+      allowBuilds = getEffectiveAllowBuilds(pnpmOptions);
     } else if (globalAllowBuilds) {
       terminal.writeWarningLine(
         Colorize.yellow(

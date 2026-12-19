@@ -112,9 +112,13 @@ behind a prefix, put the command first, for example `rush-pnpm update --latest` 
 options between `pm` and `update`. The `upgrade` alias syncs catalog changes back to `pnpm-config.json`
 just like `update` and `up`. Rush applies only the entries PNPM changed on top of the current
 `pnpm-config.json`, preserving unrelated edits, including edits saved while PNPM was running.
-If a catalog update, patch or build approval fails to sync, fix the error and retry the same command.
-Rush restores the previous generated workspace files, patch files and pending build approvals so the
-retry can detect the changes. Editing an existing patch is synced even when its name is unchanged.
+If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
+Rush restores the generated inputs, including pending approvals, and preserves patch edits across a
+clean follow-up install. Editing an existing patch updates only the changed files and mappings.
+On PNPM 11 and newer, saving a build approval migrates legacy build lists to `globalAllowBuilds`.
+Undecided packages stay pending. If the follow-up install fails after saving approvals, Rush keeps the
+latest pending list. Approve any newly reported packages as appropriate, or fix the error and run
+`rush update` to finish the installation.
 Help and version requests do not copy stale patch, approval or catalog settings back to the configuration.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.

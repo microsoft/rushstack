@@ -43,6 +43,7 @@ import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
+import { LastInstallFlag, type ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import {
   checkExternalVirtualStoreLayoutAsync,
@@ -613,8 +614,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           }
           if (this.options.beforeInstallAsync) {
             // A plugin can restore cached node_modules, even on an initially clean checkout.
-            const restored: IInstalledLayout | undefined =
-              await readIsolatedPnpmLayoutAsync(workingDirectory);
+            const restoredFlag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
+              workingDirectory
+            ).tryLoadStateAsync();
+            const restored: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(
+              workingDirectory,
+              restoredFlag?.pnpmGlobalVirtualStore === true
+            );
             if (
               restored?.isExternal &&
               (restored.virtualStoreDir !== previousLayout?.virtualStoreDir ||

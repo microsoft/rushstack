@@ -661,26 +661,42 @@ importers:
       expect(await FileSystem.existsAsync(flag.path)).toBe(false);
     });
 
-    it.each(['install', 'update --full', 'install with cached modules restored by a hook'])(
+    it.each([
+      'install',
+      'update --full',
+      'install with cached modules restored by a hook',
+      'PNPM 10 private links',
+      'restored PNPM 10 private links'
+    ])(
       'preserves the previous installation when PNPM 12 refuses an external store resize during %s',
       async (command) => {
         const { config, subspace, installedLockfile, flag } = await prepareVariantSwitchAsync();
         const temp: string = subspace.getSubspaceTempFolderPath();
-        const store: string = `${temp}/external`;
+        const privateLinks = command.endsWith('private links');
+        const store: string = privateLinks ? `${temp}/store/links` : `${temp}/external`;
         await FileSystem.ensureFolderAsync(`${store}/old-package`);
-        const restoreModules: boolean = command === 'install with cached modules restored by a hook';
+        const restoreModules: boolean = command.includes('restored');
         const writeManifestAsync = async (): Promise<void> => {
           await JsonFile.saveAsync(
-            { nodeLinker: 'isolated', virtualStoreDir: store, virtualStoreDirMaxLength: 60 },
+            {
+              nodeLinker: 'isolated',
+              virtualStoreDir: store,
+              virtualStoreDirMaxLength: 60,
+              ...(privateLinks && { packageManager: 'pnpm@10.27.0', storeDir: `${temp}/store` })
+            },
             `${temp}/node_modules/.modules.yaml`
           );
         };
+        if (privateLinks) {
+          flag.mergeFromObject({ packageManagerVersion: '10.27.0' });
+          await flag.createAsync();
+        }
         if (!restoreModules) {
           await writeManifestAsync();
         }
         const previousFlag: string = await FileSystem.readFileAsync(flag.path);
         const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const fullUpgrade: boolean = command === 'update --full';
+        const fullUpgrade: boolean = command === 'update --full' || (privateLinks && !restoreModules);
         const settings: Record<string, unknown> = {
           virtualStoreDir: store,
           virtualStoreDirMaxLength: fullUpgrade ? 120 : 60,

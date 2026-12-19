@@ -121,7 +121,14 @@ export class PnpmDirectLinks {
   public async capturePreviousInstallAsync(
     projects: readonly Pick<RushConfigurationProject, 'packageName' | 'projectFolder'>[]
   ): Promise<IInstalledLayout | undefined> {
-    const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace);
+    const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
+      this.#workspace
+    ).tryLoadStateAsync();
+    // PNPM 10 doesn't record whether its storeDir/links directory is private or shared.
+    const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(
+      this.#workspace,
+      flag?.packageManagerVersion?.startsWith('10.') ? flag.pnpmGlobalVirtualStore === true : undefined
+    );
     if (!layout) {
       return;
     }
@@ -132,9 +139,6 @@ export class PnpmDirectLinks {
     }
     // A filtered install on an older branch can write *all* wanted importers to lock.yaml.
     // Only claim records for projects that Rush actually installed on that branch.
-    const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
-      this.#workspace
-    ).tryLoadStateAsync();
     if (
       flag?.packageManager !== 'pnpm' ||
       `pnpm@${flag.packageManagerVersion}` !== packageManager ||
