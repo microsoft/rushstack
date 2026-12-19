@@ -25,7 +25,10 @@ the new field.
    already installed when its approval changes, so run `rush install --purge` afterwards (or migrate to
    `globalAllowBuilds` with PNPM 10.26 or newer). The command stops before running PNPM if it could not
    record the result, for example for `globalNeverBuiltDependencies` without
-   `globalOnlyBuiltDependencies` on PNPM 10, or for lists that a file that it `extends` defines.
+   `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy list that a file it `extends` defines
+   would become visible again. An `inheritanceType` that you set on these settings is honored
+   (and removed together with a setting that the command removes), and the settings that the
+   file `extends` are not validated on their own, only the merged result.
    See the credential migration below for private registries.
 2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
    `gitBranchLockfile`, or `mergeGitBranchLockfilesBranchPattern` in `pnpmWorkspaceSettings`.

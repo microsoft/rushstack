@@ -85,6 +85,16 @@ function getStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 }
 
+function getInheritanceTypeKey(settingName: string): string {
+  return `$${settingName}.inheritanceType`;
+}
+
+// The explicit inheritance type of a setting of the file: "append", "merge" or "replace"
+function getInheritanceType(fileJson: JsonObject, settingName: string): string | undefined {
+  const inheritanceType: unknown = fileJson[getInheritanceTypeKey(settingName)];
+  return typeof inheritanceType === 'string' ? inheritanceType.toLowerCase() : undefined;
+}
+
 // Throws if `inheritedEntries` is defined, even if it is empty: an empty list or map still takes part in
 // the "cannot both be specified" validation.
 function throwIfInherited(
@@ -108,12 +118,14 @@ function throwIfInherited(
 }
 
 // Returns what the file itself must contain so that the list, after the file was merged with the files that
-// it extends, becomes `newList`: arrays are appended to the inherited ones, and `null` hides them. The entries
-// that only the files that it extends define cannot be removed, and a hidden list cannot be restored.
+// it extends, becomes `newList`: arrays are appended to the inherited ones unless the file replaces them, and
+// `null` hides them. The entries that only the files that it extends define cannot be removed, and a hidden
+// list cannot be restored.
 function getFileListSetting(
   settingName: string,
   filename: string,
   fileValue: unknown,
+  inheritanceType: string | undefined,
   inherited: readonly string[] | undefined,
   newList: readonly string[] | undefined
 ): FileSetting<string[]> {
@@ -122,6 +134,11 @@ function getFileListSetting(
     // Removing the file's list or leaving it out would make the inherited list visible
     throwIfInherited(settingName, filename, isHidden ? undefined : inherited);
     return isHidden ? null : undefined;
+  }
+
+  if (inheritanceType === 'replace' && Array.isArray(fileValue)) {
+    // The inherited list is not part of the merged one, so the file must contain all of the new list
+    return Array.from(new Set(newList));
   }
 
   if (isHidden && inherited !== undefined && inherited.length > 0) {
@@ -146,16 +163,19 @@ function getFileListSetting(
   return result.length === 0 && fileValue === undefined ? undefined : result;
 }
 
-// A map that a file defines replaces the map of the file that it extends, so the file must contain the whole
-// new map whenever it differs from the merged one. The setting cannot be removed while a file that it extends
-// defines it, because it would be inherited again, but `null` keeps hiding it.
+// A map that a file defines replaces the map of the file that it extends, unless the file merges them. A
+// replacing file must contain the whole new map whenever it differs from the merged one. A merging file only
+// contains what differs from the inherited map, and `null` for the inherited entries that it removes. The
+// setting cannot be removed while a file that it extends defines it, because it would be inherited again, but
+// `null` keeps hiding it.
 function getFileMapSetting(
   settingName: string,
   filename: string,
   fileValue: unknown,
+  inheritanceType: string | undefined,
   inherited: Record<string, boolean> | undefined,
   newMap: Record<string, boolean> | undefined
-): FileSetting<Record<string, boolean>> {
+): FileSetting<Record<string, FileSetting<boolean>>> {
   const isHidden: boolean = fileValue === null;
   if (newMap === undefined) {
     // Removing the file's map or leaving it out would make the inherited map visible
@@ -167,20 +187,53 @@ function getFileMapSetting(
     return isHidden ? null : undefined;
   }
 
-  const merged: Record<string, boolean> =
-    (isRecord(fileValue) ? (fileValue as Record<string, boolean>) : isHidden ? {} : inherited) ?? {};
+  const fileMap: Record<string, FileSetting<boolean>> | undefined = isRecord(fileValue)
+    ? (fileValue as Record<string, FileSetting<boolean>>)
+    : undefined;
+  const isMerging: boolean = inheritanceType === 'merge' && fileMap !== undefined;
+  let merged: Record<string, boolean>;
+  if (fileMap && isMerging) {
+    merged = { ...inherited };
+    for (const [key, value] of Object.entries(fileMap)) {
+      if (typeof value === 'boolean') {
+        merged[key] = value;
+      } else {
+        delete merged[key];
+      }
+    }
+  } else {
+    merged = (fileMap as Record<string, boolean> | undefined) ?? (isHidden ? {} : inherited) ?? {};
+  }
+
   const unchanged: boolean =
     Object.keys(merged).length === Object.keys(newMap).length &&
     Object.entries(newMap).every(([key, value]) => merged[key] === value);
   if (unchanged) {
     // Keep what the file has, including an explicit empty map that replaces an inherited one
-    return isHidden ? null : isRecord(fileValue) ? (fileValue as Record<string, boolean>) : undefined;
+    return isHidden ? null : fileMap;
+  }
+
+  if (isMerging) {
+    const result: Record<string, FileSetting<boolean>> = {};
+    for (const [key, value] of Object.entries(newMap)) {
+      if (inherited?.[key] !== value) {
+        result[key] = value;
+      }
+    }
+    for (const key of Object.keys(inherited ?? {})) {
+      if (!(key in newMap)) {
+        result[key] = null;
+      }
+    }
+    return result;
   }
 
   return { ...newMap };
 }
 
 // Loads the files that pnpm-config.json extends, without the file itself, to learn which settings they define.
+// Only the settings of the file after it was merged with the files that it extends must be valid, so a file
+// that is only valid together with the file that extends it is loaded without validating it against the schema.
 function loadInheritedBuildSettings(filename: string, fileJson: JsonObject): IInheritedBuildSettings {
   if (typeof fileJson.extends !== 'string' || fileJson.extends === '') {
     return {};
@@ -190,10 +243,11 @@ function loadInheritedBuildSettings(filename: string, fileJson: JsonObject): IIn
     modulePath: fileJson.extends,
     baseFolderPath: path.dirname(path.resolve(filename))
   });
-  const parentConfigFile: NonProjectConfigurationFile<IPnpmOptionsJson> = new NonProjectConfigurationFile({
-    jsonSchemaObject: schemaJson
-  });
-  const parent: IPnpmOptionsJson = parentConfigFile.loadConfigurationFile(
+  const parentConfigFile: NonProjectConfigurationFile<Record<string, unknown>> =
+    new NonProjectConfigurationFile({
+      jsonSchemaObject: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'object' }
+    });
+  const parent: Record<string, unknown> = parentConfigFile.loadConfigurationFile(
     new Terminal(new ConsoleTerminalProvider()),
     parentFilename
   );
@@ -1084,12 +1138,8 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     );
     compare(
       'pnpmWorkspaceSettings.ignoredBuiltDependencies',
-      this.#pnpmWorkspaceSettings === undefined
-        ? undefined
-        : getStringArray(this.#pnpmWorkspaceSettings.ignoredBuiltDependencies),
-      current.#pnpmWorkspaceSettings === undefined
-        ? undefined
-        : getStringArray(current.#pnpmWorkspaceSettings.ignoredBuiltDependencies)
+      getStringArray(this.#pnpmWorkspaceSettings?.ignoredBuiltDependencies),
+      getStringArray(current.#pnpmWorkspaceSettings?.ignoredBuiltDependencies)
     );
     return changed;
   }
@@ -1097,32 +1147,45 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   /**
    * Adds packages to the "ignoredBuiltDependencies" list in "pnpmWorkspaceSettings", which is where PNPM 10
    * reads the packages that must not build when no "allowBuilds" setting is used. Entries that are already
-   * listed are not changed or removed.
+   * listed are not changed or removed. The other settings are the ones that the file has now, which can differ
+   * from the ones that this object loaded.
    *
    * @internal
    */
   public async _addIgnoredBuiltDependenciesAsync(packageNames: readonly string[]): Promise<void> {
     const filename: string = this.#getJsonFilenameOrThrow();
-    const settings: Record<string, unknown> | undefined = this.#pnpmWorkspaceSettings;
-    const currentlyIgnored: string[] = getStringArray(settings?.ignoredBuiltDependencies);
+    const current: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+      filename,
+      this.#commonTempFolder
+    );
+    const currentSettings: Record<string, unknown> | undefined = current.#pnpmWorkspaceSettings;
+    const currentlyIgnored: string[] = getStringArray(currentSettings?.ignoredBuiltDependencies);
     const added: string[] = packageNames.filter((packageName) => !currentlyIgnored.includes(packageName));
     if (added.length === 0) {
       return;
     }
 
     const fileJson: JsonObject = await JsonFile.loadAsync(filename);
-    // The settings of a file replace the ones of the file that it extends, so the whole merged settings are kept
-    const newSettings: Record<string, unknown> = {
-      ...settings,
-      ignoredBuiltDependencies: [...currentlyIgnored, ...added]
-    };
+    const ownSettings: unknown = fileJson.pnpmWorkspaceSettings;
+    // The settings of a file replace the ones of the file that it extends, unless it merges them, so the settings
+    // that the file has can be changed in place. A file without settings gets the whole merged settings.
+    const newSettings: Record<string, unknown> = isRecord(ownSettings)
+      ? {
+          ...ownSettings,
+          ignoredBuiltDependencies: [...getStringArray(ownSettings.ignoredBuiltDependencies), ...added]
+        }
+      : { ...currentSettings, ignoredBuiltDependencies: [...currentlyIgnored, ...added] };
     await JsonFile.saveAsync({ ...fileJson, pnpmWorkspaceSettings: newSettings }, filename, {
       updateExistingFile: true,
       ignoreUndefinedValues: true
     });
 
-    this.#json.pnpmWorkspaceSettings = newSettings;
-    this.#pnpmWorkspaceSettings = newSettings;
+    const saved: Record<string, unknown> | undefined = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+      filename,
+      this.#commonTempFolder
+    ).#pnpmWorkspaceSettings;
+    this.#json.pnpmWorkspaceSettings = saved;
+    this.#pnpmWorkspaceSettings = saved;
   }
 
   #saveBuildSettings(updates: IBuildSettingsUpdate): void {
@@ -1157,6 +1220,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
         'globalAllowBuilds',
         filename,
         fileJson.globalAllowBuilds,
+        getInheritanceType(fileJson, 'globalAllowBuilds'),
         inherited.globalAllowBuilds,
         updates.globalAllowBuilds
       );
@@ -1168,9 +1232,17 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
           settingName,
           filename,
           fileJson[settingName],
+          getInheritanceType(fileJson, settingName),
           inherited[settingName],
           updates[settingName]
         );
+      }
+    }
+
+    // The file cannot have the inheritance type of a setting that it does not have anymore
+    for (const settingName of Object.keys(updates)) {
+      if (content[settingName] === undefined) {
+        content[getInheritanceTypeKey(settingName)] = undefined;
       }
     }
 

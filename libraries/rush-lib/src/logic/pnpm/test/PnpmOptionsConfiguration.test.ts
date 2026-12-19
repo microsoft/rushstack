@@ -841,9 +841,165 @@ describe(PnpmOptionsConfiguration.name, () => {
           )
         ).toEqual(['esbuild', 'node-gyp']);
       });
+
+      it('keeps an explicit "replace" of an inherited legacy list and adds to the list of the file only', async () => {
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          { globalOnlyBuiltDependencies: ['esbuild'] },
+          {
+            '$globalOnlyBuiltDependencies.inheritanceType': 'replace',
+            globalOnlyBuiltDependencies: ['node-gyp']
+          }
+        );
+
+        await pnpmConfiguration._checkGlobalOnlyBuiltDependenciesUpdateAsync(['node-gyp']);
+        await pnpmConfiguration.updateGlobalOnlyBuiltDependenciesAsync(['node-gyp', 'probe']);
+
+        expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+          extends: '../base.json',
+          '$globalOnlyBuiltDependencies.inheritanceType': 'replace',
+          globalOnlyBuiltDependencies: ['node-gyp', 'probe']
+        });
+        expect(
+          TestUtilities.stripAnnotations(
+            PnpmOptionsConfiguration.loadFromJsonFileOrThrow(CHILD_CONFIG_PATH, fakeCommonTempFolder)
+              .globalOnlyBuiltDependencies
+          )
+        ).toEqual(['node-gyp', 'probe']);
+      });
+
+      it('removes the inheritance type of a legacy list together with the list that it migrates', async () => {
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          { useWorkspaces: true },
+          {
+            '$globalOnlyBuiltDependencies.inheritanceType': 'replace',
+            globalOnlyBuiltDependencies: ['esbuild']
+          }
+        );
+
+        await pnpmConfiguration.updateGlobalAllowBuildsAsync({ esbuild: true, probe: true });
+
+        expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+          extends: '../base.json',
+          globalAllowBuilds: { esbuild: true, probe: true }
+        });
+        expect(() =>
+          PnpmOptionsConfiguration.loadFromJsonFileOrThrow(CHILD_CONFIG_PATH, fakeCommonTempFolder)
+        ).not.toThrow();
+      });
+
+      it('removes the inheritance type of a map together with the map that it removes', async () => {
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          { useWorkspaces: true },
+          { '$globalAllowBuilds.inheritanceType': 'merge', globalAllowBuilds: { old: true } }
+        );
+
+        await pnpmConfiguration.updateGlobalAllowBuildsAsync(undefined);
+
+        expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({ extends: '../base.json' });
+        expect(() =>
+          PnpmOptionsConfiguration.loadFromJsonFileOrThrow(CHILD_CONFIG_PATH, fakeCommonTempFolder)
+        ).not.toThrow();
+      });
+
+      it('keeps the entries that an explicitly merged map hides with null', async () => {
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          { globalAllowBuilds: { old: true, kept: false } },
+          { '$globalAllowBuilds.inheritanceType': 'merge', globalAllowBuilds: { old: null } }
+        );
+        expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalAllowBuilds)).toEqual({ kept: false });
+
+        await pnpmConfiguration.updateGlobalAllowBuildsAsync({ kept: false, probe: true });
+
+        // The entries that the parent defines with the same value need not be repeated
+        expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+          extends: '../base.json',
+          '$globalAllowBuilds.inheritanceType': 'merge',
+          globalAllowBuilds: { old: null, probe: true }
+        });
+        expect(
+          TestUtilities.stripAnnotations(
+            PnpmOptionsConfiguration.loadFromJsonFileOrThrow(CHILD_CONFIG_PATH, fakeCommonTempFolder)
+              .globalAllowBuilds
+          )
+        ).toEqual({ kept: false, probe: true });
+      });
+
+      it('does not validate the file that it extends on its own, only the merged settings', async () => {
+        // "disallowInsecureSha1" requires "exemptPackageVersions", which only the file itself provides
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          { pnpmLockfilePolicies: { disallowInsecureSha1: { enabled: true } } },
+          {
+            '$pnpmLockfilePolicies.inheritanceType': 'merge',
+            pnpmLockfilePolicies: {
+              '$disallowInsecureSha1.inheritanceType': 'merge',
+              disallowInsecureSha1: { exemptPackageVersions: {} }
+            }
+          }
+        );
+
+        await pnpmConfiguration._checkGlobalAllowBuildsUpdateAsync({ probe: true });
+        await pnpmConfiguration.updateGlobalAllowBuildsAsync({ probe: true });
+
+        expect((await JsonFile.loadAsync(CHILD_CONFIG_PATH)).globalAllowBuilds).toEqual({ probe: true });
+        expect(() =>
+          PnpmOptionsConfiguration.loadFromJsonFileOrThrow(CHILD_CONFIG_PATH, fakeCommonTempFolder)
+        ).not.toThrow();
+      });
+
+      it('adds ignored packages to the settings of an explicitly merged file without copying the inherited ones', async () => {
+        const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+          {
+            pnpmWorkspaceSettings: { strictDepBuilds: false, ignoredBuiltDependencies: ['existing-ignore'] }
+          },
+          {
+            '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+            pnpmWorkspaceSettings: { strictDepBuilds: true }
+          }
+        );
+
+        await pnpmConfiguration._addIgnoredBuiltDependenciesAsync(['probe']);
+
+        expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+          extends: '../base.json',
+          '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+          pnpmWorkspaceSettings: { strictDepBuilds: true, ignoredBuiltDependencies: ['probe'] }
+        });
+        expect(
+          TestUtilities.stripAnnotations(
+            PnpmOptionsConfiguration.loadFromJsonFileOrThrow(CHILD_CONFIG_PATH, fakeCommonTempFolder)
+              .pnpmWorkspaceSettings
+          )
+        ).toEqual({ strictDepBuilds: true, ignoredBuiltDependencies: ['existing-ignore', 'probe'] });
+      });
     });
 
     describe('_addIgnoredBuiltDependenciesAsync', () => {
+      it('merges into the settings that the file has now, not the ones that it had when it was loaded', async () => {
+        const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({
+          useWorkspaces: true,
+          pnpmWorkspaceSettings: { strictDepBuilds: false }
+        });
+        await JsonFile.saveAsync(
+          {
+            useWorkspaces: true,
+            pnpmWorkspaceSettings: { strictDepBuilds: true, ignoreScripts: true }
+          },
+          testConfigPath
+        );
+
+        await pnpmConfiguration._addIgnoredBuiltDependenciesAsync(['probe']);
+
+        const expectedSettings: Record<string, unknown> = {
+          strictDepBuilds: true,
+          ignoreScripts: true,
+          ignoredBuiltDependencies: ['probe']
+        };
+        expect((await JsonFile.loadAsync(testConfigPath)).pnpmWorkspaceSettings).toEqual(expectedSettings);
+        expect(TestUtilities.stripAnnotations(pnpmConfiguration.pnpmWorkspaceSettings)).toEqual(
+          expectedSettings
+        );
+      });
+
       it('adds the packages to pnpmWorkspaceSettings and keeps the other settings', async () => {
         const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({
           useWorkspaces: true,
@@ -870,7 +1026,9 @@ describe(PnpmOptionsConfiguration.name, () => {
         expect((await JsonFile.loadAsync(testConfigPath)).pnpmWorkspaceSettings).toEqual({
           ignoredBuiltDependencies: ['probe']
         });
-        expect(pnpmConfiguration.pnpmWorkspaceSettings?.ignoredBuiltDependencies).toEqual(['probe']);
+        expect(
+          TestUtilities.stripAnnotations(pnpmConfiguration.pnpmWorkspaceSettings?.ignoredBuiltDependencies)
+        ).toEqual(['probe']);
       });
     });
   });

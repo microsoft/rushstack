@@ -1154,6 +1154,58 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(context.terminalProvider.getErrorOutput()).toContain('changed while PNPM was running');
       expect(context.terminalProvider.getErrorOutput()).toContain(TARBALL_SELECTOR);
     });
+
+    it('keeps the other pnpmWorkspaceSettings that changed while PNPM was running when it records a denial', async () => {
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '10.25.0',
+        pnpmConfig: { useWorkspaces: true, pnpmWorkspaceSettings: { strictDepBuilds: false } }
+      });
+
+      expect(
+        await runPnpmAsync(context, 0, async () => {
+          // The user edits the other settings while PNPM waits for its answers
+          await JsonFile.saveAsync(
+            { useWorkspaces: true, pnpmWorkspaceSettings: { strictDepBuilds: true, ignoreScripts: true } },
+            PNPM_CONFIG_FILENAME
+          );
+          await writePackageJsonPnpmAsync({ ignoredBuiltDependencies: [IGNORED_PACKAGE] });
+        })
+      ).toEqual({ exitCode: 0 });
+
+      expect((await loadSavedConfigAsync()).pnpmWorkspaceSettings).toEqual({
+        strictDepBuilds: true,
+        ignoreScripts: true,
+        ignoredBuiltDependencies: [IGNORED_PACKAGE]
+      });
+      expect(context.doRushUpdateAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not refuse an approval because pnpmWorkspaceSettings without ignored packages appeared while PNPM was running', async () => {
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '12.24.0',
+        pnpmConfig: { useWorkspaces: true }
+      });
+
+      expect(
+        await runPnpmAsync(context, 0, async () => {
+          await JsonFile.saveAsync(
+            { useWorkspaces: true, pnpmWorkspaceSettings: { strictDepBuilds: false } },
+            PNPM_CONFIG_FILENAME
+          );
+          await FileSystem.writeFileAsync(
+            WORKSPACE_YAML_FILENAME,
+            JSON.stringify({ packages: [], allowBuilds: { [TARBALL_SELECTOR]: true } })
+          );
+        })
+      ).toEqual({ exitCode: 0 });
+
+      expect(await loadSavedConfigAsync()).toEqual({
+        useWorkspaces: true,
+        pnpmWorkspaceSettings: { strictDepBuilds: false },
+        globalAllowBuilds: { [TARBALL_SELECTOR]: true }
+      });
+      expect(context.doRushUpdateAsync).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('exit status', () => {
