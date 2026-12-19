@@ -40,11 +40,10 @@ import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import { getEffectivePnpmCatalogs, getEffectivePnpmOptions } from './EffectivePnpmOptions';
-import { InstallHelpers } from '../installManager/InstallHelpers';
+import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from './PnpmLinkExclusion';
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
 import type { IPnpmfile, IPnpmfileContext } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
-import type { NpmrcBooleanSetting } from '../../utilities/npmrcUtilities';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
 import { convertLockfileV9ToLockfileObject } from './PnpmShrinkWrapFileConverters';
 
@@ -1013,8 +1012,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return integrityMap;
   }
 
-  public isLinkExclusionModified(configured: NpmrcBooleanSetting | undefined): boolean {
-    const recorded: NpmrcBooleanSetting | undefined = this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
+  public isLinkExclusionModified(configured: PnpmLinkExclusion | undefined): boolean {
+    const recorded: PnpmLinkExclusion | undefined = this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
     return configured !== undefined && recorded != null && recorded !== configured;
   }
 
@@ -1204,7 +1203,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
       // Standalone comparisons lack the merged project .npmrc. Use the recorded value if necessary.
       if (excludeLinksFromLockfile === undefined) {
-        const configured: NpmrcBooleanSetting | undefined = InstallHelpers.getPnpmLinkExclusion(
+        const configured: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
           project.rushConfiguration,
           subspace
         );

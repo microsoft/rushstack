@@ -31,7 +31,6 @@ import {
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
-import type { NpmrcBooleanSetting } from '../../utilities/npmrcUtilities';
 import { InstallHelpers, type IResolvedPnpmSettings } from './InstallHelpers';
 import type { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import type { RepoStateFile } from '../RepoStateFile';
@@ -41,6 +40,7 @@ import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import { BaseProjectShrinkwrapFile } from '../base/BaseProjectShrinkwrapFile';
 import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../api/CustomTipsConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
 import { PnpmOverrides } from '../pnpm/PnpmOverrides';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
@@ -289,20 +289,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // To generate the workspace file, we will add each project to the file as we loop through and
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
     const { workspaceFile, configuredOverrides, configuredPackageExtensions } = pnpmSettings;
-    // PNPM compares the scalar even without links, but filters by truthiness (including the string "false").
-    const linkExclusion: NpmrcBooleanSetting | undefined = shrinkwrapFile
-      ? InstallHelpers.getPnpmLinkExclusion(this.rushConfiguration, subspace, npmrcText ?? '', this._terminal)
-      : undefined;
-    if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
-      shrinkwrapWarnings.push('The excludeLinksFromLockfile setting does not match the current shrinkwrap.');
-      shrinkwrapIsUpToDate = false;
-    }
-
-    // Overlapping selectors can change precedence even when only their declaration order changed.
-    const overrides: PnpmOverrides = new PnpmOverrides(
-      Object.entries(configuredOverrides),
-      this.rushConfiguration.packageManagerToolVersion
-    );
 
     // For pnpm package manager, we need to handle dependenciesMeta changes in package.json. See more: https://pnpm.io/package_json#dependenciesmeta
     // If dependenciesMeta settings is different between package.json and pnpm-lock.yaml, then shrinkwrapIsUpToDate return false.
@@ -440,22 +426,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         );
       }
 
-      // Now validate that the shrinkwrap file matches what is in the package.json
-      if (
-        await shrinkwrapFile?.isWorkspaceProjectModifiedAsync(
-          rushProject,
-          subspace,
-          variant,
-          overrides,
-          !!linkExclusion
-        )
-      ) {
-        shrinkwrapWarnings.push(
-          `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
-        );
-        shrinkwrapIsUpToDate = false;
-      }
-
       const dependencyMetaList: ReadonlyArray<PackageJsonDependencyMeta> = packageJson.dependencyMetaList;
       if (dependencyMetaList.length !== 0) {
         const dependenciesMeta: IDependenciesMetaTable = {};
@@ -580,6 +550,43 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // workspace packages were added in the loop above. Save the generated workspace file. Don't
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
+
+    if (shrinkwrapFile) {
+      // PNPM must see this preparation's workspace files, not a previous install's settings.
+      const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+        this.rushConfiguration,
+        subspace,
+        npmrcText ?? ''
+      );
+      if (shrinkwrapFile.isLinkExclusionModified(linkExclusion)) {
+        shrinkwrapWarnings.push(
+          'The excludeLinksFromLockfile setting does not match the current shrinkwrap.'
+        );
+        shrinkwrapIsUpToDate = false;
+      }
+
+      // Overlapping selectors can change precedence even when only their declaration order changed.
+      const overrides: PnpmOverrides = new PnpmOverrides(
+        Object.entries(configuredOverrides),
+        this.rushConfiguration.packageManagerToolVersion
+      );
+      for (const rushProject of subspace.getProjects()) {
+        if (
+          await shrinkwrapFile.isWorkspaceProjectModifiedAsync(
+            rushProject,
+            subspace,
+            variant,
+            overrides,
+            !!linkExclusion
+          )
+        ) {
+          shrinkwrapWarnings.push(
+            `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
+          );
+          shrinkwrapIsUpToDate = false;
+        }
+      }
+    }
 
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
   }

@@ -27,12 +27,9 @@ import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import { getLockfileOverrides } from '../pnpm/PnpmOverrides';
 import { merge } from '../../utilities/objectUtilities';
 import {
-  expandPnpmSetting,
-  getNpmrcBooleanSetting,
   getNpmrcEnvironmentVariables,
   getNpmrcSettingNames,
   isSensitiveNpmConfigEnvironmentVariable,
-  type NpmrcBooleanSetting,
   normalizePnpmEnvironmentVariables
 } from '../../utilities/npmrcUtilities';
 import type { Subspace } from '../../api/Subspace';
@@ -536,72 +533,6 @@ export class InstallHelpers {
       preserveNpmUserConfig: isPnpm11OrNewer,
       useShell: !isPnpm11OrNewer && !keepEnvironment
     };
-  }
-
-  /** Resolve the value PNPM records, without expanding the generated workspace file itself. */
-  public static getPnpmLinkExclusion(
-    rushConfiguration: RushConfiguration,
-    subspace: Subspace,
-    npmrcText?: string,
-    terminal?: ITerminal
-  ): NpmrcBooleanSetting | undefined {
-    const version: string = rushConfiguration.packageManagerToolVersion;
-    const major: number = semver.major(version);
-    const initialEnvironment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
-      rushConfiguration,
-      { suppressOutput: true }
-    );
-    const { keepEnvironment, preserveNpmUserConfig } =
-      InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration);
-    // Match the spawn-time filter, including the removal of inherited npm configuration.
-    const env: NodeJS.ProcessEnv = keepEnvironment
-      ? initialEnvironment
-      : Utilities.createEnvironmentForRushCommand({ initialEnvironment, preserveNpmUserConfig });
-    let workspace: unknown = semver.gte(version, '10.6.0')
-      ? getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings
-          ?.excludeLinksFromLockfile
-      : undefined;
-    if (typeof workspace === 'string') {
-      if (semver.satisfies(version, '>=10.7.0 <12 || >=12.7.0')) {
-        workspace = expandPnpmSetting(workspace, env, major >= 12);
-        if (workspace === undefined) {
-          throw new Error(
-            'Unable to resolve an environment variable in the PNPM "excludeLinksFromLockfile" setting.'
-          );
-        }
-      }
-      // Rust PNPM deserializes the expanded YAML as a boolean. JS PNPM keeps the string.
-      if (major >= 12) {
-        if (workspace !== 'true' && workspace !== 'false') {
-          throw new Error('PNPM requires a boolean for "pnpmWorkspaceSettings.excludeLinksFromLockfile".');
-        }
-        workspace = workspace === 'true';
-      }
-    }
-    // Rush normalizes both prefixes to uppercase. Older PNPM 11 enumerates only lowercase keys,
-    // even on Windows where individual lookups would be case-insensitive.
-    if (semver.gte(version, '11.0.6')) {
-      const override: string | undefined = env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-      if (override === 'true' || override === 'false') {
-        return override === 'true';
-      }
-    }
-    const workspaceSetting: boolean | string | undefined =
-      typeof workspace === 'boolean' || typeof workspace === 'string' ? workspace : undefined;
-    if (major >= 11) {
-      return workspaceSetting ?? false;
-    }
-    // PNPM parses environment overrides even when a workspace setting will supersede them.
-    const setting: NpmrcBooleanSetting | undefined = getNpmrcBooleanSetting(
-      npmrcText ?? '',
-      'exclude-links-from-lockfile',
-      env,
-      (message) => terminal?.writeWarningLine(message),
-      workspaceSetting === undefined && npmrcText !== undefined
-        ? subspace.getSubspaceTempFolderPath()
-        : undefined
-    );
-    return workspaceSetting ?? (setting === undefined && npmrcText !== undefined ? false : setting);
   }
 
   /**

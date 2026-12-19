@@ -8,7 +8,6 @@ import * as path from 'node:path';
 import { FileSystem } from '@rushstack/node-core-library';
 
 import {
-  getNpmrcBooleanSetting,
   getNpmrcEnvironmentVariables,
   normalizePnpmEnvironmentVariables,
   syncNpmrc,
@@ -16,84 +15,6 @@ import {
 } from '../npmrcUtilities';
 
 describe('npmrcUtilities', () => {
-  it('reads the last active link exclusion setting from the merged .npmrc', () => {
-    const key = 'exclude-links-from-lockfile';
-    const common = `${key}=true\n; ${key}=false`;
-    expect(getNpmrcBooleanSetting(common, key, {})).toBe(true);
-    expect(getNpmrcBooleanSetting(`${common}\n${key}=false`, key, {})).toBe(false);
-    expect(getNpmrcBooleanSetting(`${common}\n${key}=null`, key, {})).toBeNull();
-    expect(getNpmrcBooleanSetting(`${common}\n${key}=undefined`, key, {})).toBeUndefined();
-    expect(getNpmrcBooleanSetting(`# ${key}=true`, key, {})).toBeUndefined();
-    expect(getNpmrcBooleanSetting(common, key, { ['npm_config_exclude_links_from_lockfile']: 'false' })).toBe(
-      false
-    );
-    expect(getNpmrcBooleanSetting(common, key, { PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE: 'false' })).toBe(
-      true
-    );
-  });
-
-  it.each(['', '='])('treats a final bare or empty boolean setting ("%s") as true', (suffix) => {
-    const key = 'exclude-links-from-lockfile';
-    expect(getNpmrcBooleanSetting(`${key}=false\n${key}${suffix}\r\n`, key, {})).toBe(true);
-  });
-
-  it('ignores a project .npmrc exclusion that cannot expand in the child environment', () => {
-    const key = 'exclude-links-from-lockfile';
-    const warn = jest.fn();
-    expect(getNpmrcBooleanSetting(`${key}=\${NPM_CONFIG_CHECK_EXCLUDE}`, key, {}, warn)).toBeUndefined();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(key));
-  });
-
-  it('rejects unresolved npm_config_ overrides instead of falling back to .npmrc', () => {
-    const key = 'exclude-links-from-lockfile';
-    const env = { ['npm_config_exclude_links_from_lockfile']: '${MISSING_LINK_SETTING}' };
-    expect(() => getNpmrcBooleanSetting(`${key}=false`, key, env)).toThrow(
-      /Unable to resolve.*exclude-links/
-    );
-  });
-
-  it('falls back to the user config when a project .npmrc setting cannot expand', async () => {
-    const home = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rush-link-settings-'));
-    const key = 'exclude-links-from-lockfile';
-    const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, ['npm_config_userconfig']: 'user.ini' };
-    const unresolved = `${key}=\${NPM_CONFIG_CHECK_EXCLUDE}`;
-    const warn = jest.fn();
-    try {
-      await FileSystem.writeFileAsync(path.join(home, 'user.ini'), `${key}=true`);
-      expect(getNpmrcBooleanSetting(unresolved, key, env, warn, home)).toBe(true);
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(getNpmrcBooleanSetting(`${key}=false`, key, env, warn, home)).toBe(false);
-      const missing = 'other-flag=${MISSING}';
-      expect(getNpmrcBooleanSetting(`${key}=false\n${missing}`, key, env, warn, home)).toBe(true);
-      expect(getNpmrcBooleanSetting(`${missing}\nother-flag=true\n${key}=false`, key, env, warn, home)).toBe(
-        false
-      );
-      expect(getNpmrcBooleanSetting(`${key}=undefined`, key, env, warn, home)).toBeUndefined();
-      delete env.npm_config_userconfig;
-      expect(getNpmrcBooleanSetting(unresolved, key, env, warn, home)).toBeUndefined();
-      await FileSystem.writeFileAsync(path.join(home, '.npmrc'), `${key}=true`);
-      expect(getNpmrcBooleanSetting('', key, env, warn, home)).toBe(true);
-    } finally {
-      await FileSystem.deleteFolderAsync(home);
-    }
-  });
-
-  it('matches the platform casing rules for variable names in a preserved child environment', () => {
-    const key = 'exclude-links-from-lockfile';
-    const env = { ['check_exclude']: 'true' };
-    expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE:-false}`, key, env)).toBe(
-      process.platform === 'win32' ? 'true' : 'false'
-    );
-  });
-
-  it.each(['true', 'false', ''])('does not coerce an interpolated "%s" to a boolean', (value) => {
-    const key = 'exclude-links-from-lockfile';
-    const env = { CHECK_EXCLUDE: value };
-    expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE}`, key, env)).toBe(value);
-    expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE-false}`, key, env)).toBe(value);
-    expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE:-false}`, key, env)).toBe(value || 'false');
-  });
-
   it('collapses retained npm aliases before merging PNPM settings', () => {
     expect(
       normalizePnpmEnvironmentVariables({

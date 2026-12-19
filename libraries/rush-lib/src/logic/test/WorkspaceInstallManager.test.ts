@@ -18,6 +18,7 @@ import type { IConfigurationEnvironment } from '../base/BasePackageManagerOption
 import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { Utilities } from '../../utilities/Utilities';
 
 class TestWorkspaceInstallManager extends WorkspaceInstallManager {
   public prepareCommonTempForTestAsync(
@@ -118,6 +119,15 @@ describe(WorkspaceInstallManager.name, () => {
       delete process.env.NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
       delete process.env.npm_config_exclude_links_from_lockfile;
       delete process.env.npm_config_userconfig;
+      delete process.env.NPM_CONFIG_USERCONFIG;
+      delete process.env.PNPM_CONFIG_HOME;
+      delete process.env.npm_config_globalconfig;
+      delete process.env.npm_config_prefix;
+      delete process.env.DESTDIR;
+      process.env.PREFIX = tempFolderPath;
+      process.env.HOME = tempFolderPath;
+      process.env.USERPROFILE = tempFolderPath;
+      process.env.XDG_CONFIG_HOME = `${tempFolderPath}/config`;
       delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
       delete process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
       EnvironmentConfiguration.reset();
@@ -134,7 +144,7 @@ describe(WorkspaceInstallManager.name, () => {
     async function prepareFixtureRepoAsync(options: {
       pnpmStore?: PnpmStoreLocation;
       pnpmVersion?: string;
-      excludeLinksFromLockfile?: boolean | string;
+      excludeLinksFromLockfile?: boolean | string | number;
       environmentVariables?: IConfigurationEnvironment;
     }): Promise<RushConfiguration> {
       const repoPath: string = `${tempFolderPath}/repo`;
@@ -204,10 +214,13 @@ describe(WorkspaceInstallManager.name, () => {
     }
 
     it.each([
-      ['10.27.0', undefined, {}, 'true'],
-      ['10.27.0', undefined, { CHECK_EXCLUDE: 'false' }, 'false'],
-      ['10.27.0', undefined, { NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE: 'false' }, 'true'],
-      ['10.27.0', true, { ['npm_config_exclude_links_from_lockfile']: 'false' }, true],
+      ['10.27.0', 1, {}, 1],
+      ['10.34.9', 0, {}, 0],
+      ['11.29.0', 1, {}, 1],
+      ['11.29.0', 0, {}, 0],
+      ['10.27.0', '${CHECK_EXCLUDE:-false}', {}, 'true'],
+      ['10.27.0', '${CHECK_EXCLUDE:-false}', { CHECK_EXCLUDE: 'false' }, 'false'],
+      ['10.27.0', '${CHECK_EXCLUDE:-false}', { NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE: 'false' }, 'true'],
       ['11.0.5', false, { ['npm_config_exclude_links_from_lockfile']: 'true' }, false],
       ['11.0.6', false, { ['npm_config_exclude_links_from_lockfile']: 'true' }, true],
       ['11.29.0', '${CHECK_EXCLUDE}', { CHECK_EXCLUDE: 'false' }, 'false'],
@@ -238,7 +251,7 @@ describe(WorkspaceInstallManager.name, () => {
           dependencies: { ms: link }
         });
         const manager = createInstallManager(configuration);
-        const alternate = typeof expected === 'string' ? (expected === 'true' ? 'false' : 'true') : !expected;
+        const alternate = typeof expected === 'boolean' ? !expected : !!expected;
         for (const recorded of [expected, alternate]) {
           const importer = expected ? {} : { dependencies: { ms: { specifier: link, version: link } } };
           const lockfile = PnpmShrinkwrapFile.loadFromString(
@@ -251,8 +264,7 @@ describe(WorkspaceInstallManager.name, () => {
           );
           const { shrinkwrapWarnings: warnings } = await manager.prepareCommonTempForTestAsync(
             subspace,
-            lockfile,
-            'exclude-links-from-lockfile=${CHECK_EXCLUDE:-false}'
+            lockfile
           );
           expect(warnings.some((warning) => warning.includes('excludeLinksFromLockfile'))).toBe(
             recorded !== expected
@@ -267,58 +279,168 @@ describe(WorkspaceInstallManager.name, () => {
     );
 
     it.each([
-      ['9.15.9', undefined, true],
-      ['10.27.0', undefined, false],
-      ['11.29.0', false, false],
-      ['12.24.0', '${CHECK_EXCLUDE?}', false]
-    ] as const)(
-      'checks the recorded PNPM %s exclusion setting even without links',
-      async (pnpmVersion, setting, useUserConfig) => {
-        process.env.NPM_CONFIG_CHECK_EXCLUDE = 'true';
-        process.env.CHECK_EXCLUDE = 'false';
-        if (useUserConfig) {
-          await FileSystem.writeFileAsync(`${tempFolderPath}/.npmrc`, 'exclude-links-from-lockfile=true');
+      ['9.15.9', 'profile', true],
+      ['10.27.0', 'default', false],
+      ['11.29.0', 'default', false],
+      ['12.24.0', 'default', false],
+      ['9.15.9', 'global', true],
+      ['10.27.0', 'global', true],
+      ['10.34.9', 'global', true],
+      ['11.29.0', 'global', true],
+      ['12.15.0', 'global', false],
+      ['12.24.0', 'global', true],
+      ['10.27.0', 'redirect', false],
+      ['10.34.9', 'redirect', true],
+      ['9.15.9', 'project', 'false'],
+      ['10.27.0', 'project', 'true'],
+      ['9.15.9', 'key', false],
+      ['10.27.0', 'array', true]
+    ] as const)('checks PNPM %s %s exclusion even without links', async (pnpmVersion, source, expected) => {
+      process.env.NPM_CONFIG_CHECK_EXCLUDE = 'true';
+      process.env.CHECK_EXCLUDE = 'false';
+      const legacy = parseInt(pnpmVersion, 10) < 11;
+      const ini = 'exclude-links-from-lockfile=true';
+      let npmrcText = '';
+      if (source === 'global') {
+        await FileSystem.writeFileAsync(
+          `${tempFolderPath}/config/pnpm/${legacy ? 'rc' : 'config.yaml'}`,
+          legacy ? ini : 'excludeLinksFromLockfile: true',
+          { ensureFolderExists: true }
+        );
+      } else if (source === 'project') {
+        process.env.CHECK_EXCLUDE = String(expected);
+        npmrcText = 'exclude-links-from-lockfile=${CHECK_EXCLUDE}';
+      } else if (source !== 'default') {
+        const extra =
+          source === 'key'
+            ? '\n@${MISSING_SCOPE}:registry=https://example.invalid/'
+            : source === 'array'
+              ? '\npublic-hoist-pattern[]=${UNSET_GLOB}'
+              : '';
+        await FileSystem.writeFileAsync(`${tempFolderPath}/.npmrc`, ini + extra);
+        if (source === 'redirect') {
+          npmrcText = `userconfig=${Path.convertToSlashes(tempFolderPath)}/alt.ini`;
+          await FileSystem.writeFileAsync(`${tempFolderPath}/alt.ini`, 'exclude-links-from-lockfile=false');
+        } else if (source === 'profile') {
+          npmrcText = 'exclude-links-from-lockfile=${NPM_CONFIG_CHECK_EXCLUDE}';
         }
-        const configuration = await prepareFixtureRepoAsync({
-          pnpmVersion,
-          excludeLinksFromLockfile: setting,
-          environmentVariables: {
-            HOME: { value: tempFolderPath, override: true },
-            USERPROFILE: { value: tempFolderPath, override: true }
-          }
+      }
+      const configuration = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        environmentVariables: {
+          HOME: { value: tempFolderPath, override: true },
+          USERPROFILE: { value: tempFolderPath, override: true },
+          XDG_CONFIG_HOME: { value: `${tempFolderPath}/config`, override: true }
+        }
+      });
+      const subspace = configuration.defaultSubspace;
+      const workingDirectory = subspace.getSubspaceTempFolderPath();
+      if (npmrcText) {
+        await FileSystem.writeFileAsync(`${workingDirectory}/.npmrc`, npmrcText);
+      }
+      const query = jest
+        .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
+        .mockImplementation(async () => {
+          expect(FileSystem.exists(`${workingDirectory}/pnpm-workspace.yaml`)).toBe(true);
+          expect(FileSystem.exists(`${workingDirectory}/package.json`)).toBe(true);
+          return {
+            stdout: JSON.stringify({
+              [legacy ? 'exclude-links-from-lockfile' : 'excludeLinksFromLockfile']:
+                source === 'key' || pnpmVersion === '12.15.0' ? undefined : expected
+            }),
+            stderr: '',
+            signal: null,
+            exitCode: 0
+          };
+        });
+      subspace.getRepoState().refreshState(configuration, subspace);
+      const manager = createInstallManager(configuration);
+      const recordedSettings = new Set([expected, false, true, undefined]);
+      for (const recorded of recordedSettings) {
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            settings: { excludeLinksFromLockfile: recorded },
+            importers: {
+              '.': {},
+              '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
+              '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } },
+              '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
+            }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        const { shrinkwrapIsUpToDate, shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(
+          subspace,
+          lockfile,
+          npmrcText
+        );
+        const stale = recorded !== undefined && recorded !== expected;
+        expect(shrinkwrapWarnings).toEqual(
+          stale ? [expect.stringContaining('excludeLinksFromLockfile')] : []
+        );
+        expect(shrinkwrapIsUpToDate).toBe(!stale);
+      }
+      if (source === 'default') {
+        expect(query).not.toHaveBeenCalled();
+      } else {
+        expect(query).toHaveBeenCalledTimes(recordedSettings.size);
+        expect(query).toHaveBeenCalledWith(
+          expect.objectContaining({
+            args: ['config', 'list', '--json'],
+            workingDirectory,
+            environment: expect.objectContaining({ HOME: tempFolderPath }),
+            captureExitCodeAndSignal: true
+          })
+        );
+      }
+    });
+
+    it.each([
+      [1, 'Failed to replace env in config'],
+      [0, 'not JSON'],
+      [0, '[]']
+    ] as const)(
+      'fails closed on a PNPM config error (%i, %s) without exposing its output',
+      async (exitCode, output) => {
+        const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '10.34.9' });
+        process.env.npm_config_userconfig = '${NOT_SET}';
+        jest.replaceProperty(configuration.experimentsConfiguration, 'configuration', {
+          provideNpmrcCredentialsViaEnvironment: true
         });
         const subspace = configuration.defaultSubspace;
-        subspace.getRepoState().refreshState(configuration, subspace);
-        const manager = createInstallManager(configuration);
-        for (const recorded of [false, true, undefined]) {
-          const lockfile = PnpmShrinkwrapFile.loadFromString(
-            JSON.stringify({
-              lockfileVersion: '9.0',
-              settings: { excludeLinksFromLockfile: recorded },
-              importers: {
-                '.': {},
-                '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
-                '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } },
-                '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
-              }
-            }),
-            { subspaceHasNoProjects: false }
-          );
-          const { shrinkwrapIsUpToDate, shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(
-            subspace,
-            lockfile,
-            'exclude-links-from-lockfile=${NPM_CONFIG_CHECK_EXCLUDE}'
-          );
-          const stale = recorded !== undefined && recorded !== useUserConfig;
-          expect(shrinkwrapWarnings).toEqual(
-            stale ? [expect.stringContaining('excludeLinksFromLockfile')] : []
-          );
-          expect(shrinkwrapIsUpToDate).toBe(!stale);
-        }
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            settings: { excludeLinksFromLockfile: true },
+            importers: { '.': {}, '../../../b': {} }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        const query = jest.spyOn(Utilities, 'executeCommandAndCaptureOutputAsync').mockResolvedValue({
+          stdout: output,
+          stderr: 'private',
+          signal: null,
+          exitCode
+        });
+        const result = createInstallManager(configuration).prepareCommonTempForTestAsync(
+          subspace,
+          lockfile,
+          'exclude-links-from-lockfile=true'
+        );
+        await expect(result).rejects.toThrow(/pnpm config list --json/);
+        await expect(result).rejects.not.toThrow(/private|Failed to replace|not JSON|\[\]/);
+        expect(query).toHaveBeenCalledWith(
+          expect.objectContaining({
+            keepEnvironment: true,
+            environment: expect.objectContaining({ ['npm_config_userconfig']: '${NOT_SET}' })
+          })
+        );
       }
     );
 
     it.each([
+      ['12.24.0', 1, /requires a boolean/],
       ['11.29.0', '${MISSING_LINK_SETTING}', /Unable to resolve an environment variable/],
       ['12.24.0', '${MISSING_LINK_SETTING?}', /requires a boolean/]
     ] as const)(
