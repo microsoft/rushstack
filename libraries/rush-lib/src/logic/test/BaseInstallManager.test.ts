@@ -549,6 +549,19 @@ importers:
 snapshots:
   lib@file:../../lib: {}
 `;
+  const CONFIG_SHRINKWRAP: string = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      is-negative: {specifier: 2.1.0, version: 2.1.0}
+packages:
+  is-negative@2.1.0:
+    resolution: {integrity: sha512-original}
+snapshots:
+  is-negative@2.1.0: {}
+---
+${LINKED_SHRINKWRAP}`;
 
   interface IShrinkwrapScenario {
     pnpmVersion: string;
@@ -728,6 +741,29 @@ snapshots:
     });
 
     expect(committedShrinkwrap).toEqual(LINKED_SHRINKWRAP);
+    expect(warnings).toContain('Run "rush update"');
+  });
+
+  it.each([
+    {
+      description: 'changes a configuration specifier',
+      tempShrinkwrap: CONFIG_SHRINKWRAP.replace('specifier: 2.1.0', 'specifier: ^2.1.0')
+    },
+    {
+      description: 'changes a configuration package integrity',
+      tempShrinkwrap: CONFIG_SHRINKWRAP.replace('sha512-original', 'sha512-changed')
+    },
+    { description: 'removes the configuration document', tempShrinkwrap: LINKED_SHRINKWRAP }
+  ])('warns if a filtered "rush install" $description', async ({ tempShrinkwrap }) => {
+    const { committedShrinkwrap, warnings } = await saveShrinkwrapAsync({
+      pnpmVersion: '12.24.0',
+      allowShrinkwrapUpdates: false,
+      committedShrinkwrap: CONFIG_SHRINKWRAP,
+      tempShrinkwrap,
+      pnpmFilterArgumentValues: ['project...']
+    });
+
+    expect(committedShrinkwrap).toEqual(CONFIG_SHRINKWRAP);
     expect(warnings).toContain('Run "rush update"');
   });
 
@@ -948,6 +984,22 @@ importers:
       installLockfile: LINKED_SHRINKWRAP.replace('  ../../other: {}\n', ''),
       filtered: true,
       markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'filtered install that pruned an importer but kept the configuration dependencies',
+      committedLockfile: CONFIG_SHRINKWRAP,
+      installLockfile: CONFIG_SHRINKWRAP.replace('  ../../other: {}\n', ''),
+      filtered: true,
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'filtered install that changed only a configuration dependency',
+      committedLockfile: CONFIG_SHRINKWRAP,
+      installLockfile: CONFIG_SHRINKWRAP.replaceAll('2.1.0', '2.0.2'),
+      filtered: true,
+      markerExists: false,
       reruns: true
     },
     {

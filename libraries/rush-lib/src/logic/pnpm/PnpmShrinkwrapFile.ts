@@ -522,6 +522,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return new PnpmShrinkwrapFile(shrinkwrapJson, hash, subspaceHasNoProjects);
   }
 
+  public hasEnvironmentLockfileChanges(other: PnpmShrinkwrapFile): boolean {
+    return !Objects.areDeepEqual(this.#environmentLockfile, other.#environmentLockfile);
+  }
+
   public getShrinkwrapHash(experimentsConfig?: IExperimentsJson): string {
     // The 'omitImportersFromPreventManualShrinkwrapChanges' experiment skips the 'importers' section
     // when computing the hash, since the main concern is changes to the overall external dependency footprint

@@ -1330,17 +1330,21 @@ ${gitLfsHookHandling}
       return true;
     }
 
-    // A filtered install can prune unrelated entries. Only compare the selected projects and
-    // their dependency graphs, including workspace links that PNPM may have replaced with copies.
+    // A filter can prune unrelated projects, but configuration dependencies apply to every project.
     const options: ILoadFromStringOptions = { subspaceHasNoProjects: subspace.getProjects().length === 0 };
     const installed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(tempShrinkwrapContent, options);
     const committed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
       committedShrinkwrapContent,
       options
     );
-    if (!installed.isWorkspaceCompatible || !committed.isWorkspaceCompatible) {
+    if (
+      !installed.isWorkspaceCompatible ||
+      !committed.isWorkspaceCompatible ||
+      installed.hasEnvironmentLockfileChanges(committed)
+    ) {
       return true;
     }
+    // Compare the selected dependency graphs, including workspace links PNPM may have replaced with copies.
     for (const project of selectedProjects) {
       if (installed.getProjectShrinkwrap(project).hasChanges(committed.getProjectShrinkwrap(project))) {
         return true;
