@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix `rush install` and `rush install --check-only` accepting stale PNPM catalogs and, on PNPM 9 and newer, stale patch hashes in a variant's lockfile. Include package.json patch overrides on PNPM 9 and 10. Track the installed variant per subspace and prevent `rush update` from keeping or deleting a lockfile when PNPM 9 or newer is configured not to write it. Preserve links and build inputs during diagnostics and refused installations, and invalidate success flags when a plugin replaces cached modules or an isolated virtual store. Serialize `rush-pnpm` commands, including queries, with each other and with automatic installs of commands that run alongside other Rush commands. Recover interrupted catalog upgrades, patches and build approvals without overwriting newer installation state or settings, unrelated edits or saved denials. Save new patch files before their mappings, and on PNPM 10 and older stop patch changes that an `unsupportedPackageJsonSettings` mapping would override. Keep open `rush-pnpm patch` edits through clean installations and reject patches and approvals that cannot be saved to the selected subspace. On PNPM 10, move matching nonempty edit folders outside the Rush temp folder before running `rush-pnpm patch-remove`, including for version ranges. Repositories using both installation variants and injected dependencies must run `rush update` for the default installation and `rush update --variant <name>` for each named variant once after upgrading.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "223556219+Copilot@users.noreply.github.com"
+}

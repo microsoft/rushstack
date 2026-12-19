@@ -8,6 +8,7 @@ import * as semver from 'semver';
 import type {
   ProjectId,
   Lockfile,
+  PatchFile,
   PackageSnapshot,
   ProjectSnapshot,
   LockfileFileV9,
@@ -38,7 +39,12 @@ import { PnpmfileConfiguration } from './PnpmfileConfiguration';
 import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
-import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
+import {
+  getEffectivePatchedDependencies,
+  getEffectivePnpmOptions,
+  type PnpmCatalogs
+} from './EffectivePnpmOptions';
+import { tryGetPnpmCatalogVersion } from './PnpmCatalogReference';
 import type { IPnpmfile, IPnpmfileContext } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
@@ -312,6 +318,29 @@ export function normalizePnpmVersionSpecifier(versionSpecifier: IPnpmVersionSpec
 
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
 
+// PNPM 9 uses the same unpadded base32 digest as the resolver-cache plugin's depPath/hash.ts.
+function getPnpm9PatchHash(contents: string): string {
+  const alphabet: string = 'abcdefghijklmnopqrstuvwxyz234567';
+  let result: string = '';
+  let bits: number = 0;
+  let buffer: number = 0;
+  for (const byte of crypto.createHash('md5').update(contents).digest()) {
+    // eslint-disable-next-line no-bitwise
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      // eslint-disable-next-line no-bitwise
+      result += alphabet[(buffer >> bits) & 31];
+    }
+  }
+  if (bits) {
+    // eslint-disable-next-line no-bitwise
+    result += alphabet[(buffer << (5 - bits)) & 31];
+  }
+  return result;
+}
+
 export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public readonly shrinkwrapFileMajorVersion: number;
   public readonly isWorkspaceCompatible: boolean;
@@ -510,6 +539,51 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return false;
   }
 
+  public hasOutdatedCatalogs(catalogs: PnpmCatalogs | undefined): boolean {
+    // PNPM only records the catalog entries it used, not unused or overridden entries.
+    for (const [catalogName, entries] of Object.entries(this.#shrinkwrapJson.catalogs ?? {})) {
+      for (const [packageName, { specifier }] of Object.entries(entries)) {
+        if (specifier !== tryGetPnpmCatalogVersion(catalogs, catalogName, packageName)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  public hasOutdatedPatches(
+    tempFolder: string,
+    pnpmMajor: number,
+    pnpmOptions: PnpmOptionsConfiguration
+  ): boolean {
+    const configured: Record<string, string> = getEffectivePatchedDependencies(pnpmOptions, pnpmMajor) ?? {};
+    // The v9 lockfile types describe PNPM 9 and 10. PNPM 11+ stores just the hash.
+    const locked: Record<string, PatchFile | string> = this.#shrinkwrapJson.patchedDependencies ?? {};
+    if (Object.keys(configured).length !== Object.keys(locked).length) return true;
+
+    const hashOnly: boolean = pnpmMajor >= 11;
+    for (const [key, file] of Object.entries(configured)) {
+      const patch: PatchFile | string | undefined = locked[key];
+      if (!patch || (typeof patch === 'string') !== hashOnly) return true;
+      const absolute: string = path.resolve(tempFolder, file);
+      if (
+        typeof patch !== 'string' &&
+        patch.path !== Path.convertToSlashes(path.relative(tempFolder, absolute))
+      ) {
+        return true;
+      }
+      // BaseInstallManager copies the committed patches here before workspace preparation. PNPM
+      // normalizes CRLF, but not other whitespace, before computing its lockfile checksum.
+      const contents: string = FileSystem.readFile(absolute).replace(/\r\n/g, '\n');
+      const hash: string =
+        pnpmMajor === 9
+          ? getPnpm9PatchHash(contents)
+          : crypto.createHash('sha256').update(contents).digest('hex');
+      if (hash !== (typeof patch === 'string' ? patch : patch.hash)) return true;
+    }
+    return false;
+  }
+
   public override validateShrinkwrapAfterUpdate(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
@@ -520,6 +594,24 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       rushConfiguration
     ).pnpmOptions;
     const { pnpmLockfilePolicies } = pnpmOptions;
+
+    if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
+      throw new Error(
+        `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}". ` +
+          'Make sure lockfile generation is enabled and run "rush update" again.'
+      );
+    }
+    const pnpmMajor: number = semver.major(rushConfiguration.packageManagerToolVersion);
+    if (
+      rushConfiguration.pnpmOptions.useWorkspaces &&
+      pnpmMajor >= 9 &&
+      this.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions)
+    ) {
+      throw new Error(
+        `PNPM left outdated patches in "${subspace.getTempShrinkwrapFilename()}". ` +
+          'Make sure lockfile generation is enabled and run "rush update" again.'
+      );
+    }
 
     let invalidPoliciesCount: number = 0;
 

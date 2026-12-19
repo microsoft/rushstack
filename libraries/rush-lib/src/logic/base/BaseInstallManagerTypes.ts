@@ -23,6 +23,9 @@ export interface IInstallManagerOptions {
    */
   checkOnly: boolean;
 
+  /** Only a new, locked install may consume a previous rush-pnpm command's recovery file. */
+  rushPnpmContext?: 'follow-up' | 'unlocked';
+
   /**
    * Whether to only run resolutions. Only supported for PNPM.
    */
@@ -86,6 +89,11 @@ export interface IInstallManagerOptions {
    * The variant to consider when performing installations and validating shrinkwrap updates.
    */
   variant: string | undefined;
+
+  /**
+   * Another subspace in this command will publish the repo-wide variant after its checks pass.
+   */
+  skipVariantUpdate?: boolean;
 
   /**
    * Retry the install the specified number of times

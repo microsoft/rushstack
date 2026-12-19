@@ -26,9 +26,13 @@ the new field.
    virtual store** when changing PNPM layout settings such as `virtualStoreDirMaxLength`. Keep the old
    store for rollback. The content-addressable store (`storeDir` or `RUSH_PNPM_STORE_PATH`) can be
    reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
-   Rush checks for an in-place external store resize before invoking PNPM 12. Do not rely on this
-   check after removing the install metadata. PNPM 12 can report a successful frozen install and create
-   the new folders while dependencies still point at the old ones. Recreating only the subspace's
+   Rush checks for an in-place external store resize before starting the PNPM 12 install. This includes
+   layouts restored from a cache by a `beforeInstall` plugin. If Rush refuses the resize, it keeps
+   the previous temporary lockfile, installed variant and success flag. For a PNPM 10 installation,
+   Rush still checks `storeDir/links` if `last-install.flag` is missing: a private virtual store
+   can also use that path. Do not rely on this check after removing `.modules.yaml`.
+   PNPM 12 can report a successful frozen install and create the new folders while dependencies
+   still point at the old ones. Recreating only the subspace's
    `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
    links in selected projects using the previous install records, including PNPM 8's v6 lockfile.
    For an in-place upgrade, preserve `last-install.flag`, `.modules.yaml` and the old virtual
@@ -68,6 +72,101 @@ the new field.
    install and `--only` when upgrading the parent or moving the project. If a selected project
    depends on that published parent, PNPM can also install dependencies of the redirected
    workspace project, even though Rush did not add it to the filter.
+
+### PNPM catalogs and installation variants
+
+After changing a catalog, run `rush update` for the default installation and `rush update --variant <name>`
+for each affected named variant. Include subspaces that inject a project using the changed catalog, even
+if their own catalog definitions did not change. The injected project's catalog references are resolved
+before PNPM writes the consumer's lockfile.
+
+If your repository uses **both installation variants and injected dependencies**, run `rush update`
+for the default installation and `rush update --variant <name>` for each named variant once after
+upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older versions stored
+the hash from whichever variant was updated last, so even a matching hash cannot confirm that the
+default lockfile is current. Repositories without named variants keep their existing injected hash.
+To remove all of the variants, refresh the default installation first; once the last variant is removed,
+the default installation needs one more `rush update`.
+
+Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
+Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
+plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
+packages. Local links and pnpm-sync metadata also stay unchanged. If Rush is interrupted, cannot
+restore the files, or detects that a `beforeInstall` plugin restored cached modules or install flags
+during a diagnostic or a refused install, run `rush install` before running `rush link` or building
+again. Restoring the temporary lockfiles cannot undo a plugin's changes to `node_modules` or an
+isolated external virtual store. Rush does not track changes to a shared global virtual store.
+
+`rush-pnpm` now takes the repository lock even for queries. Wait for other Rush commands to finish
+before running it. Some PNPM versions can delete packages during `dedupe --check` or run project
+scripts for commands such as `build --help`. Only standalone `-h`, `--help`, `-v` and `--version`
+skip locking. A phased command that already holds the lock can still run `rush-pnpm pack` in
+parallel across projects while that command is active, including from persistent workers that
+are reused between runs. Rush keeps the lock through any follow-up update and reports a failure
+if that update fails even if PNPM succeeded. Automatic installs of commands that run alongside other
+Rush commands (`safeForSimultaneousRushProcesses`) wait for a running `rush-pnpm` command, and
+`rush-pnpm` stops while such an install is running.
+
+`rush-pnpm patch-commit`, `patch-remove` and `approve-builds` require a `pnpm-config.json` in the
+selected subspace's configuration folder. If a subspace only inherits the common configuration,
+Rush now stops before running PNPM rather than applying changes it cannot save for that subspace.
+This also applies to commands such as `pm approve-builds`. If Rush cannot identify the command
+behind a prefix, put the command first, for example `rush-pnpm update --latest` instead of putting
+options between `pm` and `update`. The `upgrade` alias syncs catalog changes back to `pnpm-config.json`
+just like `update` and `up`. Rush applies only the entries PNPM changed on top of the current
+`pnpm-config.json`, preserving unrelated edits, including edits saved while PNPM was running.
+Help and version requests do not copy stale patch, approval or catalog settings back to the configuration.
+
+If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
+Rush restores the generated inputs, including pending approvals. If the process is interrupted before
+Rush saves the result, the next locked `rush-pnpm` command restores them using the saved patch files
+and mappings. A regular `rush install` or `rush update` also handles the interruption before PNPM
+runs, so the next approval uses the new installation's pending builds. `rush install --check-only`
+leaves recovery pending, but the retry uses the inputs it regenerated, so it keeps settings changed in
+the meantime, such as a denied build. If an automatic install without the repository lock encounters a pending
+command, let that command finish and run `rush install` before retrying. If Rush cannot read
+`rush-pnpm-rollback.json` in the subspace temp folder, it stops rather than discarding the file.
+On PNPM 10, resolve any conflict between `globalOnlyBuiltDependencies` and
+`globalNeverBuiltDependencies` before retrying. On PNPM 11
+and newer, saving approvals migrates legacy build lists to `globalAllowBuilds`, keeping unrelated
+denials. Undecided packages stay pending. If the follow-up install fails after saving approvals, Rush
+keeps the latest pending list. Review newly reported packages or fix the error and run `rush update`.
+
+Patch commands update only changed files and mappings. Rush saves new patch files before the mappings
+that refer to them and deletes removed files only afterward, so a failed or interrupted command never
+leaves a mapping without its file. On PNPM 10 and older, Rush does not edit
+`unsupportedPackageJsonSettings`. It stops `patch-commit` and `patch-remove` if a mapping there would
+override the change; change the mapping there and run `rush update` instead.
+
+Rush does not move or delete PNPM's patch edit
+folders: clean installs keep `node_modules/.pnpm_patches` in the subspace's temp folder. PNPM 10
+leaves the edit folder occupied even after `patch-commit`. To avoid blocking a future `patch`,
+`rush-pnpm patch-remove` refuses to remove a patch while a matching default edit folder is nonempty.
+This also applies to version ranges, package-wide patches and the folders that PNPM names after
+GitHub-hosted dependencies.
+Move the reported folder outside the Rush temp folder to keep your edits, then retry the removal.
+
+On PNPM 9 and newer, `rush install --check-only` compares each selected lockfile's patch hashes with
+the configured patches, including in a fresh checkout. For PNPM 9 and 10 this includes patch mappings
+from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. Run `rush update` for each affected variant.
+If the follow-up install fails, retry the patch commit or run `rush update`. The retry compares your
+edits with the saved patch, so you can also revert the change. Retrying an unchanged patch refreshes the
+lockfile only if the command names an open edit folder or, on newer PNPM versions, a package with an
+open edit. A help request does not refresh the lockfile.
+
+Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
+The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
+resolution-only run, replaces older flags with a clean install, even if no variants are currently
+configured. This prevents reuse of a named installation after switching
+branches or removing the last variant. If an update stops partway through, the next install can tell
+which subspaces still need to switch variants.
+
+Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
+on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`. If a `beforeInstall`
+plugin changes PNPM settings, Rush rechecks them before removing bridged packages on affected updates.
+The hook receives the requested variant as its third argument and can read its temporary lockfile
+when one was prepared. If Rush must validate settings after the hook, the installed variant stays
+unchanged until validation passes, and Rush restores the previous temporary lockfiles on refusal.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

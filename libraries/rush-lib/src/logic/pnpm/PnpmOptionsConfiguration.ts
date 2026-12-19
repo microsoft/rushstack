@@ -3,7 +3,7 @@
 
 import * as path from 'node:path';
 
-import { JsonFile, type JsonObject, Path } from '@rushstack/node-core-library';
+import { JsonFile, type JsonObject, JsonSchema, Path } from '@rushstack/node-core-library';
 import { NonProjectConfigurationFile } from '@rushstack/heft-config-file';
 import { ConsoleTerminalProvider, Terminal } from '@rushstack/terminal';
 
@@ -17,6 +17,22 @@ import schemaJson from '../../schemas/pnpm-config.schema.json';
 const BUILD_POLICY_GUIDANCE: string =
   'For PNPM 10.x, use "globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them. ' +
   'For PNPM 11 and newer, use "globalAllowBuilds".';
+
+/** PNPM may remove relative path segments or make paths absolute when rewriting unchanged patches. */
+export function normalizePatchedDependencies(
+  patchedDependencies: Record<string, string> | undefined,
+  commonTempFolder: string
+): Record<string, string> | undefined {
+  if (!patchedDependencies) return undefined;
+  const normalized: Record<string, string> = {};
+  for (const [dependency, patchPath] of Object.entries(patchedDependencies)) {
+    const absolutePath: string = path.resolve(commonTempFolder, patchPath);
+    normalized[dependency] = Path.isUnder(absolutePath, commonTempFolder)
+      ? Path.convertToSlashes(path.relative(commonTempFolder, absolutePath))
+      : patchPath;
+  }
+  return normalized;
+}
 
 /**
  * The `pnpm-workspace.yaml` settings that Rush generates or passes to PNPM on the command line,
@@ -738,17 +754,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * of the local checkout does not leak into pnpm-config.json.
    */
   public updateGlobalPatchedDependencies(patchedDependencies: Record<string, string> | undefined): void {
-    if (patchedDependencies) {
-      const normalized: Record<string, string> = {};
-      for (const [dependency, patchPath] of Object.entries(patchedDependencies)) {
-        normalized[dependency] =
-          path.isAbsolute(patchPath) && Path.isUnder(patchPath, this.#commonTempFolder)
-            ? Path.convertToSlashes(path.relative(this.#commonTempFolder, patchPath))
-            : patchPath;
-      }
-      patchedDependencies = normalized;
-    }
-
+    patchedDependencies = normalizePatchedDependencies(patchedDependencies, this.#commonTempFolder);
     this.#globalPatchedDependencies = patchedDependencies;
     this.#json.globalPatchedDependencies = patchedDependencies;
     JsonFile.save(this.#json, this.#getJsonFilenameOrThrow(), {
@@ -778,6 +784,15 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   public async updateGlobalOnlyBuiltDependenciesAsync(
     onlyBuiltDependencies: string[] | undefined
   ): Promise<void> {
+    if (onlyBuiltDependencies && this.#json.globalAllowBuilds) {
+      throw new Error('Cannot add globalOnlyBuiltDependencies to a configuration with globalAllowBuilds.');
+    }
+    if (onlyBuiltDependencies && this.#json.globalNeverBuiltDependencies) {
+      throw new Error(
+        'PNPM 10 cannot use globalOnlyBuiltDependencies and globalNeverBuiltDependencies together. ' +
+          'Resolve the build policy in pnpm-config.json before retrying approve-builds.'
+      );
+    }
     this.#json.globalOnlyBuiltDependencies = onlyBuiltDependencies;
     await JsonFile.saveAsync(this.#json, this.#getJsonFilenameOrThrow(), {
       updateExistingFile: true,
@@ -805,9 +820,18 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * Updates globalAllowBuilds field of the PNPM options in the common/config/rush/pnpm-config.json file.
    */
   public updateGlobalAllowBuilds(allowBuilds: Record<string, boolean> | undefined): void {
-    this.#json.globalAllowBuilds = allowBuilds;
-    if (this.jsonFilename) {
-      JsonFile.save(this.#json, this.jsonFilename, { updateExistingFile: true });
+    const updated: JsonObject = { ...this.#json, globalAllowBuilds: allowBuilds };
+    if (allowBuilds) {
+      // The legacy decisions have been migrated into allowBuilds.
+      delete updated.globalOnlyBuiltDependencies;
+      delete updated.globalNeverBuiltDependencies;
     }
+    if (this.jsonFilename) {
+      JsonSchema.fromLoadedObject(schemaJson).validateObject(updated, this.jsonFilename);
+      JsonFile.save(updated, this.jsonFilename, { updateExistingFile: true, ignoreUndefinedValues: true });
+    }
+    this.#json.globalAllowBuilds = allowBuilds;
+    this.#json.globalOnlyBuiltDependencies = updated.globalOnlyBuiltDependencies;
+    this.#json.globalNeverBuiltDependencies = updated.globalNeverBuiltDependencies;
   }
 }
