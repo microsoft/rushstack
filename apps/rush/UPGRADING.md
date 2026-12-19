@@ -26,9 +26,11 @@ the new field.
    virtual store** when changing PNPM layout settings such as `virtualStoreDirMaxLength`. Keep the old
    store for rollback. The content-addressable store (`storeDir` or `RUSH_PNPM_STORE_PATH`) can be
    reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
-   Rush checks for an in-place external store resize before invoking PNPM 12. Do not rely on this
-   check after removing the install metadata. PNPM 12 can report a successful frozen install and create
-   the new folders while dependencies still point at the old ones. Recreating only the subspace's
+   Rush checks for an in-place external store resize after `beforeInstall` plugins run and before
+   starting the PNPM 12 install. If Rush refuses the resize, it keeps the previous temporary lockfile,
+   installed variant and success flag. Do not rely on this check after removing the install metadata.
+   PNPM 12 can report a successful frozen install and create the new folders while dependencies
+   still point at the old ones. Recreating only the subspace's
    `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
    links in selected projects using the previous install records, including PNPM 8's v6 lockfile.
    For an in-place upgrade, preserve `last-install.flag`, `.modules.yaml` and the old virtual
@@ -84,8 +86,9 @@ default lockfile is current. Repositories without named variants keep their exis
 To remove all of the variants, refresh the default installation first; once the last variant is removed,
 the default installation needs one more `rush update`.
 
-`rush install --check-only` no longer selects an installed variant, and `rush install --resolution-only`
-no longer selects one or deletes installed packages. In repositories using subspaces,
+Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
+Resolution leaves installed packages, local links, pnpm-sync metadata and project dependency fingerprints
+unchanged so that incremental builds use the installed dependencies. In repositories using subspaces,
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
 resolution-only run, replaces older flags with a clean install, even if

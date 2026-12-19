@@ -182,8 +182,8 @@ export abstract class BaseInstallManager {
       npmrcHash,
       projectImpactGraphIsUpToDate,
       variantIsUpToDate,
-      finishPreparationAsync,
-      validateAfterHook
+      validateBeforeInstallAsync,
+      syncInstallStateAsync
     } = await this.prepareAsync(subspace, variant, projectImpactGraphGenerator);
 
     if (this.options.checkOnly) {
@@ -268,24 +268,25 @@ export abstract class BaseInstallManager {
         }
       }
 
-      if (validateAfterHook) {
+      if (validateBeforeInstallAsync) {
         // A plugin can change the package manager configuration. Recheck it before replacing any
         // lockfiles, switching the installed variant, or clearing the previous install marker.
         await this.options.beforeInstallAsync?.(subspace);
+        await validateBeforeInstallAsync();
       }
-      await finishPreparationAsync?.();
-
       if (!resolutionOnly) {
-        // Delete the successful install file to indicate the install transaction has started
+        // A failed sync can leave the installed lockfile missing or the wrong variant selected.
+        // Invalidate the previous installation before making either change.
         await commonTempInstallFlag.clearAsync();
 
         // Since we're going to be tampering with common/node_modules, delete the "rush link" flag file if it exists;
         // this ensures that a full "rush link" is required next time
         await this.#commonTempLinkFlag.clearAsync();
       }
+      await syncInstallStateAsync?.();
 
       // Give plugins an opportunity to act before invoking the installation process
-      if (!validateAfterHook && this.options.beforeInstallAsync !== undefined) {
+      if (!validateBeforeInstallAsync && this.options.beforeInstallAsync !== undefined) {
         await this.options.beforeInstallAsync(subspace);
       }
 
@@ -320,11 +321,32 @@ export abstract class BaseInstallManager {
         }
       }
     } else {
-      await finishPreparationAsync?.();
+      await syncInstallStateAsync?.();
       // eslint-disable-next-line no-console
       console.log('Installation is already up-to-date.');
     }
 
+    if (!resolutionOnly) {
+      // A resolution-only run can use another variant's lockfile. Links and build inputs must
+      // continue to describe the packages that are actually installed.
+      await this.#preparePnpmSyncAsync(subspace);
+      await this.postInstallAsync(subspace);
+
+      if (shouldCreateInstallFlag) {
+        await commonTempInstallFlag.createAsync();
+      }
+    }
+
+    // Give plugins an opportunity to act after a successful install
+    if (this.options.afterInstallAsync !== undefined) {
+      await this.options.afterInstallAsync(subspace);
+    }
+
+    // eslint-disable-next-line no-console
+    console.log('');
+  }
+
+  async #preparePnpmSyncAsync(subspace: Subspace): Promise<void> {
     const { configuration: experiments } = this.rushConfiguration.experimentsConfiguration;
     // if usePnpmSyncForInjectedDependencies is true
     // the pnpm-sync will generate the pnpm-sync.json based on lockfile
@@ -414,22 +436,6 @@ export abstract class BaseInstallManager {
         }
       }
     }
-
-    // Perform any post-install work the install manager requires
-    await this.postInstallAsync(subspace);
-
-    if (!resolutionOnly && shouldCreateInstallFlag) {
-      // Create the marker file to indicate a successful install
-      await commonTempInstallFlag.createAsync();
-    }
-
-    // Give plugins an opportunity to act after a successful install
-    if (this.options.afterInstallAsync !== undefined) {
-      await this.options.afterInstallAsync(subspace);
-    }
-
-    // eslint-disable-next-line no-console
-    console.log('');
   }
 
   protected abstract prepareCommonTempAsync(
@@ -438,7 +444,7 @@ export abstract class BaseInstallManager {
   ): Promise<{
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
-    validateAfterHookAsync?: () => Promise<void>;
+    validateBeforeInstallAsync?: () => Promise<void>;
   }>;
 
   protected abstract installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void>;
@@ -493,8 +499,8 @@ export abstract class BaseInstallManager {
     npmrcHash: string | undefined;
     projectImpactGraphIsUpToDate: boolean;
     variantIsUpToDate: boolean;
-    finishPreparationAsync?: () => Promise<void>;
-    validateAfterHook?: boolean;
+    validateBeforeInstallAsync?: () => Promise<void>;
+    syncInstallStateAsync?: () => Promise<void>;
   }> {
     const terminal: ITerminal = this._terminal;
     const { allowShrinkwrapUpdates } = this.options;
@@ -708,7 +714,7 @@ export abstract class BaseInstallManager {
       this.prepareCommonTempAsync(subspace, shrinkwrapFile),
       projectImpactGraphGenerator?.validateAsync()
     ]);
-    const { shrinkwrapWarnings, validateAfterHookAsync } = preparation;
+    const { shrinkwrapWarnings, validateBeforeInstallAsync } = preparation;
     const shrinkwrapIsUpToDate: boolean = preparation.shrinkwrapIsUpToDate && !this.options.recheckShrinkwrap;
 
     // Write out the reported warnings
@@ -754,15 +760,12 @@ export abstract class BaseInstallManager {
     }
 
     let variantIsUpToDate: boolean = false;
-    let finishPreparationAsync: (() => Promise<void>) | undefined;
+    let syncInstallStateAsync: (() => Promise<void>) | undefined;
     if (!this.options.checkOnly) {
       variantIsUpToDate = await this.#isInstalledVariantCurrentAsync(variant);
       // Don't replace the temporary lockfiles or switch the installed variant until every check
       // that keeps the previous installation (and its success marker) has passed.
-      finishPreparationAsync = async () => {
-        await validateAfterHookAsync?.();
-        await this.#syncInstallStateAsync(subspace, variant, shrinkwrapFile);
-      };
+      syncInstallStateAsync = () => this.#syncInstallStateAsync(subspace, variant, shrinkwrapFile);
     }
 
     return {
@@ -770,9 +773,8 @@ export abstract class BaseInstallManager {
       npmrcHash,
       projectImpactGraphIsUpToDate,
       variantIsUpToDate,
-      finishPreparationAsync,
-      // A plugin can change the package manager configuration, so recheck it after the hook.
-      validateAfterHook: !!validateAfterHookAsync
+      validateBeforeInstallAsync,
+      syncInstallStateAsync
     };
   }
 
