@@ -552,11 +552,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
 
     if (shrinkwrapFile) {
-      // PNPM must see this preparation's workspace files, not a previous install's settings.
       const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
         this.rushConfiguration,
         subspace,
-        npmrcText ?? ''
+        npmrcText ?? '',
+        this._terminal
       );
       if (shrinkwrapFile.isLinkExclusionModified(linkExclusion)) {
         shrinkwrapWarnings.push(

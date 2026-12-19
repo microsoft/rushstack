@@ -123,6 +123,10 @@ describe(WorkspaceInstallManager.name, () => {
       delete process.env.PNPM_CONFIG_HOME;
       delete process.env.npm_config_globalconfig;
       delete process.env.npm_config_prefix;
+      delete process.env.npm_config_workspace_prefix;
+      delete process.env.MISSING_SCOPE;
+      delete process.env.NOT_SET;
+      delete process.env.UNSET_GLOB;
       delete process.env.DESTDIR;
       process.env.PREFIX = tempFolderPath;
       process.env.HOME = tempFolderPath;
@@ -144,7 +148,8 @@ describe(WorkspaceInstallManager.name, () => {
     async function prepareFixtureRepoAsync(options: {
       pnpmStore?: PnpmStoreLocation;
       pnpmVersion?: string;
-      excludeLinksFromLockfile?: boolean | string | number;
+      excludeLinksFromLockfile?: boolean | string | number | null;
+      workspaceSettings?: Record<string, unknown>;
       environmentVariables?: IConfigurationEnvironment;
     }): Promise<RushConfiguration> {
       const repoPath: string = `${tempFolderPath}/repo`;
@@ -170,9 +175,13 @@ describe(WorkspaceInstallManager.name, () => {
       }
       await JsonFile.saveAsync(commonPnpmConfigJson, commonPnpmConfigPath, { updateExistingFile: true });
 
-      if (options.excludeLinksFromLockfile !== undefined) {
+      if (options.workspaceSettings || options.excludeLinksFromLockfile !== undefined) {
         await JsonFile.saveAsync(
-          { pnpmWorkspaceSettings: { excludeLinksFromLockfile: options.excludeLinksFromLockfile } },
+          {
+            pnpmWorkspaceSettings: options.workspaceSettings ?? {
+              excludeLinksFromLockfile: options.excludeLinksFromLockfile
+            }
+          },
           `${repoPath}/common/config/subspaces/default/pnpm-config.json`,
           { updateExistingFile: true }
         );
@@ -183,11 +192,14 @@ describe(WorkspaceInstallManager.name, () => {
       return rushConfiguration;
     }
 
-    function createInstallManager(rushConfiguration: RushConfiguration): TestWorkspaceInstallManager {
+    function createInstallManager(
+      rushConfiguration: RushConfiguration,
+      allowShrinkwrapUpdates: boolean = true
+    ): TestWorkspaceInstallManager {
       const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
       const options: IInstallManagerOptions = {
         debug: false,
-        allowShrinkwrapUpdates: true,
+        allowShrinkwrapUpdates,
         checkOnly: false,
         bypassPolicy: false,
         noLink: false,
@@ -218,6 +230,10 @@ describe(WorkspaceInstallManager.name, () => {
       ['10.34.9', 0, {}, 0],
       ['11.29.0', 1, {}, 1],
       ['11.29.0', 0, {}, 0],
+      ['10.27.0', null, {}, null],
+      ['10.34.9', null, {}, null],
+      ['11.29.0', null, {}, null],
+      ['12.24.0', null, {}, false],
       ['10.27.0', '${CHECK_EXCLUDE:-false}', {}, 'true'],
       ['10.27.0', '${CHECK_EXCLUDE:-false}', { CHECK_EXCLUDE: 'false' }, 'false'],
       ['10.27.0', '${CHECK_EXCLUDE:-false}', { NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE: 'false' }, 'true'],
@@ -294,13 +310,30 @@ describe(WorkspaceInstallManager.name, () => {
       ['9.15.9', 'project', 'false'],
       ['10.27.0', 'project', 'true'],
       ['9.15.9', 'key', false],
-      ['10.27.0', 'array', true]
+      ['10.27.0', 'array', true],
+      ['9.15.9', 'workspace-prefix', true],
+      ['10.27.0', 'workspace-prefix', true],
+      ['10.34.9', 'environment-prefix', true],
+      ['10.27.0', 'interpolated', true],
+      ['10.34.9', 'interpolated', true],
+      ['11.29.0', 'interpolated', true],
+      ['12.24.0', 'interpolated', false],
+      ['10.27.0', 'kebab', false],
+      ['10.27.0', 'plugin', true],
+      ['10.27.0', 'ignored-plugin', false],
+      ['10.27.0', 'bootstrap', false],
+      ['12.14.0', 'include', false],
+      ['12.15.0', 'include', true],
+      ['12.24.0', 'wildcard', true],
+      ['12.24.0', 'include-env', false]
     ] as const)('checks PNPM %s %s exclusion even without links', async (pnpmVersion, source, expected) => {
       process.env.NPM_CONFIG_CHECK_EXCLUDE = 'true';
       process.env.CHECK_EXCLUDE = 'false';
       const legacy = parseInt(pnpmVersion, 10) < 11;
       const ini = 'exclude-links-from-lockfile=true';
       let npmrcText = '';
+      const workspaceSettings: Record<string, unknown> = {};
+      const plugin = 'pnpm-plugin-settings';
       if (source === 'global') {
         await FileSystem.writeFileAsync(
           `${tempFolderPath}/config/pnpm/${legacy ? 'rc' : 'config.yaml'}`,
@@ -310,6 +343,34 @@ describe(WorkspaceInstallManager.name, () => {
       } else if (source === 'project') {
         process.env.CHECK_EXCLUDE = String(expected);
         npmrcText = 'exclude-links-from-lockfile=${CHECK_EXCLUDE}';
+      } else if (source === 'workspace-prefix' || source === 'environment-prefix') {
+        await FileSystem.writeFileAsync(`${tempFolderPath}/shared/.npmrc`, ini, { ensureFolderExists: true });
+        const prefix = Path.convertToSlashes(`${tempFolderPath}/shared`);
+        if (source === 'environment-prefix') {
+          process.env.npm_config_workspace_prefix = prefix;
+        } else {
+          npmrcText = `workspace-prefix=${prefix}`;
+        }
+      } else if (source === 'interpolated') {
+        process.env.FLAG = 'excludeLinksFromLockfile';
+        workspaceSettings['${FLAG}'] = true;
+      } else if (source === 'kebab') {
+        await FileSystem.writeFileAsync(`${tempFolderPath}/.npmrc`, 'fetch-retries=0');
+        workspaceSettings['exclude-links-from-lockfile'] = true;
+      } else if (source === 'bootstrap') {
+        npmrcText = 'exclude-links-from-lockfile=false\nuse-node-version=20.19.0';
+        workspaceSettings.configDependencies = { 'other-config': '1.0.0+sha512-YQ==' };
+      } else if (source === 'plugin' || source === 'ignored-plugin') {
+        npmrcText = 'exclude-links-from-lockfile=false';
+        workspaceSettings.configDependencies = { [plugin]: '1.0.0+sha512-YQ==' };
+        workspaceSettings.ignorePnpmfile = source === 'ignored-plugin';
+      } else if (source === 'include' || source === 'wildcard' || source === 'include-env') {
+        workspaceSettings.include = {
+          './settings.yaml': source === 'wildcard' ? '*' : ['excludeLinksFromLockfile']
+        };
+        if (source === 'include-env') {
+          process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'false';
+        }
       } else if (source !== 'default') {
         const extra =
           source === 'key'
@@ -327,6 +388,7 @@ describe(WorkspaceInstallManager.name, () => {
       }
       const configuration = await prepareFixtureRepoAsync({
         pnpmVersion,
+        workspaceSettings,
         environmentVariables: {
           HOME: { value: tempFolderPath, override: true },
           USERPROFILE: { value: tempFolderPath, override: true },
@@ -335,26 +397,35 @@ describe(WorkspaceInstallManager.name, () => {
       });
       const subspace = configuration.defaultSubspace;
       const workingDirectory = subspace.getSubspaceTempFolderPath();
+      if (source === 'environment-prefix') {
+        jest.replaceProperty(configuration.experimentsConfiguration, 'configuration', {
+          provideNpmrcCredentialsViaEnvironment: true
+        });
+      }
+      if (workspaceSettings.include) {
+        await FileSystem.writeFileAsync(
+          `${workingDirectory}/settings.yaml`,
+          'excludeLinksFromLockfile: true'
+        );
+      }
+      if (source === 'plugin' || source === 'ignored-plugin') {
+        const folder = `${workingDirectory}/node_modules/.pnpm-config/${plugin}`;
+        await JsonFile.saveAsync({ name: plugin, version: '1.0.0' }, `${folder}/package.json`, {
+          ensureFolderExists: true
+        });
+        await FileSystem.writeFileAsync(
+          `${folder}/pnpmfile.cjs`,
+          'exports.hooks = { updateConfig: async config => ({ ...config, excludeLinksFromLockfile: true }) };'
+        );
+      }
       if (npmrcText) {
         await FileSystem.writeFileAsync(`${workingDirectory}/.npmrc`, npmrcText);
       }
       const query = jest
         .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
-        .mockImplementation(async () => {
-          expect(FileSystem.exists(`${workingDirectory}/pnpm-workspace.yaml`)).toBe(true);
-          expect(FileSystem.exists(`${workingDirectory}/package.json`)).toBe(true);
-          return {
-            stdout: JSON.stringify({
-              [legacy ? 'exclude-links-from-lockfile' : 'excludeLinksFromLockfile']:
-                source === 'key' || pnpmVersion === '12.15.0' ? undefined : expected
-            }),
-            stderr: '',
-            signal: null,
-            exitCode: 0
-          };
-        });
+        .mockRejectedValue(new Error('Checking link exclusion must not bootstrap PNPM.'));
       subspace.getRepoState().refreshState(configuration, subspace);
-      const manager = createInstallManager(configuration);
+      const manager = createInstallManager(configuration, false);
       const recordedSettings = new Set([expected, false, true, undefined]);
       for (const recorded of recordedSettings) {
         const lockfile = PnpmShrinkwrapFile.loadFromString(
@@ -381,30 +452,14 @@ describe(WorkspaceInstallManager.name, () => {
         );
         expect(shrinkwrapIsUpToDate).toBe(!stale);
       }
-      if (source === 'default') {
-        expect(query).not.toHaveBeenCalled();
-      } else {
-        expect(query).toHaveBeenCalledTimes(recordedSettings.size);
-        expect(query).toHaveBeenCalledWith(
-          expect.objectContaining({
-            args: ['config', 'list', '--json'],
-            workingDirectory,
-            environment: expect.objectContaining({ HOME: tempFolderPath }),
-            captureExitCodeAndSignal: true
-          })
-        );
-      }
+      expect(query).not.toHaveBeenCalled();
     });
 
-    it.each([
-      [1, 'Failed to replace env in config'],
-      [0, 'not JSON'],
-      [0, '[]']
-    ] as const)(
-      'fails closed on a PNPM config error (%i, %s) without exposing its output',
-      async (exitCode, output) => {
+    it.each(['npm_config_userconfig', 'npm_config_exclude_links_from_lockfile'])(
+      'rejects unresolved %s before reading project settings without exposing the value',
+      async (key) => {
         const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '10.34.9' });
-        process.env.npm_config_userconfig = '${NOT_SET}';
+        process.env[key] = 'private-${NOT_SET}';
         jest.replaceProperty(configuration.experimentsConfiguration, 'configuration', {
           provideNpmrcCredentialsViaEnvironment: true
         });
@@ -417,25 +472,17 @@ describe(WorkspaceInstallManager.name, () => {
           }),
           { subspaceHasNoProjects: false }
         );
-        const query = jest.spyOn(Utilities, 'executeCommandAndCaptureOutputAsync').mockResolvedValue({
-          stdout: output,
-          stderr: 'private',
-          signal: null,
-          exitCode
-        });
-        const result = createInstallManager(configuration).prepareCommonTempForTestAsync(
+        const query = jest
+          .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
+          .mockRejectedValue(new Error('Checking link exclusion must not bootstrap PNPM.'));
+        const result = createInstallManager(configuration, false).prepareCommonTempForTestAsync(
           subspace,
           lockfile,
           'exclude-links-from-lockfile=true'
         );
-        await expect(result).rejects.toThrow(/pnpm config list --json/);
-        await expect(result).rejects.not.toThrow(/private|Failed to replace|not JSON|\[\]/);
-        expect(query).toHaveBeenCalledWith(
-          expect.objectContaining({
-            keepEnvironment: true,
-            environment: expect.objectContaining({ ['npm_config_userconfig']: '${NOT_SET}' })
-          })
-        );
+        await expect(result).rejects.toThrow(/Unable to resolve an environment variable/);
+        await expect(result).rejects.not.toThrow(/private/);
+        expect(query).not.toHaveBeenCalled();
       }
     );
 

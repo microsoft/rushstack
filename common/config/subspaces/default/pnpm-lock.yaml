@@ -4342,6 +4342,9 @@ importers:
       ignore:
         specifier: ~5.1.6
         version: 5.1.9
+      ini:
+        specifier: ~1.3.8
+        version: 1.3.8
       js-yaml:
         specifier: ~4.3.2
         version: 4.3.2
@@ -4397,6 +4400,9 @@ importers:
       '@rushstack/webpack-preserve-dynamic-require-plugin':
         specifier: workspace:*
         version: link:../../webpack/preserve-dynamic-require-plugin
+      '@types/ini':
+        specifier: 1.3.34
+        version: 1.3.34
       '@types/js-yaml':
         specifier: 4.0.9
         version: 4.0.9
@@ -10508,6 +10514,9 @@ packages:
 
   '@types/http-proxy@1.17.17':
     resolution: {integrity: sha512-ED6LB+Z1AVylNTu7hdzuBqOgMnvG/ld6wGCG8wFnAzKX5uyW2K3WD52v0gnLCTK/VLpXtKckgWuyScYK6cSPaw==}
+
+  '@types/ini@1.3.34':
+    resolution: {integrity: sha512-FafeLhwmWucTi31ZYg/6aHBZNyrogQ35aDvSW7zMAz3HMhUqQ4G/NBya8c5pe2jwoYsDFwra8O9/yZotong76g==}
 
   '@types/is-function@1.0.3':
     resolution: {integrity: sha512-/CLhCW79JUeLKznI6mbVieGbl4QU5Hfn+6udw1YHZoofASjbQ5zaP5LzAUZYDpRYEjS4/P+DhEgyJ/PQmGGTWw==}
@@ -27220,6 +27229,8 @@ snapshots:
   '@types/http-proxy@1.17.17':
     dependencies:
       '@types/node': 22.9.3
+
+  '@types/ini@1.3.34': {}
 
   '@types/is-function@1.0.3': {}
 
