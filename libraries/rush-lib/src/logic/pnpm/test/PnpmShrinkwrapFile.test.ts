@@ -948,23 +948,13 @@ snapshots:
           }),
           { subspaceHasNoProjects: false }
         );
+        mockLinkExclusion(project.subspace, value);
         await expect(
-          lockfile.isWorkspaceProjectModifiedAsync(
-            project,
-            project.subspace,
-            undefined,
-            undefined,
-            () => value
-          )
+          lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
         ).resolves.toBe(false);
+        mockLinkExclusion(project.subspace, true);
         await expect(
-          lockfile.isWorkspaceProjectModifiedAsync(
-            project,
-            project.subspace,
-            undefined,
-            undefined,
-            () => true
-          )
+          lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
         ).resolves.toBe(true);
       }
     );
@@ -995,13 +985,10 @@ snapshots:
             }),
             { subspaceHasNoProjects: false }
           );
-          return await lockfile.isWorkspaceProjectModifiedAsync(
-            project,
-            project.subspace,
-            undefined,
-            undefined,
-            linkExclusion === undefined ? undefined : () => linkExclusion
-          );
+          if (linkExclusion !== undefined) {
+            mockLinkExclusion(project.subspace, linkExclusion);
+          }
+          return await lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
         };
         await expect(modified(undefined)).resolves.toBe(false);
         await expect(modified(undefined, true)).resolves.toBe(false);
@@ -1010,8 +997,6 @@ snapshots:
         await expect(modified({ specifier: '2.1.1', version: link }, true)).resolves.toBe(true);
         await expect(modified(undefined, false)).resolves.toBe(true);
         await expect(modified(retained.dependencies.ms, false)).resolves.toBe(true);
-        mockLinkExclusion(project.subspace, false);
-        await expect(modified(undefined)).resolves.toBe(true);
       }
     );
 

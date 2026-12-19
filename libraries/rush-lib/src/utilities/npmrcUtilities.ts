@@ -4,6 +4,7 @@
 // IMPORTANT - do not use any non-built-in libraries in this file
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 export type LogPrivacyClassification = 'public' | 'local-sensitive';
@@ -796,35 +797,89 @@ export function getNpmrcBooleanSetting(
   npmrcText: string,
   name: string,
   env: NodeJS.ProcessEnv,
-  onWarning?: (message: string) => void
+  onWarning?: (message: string) => void,
+  workingDirectory?: string
 ): NpmrcBooleanSetting | undefined {
+  let userConfig: string | undefined;
+  let override: string | undefined;
   for (const [key, value] of Object.entries(env)) {
-    if (
-      value &&
-      /^npm_config_/i.test(key) &&
-      _environmentVariableSuffixToSettingName(key.slice('npm_config_'.length)) === name
-    ) {
-      return _parseNpmrcBoolean(value, env);
+    if (value && /^npm_config_/i.test(key)) {
+      const settingName: string = _environmentVariableSuffixToSettingName(key.slice('npm_config_'.length));
+      if (settingName === name) {
+        override = value;
+      } else if (settingName === 'userconfig') {
+        userConfig = value;
+      }
     }
   }
-  for (const line of npmrcText.split('\n').reverse()) {
-    const text: string = line.split(/[;#]/, 1)[0].trim();
-    if (text === name) {
-      return true;
-    }
-    const setting: IParsedNpmrcSetting | undefined = _tryParseNpmrcSetting(text);
-    if (setting?.name === name) {
-      return _parseNpmrcBoolean(setting.value, env, () =>
-        onWarning?.(`Ignoring "${name}" in .npmrc because an environment variable is undefined.`)
-      );
-    }
+  if (override !== undefined) {
+    return _parseNpmrcBoolean(override, env, () => {
+      throw new Error(`Unable to resolve an environment variable in the "${name}" environment override.`);
+    });
   }
+
+  // PNPM expands the last assignment of each key. An unresolved value skips the entire file,
+  // whereas a literal "undefined" shadows the lower-priority file.
+  const fromFile = (
+    contents: string,
+    fallback?: () => NpmrcBooleanSetting | undefined
+  ): NpmrcBooleanSetting | undefined => {
+    const settings: Map<string, string> = new Map();
+    for (const line of contents.split('\n')) {
+      const text: string = line.split(/[;#]/, 1)[0].trim();
+      if (text) {
+        const setting: IParsedNpmrcSetting | undefined = _tryParseNpmrcSetting(text);
+        settings.set(setting?.name.trim() ?? text, setting?.value ?? '');
+      }
+    }
+    const raw: string | undefined = settings.get(name);
+    if (raw === undefined) {
+      return fallback?.();
+    }
+    const onUnresolved = (): NpmrcBooleanSetting | undefined => {
+      onWarning?.(`Ignoring "${name}" in .npmrc because an environment variable is undefined.`);
+      return fallback?.();
+    };
+    for (const [key, value] of settings) {
+      if (key !== name && value.includes('${') && expandPnpmSetting(value, env) === undefined) {
+        return onUnresolved();
+      }
+    }
+    return _parseNpmrcBoolean(raw, env, onUnresolved);
+  };
+
+  return fromFile(npmrcText, () => {
+    if (workingDirectory === undefined) {
+      return undefined;
+    }
+    const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
+    const file: string | undefined = userConfig
+      ? expandPnpmSetting(userConfig, env)
+      : path.join(home, '.npmrc');
+    if (file === undefined) {
+      throw new Error('Unable to resolve an environment variable in npm_config_userconfig.');
+    }
+    const filename: string = /^~[\\/]/.test(file)
+      ? path.resolve(env.HOME || home, file.slice(2))
+      : path.resolve(workingDirectory, file);
+    let contents: string;
+    try {
+      contents = fs.readFileSync(filename, 'utf8');
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'EISDIR') {
+        onWarning?.(`Unable to read the user .npmrc while checking "${name}" (${code}).`);
+      }
+      return undefined;
+    }
+    return fromFile(contents);
+  });
 }
 
 function _parseNpmrcBoolean(
   raw: string,
   env: NodeJS.ProcessEnv,
-  onUnresolved?: () => void
+  onUnresolved: () => NpmrcBooleanSetting | undefined
 ): NpmrcBooleanSetting | undefined {
   const value: string = raw.trim().replace(/^(['"])(.*)\1$/, '$2');
   switch (value) {
@@ -838,11 +893,7 @@ function _parseNpmrcBoolean(
     case 'undefined':
       return undefined;
     default: {
-      const expanded: string | undefined = expandPnpmSetting(value, env);
-      if (expanded === undefined) {
-        onUnresolved?.();
-      }
-      return expanded;
+      return expandPnpmSetting(value, env) ?? onUnresolved();
     }
   }
 }

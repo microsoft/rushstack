@@ -44,6 +44,40 @@ describe('npmrcUtilities', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(key));
   });
 
+  it('rejects unresolved npm_config_ overrides instead of falling back to .npmrc', () => {
+    const key = 'exclude-links-from-lockfile';
+    const env = { ['npm_config_exclude_links_from_lockfile']: '${MISSING_LINK_SETTING}' };
+    expect(() => getNpmrcBooleanSetting(`${key}=false`, key, env)).toThrow(
+      /Unable to resolve.*exclude-links/
+    );
+  });
+
+  it('falls back to the user config when a project .npmrc setting cannot expand', async () => {
+    const home = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rush-link-settings-'));
+    const key = 'exclude-links-from-lockfile';
+    const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, ['npm_config_userconfig']: 'user.ini' };
+    const unresolved = `${key}=\${NPM_CONFIG_CHECK_EXCLUDE}`;
+    const warn = jest.fn();
+    try {
+      await FileSystem.writeFileAsync(path.join(home, 'user.ini'), `${key}=true`);
+      expect(getNpmrcBooleanSetting(unresolved, key, env, warn, home)).toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(getNpmrcBooleanSetting(`${key}=false`, key, env, warn, home)).toBe(false);
+      const missing = 'other-flag=${MISSING}';
+      expect(getNpmrcBooleanSetting(`${key}=false\n${missing}`, key, env, warn, home)).toBe(true);
+      expect(getNpmrcBooleanSetting(`${missing}\nother-flag=true\n${key}=false`, key, env, warn, home)).toBe(
+        false
+      );
+      expect(getNpmrcBooleanSetting(`${key}=undefined`, key, env, warn, home)).toBeUndefined();
+      delete env.npm_config_userconfig;
+      expect(getNpmrcBooleanSetting(unresolved, key, env, warn, home)).toBeUndefined();
+      await FileSystem.writeFileAsync(path.join(home, '.npmrc'), `${key}=true`);
+      expect(getNpmrcBooleanSetting('', key, env, warn, home)).toBe(true);
+    } finally {
+      await FileSystem.deleteFolderAsync(home);
+    }
+  });
+
   it('matches the platform casing rules for variable names in a preserved child environment', () => {
     const key = 'exclude-links-from-lockfile';
     const env = { ['check_exclude']: 'true' };

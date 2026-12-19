@@ -20,12 +20,12 @@ import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 
 class TestWorkspaceInstallManager extends WorkspaceInstallManager {
-  public async prepareCommonTempForTestAsync(
+  public prepareCommonTempForTestAsync(
     subspace: Subspace,
     shrinkwrapFile?: PnpmShrinkwrapFile,
     npmrcText?: string
-  ): Promise<string[]> {
-    return (await super.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText)).shrinkwrapWarnings;
+  ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
+    return super.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText);
   }
 }
 
@@ -113,6 +113,11 @@ describe(WorkspaceInstallManager.name, () => {
 
     beforeEach(async () => {
       jest.replaceProperty(process, 'env', { ...process.env });
+      delete process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
+      delete process.env.pnpm_config_exclude_links_from_lockfile;
+      delete process.env.NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
+      delete process.env.npm_config_exclude_links_from_lockfile;
+      delete process.env.npm_config_userconfig;
       delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
       delete process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
       EnvironmentConfiguration.reset();
@@ -218,10 +223,6 @@ describe(WorkspaceInstallManager.name, () => {
       'checks PNPM %s link exclusion %s with environment %j and recorded setting %s',
       async (pnpmVersion, workspaceSetting, environment, expected) => {
         delete process.env.CHECK_EXCLUDE;
-        delete process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-        delete process.env.pnpm_config_exclude_links_from_lockfile;
-        delete process.env.NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-        delete process.env.npm_config_exclude_links_from_lockfile;
         Object.assign(process.env, environment);
         const configuration = await prepareFixtureRepoAsync({
           pnpmVersion,
@@ -248,47 +249,96 @@ describe(WorkspaceInstallManager.name, () => {
             }),
             { subspaceHasNoProjects: false }
           );
-          const warnings = await manager.prepareCommonTempForTestAsync(
+          const { shrinkwrapWarnings: warnings } = await manager.prepareCommonTempForTestAsync(
             subspace,
             lockfile,
             'exclude-links-from-lockfile=${CHECK_EXCLUDE:-false}'
           );
-          expect(warnings.includes('Dependencies of project "a" do not match the current shrinkwrap.')).toBe(
+          expect(warnings.some((warning) => warning.includes('excludeLinksFromLockfile'))).toBe(
             recorded !== expected
           );
+          if (recorded === expected) {
+            expect(warnings).not.toContain(
+              'Dependencies of project "a" do not match the current shrinkwrap.'
+            );
+          }
         }
       }
     );
 
     it.each([
-      ['10.27.0', undefined, 'exclude-links-from-lockfile=${NPM_CONFIG_CHECK_EXCLUDE}'],
-      ['12.24.0', '${MISSING_LINK_SETTING?}', undefined]
+      ['9.15.9', undefined, true],
+      ['10.27.0', undefined, false],
+      ['11.29.0', false, false],
+      ['12.24.0', '${CHECK_EXCLUDE?}', false]
     ] as const)(
-      'does not expand PNPM %s link settings for a workspace with no links',
-      async (pnpmVersion, setting, npmrc) => {
+      'checks the recorded PNPM %s exclusion setting even without links',
+      async (pnpmVersion, setting, useUserConfig) => {
         process.env.NPM_CONFIG_CHECK_EXCLUDE = 'true';
+        process.env.CHECK_EXCLUDE = 'false';
+        if (useUserConfig) {
+          await FileSystem.writeFileAsync(`${tempFolderPath}/.npmrc`, 'exclude-links-from-lockfile=true');
+        }
+        const configuration = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          excludeLinksFromLockfile: setting,
+          environmentVariables: {
+            HOME: { value: tempFolderPath, override: true },
+            USERPROFILE: { value: tempFolderPath, override: true }
+          }
+        });
+        const subspace = configuration.defaultSubspace;
+        subspace.getRepoState().refreshState(configuration, subspace);
+        const manager = createInstallManager(configuration);
+        for (const recorded of [false, true, undefined]) {
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              settings: { excludeLinksFromLockfile: recorded },
+              importers: {
+                '.': {},
+                '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
+                '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } },
+                '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
+              }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          const { shrinkwrapIsUpToDate, shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(
+            subspace,
+            lockfile,
+            'exclude-links-from-lockfile=${NPM_CONFIG_CHECK_EXCLUDE}'
+          );
+          const stale = recorded !== undefined && recorded !== useUserConfig;
+          expect(shrinkwrapWarnings).toEqual(
+            stale ? [expect.stringContaining('excludeLinksFromLockfile')] : []
+          );
+          expect(shrinkwrapIsUpToDate).toBe(!stale);
+        }
+      }
+    );
+
+    it.each([
+      ['11.29.0', '${MISSING_LINK_SETTING}', /Unable to resolve an environment variable/],
+      ['12.24.0', '${MISSING_LINK_SETTING?}', /requires a boolean/]
+    ] as const)(
+      'rejects invalid PNPM %s workspace interpolation even without links',
+      async (pnpmVersion, setting, error) => {
         delete process.env.MISSING_LINK_SETTING;
         const configuration = await prepareFixtureRepoAsync({
           pnpmVersion,
           excludeLinksFromLockfile: setting
         });
-        const manager = createInstallManager(configuration);
         const lockfile = PnpmShrinkwrapFile.loadFromString(
-          JSON.stringify({
-            lockfileVersion: '9.0',
-            importers: {
-              '.': {},
-              '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } }
-            }
-          }),
+          JSON.stringify({ lockfileVersion: '9.0', importers: { '.': {}, '../../../b': {} } }),
           { subspaceHasNoProjects: false }
         );
-        const warnings = await manager.prepareCommonTempForTestAsync(
-          configuration.defaultSubspace,
-          lockfile,
-          npmrc
-        );
-        expect(warnings).not.toContain('Dependencies of project "b" do not match the current shrinkwrap.');
+        await expect(
+          createInstallManager(configuration).prepareCommonTempForTestAsync(
+            configuration.defaultSubspace,
+            lockfile
+          )
+        ).rejects.toThrow(error);
       }
     );
 

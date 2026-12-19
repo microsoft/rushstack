@@ -586,20 +586,22 @@ export class InstallHelpers {
         return override === 'true';
       }
     }
-    if (typeof workspace === 'boolean' || typeof workspace === 'string') {
-      return workspace;
-    }
+    const workspaceSetting: boolean | string | undefined =
+      typeof workspace === 'boolean' || typeof workspace === 'string' ? workspace : undefined;
     if (major >= 11) {
-      return false;
+      return workspaceSetting ?? false;
     }
-    // PNPM 10 applies workspace settings after the environment and .npmrc.
+    // PNPM parses environment overrides even when a workspace setting will supersede them.
     const setting: NpmrcBooleanSetting | undefined = getNpmrcBooleanSetting(
       npmrcText ?? '',
       'exclude-links-from-lockfile',
       env,
-      (message) => terminal?.writeWarningLine(message)
+      (message) => terminal?.writeWarningLine(message),
+      workspaceSetting === undefined && npmrcText !== undefined
+        ? subspace.getSubspaceTempFolderPath()
+        : undefined
     );
-    return setting === undefined && npmrcText !== undefined ? false : setting;
+    return workspaceSetting ?? (setting === undefined && npmrcText !== undefined ? false : setting);
   }
 
   /**

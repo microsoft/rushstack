@@ -1013,6 +1013,11 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return integrityMap;
   }
 
+  public isLinkExclusionModified(configured: NpmrcBooleanSetting | undefined): boolean {
+    const recorded: NpmrcBooleanSetting | undefined = this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
+    return configured !== undefined && recorded != null && recorded !== configured;
+  }
+
   public override async isWorkspaceProjectModifiedAsync(
     project: RushConfigurationProject,
     subspace: Subspace,
@@ -1021,8 +1026,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       this.overrides,
       project.rushConfiguration.packageManagerToolVersion
     ),
-    getLinkExclusion: () => NpmrcBooleanSetting | undefined = () =>
-      InstallHelpers.getPnpmLinkExclusion(project.rushConfiguration, subspace)
+    excludeLinksFromLockfile?: boolean
   ): Promise<boolean> {
     const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
     const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
@@ -1198,10 +1202,21 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const importerDevDependencies: Set<string> = new Set(Object.keys(importer.devDependencies ?? {}));
       const importerDependenciesMeta: Set<string> = new Set(Object.keys(importer.dependenciesMeta ?? {}));
 
-      const shadowedDevDependencies: Set<string> = new Set();
-      const recordedExclusion: NpmrcBooleanSetting | undefined =
-        this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
+      // Standalone comparisons lack the merged project .npmrc. Use the recorded value if necessary.
+      if (excludeLinksFromLockfile === undefined) {
+        const configured: NpmrcBooleanSetting | undefined = InstallHelpers.getPnpmLinkExclusion(
+          project.rushConfiguration,
+          subspace
+        );
+        if (this.isLinkExclusionModified(configured)) {
+          return true;
+        }
+        excludeLinksFromLockfile = !!(configured === undefined
+          ? this.#shrinkwrapJson.settings?.excludeLinksFromLockfile
+          : configured);
+      }
 
+      const shadowedDevDependencies: Set<string> = new Set();
       for (const dependency of allDependencies) {
         const { name, version } = dependency;
         if (dependency.dependencyType === DependencyType.Dev && shadowedDevDependencies.has(name)) {
@@ -1226,16 +1241,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
         const isPeer: boolean = dependencyType === DependencyType.Peer;
         const isLink: boolean = !isPeer && (override ?? version).startsWith('link:');
-        let excludeLink: boolean = false;
-        if (isLink) {
-          // Only a standalone comparison lacks the merged .npmrc. Compare the scalar strictly,
-          // but filter links by truthiness (a string "false" is truthy on JS PNPM).
-          const configured: NpmrcBooleanSetting | undefined = getLinkExclusion();
-          if (configured !== undefined && recordedExclusion != null && recordedExclusion !== configured) {
-            return true;
-          }
-          excludeLink = !!(configured === undefined ? recordedExclusion : configured);
-        }
+        const excludeLink: boolean = isLink && excludeLinksFromLockfile;
         const allowRetainedLink: boolean = excludeLink && semver.lt(pnpmVersion, '12.0.0');
         if (allowRetainedLink) {
           // PNPM 10/11 filters links after applying precedence, even if the lockfile retained the link.
