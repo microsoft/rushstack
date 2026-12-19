@@ -55,6 +55,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
   const originalExitCode = process.exitCode;
 
   beforeEach(async () => {
+    // Another test file in the same Jest worker may leave process.exitCode set.
+    process.exitCode = undefined;
     await FileSystem.deleteFolderAsync(folder);
     await FileSystem.copyFilesAsync({ sourcePath: fixture, destinationPath: folder });
     JsonFile.save({ ...JsonFile.load(rushFile), rushVersion: '5.183.0', pnpmVersion: '10.25.0' }, rushFile);
