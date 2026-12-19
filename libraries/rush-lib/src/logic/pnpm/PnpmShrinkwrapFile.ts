@@ -338,6 +338,23 @@ function linkTargetMatches(
   );
 }
 
+function rebaseEarlyPnpm12Override(target: string, workspaceRoot: string, projectFolder: string): string {
+  const isWindows: boolean = process.platform === 'win32';
+  const specifier: string = isWindows ? Path.convertToSlashes(target) : target;
+  if (path.isAbsolute(target) && (!isWindows || path.parse(target).root.length > 1)) {
+    return specifier;
+  }
+
+  // Before 12.6 PNPM dropped "." components but preserved ".." in the importer specifier.
+  // A rooted Windows path without a drive starts at the workspace drive's root.
+  const base: string = specifier.startsWith('/') ? path.parse(workspaceRoot).root : workspaceRoot;
+  const prefix: string = Path.convertToSlashes(path.relative(projectFolder, base));
+  return `${prefix}/${specifier}`
+    .split('/')
+    .filter((part) => part !== '' && part !== '.')
+    .join('/');
+}
+
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
 
 export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
@@ -1259,9 +1276,11 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         excludeLinksFromLockfile = this.getEffectiveLinkExclusion(configured);
       }
 
-      // JS PNPM uses the host's path rules. PNPM 12 also recognizes Windows roots on POSIX.
       const isPnpm12: boolean = semver.gte(pnpmVersion, '12.0.0');
-      const { isAbsolute, sep } = isPnpm12 ? path.win32 : path;
+      // Starting with 12.6 PNPM recognizes Windows roots and separators even on POSIX.
+      const portablePaths: boolean = semver.gte(pnpmVersion, '12.6.0');
+      const supportsBarePaths: boolean = isPnpm12 ? portablePaths : semver.gte(pnpmVersion, '11.27.1');
+      const { isAbsolute, sep } = portablePaths ? path.win32 : path;
       const shadowedDevDependencies: Set<string> = new Set();
       for (const dependency of allDependencies) {
         const { name, version } = dependency;
@@ -1360,21 +1379,22 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
           let expected: string = override ?? (isLink ? version : Path.convertToSlashes(version));
           const isBarePath: boolean =
+            supportsBarePaths &&
             !!override &&
-            (override[0] === '.' || override[0] === '/' || override[0] === sep) &&
-            semver.satisfies(pnpmVersion, '>=11.27.1 <12 || >=12.6.0');
+            (override[0] === '.' || override[0] === '/' || override[0] === sep);
           if (override && (isBarePath || override.startsWith('file:') || override.startsWith('link:'))) {
             const protocol: string = isBarePath ? '' : override.slice(0, 5);
-            const target: string = override.slice(protocol.length);
+            const rawTarget: string = override.slice(protocol.length);
+            const target: string = portablePaths ? Path.convertToSlashes(rawTarget) : rawTarget;
             const legacyLink: boolean =
               protocol === 'link:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
-            // PNPM 12 normalizes absolute file:/link: targets, but not bare drive-letter paths.
-            if (
-              (!legacyLink && isAbsolute(target)) ||
-              (/^~[\\/]/.test(target) && semver.gte(pnpmVersion, '11.27.1'))
-            ) {
-              if (isBarePath || isPnpm12) {
-                expected = Path.convertToSlashes(override);
+            if (isPnpm12 && !portablePaths) {
+              expected = protocol + rebaseEarlyPnpm12Override(target, workspaceRoot, project.projectFolder);
+            } else if ((!legacyLink && isAbsolute(target)) || (supportsBarePaths && /^~[\\/]/.test(target))) {
+              if (portablePaths) {
+                expected = protocol + Path.convertToSlashes(path.normalize(target));
+              } else if (isBarePath) {
+                expected = Path.convertToSlashes(target);
               }
             } else {
               // PNPM 8 joins even absolute link: targets to the workspace root.
@@ -1384,7 +1404,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
                 protocol === 'file:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6
                   ? `file:${absoluteTarget}`
                   : protocol + path.relative(project.projectFolder, absoluteTarget).replace(/[\\/]+/g, '/');
-              if (isBarePath && !expected.startsWith('.')) {
+              if (portablePaths && expected === protocol) {
+                expected = `${protocol}.`;
+              } else if (isBarePath && !expected.startsWith('.')) {
                 // A bare child path needs "./" so it cannot be read as a hosted Git shorthand.
                 expected = expected ? `./${expected}` : '.';
               }
