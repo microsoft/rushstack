@@ -11,7 +11,8 @@ import {
   FileSystem,
   JsonFile,
   type JsonObject,
-  Objects
+  Objects,
+  Path
 } from '@rushstack/node-core-library';
 import {
   Colorize,
@@ -34,7 +35,11 @@ import { Utilities } from '../utilities/Utilities';
 import { getNpmrcEnvironmentVariables, normalizePnpmEnvironmentVariables } from '../utilities/npmrcUtilities';
 import { InstallHelpers } from '../logic/installManager/InstallHelpers';
 import type { Subspace } from '../api/Subspace';
-import type { PnpmOptionsConfiguration } from '../logic/pnpm/PnpmOptionsConfiguration';
+import {
+  getPnpmBuildPolicySources,
+  type PnpmBuildSetting,
+  type PnpmOptionsConfiguration
+} from '../logic/pnpm/PnpmOptionsConfiguration';
 import {
   getCommonPnpmConfigFilePath,
   getEffectivePnpmOptions,
@@ -538,25 +543,23 @@ export class RushPnpmCommandLineParser {
           // Reject before PNPM runs, because it would run the approved build scripts without Rush recording them
           const approveBuildsPnpmOptions: PnpmOptionsConfiguration =
             this.#getApproveBuildsPnpmOptionsOrThrow();
-          this.#throwIfSharedBuildConfig();
+          const settings: PnpmBuildSetting[] = this.#getBuildSettingsToUpdate(
+            approveBuildsPnpmOptions,
+            semver
+          );
+          this.#throwIfSharedBuildConfig(settings);
           await approveBuildsPnpmOptions._checkCanSaveAsync();
-          const isPnpm11OrNewer: boolean =
-            parseInt(this.#rushConfiguration.packageManagerToolVersion, 10) >= 11;
-          if (
-            isPnpm11OrNewer &&
-            (approveBuildsPnpmOptions.globalOnlyBuiltDependencies ||
-              approveBuildsPnpmOptions.globalNeverBuiltDependencies)
-          ) {
-            // The legacy lists become "globalAllowBuilds" entries, which fails if another file defines them
-            await approveBuildsPnpmOptions._checkGlobalAllowBuildsUpdateAsync(
-              getCurrentAllowBuilds(approveBuildsPnpmOptions)
-            );
-          } else if (
-            !isPnpm11OrNewer &&
-            (semver.lt(this.#rushConfiguration.packageManagerToolVersion, '10.26.0') ||
+          if (settings.includes('globalAllowBuilds')) {
+            if (
               approveBuildsPnpmOptions.globalOnlyBuiltDependencies ||
-              approveBuildsPnpmOptions.globalNeverBuiltDependencies)
-          ) {
+              approveBuildsPnpmOptions.globalNeverBuiltDependencies
+            ) {
+              // The legacy lists become "globalAllowBuilds" entries, which fails if another file defines them
+              await approveBuildsPnpmOptions._checkGlobalAllowBuildsUpdateAsync(
+                getCurrentAllowBuilds(approveBuildsPnpmOptions)
+              );
+            }
+          } else {
             // PNPM 10 with the legacy lists: the approvals are added to "globalOnlyBuiltDependencies"
             if (
               approveBuildsPnpmOptions.globalNeverBuiltDependencies &&
@@ -898,7 +901,33 @@ export class RushPnpmCommandLineParser {
     );
   }
 
-  #throwIfSharedBuildConfig(): void {
+  #getBuildSettingsToUpdate(
+    pnpmOptions: PnpmOptionsConfiguration,
+    semver: typeof import('semver')
+  ): PnpmBuildSetting[] {
+    const version: string = this.#rushConfiguration.packageManagerToolVersion;
+    const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
+    if (
+      semver.lt(version, '11.0.0') &&
+      (semver.lt(version, '10.26.0') || globalOnlyBuiltDependencies || globalNeverBuiltDependencies)
+    ) {
+      return this.#rushConfiguration.pnpmOptions.useWorkspaces && semver.gte(version, '10.6.0')
+        ? ['globalOnlyBuiltDependencies', 'ignoredBuiltDependencies']
+        : ['globalOnlyBuiltDependencies'];
+    }
+
+    // Migrating a legacy list also removes it from every configuration that inherits it.
+    const settings: PnpmBuildSetting[] = ['globalAllowBuilds'];
+    if (globalOnlyBuiltDependencies) {
+      settings.push('globalOnlyBuiltDependencies');
+    }
+    if (globalNeverBuiltDependencies) {
+      settings.push('globalNeverBuiltDependencies');
+    }
+    return settings;
+  }
+
+  #throwIfSharedBuildConfig(settings: readonly PnpmBuildSetting[]): void {
     const rushConfiguration: RushConfiguration = this.#rushConfiguration;
     if (!rushConfiguration.subspacesFeatureEnabled) {
       return;
@@ -908,17 +937,37 @@ export class RushPnpmCommandLineParser {
     // settings: another subspace can start or stop using the common fallback while PNPM waits for answers.
     const filename: string = this.#subspace.getPnpmConfigFilePath();
     const owner: fs.BigIntStats = fs.statSync(filename, { bigint: true });
-    const tryStat = (filePath: string): fs.BigIntStats | undefined =>
-      fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
-    const common: fs.BigIntStats | undefined = tryStat(getCommonPnpmConfigFilePath(rushConfiguration));
-    const isOwner = (file: fs.BigIntStats | undefined): boolean =>
-      file?.dev === owner.dev && file.ino === owner.ino;
+    const sharesPolicy = (configPath: string): boolean | undefined => {
+      for (const source of getPnpmBuildPolicySources(configPath, settings)) {
+        const file: fs.BigIntStats | undefined = fs.statSync(source, { bigint: true, throwIfNoEntry: false });
+        if (!file) {
+          if (source === configPath) {
+            return undefined;
+          }
+          throw new Error(`Cannot determine the build policy of ${configPath}: ${source} does not exist.`);
+        }
+        if (hasFileId(owner) && hasFileId(file)) {
+          if (file.dev === owner.dev && file.ino === owner.ino) {
+            return true;
+          }
+        } else if (Path.isEqual(fs.realpathSync.native(filename), fs.realpathSync.native(source))) {
+          return true;
+        } else if (owner.nlink > 1n && file.nlink > 1n && owner.size === file.size) {
+          throw new Error(
+            `Cannot determine whether ${filename} and ${source} are hard links to the same file ` +
+              'because the file system does not provide file IDs. Use a separate pnpm-config.json file.'
+          );
+        }
+      }
+      return false;
+    };
+    const common: boolean = sharesPolicy(getCommonPnpmConfigFilePath(rushConfiguration)) ?? false;
     const sharedWith: string[] = [];
-    if (isOwner(common)) {
+    if (common) {
       sharedWith.push('the common configuration');
     }
     for (const other of rushConfiguration.subspaces) {
-      if (other !== this.#subspace && isOwner(tryStat(other.getPnpmConfigFilePath()) ?? common)) {
+      if (other !== this.#subspace && (sharesPolicy(other.getPnpmConfigFilePath()) ?? common)) {
         sharedWith.push(`the "${other.subspaceName}" subspace`);
       }
     }
@@ -926,7 +975,7 @@ export class RushPnpmCommandLineParser {
       throw new Error(
         `The "rush-pnpm approve-builds" command cannot proceed because the "${this.#subspace.subspaceName}" ` +
           `subspace shares ${filename} with ${sharedWith.join(', ')}. ` +
-          'Use a separate pnpm-config.json file instead of a link to a shared file.'
+          'Use a separate pnpm-config.json file whose build settings are not inherited by other subspaces.'
       );
     }
   }
@@ -981,9 +1030,8 @@ export class RushPnpmCommandLineParser {
 
   async #syncApprovedBuildsAsync(subspaceTempFolder: string): Promise<void> {
     const pnpmOptions: PnpmOptionsConfiguration = this.#getApproveBuildsPnpmOptionsOrThrow();
-    const pnpmVersion: string = this.#rushConfiguration.packageManagerToolVersion;
     const semver: typeof import('semver') = await import('semver');
-    const isPnpm11: boolean = semver.gte(pnpmVersion, '11.0.0');
+    const settings: PnpmBuildSetting[] = this.#getBuildSettingsToUpdate(pnpmOptions, semver);
     const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
 
     // Only what PNPM changed counts: the generated files can be out of date, for example when the settings in
@@ -1003,10 +1051,7 @@ export class RushPnpmCommandLineParser {
     );
     const configFilename: string = RushConstants.pnpmConfigFilename;
 
-    if (
-      !isPnpm11 &&
-      (semver.lt(pnpmVersion, '10.26.0') || globalOnlyBuiltDependencies || globalNeverBuiltDependencies)
-    ) {
+    if (!settings.includes('globalAllowBuilds')) {
       // PNPM 10.x with the legacy lists records its answers in onlyBuiltDependencies and ignoredBuiltDependencies
       // in package.json. Add them to the lists in pnpm-config.json, and never remove or change one that is there.
       const currentOnly: string[] = globalOnlyBuiltDependencies ?? [];
@@ -1049,6 +1094,7 @@ export class RushPnpmCommandLineParser {
       if (approvals.length > 0) {
         await this.#saveDecisionsAsync(
           pnpmOptions,
+          settings,
           [...approvals.map((packageName) => `"${packageName}": true`), ...pendingDenials],
           () => pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...currentOnly, ...approvals])
         );
@@ -1057,8 +1103,8 @@ export class RushPnpmCommandLineParser {
       if (denials.length > 0) {
         // "globalNeverBuiltDependencies" cannot be combined with "globalOnlyBuiltDependencies" in PNPM 10.
         // The install decides whether the settings apply, and it uses the setting of the whole repository.
-        if (this.#rushConfiguration.pnpmOptions.useWorkspaces && semver.gte(pnpmVersion, '10.6.0')) {
-          await this.#saveDecisionsAsync(pnpmOptions, pendingDenials, () =>
+        if (settings.includes('ignoredBuiltDependencies')) {
+          await this.#saveDecisionsAsync(pnpmOptions, settings, pendingDenials, () =>
             pnpmOptions._addIgnoredBuiltDependenciesAsync(denials)
           );
           isChanged = true;
@@ -1130,7 +1176,7 @@ export class RushPnpmCommandLineParser {
     }
 
     // Update allowBuilds to pnpm configuration file
-    await this.#saveDecisionsAsync(pnpmOptions, newDecisions, () =>
+    await this.#saveDecisionsAsync(pnpmOptions, settings, newDecisions, () =>
       pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds)
     );
 
@@ -1157,11 +1203,12 @@ export class RushPnpmCommandLineParser {
   // PNPM has already recorded its decisions, so even a failure to reload the file must say what to save.
   async #saveDecisionsAsync(
     pnpmOptions: PnpmOptionsConfiguration,
+    settings: readonly PnpmBuildSetting[],
     decisions: readonly string[],
     saveAsync: () => Promise<void>
   ): Promise<void> {
     try {
-      this.#throwIfSharedBuildConfig();
+      this.#throwIfSharedBuildConfig(settings);
       const changedSettings: string[] = pnpmOptions._getBuildSettingsChangedOnDisk();
       if (changedSettings.length > 0) {
         throw new Error(
@@ -1247,6 +1294,11 @@ interface IBuildPolicySnapshot {
 interface IBuildDecisions {
   approved: string[];
   denied: string[];
+}
+
+// Some Windows network file systems return zero or all ones instead of a file ID.
+function hasFileId(file: fs.BigIntStats): boolean {
+  return file.dev > 0n && file.ino > 0n && file.ino !== 0xffffffffffffffffn;
 }
 
 function getStringArray(value: unknown): string[] {

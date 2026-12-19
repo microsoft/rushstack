@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { FileSystem, JsonFile, PosixModeBits } from '@rushstack/node-core-library';
@@ -1250,7 +1251,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
     });
 
-    it.each(['approval', 'denial'])(
+    it.each(['approval', 'denial', 'denial after truncation'])(
       'lists only the outstanding PNPM 10 decisions when the %s save fails',
       async (failedSave: string) => {
         const context: IApproveBuildsTestContext = await setupAsync({
@@ -1258,6 +1259,8 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
           pnpmConfig: { useWorkspaces: true }
         });
 
+        const folder: string = path.dirname(PNPM_CONFIG_FILENAME);
+        const originalFiles: string[] = FileSystem.readFolderItemNames(folder).sort();
         const result = await runPnpmAsync(context, 0, async () => {
           await writePackageJsonPnpmAsync({
             onlyBuiltDependencies: ['allowed-dep'],
@@ -1265,10 +1268,15 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
           });
           const saveAsync: typeof JsonFile.saveAsync = JsonFile.saveAsync;
           const saveSpy = jest.spyOn(JsonFile, 'saveAsync');
-          if (failedSave === 'denial') {
+          if (failedSave !== 'approval') {
             saveSpy.mockImplementationOnce(saveAsync);
           }
-          saveSpy.mockRejectedValueOnce(new Error('ENOSPC: disk full'));
+          saveSpy.mockImplementationOnce(async (content, filename) => {
+            if (failedSave === 'denial after truncation') {
+              await fs.promises.truncate(filename);
+            }
+            throw new Error('ENOSPC: disk full');
+          });
         });
 
         expect(result.exitCode).toBe(1);
@@ -1277,6 +1285,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
           .getErrorOutput({ normalizeSpecialCharacters: false })
           .replace(/\s+/g, ' ');
         expect(error).toContain('ENOSPC: disk full');
+        expect(FileSystem.readFolderItemNames(folder).sort()).toEqual(originalFiles);
         if (failedSave === 'approval') {
           expect(await loadSavedConfigAsync()).toEqual({ useWorkspaces: true });
           expect(error).toContain('PNPM recorded "allowed-dep": true, "blocked-dep": false.');
@@ -1652,7 +1661,30 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
   const FIXTURE_FOLDER: string = path.resolve(__dirname, '../../logic/test/repoWithSubspacesCommonCatalogs');
   const COMMON_PNPM_CONFIG_FILENAME: string = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
   const OWN_PNPM_CONFIG_FILENAME: string = `${TEST_TEMP_FOLDER}/common/config/subspaces/own-config-subspace/pnpm-config.json`;
+  const OTHER_PNPM_CONFIG_FILENAME: string = `${TEST_TEMP_FOLDER}/common/config/subspaces/other-subspace/pnpm-config.json`;
   const TARBALL_SELECTOR: string = 'rush-probe-build@file:../../../probe.tgz';
+
+  async function linkOwnerToAsync(linkTargetPath: string): Promise<void> {
+    await FileSystem.deleteFileAsync(OWN_PNPM_CONFIG_FILENAME);
+    const link = { linkTargetPath, newLinkPath: OWN_PNPM_CONFIG_FILENAME };
+    try {
+      await FileSystem.createSymbolicLinkFileAsync(link);
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') {
+        throw error;
+      }
+      // Windows hosts without Developer Mode need elevated privileges to create a file symlink.
+      await FileSystem.createHardLinkAsync(link);
+    }
+  }
+
+  async function validateOwnerAsync(pnpmVersion: string = '12.24.0'): Promise<void> {
+    const rushConfiguration: RushConfiguration = loadRushConfiguration(pnpmVersion);
+    await RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds'], {
+      rushConfiguration,
+      subspace: rushConfiguration.getSubspace('own-config-subspace')
+    });
+  }
 
   function loadRushConfiguration(pnpmVersion: string = '12.24.0'): RushConfiguration {
     const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
@@ -1706,14 +1738,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
   });
 
   it('accepts a subspace that has a pnpm-config.json of its own', async () => {
-    const rushConfiguration: RushConfiguration = loadRushConfiguration();
-
-    await expect(
-      RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds', '--yes'], {
-        rushConfiguration,
-        subspace: rushConfiguration.getSubspace('own-config-subspace')
-      })
-    ).resolves.toBeUndefined();
+    await expect(validateOwnerAsync()).resolves.toBeUndefined();
   });
 
   it.each(['10.25.0', '12.24.0'])(
@@ -1727,24 +1752,106 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
           COMMON_PNPM_CONFIG_FILENAME
         );
       }
-      await FileSystem.deleteFileAsync(OWN_PNPM_CONFIG_FILENAME);
-      const link = { linkTargetPath: COMMON_PNPM_CONFIG_FILENAME, newLinkPath: OWN_PNPM_CONFIG_FILENAME };
-      try {
-        await FileSystem.createSymbolicLinkFileAsync(link);
-      } catch (error) {
-        if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') {
-          throw error;
-        }
-        // Windows hosts without Developer Mode need elevated privileges to create a file symlink.
-        await FileSystem.createHardLinkAsync(link);
+      await linkOwnerToAsync(COMMON_PNPM_CONFIG_FILENAME);
+      await expect(validateOwnerAsync(pnpmVersion)).rejects.toThrow(
+        /"own-config-subspace"[\s\S]*"other-subspace"/
+      );
+    }
+  );
+
+  describe('inherited approval scope', () => {
+    const base: string = `${TEST_TEMP_FOLDER}/base.json`;
+
+    beforeEach(async () => {
+      await JsonFile.saveAsync({ globalAllowBuilds: { original: false } }, base);
+      await linkOwnerToAsync(base);
+      await JsonFile.saveAsync({ extends: './base.json' }, `${TEST_TEMP_FOLDER}/middle.json`);
+    });
+
+    it.each([
+      { description: 'inherited', overrides: {} },
+      {
+        description: 'merged',
+        overrides: { '$globalAllowBuilds.inheritanceType': 'merge', globalAllowBuilds: { local: false } }
       }
-      const rushConfiguration: RushConfiguration = loadRushConfiguration(pnpmVersion);
-      await expect(
-        RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds'], {
-          rushConfiguration,
-          subspace: rushConfiguration.getSubspace('own-config-subspace')
-        })
-      ).rejects.toThrow(/"own-config-subspace"[\s\S]*"other-subspace"/);
+    ])(
+      'rejects a linked source of $description approvals through multiple extends',
+      async ({ overrides }) => {
+        await JsonFile.saveAsync(
+          { extends: '../../../../middle.json', ...overrides },
+          OTHER_PNPM_CONFIG_FILENAME
+        );
+        const other: Subspace = loadRushConfiguration().getSubspace('other-subspace');
+        expect(other.getPnpmOptions()?.globalAllowBuilds?.original).toBe(false);
+        await expect(validateOwnerAsync()).rejects.toThrow(/"own-config-subspace"[\s\S]*"other-subspace"/);
+      }
+    );
+
+    it('rejects a new policy that the common configuration would inherit', async () => {
+      await JsonFile.saveAsync({}, base);
+      await JsonFile.saveAsync(
+        { extends: '../../../base.json', useWorkspaces: true },
+        COMMON_PNPM_CONFIG_FILENAME
+      );
+      await expect(validateOwnerAsync()).rejects.toThrow(/common configuration/);
+    });
+
+    it('allows a child that replaces the approval map in the middle of the chain', async () => {
+      await JsonFile.saveAsync(
+        { extends: './base.json', globalAllowBuilds: {} },
+        `${TEST_TEMP_FOLDER}/middle.json`
+      );
+      await JsonFile.saveAsync({ extends: '../../../../middle.json' }, OTHER_PNPM_CONFIG_FILENAME);
+      await expect(validateOwnerAsync()).resolves.toBeUndefined();
+    });
+
+    it('respects append, replace and hidden ignored lists in merged workspace settings on PNPM 10', async () => {
+      await JsonFile.saveAsync(
+        {
+          globalOnlyBuiltDependencies: ['original'],
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: [] }
+        },
+        base
+      );
+      const child = {
+        extends: '../../../../base.json',
+        globalOnlyBuiltDependencies: [],
+        '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+        pnpmWorkspaceSettings: { ignoredBuiltDependencies: null }
+      };
+      await JsonFile.saveAsync(child, OTHER_PNPM_CONFIG_FILENAME);
+      await expect(validateOwnerAsync('10.25.0')).rejects.toThrow(/"other-subspace"/);
+      const replaced = { ...child, '$globalOnlyBuiltDependencies.inheritanceType': 'replace' };
+      await JsonFile.saveAsync(replaced, OTHER_PNPM_CONFIG_FILENAME);
+      await expect(validateOwnerAsync('10.25.0')).resolves.toBeUndefined();
+      await JsonFile.saveAsync(
+        {
+          ...replaced,
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['local'] }
+        },
+        OTHER_PNPM_CONFIG_FILENAME
+      );
+      await expect(validateOwnerAsync('10.25.0')).rejects.toThrow(/"other-subspace"/);
+    });
+  });
+
+  it.each([{ ino: 0n }, { ino: 0xffffffffffffffffn }, { ino: -1n }, { ino: 42n, dev: undefined }])(
+    'distinguishes separate files from a shared link with unavailable file IDs (%p)',
+    async (id) => {
+      const nativeFs: typeof fs = jest.requireActual('node:fs');
+      const statSync: typeof fs.statSync = nativeFs.statSync;
+      jest.spyOn(nativeFs, 'statSync').mockImplementation((filename, options) => {
+        const stats = statSync(filename, options);
+        if (stats && options?.bigint && String(filename).endsWith('pnpm-config.json')) {
+          Object.assign(stats, id);
+        }
+        return stats;
+      });
+      await expect(validateOwnerAsync()).resolves.toBeUndefined();
+      await linkOwnerToAsync(COMMON_PNPM_CONFIG_FILENAME);
+      await expect(validateOwnerAsync()).rejects.toThrow(
+        /"own-config-subspace"[\s\S]*"other-subspace"|hard links/
+      );
     }
   );
 
@@ -1809,7 +1916,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
     expect(await FileSystem.readFileAsync(COMMON_PNPM_CONFIG_FILENAME)).toEqual(commonPnpmConfig);
   });
 
-  it('records a package that PNPM 10 ignored with the repository-wide useWorkspaces setting', async () => {
+  it('saves both PNPM 10 lists with the repository-wide useWorkspaces setting', async () => {
     // The pnpm-config.json of the subspace does not repeat "useWorkspaces", which the common file defines
     await JsonFile.saveAsync(
       { globalOnlyBuiltDependencies: ['esbuild'], globalCatalogs: { default: { react: '^17.0.0' } } },
@@ -1821,7 +1928,10 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
     await JsonFile.saveAsync(
       {
         name: 'rush-common',
-        pnpm: { onlyBuiltDependencies: ['esbuild'], ignoredBuiltDependencies: ['rush-probe-build'] }
+        pnpm: {
+          onlyBuiltDependencies: ['esbuild', 'approved'],
+          ignoredBuiltDependencies: ['rush-probe-build']
+        }
       },
       `${subspace.getSubspaceTempFolderPath()}/package.json`,
       { ensureFolderExists: true }
@@ -1836,8 +1946,9 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
       terminal: new Terminal(terminalProvider)
     });
 
-    expect((await JsonFile.loadAsync(OWN_PNPM_CONFIG_FILENAME)).pnpmWorkspaceSettings).toEqual({
-      ignoredBuiltDependencies: ['rush-probe-build']
+    expect(await JsonFile.loadAsync(OWN_PNPM_CONFIG_FILENAME)).toMatchObject({
+      globalOnlyBuiltDependencies: ['esbuild', 'approved'],
+      pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['rush-probe-build'] }
     });
     expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
     expect(terminalProvider.getWarningOutput()).not.toContain('no place to record');

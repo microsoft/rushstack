@@ -1697,7 +1697,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     readonly alwaysInjectDependenciesFromOtherSubspaces: boolean | undefined;
     readonly autoInstallPeers: boolean | undefined;
     // @internal
-    _checkCanSaveAsync(): Promise<void>;
+    _checkCanSaveAsync(): Promise<string>;
     // @internal
     _checkGlobalAllowBuildsUpdateAsync(allowBuilds: Record<string, boolean> | undefined): Promise<void>;
     // @internal

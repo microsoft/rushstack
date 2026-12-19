@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -66,6 +67,8 @@ interface IBuildSettingsUpdate {
   globalOnlyBuiltDependencies?: string[] | undefined;
   globalAllowBuilds?: Record<string, boolean> | undefined;
 }
+
+export type PnpmBuildSetting = keyof IBuildSettingsUpdate | 'ignoredBuiltDependencies';
 
 // The value that the file itself must contain. The JSON value `null` hides the setting of a file that is extended.
 // eslint-disable-next-line @rushstack/no-new-null
@@ -154,6 +157,62 @@ function withoutInheritanceTypes<T>(value: T): T {
 function getInheritanceType(fileJson: JsonObject, settingName: string): string | undefined {
   const inheritanceType: unknown = fileJson[getInheritanceTypeKey(settingName)];
   return typeof inheritanceType === 'string' ? inheritanceType.toLowerCase() : undefined;
+}
+
+function resolveParentFilename(filename: string, specifier: string): string {
+  return Import.resolveModule({
+    modulePath: specifier,
+    baseFolderPath: path.dirname(path.resolve(filename))
+  });
+}
+
+// A missing setting is inherited even if the parent does not define it yet. An explicit null hides it.
+// As in heft-config-file, lists append by default, whereas objects replace unless explicitly merged.
+function inheritsSetting(file: Record<string, unknown>, setting: PnpmBuildSetting): boolean {
+  if (setting === 'ignoredBuiltDependencies') {
+    const workspace: unknown = file.pnpmWorkspaceSettings;
+    if (workspace === undefined) {
+      return true;
+    }
+    if (!isRecord(workspace) || getInheritanceType(file, 'pnpmWorkspaceSettings') !== 'merge') {
+      return false;
+    }
+    file = workspace;
+  }
+
+  const value: unknown = file[setting];
+  if (value === undefined) {
+    return true;
+  }
+  const inheritance: string | undefined = getInheritanceType(file, setting);
+  return Array.isArray(value) ? inheritance !== 'replace' : isRecord(value) && inheritance === 'merge';
+}
+
+/** Files from which this configuration could receive any of the specified build decisions. */
+export function* getPnpmBuildPolicySources(
+  filename: string,
+  settings: readonly PnpmBuildSetting[]
+): Iterable<string> {
+  const visited: Set<string> = new Set();
+  for (;;) {
+    if (visited.has(filename)) {
+      throw new Error(`Circular reference in the "extends" chain of ${filename}.`);
+    }
+    visited.add(filename);
+    yield filename;
+    const file: Record<string, unknown> = JsonFile.load(filename);
+    if (!file.extends) {
+      return;
+    }
+    settings = settings.filter((setting) => inheritsSetting(file, setting));
+    if (settings.length === 0) {
+      return;
+    }
+    if (typeof file.extends !== 'string') {
+      throw new Error(`Expected "extends" in ${filename} to be a string.`);
+    }
+    filename = resolveParentFilename(filename, file.extends);
+  }
 }
 
 // A file that hides a setting with null and then writes a whole new value must replace the setting of the file
@@ -327,10 +386,7 @@ function loadInheritedBuildSettings(filename: string, fileJson: JsonObject): IIn
     return {};
   }
 
-  const parentFilename: string = Import.resolveModule({
-    modulePath: fileJson.extends,
-    baseFolderPath: path.dirname(path.resolve(filename))
-  });
+  const parentFilename: string = resolveParentFilename(filename, fileJson.extends);
   const parentConfigFile: NonProjectConfigurationFile<Record<string, unknown>> =
     new NonProjectConfigurationFile({
       jsonSchemaObject: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'object' }
@@ -1196,17 +1252,18 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   }
 
   /**
-   * Throws if the pnpm-config.json file cannot be written, which the settings are saved to. The file is opened
-   * for writing, without changing it, so that the permissions of the file itself are checked, not the ones of
-   * its folder.
+   * Check both the file itself and the folder where its replacement will be staged.
    *
    * @internal
    */
-  public async _checkCanSaveAsync(): Promise<void> {
+  public async _checkCanSaveAsync(): Promise<string> {
     const filename: string = this.#getJsonFilenameOrThrow();
     try {
-      const fileHandle: fs.promises.FileHandle = await fs.promises.open(filename, 'r+');
+      const target: string = await fs.promises.realpath(filename);
+      const fileHandle: fs.promises.FileHandle = await fs.promises.open(target, 'r+');
       await fileHandle.close();
+      await fs.promises.access(path.dirname(target), fs.constants.W_OK);
+      return target;
     } catch (e) {
       throw new Error(`Cannot save ${filename} because it cannot be written: ${(e as Error).message}`);
     }
@@ -1334,10 +1391,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       throw firstError ?? new Error(`Cannot save ${filename} because it has no valid content.`);
     }
 
-    await JsonFile.saveAsync(verified.content, filename, {
-      updateExistingFile: true,
-      ignoreUndefinedValues: true
-    });
+    await this.#saveBuildFileAsync(verified.content);
 
     const saved: Record<string, unknown> | undefined = verified.settings.#pnpmWorkspaceSettings;
     this.#json.pnpmWorkspaceSettings = saved;
@@ -1361,16 +1415,24 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
 
   async #saveBuildSettingsAsync(updates: IBuildSettingsUpdate): Promise<void> {
     const filename: string = this.#getJsonFilenameOrThrow();
-    await JsonFile.saveAsync(
-      this.#getVerifiedFileContent(await JsonFile.loadAsync(filename), updates),
-      filename,
-      {
-        updateExistingFile: true,
-        ignoreUndefinedValues: true
-      }
-    );
+    await this.#saveBuildFileAsync(this.#getVerifiedFileContent(await JsonFile.loadAsync(filename), updates));
 
     this.#commitBuildSettings(updates);
+  }
+
+  // Edit a copy so that a failed write cannot truncate the configuration (including earlier decisions).
+  // Resolve links before renaming, and use a hidden file that Rush accepts in common/config/rush.
+  async #saveBuildFileAsync(content: JsonObject): Promise<void> {
+    const filename: string = await this._checkCanSaveAsync();
+    const temporary: string = path.join(path.dirname(filename), `.pnpm-config-${randomUUID()}.tmp`);
+    await fs.promises.copyFile(filename, temporary, fs.constants.COPYFILE_EXCL);
+    try {
+      await JsonFile.saveAsync(content, temporary, { updateExistingFile: true, ignoreUndefinedValues: true });
+      await fs.promises.rename(temporary, filename);
+    } catch (error) {
+      await FileSystem.deleteFileAsync(temporary);
+      throw error;
+    }
   }
 
   // The file can extend other files, so this changes only the settings that the file defines itself. The
@@ -1435,10 +1497,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     const filename: string = this.#getJsonFilenameOrThrow();
     const copyContent: JsonObject = { ...content };
     if (typeof content.extends === 'string' && content.extends !== '') {
-      copyContent.extends = Import.resolveModule({
-        modulePath: content.extends,
-        baseFolderPath: path.dirname(path.resolve(filename))
-      });
+      copyContent.extends = resolveParentFilename(filename, content.extends);
     }
 
     const copyFolder: string = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-pnpm-config-'));

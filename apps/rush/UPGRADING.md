@@ -16,8 +16,9 @@ the new field.
    that specifies both. `globalAllowBuilds` requires `useWorkspaces`. `rush-pnpm approve-builds`
    records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
    `extends` unchanged. Use a separate file, not the common fallback or a symbolic or hard link to
-   the common file or another subspace's file. Rush checks this before running PNPM and before each
-   save. Rush records only what PNPM changed, so an unrelated approval does not restore packages
+   a shared file. Rush also checks whether the common configuration or another subspace inherits
+   the affected settings through `extends`. It checks before running PNPM and before each save.
+   Rush records only what PNPM changed, so an unrelated approval does not restore packages
    you removed from `globalAllowBuilds`. If you change the build policy while PNPM waits for
    answers, Rush stops instead of overwriting your changes. With PNPM 10.x and the
    legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
@@ -39,9 +40,10 @@ the new field.
    validated on their own, only the merged result. Rush omits `$<name>.inheritanceType` keys from
    `pnpm-workspace.yaml` at every level of `pnpmWorkspaceSettings`, including objects in arrays.
    This also applies if the parent drops its settings. Before saving, Rush loads a copy from a private
-   temporary folder and checks that the merged settings match the requested values. It creates no
-   file next to `pnpm-config.json`. An explicit empty list or map is saved as such, because it is not
-   the same as no setting.
+   temporary folder and checks that the merged settings match the requested values. Each save
+   replaces `pnpm-config.json` with a completed copy in the same folder, so both the file and its
+   folder must be writable. If saving a PNPM 10 denial fails, previously saved approvals stay intact.
+   An explicit empty list or map is saved as such, because it is not the same as no setting.
    See the credential migration below for private registries.
 2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
    `gitBranchLockfile`, or `mergeGitBranchLockfilesBranchPattern` in `pnpmWorkspaceSettings`.
