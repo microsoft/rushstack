@@ -75,17 +75,15 @@ class LifecycleInstallManager extends WorkspaceInstallManager {
   public cleanInstalls: boolean[] = [];
   public nextShrinkwrap: string = '';
 
-  protected override async prepareAsync(subspace: Subspace): Promise<{
+  protected override async prepareAsync(): Promise<{
     shrinkwrapIsUpToDate: boolean;
     npmrcHash: string | undefined;
     projectImpactGraphIsUpToDate: boolean;
     variantIsUpToDate: boolean;
+    hasShrinkwrap: boolean;
   }> {
-    await FileSystem.copyFileAsync({
-      sourcePath: subspace.getCommittedShrinkwrapFilePath(undefined),
-      destinationPath: subspace.getTempShrinkwrapFilename()
-    });
     return {
+      hasShrinkwrap: true,
       shrinkwrapIsUpToDate: true,
       npmrcHash: undefined,
       projectImpactGraphIsUpToDate: true,
@@ -1068,6 +1066,7 @@ importers:
         subspaceName: 'default',
         getSubspaceTempFolderPath: () => path.dirname(TEMP_SHRINKWRAP_PATH),
         getTempShrinkwrapFilename: () => TEMP_SHRINKWRAP_PATH,
+        getTempShrinkwrapPreinstallFilePath: () => `${TEST_FOLDER}/common/temp/pnpm-lock-preinstall.yaml`,
         getCommittedShrinkwrapFilePath: () => COMMITTED_SHRINKWRAP_PATH,
         getProjects: () => [{ projectFolder }],
         getCommonVersionsFilePath: () => `${TEST_FOLDER}/common/config/rush/common-versions.json`,
@@ -1090,6 +1089,7 @@ importers:
           legacyMarker === 'before variant tracking'
         ),
         subspaces: [subspace],
+        currentVariantJsonFilePath: `${TEST_FOLDER}/common/temp/current-variants.json`,
         variants: new Set(legacyMarker ? [] : ['canary']),
         shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)'
       } as unknown as RushConfiguration;

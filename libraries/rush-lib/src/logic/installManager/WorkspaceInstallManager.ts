@@ -44,7 +44,10 @@ import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
 import { Stopwatch } from '../../utilities/Stopwatch';
-import { checkExternalVirtualStoreLayoutAsync } from '../pnpm/checkExternalVirtualStoreLayout';
+import {
+  checkExternalVirtualStoreLayoutAsync,
+  type IInstalledLayout
+} from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 
@@ -161,6 +164,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const { fullUpgrade, allowShrinkwrapUpdates, variant } = this.options;
 
     const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
+    let previousLayout: IInstalledLayout | undefined;
     if (
       this.rushConfiguration.isPnpm &&
       pnpmMajor >= 8 &&
@@ -181,7 +185,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       ) {
         this.#directLinks = links;
         // BaseInstallManager removes the installed lockfile after preparation for `rush update --full`.
-        await links.capturePreviousInstallAsync(subspace.getProjects());
+        previousLayout = await links.capturePreviousInstallAsync(subspace.getProjects());
       }
     }
 
@@ -582,7 +586,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       recheckLockfileSettings = !!this.options.beforeInstallAsync && needsUpdate;
     }
 
-    const checkExternalStore: boolean = pnpmMajor === 12 && !!this.#directLinks;
+    const checkExternalStore: boolean = pnpmMajor === 12 && !!previousLayout?.isExternal;
     let validateBeforeInstallAsync: (() => Promise<void>) | undefined;
     if (recheckLockfileSettings || checkExternalStore) {
       validateBeforeInstallAsync = async () => {
@@ -591,14 +595,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           : this.#getPackageManagerEnvironment(subspace);
         if (checkExternalStore) {
           const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-          await checkExternalVirtualStoreLayoutAsync(workingDirectory, (key) =>
-            Utilities.executeCommandAndCaptureOutputAsync({
-              command: this.rushConfiguration.packageManagerToolFilename,
-              args: ['config', 'get', '--json', key],
-              workingDirectory,
-              environment,
-              ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
-            })
+          await checkExternalVirtualStoreLayoutAsync(
+            workingDirectory,
+            (key) =>
+              Utilities.executeCommandAndCaptureOutputAsync({
+                command: this.rushConfiguration.packageManagerToolFilename,
+                args: ['config', 'get', '--json', key],
+                workingDirectory,
+                environment,
+                ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
+              }),
+            previousLayout
           );
         }
         this.#validatedEnvironment = environment;

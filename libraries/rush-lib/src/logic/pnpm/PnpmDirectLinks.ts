@@ -120,7 +120,7 @@ export class PnpmDirectLinks {
 
   public async capturePreviousInstallAsync(
     projects: readonly Pick<RushConfigurationProject, 'packageName' | 'projectFolder'>[]
-  ): Promise<void> {
+  ): Promise<IInstalledLayout | undefined> {
     const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace);
     if (!layout) {
       return;
@@ -128,7 +128,7 @@ export class PnpmDirectLinks {
     const { virtualStoreDir: store, packageManager } = layout;
     const hasReceipt: boolean = await this.hasReceiptAsync();
     if (hasReceipt && !/^pnpm@(?:8|9|10|11)\./.test(packageManager ?? '')) {
-      return;
+      return layout;
     }
     // A filtered install on an older branch can write *all* wanted importers to lock.yaml.
     // Only claim records for projects that Rush actually installed on that branch.
@@ -141,7 +141,7 @@ export class PnpmDirectLinks {
       // The global virtual store is shared with other checkouts, so its records don't describe this one.
       flag.pnpmGlobalVirtualStore
     ) {
-      return;
+      return layout;
     }
     const selected: Set<string> | undefined = flag.selectedProjectNames
       ? new Set(flag.selectedProjectNames)
@@ -169,6 +169,7 @@ export class PnpmDirectLinks {
       // Preserve the old graph even if the first install after upgrading Rush fails.
       await this.#saveAsync(importers);
     }
+    return layout;
   }
 
   public async reconcileAsync(

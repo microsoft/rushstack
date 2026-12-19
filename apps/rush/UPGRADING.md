@@ -87,21 +87,23 @@ To remove all of the variants, refresh the default installation first; once the 
 the default installation needs one more `rush update`.
 
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
-Resolution leaves installed packages, local links, pnpm-sync metadata and project dependency fingerprints
-unchanged so that incremental builds use the installed dependencies. In repositories using subspaces,
+Resolution restores the previous temporary lockfiles even on failure and does not run `afterInstall`
+plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
+packages. Local links and pnpm-sync metadata also stay unchanged.
+
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
-resolution-only run, replaces older flags with a clean install, even if
-no variants are currently configured. This prevents reuse of a named installation after switching
+resolution-only run, replaces older flags with a clean install, even if no variants are currently
+configured. This prevents reuse of a named installation after switching
 branches or removing the last variant. If an update stops partway through, the next install can tell
 which subspaces still need to switch variants.
 
 Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
 on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`. If a `beforeInstall`
-plugin changes PNPM settings, Rush rechecks them before replacing lockfiles or removing bridged packages
-on affected updates.
-The hook receives the requested variant as its third argument; the installed variant still reflects the
-previous installation until this check passes.
+plugin changes PNPM settings, Rush rechecks them before removing bridged packages on affected updates.
+The hook receives the requested variant as its third argument and can read its temporary lockfile
+when one was prepared. If Rush must validate settings after the hook, the installed variant stays
+unchanged until validation passes, and Rush restores the previous temporary lockfiles on refusal.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

@@ -444,13 +444,13 @@ importers:
       }
     );
 
-    async function prepareVariantSwitchAsync(): Promise<{
+    async function prepareVariantSwitchAsync(pnpmVersion: string = '12.24.0'): Promise<{
       config: RushConfiguration;
       subspace: Subspace;
       installedLockfile: string;
       flag: LastInstallFlag;
     }> {
-      const fixture = await prepareInstalledSubspaceAsync('12.24.0');
+      const fixture = await prepareInstalledSubspaceAsync(pnpmVersion);
       const { config, subspace } = fixture;
       subspace.getRepoState().refreshState(config, subspace, 'canary');
       await FileSystem.writeFileAsync(
@@ -463,6 +463,40 @@ importers:
       await flag.createAsync();
       return { ...fixture, flag };
     }
+
+    it.each(['fresh install', 'variant switch'])(
+      'exposes the requested lockfiles to beforeInstall on a PNPM 12 %s',
+      async (scenario) => {
+        const { config, subspace } = await prepareVariantSwitchAsync();
+        const wanted: string = subspace.getTempShrinkwrapFilename();
+        const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
+        if (scenario === 'fresh install') {
+          await FileSystem.deleteFileAsync(wanted);
+          await FileSystem.deleteFileAsync(preinstall);
+        } else {
+          await JsonFile.saveAsync(
+            { nodeLinker: 'isolated', virtualStoreDir: '.pnpm', virtualStoreDirMaxLength: 60 },
+            `${subspace.getSubspaceTempFolderPath()}/node_modules/.modules.yaml`
+          );
+        }
+        const beforeInstallAsync = jest.fn(async () => {
+          expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
+          expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
+          expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: 'canary' });
+        });
+        const afterInstallAsync = jest.fn();
+        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        await createInstallManager(config, subspace, 'canary', {
+          allowShrinkwrapUpdates: false,
+          beforeInstallAsync,
+          afterInstallAsync
+        }).doInstallAsync();
+        expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
+        expect(afterInstallAsync).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
+        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: 'canary' });
+      }
+    );
 
     it('does not publish the new variant or replace lockfiles if the success flag cannot be cleared', async () => {
       const { config, subspace, installedLockfile, flag } = await prepareVariantSwitchAsync();
@@ -524,6 +558,12 @@ importers:
           beforeInstallAsync: fullUpgrade
             ? undefined
             : async () => {
+                expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({
+                  variant: null
+                });
+                expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe(
+                  installedInjectedLockfile
+                );
                 settings.virtualStoreDirMaxLength = 120;
               }
         });
@@ -557,15 +597,20 @@ importers:
         installedInjectedLockfile
       );
       const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      const afterInstallAsync = jest.fn();
 
       // Without a success marker, a real installation would start from a clean node_modules folder.
       await createInstallManager(config, subspace, 'canary', {
         allowShrinkwrapUpdates: false,
-        resolutionOnly: true
+        resolutionOnly: true,
+        afterInstallAsync
       }).doInstallAsync();
 
       expect(install).toHaveBeenCalledTimes(1);
       expect(install.mock.calls[0][0].args).toContain('--resolution-only');
+      expect(afterInstallAsync).not.toHaveBeenCalled();
+      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+      expect(await FileSystem.existsAsync(subspace.getTempShrinkwrapPreinstallFilePath())).toBe(false);
       expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
       expect(await FileSystem.readFileAsync(fingerprint)).toBe('default dependencies');
       expect(await JsonFile.loadAsync(syncFile)).toEqual({ version: 'previous' });
@@ -578,16 +623,49 @@ importers:
       );
     });
 
+    it.each(['success', 'failure'])(
+      'restores the installed lockfiles after resolution-only %s for a different variant',
+      async (outcome) => {
+        const { config, subspace, flag } = await prepareVariantSwitchAsync('10.27.0');
+        const wanted: string = subspace.getTempShrinkwrapFilename();
+        const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
+        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
+          expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
+          await FileSystem.writeFileAsync(wanted, 'diagnostic resolution');
+          if (outcome === 'failure') {
+            throw new Error('resolution failed');
+          }
+        });
+        const resolution: Promise<void> = createInstallManager(config, subspace, 'canary', {
+          allowShrinkwrapUpdates: false,
+          resolutionOnly: true
+        }).doInstallAsync();
+        if (outcome === 'failure') {
+          await expect(resolution).rejects.toThrow('resolution failed');
+        } else {
+          await resolution;
+        }
+        expect(await FileSystem.readFileAsync(wanted)).toBe('wanted');
+        expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
+        expect(await flag.isValidAsync()).toBe(true);
+      }
+    );
+
     it.each(['before', 'during'])(
       'preserves the installed variant and lockfiles when writes are disabled %s the full update hook',
       async (when) => {
         const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
+        const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
+        await FileSystem.writeFileAsync(preinstall, 'previous');
         jest.spyOn(HotlinkManager.prototype, 'hasAnyHotlinksInSubspace').mockReturnValue(true);
         const purge = jest.spyOn(HotlinkManager.prototype, 'purgeLinksAsync').mockResolvedValue(true);
         if (when === 'before') {
           configQuery.mockResolvedValue(configResult({ lockfile: false }));
         }
         const beforeInstallAsync = jest.fn(async () => {
+          expect(await FileSystem.existsAsync(subspace.getTempShrinkwrapFilename())).toBe(false);
+          expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
           configQuery.mockResolvedValue(configResult({ lockfile: false }));
         });
 
@@ -603,6 +681,7 @@ importers:
         expect(await config.getCurrentlyInstalledVariantAsync()).toBeUndefined();
         expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+        expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
         expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
       }
     );

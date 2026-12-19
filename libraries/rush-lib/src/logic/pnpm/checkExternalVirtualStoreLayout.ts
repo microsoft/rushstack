@@ -10,6 +10,7 @@ import { RushConstants } from '../RushConstants';
 export interface IInstalledLayout {
   virtualStoreDir: string;
   virtualStoreDirMaxLength: number;
+  isExternal: boolean;
   packageManager?: string;
 }
 
@@ -97,6 +98,7 @@ export async function readIsolatedPnpmLayoutAsync(
   return {
     virtualStoreDir,
     virtualStoreDirMaxLength: maxLength,
+    isExternal: !Path.isUnderOrEqual(virtualStoreDir, modulesFolder),
     packageManager
   };
 }
@@ -107,17 +109,16 @@ export async function readIsolatedPnpmLayoutAsync(
  */
 export async function checkExternalVirtualStoreLayoutAsync(
   workspaceFolder: string,
-  getPnpmConfigAsync: (key: string) => Promise<string>
+  getPnpmConfigAsync: (key: string) => Promise<string>,
+  previousLayout?: IInstalledLayout
 ): Promise<void> {
-  const installed: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(workspaceFolder);
-  if (!installed) {
+  const installed: IInstalledLayout | undefined =
+    previousLayout ?? (await readIsolatedPnpmLayoutAsync(workspaceFolder));
+  if (!installed?.isExternal) {
     return;
   }
   const modulesFolder: string = path.join(workspaceFolder, RushConstants.nodeModulesFolderName);
   const oldStore: string = installed.virtualStoreDir;
-  if (Path.isUnderOrEqual(oldStore, modulesFolder)) {
-    return;
-  }
 
   // Ask PNPM for the effective settings rather than guessing workspace, user, and environment precedence.
   const configuredLength: unknown = JSON.parse(await getPnpmConfigAsync('virtualStoreDirMaxLength'));
