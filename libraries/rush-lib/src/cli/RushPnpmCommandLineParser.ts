@@ -52,63 +52,62 @@ const RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS: Set<string> = new Set([
   'patch-remove',
   'approve-builds'
 ]);
-// PNPM can rewrite the wanted lockfile or node_modules even when Rush has nothing to sync back.
-const RUSH_PNPM_WORKSPACE_WRITERS: Set<string> = new Set([
-  ...RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS,
-  'patch',
-  'update',
-  'up',
-  'upgrade',
-  'remove',
-  'rm',
-  'uninstall',
-  'un',
-  'uni',
-  'link',
-  'ln',
-  'unlink',
-  'dislink',
-  'prune',
-  'dedupe',
-  'fetch',
-  'rebuild',
-  'rb',
-  'clean',
-  'purge',
-  'ci',
-  'clean-install',
-  'install-clean',
-  'ic',
-  'pipeline',
-  'approve',
-  'catalog',
-  // Blocked at the top level, but also available via `pnpm recursive`.
-  'add',
-  'import',
-  'install',
-  'i',
-  'install-test',
-  'it'
-]);
 
-function _writesWorkspace(commandName: string, pnpmArgs: string[]): boolean {
-  let index: number = 1;
-  while (['recursive', 'multi', 'm', 'pm'].includes(commandName)) {
-    commandName = pnpmArgs[index++];
-    if (!commandName || commandName.startsWith('-')) {
-      // Options before the nested verb are ambiguous without PNPM's parser.
-      return true;
+// Resolve dispatch prefixes without changing the arguments passed to PNPM. An ambiguous
+// prefix stays unrecognized, so it cannot accidentally turn a writer into a query.
+function _getCommandIndex(args: readonly string[]): number {
+  let index: number = 0;
+  while (index < args.length) {
+    const arg: string = args[index];
+    if (['recursive', 'multi', 'm', 'pm', '--', '--silent', '-s', '--recursive', '-r'].includes(arg)) {
+      index++;
+    } else if (
+      ['with', '--filter', '-F', '--filter-prod', '--dir', '-C', '--reporter', '--loglevel'].includes(arg)
+    ) {
+      if (!args[index + 1] || args[index + 1].startsWith('-')) {
+        return 0;
+      }
+      index += 2;
+    } else if (/^--(?:filter|filter-prod|dir|reporter|config\.reporter|loglevel)=/.test(arg)) {
+      index++;
+    } else {
+      return arg.startsWith('-') ? 0 : index;
     }
   }
+  return 0;
+}
+
+// Unknown commands may mutate the workspace or the repository-local store. Only
+// recognized queries can run while Rush has another variant's lockfiles staged.
+function _isReadOnlyCommand(commandName: string, args: readonly string[]): boolean {
   switch (commandName) {
-    case 'permissions':
-      return pnpmArgs.includes('approve');
+    case 'help':
+    case 'list':
+    case 'ls':
+    case 'll':
+    case 'la':
+    case 'why':
+    case 'outdated':
+    case 'licenses':
+    case 'root':
+    case 'bin':
+    case 'view':
+    case 'info':
+      return true;
+    case 'peers':
+      return args[0] === 'check';
+    case 'store':
+      return args[0] === 'path' || args[0] === 'status';
+    case 'config':
+      return args[0] === 'get' || args[0] === 'list';
+    case 'dedupe':
+      return args.length === 1 && args[0] === '--check';
     case 'audit':
-      return pnpmArgs.some(
-        (arg) => arg === '--fix' || arg.startsWith('--fix=') || arg === '--interactive' || arg === '-i'
+      return args.every((arg) =>
+        ['--json', '--prod', '-P', '--dev', '-D', '--no-optional', 'signatures'].includes(arg)
       );
     default:
-      return RUSH_PNPM_WORKSPACE_WRITERS.has(commandName);
+      return false;
   }
 }
 
@@ -174,6 +173,7 @@ export class RushPnpmCommandLineParser {
   readonly #rushConfiguration: RushConfiguration;
   readonly #pnpmArgs: string[];
   #commandName: string | undefined;
+  #isReadOnly: boolean = false;
   readonly #debugEnabled: boolean;
   #subspace: Subspace;
   readonly #doRushUpdateAsyncOverride: (() => Promise<void>) | undefined;
@@ -329,13 +329,19 @@ export class RushPnpmCommandLineParser {
    * Exercises the whole command, including the synchronization that follows it, with controlled dependencies.
    * @internal
    */
-  public static async _runForTestingAsync(testOptions: IRushPnpmCommandLineParserTestOptions): Promise<void> {
+  public static async _runForTestingAsync(
+    testOptions: IRushPnpmCommandLineParserTestOptions,
+    args: string[] = []
+  ): Promise<void> {
     const parser: RushPnpmCommandLineParser = new RushPnpmCommandLineParser(
       {},
       testOptions.terminal,
       false,
       testOptions
     );
+    parser.#commandName = undefined;
+    parser.#pnpmArgs.push(testOptions.commandName, ...args);
+    await parser.#validatePnpmUsageAsync(parser.#pnpmArgs);
     await parser.executeAsync();
   }
 
@@ -377,8 +383,8 @@ export class RushPnpmCommandLineParser {
     // and set it to 0 only on success.
     process.exitCode = 1;
     try {
-      if (!this.#commandName || !_writesWorkspace(this.#commandName, this.#pnpmArgs)) {
-        await this.#executeAndSyncAsync();
+      if (this.#isReadOnly) {
+        await this.#executeAsync();
         return;
       }
 
@@ -393,7 +399,7 @@ export class RushPnpmCommandLineParser {
         throw new Error('Another Rush command is already running in this repository.');
       }
       try {
-        if (RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(this.#commandName)) {
+        if (this.#commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(this.#commandName)) {
           // Refuse before PNPM mutates the workspace if Rush cannot save its decisions.
           this.#getRequiredPnpmOptions();
         }
@@ -440,15 +446,16 @@ export class RushPnpmCommandLineParser {
     }
     const firstArg: string = pnpmArgs[0];
 
-    // Detect common safe invocations
-    if (pnpmArgs.includes('-h') || pnpmArgs.includes('--help') || pnpmArgs.includes('-?')) {
+    // A help token after "--" is a positional argument and does not prevent PNPM from writing.
+    const helpIndex: number = pnpmArgs.findIndex((arg) => arg === '-h' || arg === '--help' || arg === '-?');
+    const separatorIndex: number = pnpmArgs.indexOf('--');
+    if (helpIndex !== -1 && (separatorIndex === -1 || helpIndex < separatorIndex)) {
+      this.#isReadOnly = helpIndex === 0 || (helpIndex === 1 && pnpmArgs.length === 2);
       return;
     }
-
-    if (pnpmArgs.length === 1) {
-      if (firstArg === '-v' || firstArg === '--version') {
-        return;
-      }
+    if (pnpmArgs.length === 1 && (firstArg === '-v' || firstArg === '--version')) {
+      this.#isReadOnly = true;
+      return;
     }
 
     const BYPASS_NOTICE: string = `To bypass this check, add "${RUSH_SKIP_CHECKS_PARAMETER}" as the very first command line option.`;
@@ -461,8 +468,6 @@ export class RushPnpmCommandLineParser {
       this.#terminal.writeLine(Colorize.cyan(BYPASS_NOTICE));
       throw new AlreadyReportedError();
     } else {
-      const commandName: string = firstArg;
-
       // Also accept SKIP_RUSH_CHECKS_PARAMETER immediately after the command verb
       if (pnpmArgs[1] === RUSH_SKIP_CHECKS_PARAMETER) {
         pnpmArgs.splice(1, 1);
@@ -480,8 +485,18 @@ export class RushPnpmCommandLineParser {
         throw new AlreadyReportedError();
       }
 
+      const commandIndex: number = _getCommandIndex(pnpmArgs);
+      const commandName: string = pnpmArgs[commandIndex];
       this.#commandName = commandName;
-      _addDefaultRecursiveFlagIfNeeded(commandName, pnpmArgs);
+      this.#isReadOnly =
+        (separatorIndex === -1 || separatorIndex > commandIndex) &&
+        _isReadOnlyCommand(commandName, pnpmArgs.slice(commandIndex + 1));
+      if (commandIndex === 0) {
+        _addDefaultRecursiveFlagIfNeeded(commandName, pnpmArgs);
+      }
+      if (this.#isReadOnly) {
+        return;
+      }
 
       // Warn about commands known not to work
       /* eslint-disable no-fallthrough */
@@ -524,6 +539,7 @@ export class RushPnpmCommandLineParser {
         case 'rm':
         case 'unlink':
         case 'update':
+        case 'upgrade':
         /* synonym */
         case 'up': {
           this.#terminal.writeWarningLine(
@@ -879,6 +895,7 @@ export class RushPnpmCommandLineParser {
         break;
       }
       case 'update':
+      case 'upgrade':
       case 'up': {
         // When "pnpm up" / "pnpm update" runs, PNPM writes any updated catalog versions to the
         // generated "catalogs" section of common/temp/<subspace>/pnpm-workspace.yaml. That file is

@@ -90,17 +90,21 @@ the default installation needs one more `rush update`.
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
 Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
 plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
-packages. Local links and pnpm-sync metadata also stay unchanged. If Rush is interrupted or cannot
-restore the files, run `rush install` before running `rush link` or building again.
+packages. Local links and pnpm-sync metadata also stay unchanged. If Rush is interrupted, cannot
+restore the files, or detects that a `beforeInstall` plugin restored cached modules or install flags
+during a diagnostic or a refused install, run `rush install` before running `rush link` or building
+again. Restoring the temporary lockfiles cannot undo a plugin's changes to `node_modules`.
 
-Run `rush-pnpm` commands that modify the workspace (such as `remove`, `link`, `prune` and `update`)
-separately from other Rush commands that take the repository lock. Read-only commands such as `list`
-and `why` do not require the lock. Rush keeps the lock through any follow-up update, and reports a
-failure if the update fails even if PNPM succeeded.
+`rush-pnpm` takes the repository lock by default, including for `store prune`, project configuration
+changes and commands it does not recognize. Queries such as `list`, `why`, `store path`, `store status`
+and `dedupe --check` can still run during an install. Rush keeps the lock through any follow-up
+update and reports a failure if the update fails even if PNPM succeeded.
 
 `rush-pnpm patch-commit`, `patch-remove` and `approve-builds` require a `pnpm-config.json` in the
 selected subspace's configuration folder. If a subspace only inherits the common configuration,
 Rush now stops before running PNPM rather than applying changes it cannot save for that subspace.
+This also applies to commands such as `pm approve-builds`. The `upgrade` alias syncs catalog changes
+back to `pnpm-config.json` just like `update` and `up`.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

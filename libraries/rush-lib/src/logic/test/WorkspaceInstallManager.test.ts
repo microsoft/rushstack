@@ -521,6 +521,49 @@ importers:
       }
     );
 
+    it.each(['throwing hook', 'resolution-only', 'resolution-only without cached flags'])(
+      'does not restore old success flags over modules restored by a hook: %s',
+      async (scenario) => {
+        const resolutionOnly: boolean = scenario !== 'throwing hook';
+        const { config, subspace, flag } = await prepareVariantSwitchAsync(
+          resolutionOnly ? '10.27.0' : '12.24.0'
+        );
+        const temp: string = subspace.getSubspaceTempFolderPath();
+        const linkFlag: string = `${temp}/last-link.flag`;
+        await JsonFile.saveAsync({}, linkFlag);
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        const manager = createInstallManager(config, subspace, 'canary', {
+          allowShrinkwrapUpdates: false,
+          resolutionOnly,
+          beforeInstallAsync: async () => {
+            if (scenario === 'resolution-only without cached flags') {
+              await FileSystem.moveAsync({
+                sourcePath: `${temp}/node_modules`,
+                destinationPath: `${temp}/previous-modules`
+              });
+              await FileSystem.ensureFolderAsync(`${temp}/node_modules`);
+            } else {
+              await flag.createAsync();
+              await JsonFile.saveAsync({}, linkFlag);
+            }
+            if (!resolutionOnly) {
+              throw new Error('hook failed');
+            }
+          }
+        });
+        if (resolutionOnly) {
+          await manager.doInstallAsync();
+          expect(install).toHaveBeenCalledTimes(1);
+        } else {
+          await expect(manager.doInstallAsync()).rejects.toThrow('hook failed');
+          expect(install).not.toHaveBeenCalled();
+        }
+        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+        expect(await FileSystem.existsAsync(flag.path)).toBe(false);
+        expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
+      }
+    );
+
     it('waits for the running installation before reporting a project impact graph failure', async () => {
       const { config, subspace, flag } = await prepareVariantSwitchAsync();
       jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
@@ -627,7 +670,11 @@ importers:
         await expect(manager.doInstallAsync()).rejects.toThrow('virtualStoreDirMaxLength from 60 to 120');
         expect(install).not.toHaveBeenCalled();
         expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-        expect(await FileSystem.readFileAsync(flag.path)).toBe(previousFlag);
+        if (restoreModules) {
+          expect(await FileSystem.existsAsync(flag.path)).toBe(false);
+        } else {
+          expect(await FileSystem.readFileAsync(flag.path)).toBe(previousFlag);
+        }
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapPreinstallFilePath())).toBe(
           'previous'

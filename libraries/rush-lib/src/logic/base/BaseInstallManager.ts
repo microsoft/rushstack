@@ -4,7 +4,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { type BigIntStats, existsSync, statSync } from 'node:fs';
 import { readFile, rename, unlink } from 'node:fs/promises';
 
 import * as semver from 'semver';
@@ -46,6 +46,7 @@ import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { RushConstants } from '../RushConstants';
 import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import { Utilities } from '../../utilities/Utilities';
+import { getFileStamp, MISSING_FILE_STAMP } from '../../utilities/FileContentStamp';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import * as PolicyValidator from '../policy/PolicyValidator';
 import type { WebClient as WebClientType, IWebClientResponse } from '../../utilities/WebClient';
@@ -269,20 +270,6 @@ export abstract class BaseInstallManager {
       }
 
       const { beforeInstallAsync } = this.options;
-      const clearFlagsAsync = async (): Promise<void> => {
-        await commonTempInstallFlag.clearAsync();
-        await this.#commonTempLinkFlag.clearAsync();
-      };
-      const runBeforeInstallAsync = async (): Promise<void> => {
-        if (beforeInstallAsync) {
-          try {
-            await beforeInstallAsync(subspace);
-          } finally {
-            // A plugin restoring cached modules may also have restored old success flags.
-            await clearFlagsAsync();
-          }
-        }
-      };
       const provisional: boolean = !!resolutionOnly || !!(validateBeforeInstallAsync && beforeInstallAsync);
       if (provisional) {
         // The hook and PNPM must see the requested lockfiles, but only a real installation
@@ -292,7 +279,6 @@ export abstract class BaseInstallManager {
           hasShrinkwrap,
           commonTempInstallFlag,
           async () => {
-            await runBeforeInstallAsync();
             if (resolutionOnly) {
               await this.installAsync(false, subspace);
             } else {
@@ -306,7 +292,7 @@ export abstract class BaseInstallManager {
       } else {
         await validateBeforeInstallAsync?.();
         // A failed sync must not leave a success flag for an incomplete installation.
-        await clearFlagsAsync();
+        await this.#clearFlagsAsync(commonTempInstallFlag);
         this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
       }
       if (provisional || (cleanInstall && this.rushConfiguration.isPnpm)) {
@@ -319,8 +305,12 @@ export abstract class BaseInstallManager {
       }
       await this.#publishInstallStateAsync(subspace, hasShrinkwrap);
 
-      if (!validateBeforeInstallAsync) {
-        await runBeforeInstallAsync();
+      if (!provisional && beforeInstallAsync) {
+        try {
+          await beforeInstallAsync(subspace);
+        } finally {
+          await this.#clearFlagsAsync(commonTempInstallFlag);
+        }
       }
       await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
 
@@ -1463,6 +1453,11 @@ ${gitLfsHookHandling}
     }
   }
 
+  async #clearFlagsAsync(installFlag: LastInstallFlag): Promise<void> {
+    await installFlag.clearAsync();
+    await this.#commonTempLinkFlag.clearAsync();
+  }
+
   #getProvisionalFiles(
     subspace: Subspace,
     installFlag: LastInstallFlag,
@@ -1481,6 +1476,25 @@ ${gitLfsHookHandling}
     return files;
   }
 
+  #getInstalledModulesStamp(subspace: Subspace): string {
+    // A cache restore can replace entire directories while preserving their old timestamps.
+    const modules: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`;
+    const paths: string[] = [
+      modules,
+      `${modules}/${RushConstants.pnpmModulesFilename}`,
+      `${modules}/${RushConstants.pnpmVirtualStoreFolderName}/lock.yaml`
+    ];
+    for (const project of subspace.getProjects()) {
+      paths.push(`${project.projectFolder}/${RushConstants.nodeModulesFolderName}`);
+    }
+    return paths
+      .map((file) => {
+        const stats: BigIntStats | undefined = statSync(file, { bigint: true, throwIfNoEntry: false });
+        return stats ? getFileStamp(stats) : MISSING_FILE_STAMP;
+      })
+      .join('|');
+  }
+
   async #withProvisionalShrinkwrapsAsync(
     subspace: Subspace,
     hasShrinkwrap: boolean,
@@ -1489,6 +1503,8 @@ ${gitLfsHookHandling}
   ): Promise<void> {
     const backups: Map<string, string | undefined> = new Map();
     let keepChanges: boolean = false;
+    let restoreFlags: boolean = true;
+    let previousModulesStamp: string | undefined;
     try {
       for (const file of this.#getProvisionalFiles(subspace, installFlag, hasShrinkwrap)) {
         // Renaming preserves the exact content and timestamp, even after a filtered install.
@@ -1504,17 +1520,42 @@ ${gitLfsHookHandling}
         }
       }
       this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
+      if (this.options.beforeInstallAsync) {
+        if (backups.get(installFlag.path) || backups.get(this.#commonTempLinkFlag.path)) {
+          previousModulesStamp = this.#getInstalledModulesStamp(subspace);
+        }
+        restoreFlags = false;
+        try {
+          await this.options.beforeInstallAsync(subspace);
+        } finally {
+          const restoredFlags: boolean =
+            existsSync(installFlag.path) || existsSync(this.#commonTempLinkFlag.path);
+          await this.#clearFlagsAsync(installFlag);
+          restoreFlags = !restoredFlags;
+        }
+      }
       await actionAsync();
       keepChanges = !this.options.resolutionOnly;
     } finally {
       if (!keepChanges) {
         // Restore in reverse order so neither flag is published until both files are back.
         for (const [file, backup] of Array.from(backups).reverse()) {
-          if (backup) {
-            await rename(backup, file);
-          } else {
+          if (!backup) {
             await FileSystem.deleteFileAsync(file);
+            continue;
           }
+          if (file === installFlag.path || file === this.#commonTempLinkFlag.path) {
+            // Rolling back lockfiles cannot undo a plugin's changes to the installed packages.
+            if (restoreFlags && previousModulesStamp !== undefined) {
+              restoreFlags = previousModulesStamp === this.#getInstalledModulesStamp(subspace);
+              previousModulesStamp = undefined;
+            }
+            if (!restoreFlags) {
+              await FileSystem.deleteFileAsync(backup);
+              continue;
+            }
+          }
+          await rename(backup, file);
         }
       }
     }

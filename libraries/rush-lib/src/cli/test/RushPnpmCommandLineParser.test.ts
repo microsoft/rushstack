@@ -270,7 +270,56 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
   });
 
-  it('refuses concurrent workspace writers but still allows read-only commands', async () => {
+  it.each([
+    {
+      kind: 'writers',
+      commands: [
+        'patch-remove',
+        'remove',
+        'rm',
+        'link',
+        'ln',
+        'unlink',
+        'prune',
+        'dedupe',
+        'dedupe --check --no-check',
+        'store prune',
+        'with current remove semver',
+        'rt set node 22',
+        'runtime set node 22',
+        'config set --location=project lockfile false',
+        'config set --location=project lockfile false -- --help',
+        'config delete --location=project catalogs',
+        'audit --config.fix=update',
+        'audit -i',
+        'audit --fix',
+        'recursive --filter pkg remove semver',
+        'm --unknown list',
+        'unknown-command'
+      ],
+      exitCode: 1
+    },
+    {
+      kind: 'queries',
+      commands: [
+        'list',
+        'why',
+        'store path',
+        'store status',
+        'config get lockfile',
+        'config list',
+        'audit',
+        'recursive --filter pkg list',
+        'm --filter=pkg why semver',
+        'multi -F pkg ls',
+        'dedupe --check',
+        'with current pm list',
+        'remove --help',
+        '--version'
+      ],
+      exitCode: 0
+    }
+  ])('handles concurrent $kind under the repository lock', async ({ commands, exitCode }) => {
     const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-remove');
     const folder: string = parserOptions.rushConfiguration.commonTempFolder;
     const originalExitCode: typeof process.exitCode = process.exitCode;
@@ -279,19 +328,17 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
     const held: LockFile = LockFile.tryAcquire(folder, 'rush')!;
     try {
-      for (const commandName of ['patch-remove', 'remove', 'rm', 'link', 'ln', 'unlink', 'prune', 'dedupe']) {
-        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, commandName });
-        expect(process.exitCode).toBe(1);
-        expect(error).toHaveBeenLastCalledWith(
-          expect.stringContaining('Another Rush command is already running')
-        );
+      for (const command of commands) {
+        const [commandName, ...args] = command.split(' ');
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, commandName }, args);
+        expect({ command, exitCode: process.exitCode }).toEqual({ command, exitCode });
+        if (exitCode) {
+          expect(error).toHaveBeenLastCalledWith(
+            expect.stringContaining('Another Rush command is already running')
+          );
+        }
       }
-      expect(execute).not.toHaveBeenCalled();
-      for (const commandName of ['list', 'why', 'store']) {
-        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, commandName });
-        expect(process.exitCode).toBe(0);
-      }
-      expect(execute).toHaveBeenCalledTimes(3);
+      expect(execute).toHaveBeenCalledTimes(exitCode ? 0 : commands.length);
     } finally {
       held.release();
       jest.restoreAllMocks();
@@ -299,39 +346,43 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   });
 
-  it.each(['succeeds', 'fails with a missing lockfile'])(
-    'holds the lock through catalog sync and reports the final result when the Rush update %s',
-    async (outcome) => {
-      const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'up');
-      const folder: string = parserOptions.rushConfiguration.commonTempFolder;
-      await FileSystem.writeFileAsync(`${folder}/pnpm-workspace.yaml`, 'catalog: { react: ^19.0.0 }');
-      const originalExitCode: typeof process.exitCode = process.exitCode;
-      const release = jest.spyOn(LockFile.prototype, 'release');
-      const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
-      const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
-      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
-      const missingLockfile: string = 'PNPM did not generate the shared workspace lockfile';
-      const doRushUpdateAsync = jest.fn(async () => {
-        expect(LockFile.tryAcquire(folder, 'rush')).toBeUndefined();
-        if (outcome !== 'succeeds') {
-          throw new Error(missingLockfile);
-        }
-      });
-      try {
-        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync });
-        expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
-        expect(process.exitCode).toBe(outcome === 'succeeds' ? 0 : 1);
-        if (outcome !== 'succeeds') {
-          expect(error).toHaveBeenCalledWith(expect.stringContaining(missingLockfile));
-        }
-        // A subsequent daemon lease must invalidate its previous build results in both cases.
-        expect(release).toHaveBeenCalledWith(false);
-      } finally {
-        jest.restoreAllMocks();
-        process.exitCode = originalExitCode;
+  it.each([
+    ['up', 'succeeds'],
+    ['upgrade', 'succeeds'],
+    ['with current update', 'succeeds'],
+    ['recursive -F pkg up', 'fails with a missing lockfile']
+  ])('holds the lock through catalog sync for %s when the Rush update %s', async (command, outcome) => {
+    const [commandName, ...args] = command.split(' ');
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, commandName);
+    const folder: string = parserOptions.rushConfiguration.commonTempFolder;
+    await FileSystem.writeFileAsync(`${folder}/pnpm-workspace.yaml`, 'catalog: { react: ^19.0.0 }');
+    const originalExitCode: typeof process.exitCode = process.exitCode;
+    const release = jest.spyOn(LockFile.prototype, 'release');
+    const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+    const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const missingLockfile: string = 'PNPM did not generate the shared workspace lockfile';
+    const doRushUpdateAsync = jest.fn(async () => {
+      expect(LockFile.tryAcquire(folder, 'rush')).toBeUndefined();
+      if (outcome !== 'succeeds') {
+        throw new Error(missingLockfile);
       }
+    });
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, args);
+      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ args: command.split(' ') }));
+      expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+      expect(process.exitCode).toBe(outcome === 'succeeds' ? 0 : 1);
+      if (outcome !== 'succeeds') {
+        expect(error).toHaveBeenCalledWith(expect.stringContaining(missingLockfile));
+      }
+      // A subsequent daemon lease must invalidate its previous build results in both cases.
+      expect(release).toHaveBeenCalledWith(false);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
     }
-  );
+  });
 
   it('writes updated catalog versions from pnpm-workspace.yaml back to pnpm-config.json', async () => {
     // Simulate "pnpm up" having bumped a catalog entry in the generated workspace file
@@ -429,33 +480,45 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
   });
 
-  it.each(['patch-commit', 'patch-remove', 'approve-builds'])(
-    'rejects %s before invoking PNPM when the subspace only inherits its configuration',
-    async (commandName) => {
-      const rushConfiguration = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
-      const subspace = rushConfiguration.getSubspace('other-subspace');
-      const provider = new StringBufferTerminalProvider();
-      const originalExitCode = process.exitCode;
-      const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
-      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
-      try {
-        await RushPnpmCommandLineParser._runForTestingAsync({
+  it.each([
+    'patch-commit',
+    'patch-remove',
+    'approve-builds',
+    'pm patch-commit',
+    'pm patch-remove',
+    'pm approve-builds',
+    'pm --silent approve-builds',
+    'pm --reporter append-only patch-remove',
+    'with current pm approve-builds'
+  ])('rejects %s before invoking PNPM when the subspace only inherits its configuration', async (command) => {
+    const [commandName, ...args] = command.split(' ');
+    const rushConfiguration = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
+    Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: '11.29.0' });
+    const subspace = rushConfiguration.getSubspace('other-subspace');
+    const provider = new StringBufferTerminalProvider();
+    const originalExitCode = process.exitCode;
+    const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(
+        {
           commandName,
           rushConfiguration,
           subspace,
           terminal: new Terminal(provider),
           doRushUpdateAsync: jest.fn()
-        });
-        expect(process.exitCode).toBe(1);
-        expect(provider.getErrorOutput()).toContain(`rush-pnpm ${commandName}`);
-        expect(provider.getErrorOutput()).toContain('pnpm-config.json');
-        expect(execute).not.toHaveBeenCalled();
-      } finally {
-        jest.restoreAllMocks();
-        process.exitCode = originalExitCode;
-      }
+        },
+        args
+      );
+      expect(process.exitCode).toBe(1);
+      expect(provider.getErrorOutput()).toContain(`rush-pnpm ${args.at(-1) ?? commandName}`);
+      expect(provider.getErrorOutput()).toContain('pnpm-config.json');
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
     }
-  );
+  });
 
   it('writes to the common pnpm-config.json and warns about the other subspaces that use it', async () => {
     const ownPnpmConfigContent: string = await FileSystem.readFileAsync(OWN_PNPM_CONFIG_FILENAME);
