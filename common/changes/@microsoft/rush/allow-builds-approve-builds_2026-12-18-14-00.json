@@ -1,0 +1,15 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Support the \"globalAllowBuilds\" setting in pnpm-config.json with PNPM 10.26 and newer, which read \"allowBuilds\" from pnpm-workspace.yaml. Existing \"globalOnlyBuiltDependencies\" and \"globalNeverBuiltDependencies\" configurations keep working with PNPM 10 and are still mapped to \"allowBuilds\" for PNPM 11 and newer. Specifying either of them together with \"globalAllowBuilds\" is now an error, as is allowing a package that \"pnpmWorkspaceSettings.ignoredBuiltDependencies\" ignores, because PNPM 10 does not report these conflicts consistently. \"globalAllowBuilds\" also requires \"useWorkspaces\", because PNPM reads it from pnpm-workspace.yaml.",
+      "type": "minor"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix \"rush-pnpm approve-builds\" to save approvals and denials in the subspace's own pnpm-config.json, even without \"$schema\". Hold the Rush repository lock through the following \"rush update\" and reload the saved settings, catalogs and project manifests for that update. Reject shared policies, unwritable files and changes to rush.json or subspaces.json before starting PNPM. Recheck configuration and ownership before each atomic save. Preserve unrelated edits, explicit empty settings and inheritance masks without restoring stale approvals. Omit inheritance annotations from pnpm-workspace.yaml. On PNPM 10, keep legacy approvals and record denials in \"pnpmWorkspaceSettings.ignoredBuiltDependencies\". On PNPM 11 and newer, match the install's \"autoInstallPeers\" setting to avoid ERR_PNPM_LOCKFILE_CONFIG_MISMATCH. Return a nonzero exit code on failure and report outstanding decisions if Rush cannot reload or save the configuration.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

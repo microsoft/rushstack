@@ -1691,15 +1691,25 @@ export class PhasedCommandHooks {
 
 // @public
 export class PnpmOptionsConfiguration extends PackageManagerOptionsConfigurationBase {
+    // @internal
+    _addIgnoredBuiltDependenciesAsync(packageNames: readonly string[]): Promise<void>;
     readonly alwaysFullInstall: boolean | undefined;
     readonly alwaysInjectDependenciesFromOtherSubspaces: boolean | undefined;
     readonly autoInstallPeers: boolean | undefined;
-    readonly globalAllowBuilds: Record<string, boolean> | undefined;
+    // @internal
+    _checkCanSaveAsync(): Promise<void>;
+    // @internal
+    _checkGlobalAllowBuildsUpdateAsync(allowBuilds: Record<string, boolean> | undefined): Promise<void>;
+    // @internal
+    _checkGlobalOnlyBuiltDependenciesUpdateAsync(onlyBuiltDependencies: string[]): Promise<void>;
+    // @internal
+    _getBuildSettingsChangedOnDisk(): string[];
+    get globalAllowBuilds(): Record<string, boolean> | undefined;
     readonly globalAllowedDeprecatedVersions: Record<string, string> | undefined;
     get globalCatalogs(): Record<string, Record<string, string>> | undefined;
     readonly globalIgnoredOptionalDependencies: string[] | undefined;
-    readonly globalNeverBuiltDependencies: string[] | undefined;
-    readonly globalOnlyBuiltDependencies: string[] | undefined;
+    get globalNeverBuiltDependencies(): string[] | undefined;
+    get globalOnlyBuiltDependencies(): string[] | undefined;
     readonly globalOverrides: Record<string, string> | undefined;
     readonly globalPackageExtensions: Record<string, IPnpmPackageExtension> | undefined;
     get globalPatchedDependencies(): Record<string, string> | undefined;
@@ -1717,7 +1727,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     readonly pnpmLockfilePolicies: IPnpmLockfilePolicies | undefined;
     readonly pnpmStore: PnpmStoreLocation;
     readonly pnpmStorePath: string;
-    readonly pnpmWorkspaceSettings: Record<string, unknown> | undefined;
+    get pnpmWorkspaceSettings(): Record<string, unknown> | undefined;
     readonly preventManualShrinkwrapChanges: boolean;
     readonly resolutionMode: PnpmResolutionMode | undefined;
     readonly strictPeerDependencies: boolean;
@@ -1725,7 +1735,9 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     readonly trustPolicyExclude: string[] | undefined;
     readonly trustPolicyIgnoreAfterMinutes: number | undefined;
     readonly unsupportedPackageJsonSettings: unknown | undefined;
+    // @deprecated
     updateGlobalAllowBuilds(allowBuilds: Record<string, boolean> | undefined): void;
+    updateGlobalAllowBuildsAsync(allowBuilds: Record<string, boolean> | undefined): Promise<void>;
     updateGlobalCatalogsAsync(catalogs: Record<string, Record<string, string>> | undefined): Promise<void>;
     // @deprecated
     updateGlobalOnlyBuiltDependencies(onlyBuiltDependencies: string[] | undefined): void;

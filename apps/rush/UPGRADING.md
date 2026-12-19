@@ -11,6 +11,50 @@ the new field.
    such as `hoist-pattern` and `virtual-store-dir-max-length` to `pnpmWorkspaceSettings` using
    camelCase names (`hoistPattern` and `virtualStoreDirMaxLength`). Use the dedicated
    `globalCatalogs` and `globalAllowBuilds` fields for catalogs and build-script approvals.
+   Move the packages from `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` into
+   `globalAllowBuilds` (PNPM 10.26 and newer accept it too); Rush rejects a `pnpm-config.json`
+   that specifies both. `globalAllowBuilds` requires `useWorkspaces`. `rush-pnpm approve-builds`
+   records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
+   `extends` unchanged. Use a separate file, not the common fallback or a symbolic or hard link to
+   a shared file. Rush also checks whether the common configuration or another subspace inherits
+   the affected settings through `extends`. If Rush cannot determine who inherits the policy, it
+   blocks approvals and identifies the configuration to fix.
+   Rush checks `rush.json` and `subspaces.json` for changes from the start of configuration loading
+   until PNPM starts and again before each save. Even a comment edit to either file counts. Rush also
+   stops before saving if `useWorkspaces` changed. Finish any running Rush install before approving
+   builds. Rush holds the repository lock while PNPM records decisions and until the following
+   `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
+   The update reloads the saved settings, catalogs and project manifests, including those of
+   injected dependencies from other subspaces. After an approval or update, the next daemon build
+   discards its previous incremental results, just as it does after a standalone `rush update`.
+   Rush records only what PNPM changed, so an unrelated approval does not restore packages
+   you removed from `globalAllowBuilds`. If you change the build policy while PNPM waits for
+   answers, Rush stops instead of overwriting your changes. With PNPM 10.x and the
+   legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
+   `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`; PNPM 10 does not build a package that is
+   already installed when its approval changes, so run `rush install --purge` afterwards (or migrate to
+   `globalAllowBuilds` with PNPM 10.26 or newer). The command stops before running PNPM if it could not
+   record the result, for example when `pnpm-config.json` cannot be written, for
+   `globalNeverBuiltDependencies` without `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy
+   list that a file it `extends` defines (even one that is not a list) would become visible again. If
+   Rush cannot reload or save the file after PNPM runs, the error lists the approvals and denials
+   still to record. Add them manually to the subspace's own file; running the command again may not
+   ask about the same packages. An `inheritanceType`
+   that you set on these settings is honored (`replace` is kept, `merge` keeps the entries and `null`
+   masks that the file has). A list, map or `pnpmWorkspaceSettings` that the file hides with `null`,
+   including `ignoredBuiltDependencies` hidden inside merged `pnpmWorkspaceSettings`, is written with
+   `replace` when it gets a value, even if the inherited value is empty, so that it keeps hiding what
+   the file `extends`, also entries that are added there later. The `inheritanceType` is removed
+   together with a setting that the command removes, and the settings that the file `extends` are not
+   validated on their own, only the merged result. Rush omits `$<name>.inheritanceType` keys from
+   `pnpm-workspace.yaml` at every level of `pnpmWorkspaceSettings`, including objects in arrays.
+   This also applies if the parent drops its settings. Before saving, Rush loads a copy from a private
+   temporary folder and checks that the merged settings match the requested values. Each save
+   replaces `pnpm-config.json` with a completed copy in the same folder. Before running PNPM,
+   Rush checks that the file is writable and that it can create and remove a copy in that folder.
+   It retries removing its own temporary file if it is busy and reports a persistent failure.
+   If saving a PNPM 10 denial fails, previously saved approvals stay intact.
+   An explicit empty list or map is saved as such, because it is not the same as no setting.
    See the credential migration below for private registries.
 2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
    `gitBranchLockfile`, or `mergeGitBranchLockfilesBranchPattern` in `pnpmWorkspaceSettings`.

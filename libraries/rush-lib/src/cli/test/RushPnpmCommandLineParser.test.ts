@@ -94,7 +94,8 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
   async function executeAsync(
     pnpmVersion: string,
     environmentVariables?: Record<string, { value: string; override: boolean }>,
-    commandName: string = 'store'
+    commandName: string = 'store',
+    autoInstallPeers?: boolean
   ): Promise<IExecuteCommandOptions> {
     const executeCommandAsync: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
     jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(executeCommandAsync);
@@ -111,7 +112,8 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     });
     Object.defineProperties(rushConfiguration.pnpmOptions, {
       pnpmStorePath: { value: storePath, configurable: true },
-      environmentVariables: { value: environmentVariables, configurable: true }
+      environmentVariables: { value: environmentVariables, configurable: true },
+      autoInstallPeers: { value: autoInstallPeers, configurable: true }
     });
     const subspace: Subspace = rushConfiguration.defaultSubspace;
     jest.spyOn(subspace, 'getSubspaceTempFolderPath').mockReturnValue(SUBSPACE_TEMP_FOLDER);
@@ -163,6 +165,52 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
       expect(environment?.[`${prefix}STATE_DIR`]).toBe('/custom/state');
     }
   );
+
+  it.each([
+    ['8.14.0', undefined],
+    ['10.27.0', undefined],
+    ['11.29.0', 'false'],
+    ['12.24.0', 'false']
+  ])(
+    'matches the "rush install" auto-install-peers default for PNPM %s',
+    async (pnpmVersion: string, expected: string | undefined) => {
+      // "rush install" passes --config.auto-install-peers=false by default, and PNPM 11 and newer reject a lockfile
+      // that was written with another value (ERR_PNPM_LOCKFILE_CONFIG_MISMATCH)
+      const { environment } = await executeAsync(pnpmVersion);
+      expect(environment?.PNPM_CONFIG_AUTO_INSTALL_PEERS).toBe(expected);
+    }
+  );
+
+  it('passes the configured autoInstallPeers value to PNPM 12', async () => {
+    const { environment } = await executeAsync('12.24.0', undefined, 'store', true);
+    expect(environment?.PNPM_CONFIG_AUTO_INSTALL_PEERS).toBe('true');
+  });
+
+  it.each(['11.29.0', '12.24.0'])(
+    'keeps the "rush install" auto-install-peers value over configured and inherited environment variables for PNPM %s',
+    async (pnpmVersion: string) => {
+      // "rush install" passes --config.auto-install-peers=false, which takes precedence over the environment
+      process.env.PNPM_CONFIG_AUTO_INSTALL_PEERS = 'true';
+      const { environment } = await executeAsync(pnpmVersion, {
+        PNPM_CONFIG_AUTO_INSTALL_PEERS: { value: 'true', override: true },
+        ['npm_config_auto_install_peers']: { value: 'true', override: true }
+      });
+
+      expect(environment?.PNPM_CONFIG_AUTO_INSTALL_PEERS).toBe('false');
+      // Tools that PNPM launches read the npm name
+      expect(environment?.npm_config_auto_install_peers).toBe('false');
+    }
+  );
+
+  it('keeps the configured autoInstallPeers value over a configured environment variable', async () => {
+    const { environment } = await executeAsync(
+      '12.24.0',
+      { PNPM_CONFIG_AUTO_INSTALL_PEERS: { value: 'false', override: true } },
+      'store',
+      true
+    );
+    expect(environment?.PNPM_CONFIG_AUTO_INSTALL_PEERS).toBe('true');
+  });
 
   it.each(['11.24.0', '12.24.0'])('migrates configured legacy overrides for PNPM %s', async (version) => {
     const { environment, useShell } = await executeAsync(version, {
@@ -426,6 +474,10 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
 });
 
 describe(`${RushPnpmCommandLineParser.name} patch-commit patchedDependencies sync`, () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('reads patchedDependencies from pnpm-workspace.yaml for pnpm >= 11', async () => {
     const updateGlobalPatchedDependencies: jest.Mock = jest.fn();
     const doRushUpdateAsync: jest.Mock = jest.fn();

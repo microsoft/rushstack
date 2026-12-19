@@ -285,36 +285,44 @@ export class InstallHelpers {
       );
     }
 
-    // For pnpm 11+, "allowBuilds" replaces onlyBuiltDependencies/neverBuiltDependencies
+    // PNPM 10.26 and newer read "allowBuilds" from pnpm-workspace.yaml. For pnpm 11+, it replaces
+    // onlyBuiltDependencies/neverBuiltDependencies, which are no longer read from package.json.
     let allowBuilds: Record<string, boolean> | undefined;
-    if (isPnpm11) {
-      if (globalAllowBuilds) {
+    if (globalAllowBuilds) {
+      if (semver.lt(pnpmVersion, '10.26.0')) {
+        terminal.writeWarningLine(
+          Colorize.yellow(
+            `Your version of pnpm (${pnpmVersion}) ` +
+              `doesn't support the "globalAllowBuilds" field in ` +
+              `${pnpmConfigLocation}. ` +
+              'Remove this field or upgrade to pnpm 10.26.0 or newer.'
+          )
+        );
+      } else if (!rushConfiguration.pnpmOptions.useWorkspaces) {
+        // PNPM reads "allowBuilds" only from pnpm-workspace.yaml, which Rush generates only for workspaces
+        throw new Error(
+          `The "globalAllowBuilds" field in ${pnpmConfigLocation} requires "useWorkspaces": true, ` +
+            `because PNPM reads it from pnpm-workspace.yaml and Rush would otherwise not pass it to PNPM. ` +
+            `Enable "useWorkspaces", or use "globalOnlyBuiltDependencies" and "globalNeverBuiltDependencies" instead.`
+        );
+      } else {
         allowBuilds = globalAllowBuilds;
-      } else if (globalOnlyBuiltDependencies || globalNeverBuiltDependencies) {
-        // Backward compatibility: convert globalOnlyBuiltDependencies/globalNeverBuiltDependencies
-        // to allowBuilds format for pnpm 11+
-        allowBuilds = {};
-        if (globalOnlyBuiltDependencies) {
-          for (const pkg of globalOnlyBuiltDependencies) {
-            allowBuilds[pkg] = true;
-          }
-        }
-
-        if (globalNeverBuiltDependencies) {
-          for (const pkg of globalNeverBuiltDependencies) {
-            allowBuilds[pkg] = false;
-          }
+      }
+    } else if (isPnpm11 && (globalOnlyBuiltDependencies || globalNeverBuiltDependencies)) {
+      // Backward compatibility: convert globalOnlyBuiltDependencies/globalNeverBuiltDependencies
+      // to allowBuilds format for pnpm 11+
+      allowBuilds = {};
+      if (globalOnlyBuiltDependencies) {
+        for (const pkg of globalOnlyBuiltDependencies) {
+          allowBuilds[pkg] = true;
         }
       }
-    } else if (globalAllowBuilds) {
-      terminal.writeWarningLine(
-        Colorize.yellow(
-          `Your version of pnpm (${pnpmVersion}) ` +
-            `doesn't support the "globalAllowBuilds" field in ` +
-            `${pnpmConfigLocation}. ` +
-            'Remove this field or upgrade to pnpm 11.0.0 or newer.'
-        )
-      );
+
+      if (globalNeverBuiltDependencies) {
+        for (const pkg of globalNeverBuiltDependencies) {
+          allowBuilds[pkg] = false;
+        }
+      }
     }
 
     // pnpm does not read these fields from package.json, only from pnpm-workspace.yaml or .npmrc.
@@ -365,6 +373,20 @@ export class InstallHelpers {
           `PNPM ${pnpmVersion} no longer supports "ignoredBuiltDependencies" in "pnpmWorkspaceSettings". ` +
             `Set the corresponding packages to false in "globalAllowBuilds" in ${pnpmConfigLocation} instead.`
         );
+      }
+      if (allowBuilds && Array.isArray(pnpmWorkspaceSettings.ignoredBuiltDependencies)) {
+        // PNPM 10 merges "allowBuilds" with "ignoredBuiltDependencies" rather than reporting the contradiction.
+        const contradictions: string[] = pnpmWorkspaceSettings.ignoredBuiltDependencies.filter(
+          (packageName: unknown): packageName is string =>
+            typeof packageName === 'string' && allowBuilds[packageName] === true
+        );
+        if (contradictions.length > 0) {
+          throw new Error(
+            `The "globalAllowBuilds" setting allows build scripts for ${contradictions.map((name) => `"${name}"`).join(', ')}, ` +
+              `which "pnpmWorkspaceSettings.ignoredBuiltDependencies" ignores, in ${pnpmConfigLocation}. ` +
+              'Set these packages to false in "globalAllowBuilds" or remove them from "ignoredBuiltDependencies".'
+          );
+        }
       }
       const { lockfile, lockfileDir, mergeGitBranchLockfilesBranchPattern } = pnpmWorkspaceSettings;
       const lockfileOptions: object | undefined =
