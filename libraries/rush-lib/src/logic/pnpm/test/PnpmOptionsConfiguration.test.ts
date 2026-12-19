@@ -504,6 +504,39 @@ describe(PnpmOptionsConfiguration.name, () => {
       expect(await FileSystem.readFileAsync(testConfigPath)).toBe(before);
     });
 
+    it.each(['EBUSY', 'EPERM'])('retries transient %s removing only its own preflight copy', async (code) => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
+      const other = '.pnpm-config-other.tmp';
+      await FileSystem.writeFileAsync(`${TEST_TEMP_FOLDER}/${other}`, 'other command');
+      const remove = jest
+        .spyOn(FileSystem, 'deleteFileAsync')
+        .mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+      try {
+        await pnpmConfiguration._checkCanSaveAsync();
+        expect(FileSystem.readFolderItemNames(TEST_TEMP_FOLDER).sort()).toEqual([
+          other,
+          path.basename(testConfigPath)
+        ]);
+        expect(await FileSystem.readFileAsync(`${TEST_TEMP_FOLDER}/${other}`)).toBe('other command');
+      } finally {
+        remove.mockRestore();
+      }
+    });
+
+    it('reports persistent failure to remove the preflight copy', async () => {
+      const { pnpmConfiguration } = await loadConfigAsync({ useWorkspaces: true });
+      const remove = jest
+        .spyOn(FileSystem, 'deleteFileAsync')
+        .mockRejectedValue(Object.assign(new Error('EPERM: cannot clean up'), { code: 'EPERM' }));
+      try {
+        await expect(pnpmConfiguration._checkCanSaveAsync()).rejects.toThrow('EPERM: cannot clean up');
+        expect(remove.mock.calls.length).toBeGreaterThan(1);
+        expect(new Set(remove.mock.calls.map(([filename]) => filename)).size).toBe(1);
+      } finally {
+        remove.mockRestore();
+      }
+    });
+
     it('saves a pnpm-config.json that has no $schema property and updates the loaded settings', async () => {
       const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
 
@@ -563,21 +596,26 @@ describe(PnpmOptionsConfiguration.name, () => {
       expect((await JsonFile.loadAsync(testConfigPath)).globalAllowBuilds).toBeUndefined();
     });
 
-    it('does not change the loaded settings when the file cannot be saved', async () => {
+    it('keeps the save error and the loaded settings when staging cleanup needs a retry', async () => {
       const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({
         globalOnlyBuiltDependencies: ['esbuild']
       });
       const saveSpy: jest.SpyInstance = jest
         .spyOn(JsonFile, 'saveAsync')
         .mockRejectedValueOnce(new Error('disk full'));
+      const remove = jest
+        .spyOn(FileSystem, 'deleteFileAsync')
+        .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
       try {
         await expect(pnpmConfiguration.updateGlobalAllowBuildsAsync({ esbuild: true })).rejects.toThrow(
           'disk full'
         );
       } finally {
+        remove.mockRestore();
         saveSpy.mockRestore();
       }
 
+      expect(FileSystem.readFolderItemNames(TEST_TEMP_FOLDER)).toEqual([path.basename(testConfigPath)]);
       expect(pnpmConfiguration.globalAllowBuilds).toBeUndefined();
       expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalOnlyBuiltDependencies)).toEqual([
         'esbuild'

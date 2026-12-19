@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { FileSystem, Import, JsonFile, type JsonObject, Path } from '@rushstack/node-core-library';
+import { Async, FileSystem, Import, JsonFile, type JsonObject, Path } from '@rushstack/node-core-library';
 import { NonProjectConfigurationFile } from '@rushstack/heft-config-file';
 import { ConsoleTerminalProvider, Terminal } from '@rushstack/terminal';
 
@@ -89,6 +89,14 @@ interface IEffectiveSettings {
   globalOnlyBuiltDependencies: string[] | undefined;
   globalAllowBuilds: Record<string, boolean> | undefined;
   pnpmWorkspaceSettings: Record<string, unknown> | undefined;
+}
+
+function deleteStagedBuildFileAsync(temporary: string): Promise<void> {
+  return Async.runWithRetriesAsync({
+    action: () => FileSystem.deleteFileAsync(temporary),
+    maxRetries: 3,
+    retryDelayMs: 100
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1259,7 +1267,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   public async _checkCanSaveAsync(): Promise<void> {
     // access(W_OK) does not check Windows ACLs. Exercise the same exclusive creation as the save.
     const { temporary } = await this.#stageBuildFileAsync();
-    await FileSystem.deleteFileAsync(temporary);
+    await deleteStagedBuildFileAsync(temporary);
   }
 
   async #stageBuildFileAsync(): Promise<{ target: string; temporary: string }> {
@@ -1435,7 +1443,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       await JsonFile.saveAsync(content, temporary, { updateExistingFile: true, ignoreUndefinedValues: true });
       await fs.promises.rename(temporary, target);
     } catch (error) {
-      await FileSystem.deleteFileAsync(temporary);
+      await deleteStagedBuildFileAsync(temporary);
       throw error;
     }
   }

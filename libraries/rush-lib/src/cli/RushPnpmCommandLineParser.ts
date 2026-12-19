@@ -24,6 +24,7 @@ import {
 } from '@rushstack/terminal';
 
 import { RushConfiguration } from '../api/RushConfiguration';
+import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import { NodeJsCompatibility } from '../logic/NodeJsCompatibility';
 import { RushConstants } from '../logic/RushConstants';
 import { RushGlobalFolder } from '../api/RushGlobalFolder';
@@ -1225,6 +1226,38 @@ export class RushPnpmCommandLineParser {
     );
   }
 
+  #checkApprovalContext(current: RushConfiguration): void {
+    // The in-process update would still use the original pinned tool, even for a compatible version change.
+    const original: RushConfiguration = this.#rushConfiguration;
+    if (
+      current.packageManager !== original.packageManager ||
+      current.packageManagerToolVersion !== original.packageManagerToolVersion
+    ) {
+      throw new Error(
+        `The package manager in ${RushConstants.rushJsonFilename} changed while PNPM was running ` +
+          `(${original.packageManager}@${original.packageManagerToolVersion} to ` +
+          `${current.packageManager}@${current.packageManagerToolVersion}).`
+      );
+    }
+    if (current.pnpmOptions.useWorkspaces !== original.pnpmOptions.useWorkspaces) {
+      throw new Error('The "useWorkspaces" setting changed while PNPM was running.');
+    }
+
+    const subspace: Subspace = current.getSubspace(this.#subspace.subspaceName);
+    const projects: readonly RushConfigurationProject[] = this.#subspace.getProjects();
+    if (
+      projects.length !== subspace.getProjects().length ||
+      projects.some(({ packageName, projectFolder }) => {
+        const project: RushConfigurationProject | undefined = current.getProjectByName(packageName);
+        return project?.subspace !== subspace || project.projectFolder !== projectFolder;
+      })
+    ) {
+      throw new Error(
+        `The projects or their folders in "${subspace.subspaceName}" changed while PNPM was running.`
+      );
+    }
+  }
+
   // PNPM has already recorded its decisions, so even a failure to reload the file must say what to save.
   async #saveDecisionsAsync(
     pnpmOptions: PnpmOptionsConfiguration,
@@ -1233,11 +1266,10 @@ export class RushPnpmCommandLineParser {
     saveAsync: () => Promise<void>
   ): Promise<void> {
     try {
-      // Both the list of subspaces and split-workspace config locations can change during the prompt.
-      this.#throwIfSharedBuildConfig(
-        settings,
-        RushConfiguration.loadFromConfigurationFile(this.#rushConfiguration.rushJsonFile)
+      const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        this.#rushConfiguration.rushJsonFile
       );
+      this.#throwIfSharedBuildConfig(settings, current);
       const changedSettings: string[] = pnpmOptions._getBuildSettingsChangedOnDisk();
       if (changedSettings.length > 0) {
         throw new Error(
@@ -1245,6 +1277,7 @@ export class RushPnpmCommandLineParser {
             `${pnpmOptions.jsonFilename ?? RushConstants.pnpmConfigFilename} changed while PNPM was running.`
         );
       }
+      this.#checkApprovalContext(current);
       await saveAsync();
     } catch (e) {
       throw new Error(
