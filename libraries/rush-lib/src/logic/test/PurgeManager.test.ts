@@ -69,4 +69,45 @@ describe(PurgeManager.name, () => {
       }
     }
   });
+
+  it('keeps the recovery file of an interrupted rush-pnpm command', async () => {
+    const folder: string = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(__dirname, 'rush-purge-rollback-'))
+    );
+    const commonTempFolder: string = path.join(folder, 'common/temp');
+    const originalTemp: string | undefined = process.env.RUSH_TEMP_FOLDER;
+    try {
+      fs.mkdirSync(commonTempFolder, { recursive: true });
+      process.env.RUSH_TEMP_FOLDER = commonTempFolder;
+      EnvironmentConfiguration.reset();
+      const rushJsonFile: string = path.join(folder, 'rush.json');
+      fs.writeFileSync(
+        rushJsonFile,
+        JSON.stringify({ rushVersion: Rush.version, pnpmVersion: '10.27.0', projects: [] })
+      );
+      const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonFile);
+      const globalFolder: RushGlobalFolder = {
+        path: path.join(folder, 'global'),
+        nodeSpecificPath: path.join(folder, 'global/node')
+      };
+      // For example, PNPM deleted a patch file that a saved mapping still refers to.
+      const rollback: string = path.join(commonTempFolder, 'rush-pnpm-rollback.json');
+      fs.writeFileSync(rollback, '{"files":{}}');
+
+      expect(() => new PurgeManager(configuration, globalFolder).purgeNormal()).toThrow(
+        'Run "rush install" or "rush update" without "--purge"'
+      );
+      expect(fs.readFileSync(rollback, 'utf8')).toBe('{"files":{}}');
+
+      fs.rmSync(rollback);
+      const manager: PurgeManager = new PurgeManager(configuration, globalFolder);
+      manager.purgeNormal();
+      await manager.startDeleteAllAsync();
+    } finally {
+      if (originalTemp === undefined) delete process.env.RUSH_TEMP_FOLDER;
+      else process.env.RUSH_TEMP_FOLDER = originalTemp;
+      EnvironmentConfiguration.reset();
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
 });

@@ -104,11 +104,12 @@ skip locking. A phased command that already holds the lock can still run `rush-p
 parallel across projects while that command is active, including from persistent workers that
 are reused between runs. Rush keeps the lock through any follow-up update and reports a failure
 if that update fails even if PNPM succeeded. Automatic installs of commands that run alongside other
-Rush commands (`safeForSimultaneousRushProcesses`) wait for a running `rush-pnpm` command, then reload
-the Rush configuration so that they use settings it saved, such as catalogs. `rush-pnpm` stops while
-such an install is running. A Rush command started by `rush-pnpm` itself, for example through
-`rush-pnpm exec`, cannot install dependencies until `rush-pnpm` finishes, so it fails instead of
-waiting; run it separately.
+Rush commands (`safeForSimultaneousRushProcesses`) wait for a running `rush-pnpm` command. If that
+command saved settings that change the projects or their dependencies, such as catalogs, the waiting
+command stops because it has already selected its projects; run it again. `rush-pnpm` stops while
+such an install is running. A Rush command that `rush-pnpm` or such an install starts, for example
+through `rush-pnpm exec` or a lifecycle script of the follow-up install, cannot install dependencies
+until that command finishes, so it fails instead of waiting; run it separately.
 
 `rush-pnpm patch-commit`, `patch-remove` and `approve-builds` require a `pnpm-config.json` in the
 selected subspace's configuration folder. If a subspace only inherits the common configuration,
@@ -129,6 +130,8 @@ leaves recovery pending, but the retry uses the inputs it regenerated, so it kee
 the meantime, such as a denied build. If an automatic install without the repository lock encounters a pending
 command, let that command finish and run `rush install` before retrying. If Rush cannot read
 `rush-pnpm-rollback.json` in the subspace temp folder, it stops rather than discarding the file.
+`rush purge` and `--purge` also stop while that file exists, because purging would delete it; run
+`rush install` or `rush update` first.
 On PNPM 10, resolve any conflict between `globalOnlyBuiltDependencies` and
 `globalNeverBuiltDependencies` before retrying. On PNPM 11
 and newer, saving approvals migrates legacy build lists to `globalAllowBuilds`, keeping unrelated
@@ -140,9 +143,12 @@ that refer to them and deletes removed files only afterward, so a failed or inte
 leaves a mapping without its file. Rush writes each patch file completely or not at all, and keeps a
 file that another mapping still uses, including mappings that refer to a committed file directly. If
 PNPM deletes such a file while Rush then refuses the change or the command fails, Rush restores it.
+Rush only restores missing files, and keeps patch files edited in the meantime.
 Rush saves the mappings on top of `pnpm-config.json` as it is when the patch files are written. If
 another edit changed the mapping of the same patch while PNPM was running, Rush stops; run the command
-again. On PNPM 10 and older, Rush does not edit
+again. `rush-pnpm patch-commit` does not support `--patches-dir`, because Rush saves patches in the
+subspace's `pnpm-patches` folder. If PNPM reads a patches folder from its own configuration and rewrites
+a patch file that a mapping refers to directly, Rush refreshes the lockfile. On PNPM 10 and older, Rush does not edit
 `unsupportedPackageJsonSettings`. It stops `patch-commit` and `patch-remove` if a mapping there would
 override the change; change the mapping there and run `rush update` instead.
 
@@ -152,6 +158,8 @@ leaves the edit folder occupied even after `patch-commit`. To avoid blocking a f
 `rush-pnpm patch-remove` refuses to remove a patch while a matching default edit folder is nonempty.
 This also applies to version ranges, package-wide patches and the folders that PNPM names after
 GitHub-hosted dependencies. A folder named after a version counts even if its `package.json` changed.
+A folder named after a version range, such as the one PNPM creates for `rush-pnpm patch pkg@1` of a
+GitHub-hosted dependency, counts for the package that PNPM recorded for it.
 Move the reported folder outside the Rush temp folder to keep your edits, then retry the removal.
 
 On PNPM 9 and newer, `rush install --check-only` compares each selected lockfile's patch hashes with

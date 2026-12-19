@@ -13,7 +13,12 @@ import { SetupChecks } from '../SetupChecks';
 import { PurgeManager } from '../PurgeManager';
 import { VersionMismatchFinder } from '../versionMismatch/VersionMismatchFinder';
 import type { Subspace } from '../../api/Subspace';
-import { isRushPnpmLockHeldByParent, RUSH_PNPM_LOCK_NAME } from '../pnpm/RushPnpmSyncState';
+import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
+import {
+  isRushPnpmLockHeldByParent,
+  markRushPnpmLockOwner,
+  RUSH_PNPM_LOCK_NAME
+} from '../pnpm/RushPnpmSyncState';
 
 export interface IRunInstallOptions {
   afterInstallAsync?: IInstallManagerOptions['afterInstallAsync'];
@@ -29,7 +34,7 @@ export interface IRunInstallOptions {
 }
 
 export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<void> {
-  const { rushConfiguration, isUnlocked, terminal, subspace } = options;
+  const { rushConfiguration, isUnlocked, terminal } = options;
   if (!isUnlocked) {
     await _doBasicInstallAsync(options);
     return;
@@ -41,26 +46,53 @@ export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<
   if (!lock) {
     if (isRushPnpmLockHeldByParent(folder, process.env)) {
       throw new Error(
-        'This command cannot install dependencies while the "rush-pnpm" command that started it is running.' +
-          ' Run it after "rush-pnpm" finishes.'
+        'This command cannot install dependencies while the Rush command that started it is running' +
+          ' "rush-pnpm" or installing dependencies. Run it after that command finishes.'
       );
     }
     terminal.writeLine('Waiting for another Rush command to finish installing dependencies...');
     lock = await LockFile.acquireAsync(folder, RUSH_PNPM_LOCK_NAME);
   }
+  // A Rush command that the install starts, such as through a lifecycle script, must not wait for this one.
+  const unmarkLockOwner: () => void = markRushPnpmLockOwner(folder);
   try {
     // rush-pnpm may have saved new settings, such as catalogs, after this command loaded its configuration.
+    // The command has already selected its projects using that configuration, so it cannot continue.
     const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       rushConfiguration.rushJsonFile
     );
-    await _doBasicInstallAsync({
-      ...options,
-      rushConfiguration: current,
-      subspace: current.getSubspace(subspace.subspaceName)
-    });
+    if (_getInstallInputs(current) !== _getInstallInputs(rushConfiguration)) {
+      throw new Error(
+        'The Rush configuration changed after this command started, for example because "rush-pnpm"' +
+          ' saved new settings. Run the command again.'
+      );
+    }
+    await _doBasicInstallAsync(options);
   } finally {
+    unmarkLockOwner();
     lock.release();
   }
+}
+
+// The projects, their dependencies and the PNPM settings, including catalogs, that select and install them.
+function _getInstallInputs(rushConfiguration: RushConfiguration): string {
+  const getPnpmOptions = (options: PnpmOptionsConfiguration | undefined): unknown[] | undefined =>
+    options && [options, options.globalCatalogs, options.globalPatchedDependencies];
+  return JSON.stringify({
+    projects: rushConfiguration.projects.map((project) => [
+      project.packageName,
+      project.projectRelativeFolder,
+      project.subspace.subspaceName,
+      [...project.decoupledLocalDependencies].sort(),
+      project.packageJson
+    ]),
+    pnpmOptions: rushConfiguration.isPnpm
+      ? [
+          getPnpmOptions(rushConfiguration.pnpmOptions),
+          ...rushConfiguration.subspaces.map((subspace) => getPnpmOptions(subspace.getPnpmOptions()))
+        ]
+      : undefined
+  });
 }
 
 async function _doBasicInstallAsync(options: IRunInstallOptions): Promise<void> {

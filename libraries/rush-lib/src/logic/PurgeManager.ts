@@ -3,13 +3,14 @@
 
 import * as path from 'node:path';
 
-import { LockFile } from '@rushstack/node-core-library';
+import { FileSystem, LockFile, Path } from '@rushstack/node-core-library';
 import { Colorize } from '@rushstack/terminal';
 
 import { AsyncRecycler } from '../utilities/AsyncRecycler';
 import type { RushConfiguration } from '../api/RushConfiguration';
 import { RushConstants } from './RushConstants';
 import type { RushGlobalFolder } from '../api/RushGlobalFolder';
+import { RUSH_PNPM_ROLLBACK_FILENAME } from './pnpm/RushPnpmSyncState';
 
 /**
  * This class implements the logic for "rush purge"
@@ -53,6 +54,7 @@ export class PurgeManager {
    * Delete everything from the common/temp folder
    */
   public purgeNormal(): void {
+    this.checkNoInterruptedCommands();
     // Delete everything under common\temp except for the recycler folder itself
     // eslint-disable-next-line no-console
     console.log('Purging ' + this.#rushConfiguration.commonTempFolder);
@@ -65,6 +67,23 @@ export class PurgeManager {
       ...this.#getMembersToExclude(this.#rushConfiguration.commonTempFolder, true),
       ...lockFileNames
     ]);
+  }
+
+  /**
+   * An interrupted `rush-pnpm` command keeps the only copy of what it needs to recover in the subspace's temp
+   * folder, such as a patch file that PNPM deleted before Rush saved the change.
+   */
+  public checkNoInterruptedCommands(): void {
+    const commonTempFolder: string = this.#rushConfiguration.commonTempFolder;
+    for (const subspace of this.#rushConfiguration.subspaces) {
+      const file: string = path.join(subspace.getSubspaceTempFolderPath(), RUSH_PNPM_ROLLBACK_FILENAME);
+      if (Path.isUnderOrEqual(file, commonTempFolder) && FileSystem.exists(file)) {
+        throw new Error(
+          `A "rush-pnpm" command was interrupted before saving its changes, and purging would delete its` +
+            ` recovery file: "${file}". Run "rush install" or "rush update" without "--purge" first.`
+        );
+      }
+    }
   }
 
   /**

@@ -13,10 +13,34 @@ import { InstallManagerFactory } from '../InstallManagerFactory';
 import { PurgeManager } from '../PurgeManager';
 import { SetupChecks } from '../SetupChecks';
 import { VersionMismatchFinder } from '../versionMismatch/VersionMismatchFinder';
-import { RUSH_PNPM_LOCK_NAME, setRushPnpmLockOwner } from '../pnpm/RushPnpmSyncState';
+import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
+import { RUSH_PNPM_LOCK_NAME } from '../pnpm/RushPnpmSyncState';
 
 describe(doBasicInstallAsync.name, () => {
   const folder: string = `${__dirname}/temp/doBasicInstallAsync`;
+
+  function createConfiguration(catalogVersion: string): RushConfiguration {
+    const subspace: Subspace = { subspaceName: 'default', getPnpmOptions: () => undefined } as Subspace;
+    return {
+      commonTempFolder: folder,
+      rushJsonFile: `${folder}/rush.json`,
+      isPnpm: true,
+      pnpmOptions: PnpmOptionsConfiguration.loadFromJsonObject(
+        { globalCatalogs: { default: { one: catalogVersion } } },
+        folder
+      ),
+      subspaces: [subspace],
+      projects: [
+        {
+          packageName: 'consumer',
+          projectRelativeFolder: 'consumer',
+          subspace,
+          decoupledLocalDependencies: new Set(),
+          packageJson: { name: 'consumer', version: '1.0.0', dependencies: { one: 'catalog:' } }
+        }
+      ]
+    } as unknown as RushConfiguration;
+  }
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -33,21 +57,12 @@ describe(doBasicInstallAsync.name, () => {
     const getInstallManagerAsync: jest.SpyInstance = jest
       .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
       .mockResolvedValue({ doInstallAsync } as unknown as BaseInstallManager);
-    const subspace: Subspace = { subspaceName: 'default' } as Subspace;
-    const loaded: RushConfiguration = {
-      commonTempFolder: folder,
-      rushJsonFile: `${folder}/rush.json`,
-      projects: []
-    } as unknown as RushConfiguration;
-    // rush-pnpm may save settings while this command waits, so the install reloads the configuration.
-    const reloadedSubspace: Subspace = { subspaceName: 'default' } as Subspace;
-    const reloaded: RushConfiguration = {
-      ...loaded,
-      getSubspace: (name: string) => (name === 'default' ? reloadedSubspace : undefined)
-    } as unknown as RushConfiguration;
+    const loaded: RushConfiguration = createConfiguration('workspace:one@*');
+    const subspace: Subspace = loaded.subspaces[0];
+    // rush-pnpm may save settings while this command waits, so the install checks the saved configuration.
     const load: jest.SpyInstance = jest
       .spyOn(RushConfiguration, 'loadFromConfigurationFile')
-      .mockReturnValue(reloaded);
+      .mockReturnValue(createConfiguration('workspace:one@*'));
     const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
     const install = (isUnlocked: boolean): Promise<void> =>
       doBasicInstallAsync({
@@ -69,8 +84,14 @@ describe(doBasicInstallAsync.name, () => {
     await pending;
     expect(doInstallAsync).toHaveBeenCalledTimes(1);
     expect(load).toHaveBeenCalledWith(`${folder}/rush.json`);
-    expect(getInstallManagerAsync.mock.calls[0][0]).toBe(reloaded);
-    expect(getInstallManagerAsync.mock.calls[0][3].subspace).toBe(reloadedSubspace);
+    expect(getInstallManagerAsync.mock.calls[0][0]).toBe(loaded);
+    expect(getInstallManagerAsync.mock.calls[0][3].subspace).toBe(subspace);
+    LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!.release();
+
+    // A catalog can change the projects that a command selects, which it did before waiting.
+    load.mockReturnValue(createConfiguration('workspace:two@*'));
+    await expect(install(true)).rejects.toThrow('The Rush configuration changed after this command started');
+    expect(doInstallAsync).toHaveBeenCalledTimes(1);
     LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!.release();
 
     // Commands holding the repository lock already exclude rush-pnpm.
@@ -82,15 +103,42 @@ describe(doBasicInstallAsync.name, () => {
     expect(getInstallManagerAsync.mock.calls[1][0]).toBe(loaded);
   });
 
-  it('refuses instead of waiting for the rush-pnpm command that started it', async () => {
+  it('identifies the lock that it holds to the processes that the install starts', async () => {
+    await FileSystem.ensureEmptyFolderAsync(folder);
+    jest.spyOn(VersionMismatchFinder, 'ensureConsistentVersions').mockImplementation(() => undefined);
+    jest.spyOn(SetupChecks, 'validate').mockImplementation(() => undefined);
+    jest.spyOn(PurgeManager.prototype, 'startDeleteAllAsync').mockResolvedValue(undefined);
+    const configuration: RushConfiguration = createConfiguration('1.0.0');
+    jest.spyOn(RushConfiguration, 'loadFromConfigurationFile').mockReturnValue(createConfiguration('1.0.0'));
+    const original: string | undefined = process.env._RUSH_PNPM_LOCK_OWNER;
+    const doInstallAsync: jest.Mock = jest.fn(async () => {
+      // For example, a lifecycle script can run another Rush command that installs dependencies.
+      expect(process.env._RUSH_PNPM_LOCK_OWNER).toBe(`${process.pid}:${folder}`);
+    });
+    jest
+      .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
+      .mockResolvedValue({ doInstallAsync } as unknown as BaseInstallManager);
+    await doBasicInstallAsync({
+      rushConfiguration: configuration,
+      rushGlobalFolder: { path: folder } as RushGlobalFolder,
+      isDebug: false,
+      isUnlocked: true,
+      terminal: new Terminal(new StringBufferTerminalProvider()),
+      variant: undefined,
+      subspace: configuration.subspaces[0]
+    });
+    expect(doInstallAsync).toHaveBeenCalledTimes(1);
+    expect(process.env._RUSH_PNPM_LOCK_OWNER).toBe(original);
+  });
+
+  it('refuses instead of waiting for the Rush command that started it', async () => {
     await FileSystem.ensureEmptyFolderAsync(folder);
     const getInstallManagerAsync: jest.SpyInstance = jest.spyOn(
       InstallManagerFactory,
       'getInstallManagerAsync'
     );
     const originalEnvironment: NodeJS.ProcessEnv = process.env;
-    process.env = { ...originalEnvironment };
-    setRushPnpmLockOwner(process.env, folder);
+    process.env = { ...originalEnvironment, _RUSH_PNPM_LOCK_OWNER: `${process.ppid}:${folder}` };
     const held: LockFile = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
     try {
       await expect(
@@ -103,7 +151,7 @@ describe(doBasicInstallAsync.name, () => {
           variant: undefined,
           subspace: { subspaceName: 'default' } as Subspace
         })
-      ).rejects.toThrow('while the "rush-pnpm" command that started it is running');
+      ).rejects.toThrow('while the Rush command that started it is running');
       expect(getInstallManagerAsync).not.toHaveBeenCalled();
     } finally {
       held.release();

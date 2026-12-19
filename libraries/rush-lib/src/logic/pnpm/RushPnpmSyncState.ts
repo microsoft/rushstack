@@ -2,7 +2,8 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
-import { rename } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { open, rename } from 'node:fs/promises';
 
 import * as semver from 'semver';
 
@@ -51,11 +52,21 @@ export interface IRushPnpmRollback {
   ignoredBuiltDependencies?: string[];
 }
 
+const TEMPORARY_FILE_SUFFIX: RegExp = /^\.[0-9a-f]{16}\.tmp$/;
+
+/** Whether `name` is a temporary file that {@link writeFileAtomicallyAsync} created for `target`. */
+export function isTemporaryFileFor(name: string, target: string): boolean {
+  return name.startsWith(target) && TEMPORARY_FILE_SUFFIX.test(name.slice(target.length));
+}
+
 /** Readers see either the previous contents or the new contents, never a partial write. */
 export async function writeFileAtomicallyAsync(file: string, contents: string): Promise<void> {
-  const temporary: string = `${file}.tmp`;
+  await FileSystem.ensureFolderAsync(path.dirname(file));
+  // Other files in the folder, including patch files that a mapping refers to, can have any name.
+  const temporary: string = `${file}.${randomBytes(8).toString('hex')}.tmp`;
+  await (await open(temporary, 'wx')).close();
   try {
-    await FileSystem.writeFileAsync(temporary, contents, { ensureFolderExists: true });
+    await FileSystem.writeFileAsync(temporary, contents);
     await rename(temporary, file);
   } catch (error) {
     await FileSystem.deleteFileAsync(temporary);
@@ -76,12 +87,29 @@ export function setRushPnpmLockOwner(environment: NodeJS.ProcessEnv, folder: str
 }
 
 /**
- * Whether a `rush-pnpm` command that started this process holds its lock. That command waits for this
- * process to exit before releasing the lock, so waiting for the lock would never end.
+ * Identifies this process as the holder of the `rush-pnpm` lock to every process that it starts, including
+ * lifecycle scripts and hooks of an install, until the returned function is called.
+ */
+export function markRushPnpmLockOwner(folder: string): () => void {
+  const previous: string | undefined = process.env[RUSH_PNPM_LOCK_OWNER];
+  setRushPnpmLockOwner(process.env, folder);
+  return () => {
+    if (previous === undefined) {
+      delete process.env[RUSH_PNPM_LOCK_OWNER];
+    } else {
+      process.env[RUSH_PNPM_LOCK_OWNER] = previous;
+    }
+  };
+}
+
+/**
+ * Whether a Rush process that started this process holds the `rush-pnpm` lock. That process waits for this
+ * one to exit before releasing the lock, so waiting for the lock would never end.
  */
 export function isRushPnpmLockHeldByParent(folder: string, environment: NodeJS.ProcessEnv): boolean {
   const match: RegExpExecArray | null = /^(\d+):(.+)$/s.exec(environment[RUSH_PNPM_LOCK_OWNER] ?? '');
-  if (!match || match[2] !== folder) return false;
+  // Within one process, such as a long-running one, another operation releases the lock independently.
+  if (!match || match[2] !== folder || Number(match[1]) === process.pid) return false;
   try {
     // The variable outlives the command in processes that keep running after it exits.
     process.kill(Number(match[1]), 0);
@@ -115,25 +143,32 @@ export async function readProtectedPatchFilesAsync(
   return protectedFiles;
 }
 
-/** Restores the protected patch files that these mappings, as saved, still refer to. */
+/**
+ * Restores the protected patch files that PNPM deleted while these mappings, as saved, still refer to them.
+ * A generated patch refers to the committed file that Rush copies to the generated folder.
+ * A file that still exists may contain newer edits, so it is kept.
+ */
 export async function restoreProtectedPatchFilesAsync(
   tempFolder: string,
+  committedFolder: string,
   protectedFiles: Record<string, string> | undefined,
   patchedDependencies: Record<string, string> | undefined
 ): Promise<void> {
   if (!protectedFiles) return;
-  const referenced: Set<string> = new Set(
-    Object.values(patchedDependencies ?? {}).map((value) => _getPathKey(path.resolve(tempFolder, value)))
-  );
+  const generated: string = path.join(tempFolder, RushConstants.pnpmPatchesFolderName);
+  const referenced: Set<string> = new Set();
+  for (const value of Object.values(patchedDependencies ?? {})) {
+    const file: string = path.resolve(tempFolder, value);
+    referenced.add(
+      _getPathKey(
+        Path.isUnder(file, generated) ? path.join(committedFolder, path.relative(generated, file)) : file
+      )
+    );
+  }
   for (const [file, contents] of Object.entries(protectedFiles)) {
-    if (!referenced.has(_getPathKey(file))) continue;
-    let current: string | undefined;
-    try {
-      current = await FileSystem.readFileAsync(file);
-    } catch (error) {
-      if (!FileSystem.isNotExistError(error)) throw error;
+    if (referenced.has(_getPathKey(file)) && !(await FileSystem.existsAsync(file))) {
+      await writeFileAtomicallyAsync(file, contents);
     }
-    if (current !== contents) await writeFileAtomicallyAsync(file, contents);
   }
 }
 
@@ -211,7 +246,12 @@ export async function restorePendingBuildsBeforeInstallAsync(
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
   if (!interrupted) return;
   await _restorePendingBuildsAsync(folder, interrupted, options);
-  await restoreProtectedPatchFilesAsync(folder, interrupted.protectedPatchFiles, patchedDependencies);
+  await restoreProtectedPatchFilesAsync(
+    folder,
+    subspace.getSubspacePnpmPatchesFolderPath(),
+    interrupted.protectedPatchFiles,
+    patchedDependencies
+  );
 }
 
 /** A locked install has regenerated the manifests and patches, but not PNPM's pending builds. */
@@ -330,8 +370,10 @@ export async function checkPnpm10PatchRemovalAsync(
       const name: string = scoped ? `${item.name}/${entry.name}` : entry.name;
       const folder: string = path.join(edits, name);
       let id: string = name;
-      // A versioned folder name is the one that "pnpm patch" would reuse, even if its manifest changed.
-      if (created.has(name) && name.indexOf('@', 1) < 0) {
+      // A folder named after a version is the one that "pnpm patch" would reuse, even if its manifest
+      // changed. PNPM names other folders after the specifier, such as "demo@1" for a GitHub dependency.
+      const separator: number = name.indexOf('@', 1);
+      if (created.has(name) && (separator < 0 || !semver.valid(name.slice(separator + 1)))) {
         try {
           const manifest: { name?: unknown; version?: unknown } = await JsonFile.loadAsync(
             path.join(folder, FileConstants.PackageJson)
