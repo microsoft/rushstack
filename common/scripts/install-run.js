@@ -90,19 +90,64 @@ function escapeArgumentIfNeeded(command, isWindows = IS_WINDOWS) {
 __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   getNpmrcEnvironmentVariables: () => (/* binding */ getNpmrcEnvironmentVariables),
+/* harmony export */   getNpmrcSettingNames: () => (/* binding */ getNpmrcSettingNames),
+/* harmony export */   isSensitiveNpmConfigEnvironmentVariable: () => (/* binding */ isSensitiveNpmConfigEnvironmentVariable),
 /* harmony export */   isVariableSetInNpmrcFile: () => (/* binding */ isVariableSetInNpmrcFile),
+/* harmony export */   normalizePnpmEnvironmentVariables: () => (/* binding */ normalizePnpmEnvironmentVariables),
 /* harmony export */   syncNpmrc: () => (/* binding */ syncNpmrc),
 /* harmony export */   trimNpmrcFileLines: () => (/* binding */ trimNpmrcFileLines)
 /* harmony export */ });
 /* harmony import */ var node_fs__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! node:fs */ 973024);
-/* harmony import */ var node_fs__WEBPACK_IMPORTED_MODULE_0___default = /*#__PURE__*/__webpack_require__.n(node_fs__WEBPACK_IMPORTED_MODULE_0__);
 /* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! node:path */ 176760);
-/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_1___default = /*#__PURE__*/__webpack_require__.n(node_path__WEBPACK_IMPORTED_MODULE_1__);
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 // IMPORTANT - do not use any non-built-in libraries in this file
 
 
+/**
+ * Migrates legacy npm configuration names for PNPM 11+, keeping the workspace and userconfig names.
+ * Explicit pnpm configuration names take precedence over legacy aliases.
+ * Optionally record original spellings for tools launched by rush-pnpm.
+ */
+function normalizePnpmEnvironmentVariables(environment, npmConfigAliases) {
+    const result = {};
+    const keys = new Map();
+    const set = (key, value) => {
+        const lookupKey = process.platform === 'win32' ? key.toUpperCase() : key;
+        const previousKey = keys.get(lookupKey);
+        if (previousKey !== undefined && previousKey !== key) {
+            delete result[previousKey];
+        }
+        keys.set(lookupKey, key);
+        result[key] = value;
+    };
+    for (const [key, value] of Object.entries(environment)) {
+        const uppercaseKey = key.toUpperCase();
+        if (uppercaseKey === 'NPM_CONFIG_USERCONFIG') {
+            // PNPM reads the lowercase spelling first on POSIX. Merge both spellings under one name.
+            set(uppercaseKey, environment.npm_config_userconfig ?? value);
+        }
+        else if (uppercaseKey === 'NPM_CONFIG_WORKSPACE_DIR') {
+            set(uppercaseKey, environment.NPM_CONFIG_WORKSPACE_DIR ?? value);
+        }
+        else if (uppercaseKey.startsWith('NPM_CONFIG_')) {
+            const suffix = key.slice('NPM_CONFIG_'.length);
+            const pnpmName = `PNPM_CONFIG_${suffix.startsWith('//') ? suffix : suffix.toUpperCase()}`;
+            npmConfigAliases?.set(key, pnpmName);
+            set(pnpmName, value);
+        }
+        else if (!uppercaseKey.startsWith('PNPM_CONFIG_')) {
+            set(key, value);
+        }
+    }
+    for (const [key, value] of Object.entries(environment)) {
+        if (key.toUpperCase().startsWith('PNPM_CONFIG_')) {
+            const suffix = key.slice('PNPM_CONFIG_'.length);
+            set(`PNPM_CONFIG_${suffix.startsWith('//') ? suffix : suffix.toUpperCase()}`, value);
+        }
+    }
+    return result;
+}
 /**
  * This function reads the content for given .npmrc file path, and also trims
  * unusable lines from the .npmrc file.
@@ -197,6 +242,21 @@ const AUTH_VALUE_SETTING_NAMES = new Set([
     'cert',
     'key'
 ]);
+const AUTH_ENVIRONMENT_SETTING_NAMES = new Set([
+    ...Array.from(AUTH_VALUE_SETTING_NAMES, (name) => name.toLowerCase()),
+    'urltokenhelper'
+]);
+/**
+ * Returns whether an npm or pnpm configuration environment variable contains credential material.
+ */
+function isSensitiveNpmConfigEnvironmentVariable(name) {
+    const match = name.match(/^(?:npm|pnpm)_config_(.*)$/i);
+    if (!match) {
+        return false;
+    }
+    const settingName = match[1];
+    return AUTH_ENVIRONMENT_SETTING_NAMES.has(settingName.substring(settingName.lastIndexOf(':') + 1).toLowerCase());
+}
 /**
  * The names of .npmrc settings that determine where PNPM sends a request. PNPM 10.34.2 and newer
  * refuse to expand `${VAR}` tokens in these settings when they come from a project or workspace
@@ -537,6 +597,29 @@ function isVariableSetInNpmrcFile(sourceNpmrcFolder, variableKey, supportEnvVarF
     return trimmedNpmrcFile.match(variableKeyRegExp) !== null;
 }
 /**
+ * Returns the names of the settings in the `.npmrc` file in the specified folder, excluding comments and
+ * settings that reference undefined environment variables.  The `[]` suffix of array settings is removed.
+ */
+function getNpmrcSettingNames(sourceNpmrcFolder, supportEnvVarFallbackSyntax) {
+    const settingNames = new Set();
+    const sourceNpmrcPath = `${sourceNpmrcFolder}/.npmrc`;
+    if (!node_fs__WEBPACK_IMPORTED_MODULE_0__.existsSync(sourceNpmrcPath)) {
+        return settingNames;
+    }
+    const trimmedNpmrcFile = _trimNpmrcFile({
+        sourceNpmrcPath,
+        supportEnvVarFallbackSyntax,
+        filterNpmIncompatibleProperties: false
+    });
+    for (const line of trimmedNpmrcFile.split('\n')) {
+        const match = line.match(/^([^#;=\[\s][^=\[\s]*)(?:\[\])?\s*=/);
+        if (match) {
+            settingNames.add(match[1]);
+        }
+    }
+    return settingNames;
+}
+/**
  * Returns the `npm_config_*` environment variables that must be passed to the package manager to
  * provide the credentials that {@link syncNpmrc} moved out of the generated .npmrc file when its
  * `moveSensitiveSettingsToEnvironment` option was enabled. Returns `undefined` if there are none.
@@ -632,17 +715,17 @@ module.exports = require("node:string_decoder");
 /******/ 	});
 /************************************************************************/
 /******/ 	// The module cache
-/******/ 	var __webpack_module_cache__ = {};
+/******/ 	const __webpack_module_cache__ = {};
 /******/
 /******/ 	// The require function
 /******/ 	function __webpack_require__(moduleId) {
 /******/ 		// Check if module is in cache
-/******/ 		var cachedModule = __webpack_module_cache__[moduleId];
+/******/ 		const cachedModule = __webpack_module_cache__[moduleId];
 /******/ 		if (cachedModule !== undefined) {
 /******/ 			return cachedModule.exports;
 /******/ 		}
 /******/ 		// Create a new module (and put it into the cache)
-/******/ 		var module = __webpack_module_cache__[moduleId] = {
+/******/ 		const module = __webpack_module_cache__[moduleId] = {
 /******/ 			// no module.id needed
 /******/ 			// no module.loaded needed
 /******/ 			exports: {}
@@ -651,7 +734,7 @@ module.exports = require("node:string_decoder");
 /******/ 		// Execute the module function
 /******/ 		if (!(moduleId in __webpack_modules__)) {
 /******/ 			delete __webpack_module_cache__[moduleId];
-/******/ 			var e = new Error("Cannot find module '" + moduleId + "'");
+/******/ 			const e = new Error("Cannot find module '" + moduleId + "'");
 /******/ 			e.code = 'MODULE_NOT_FOUND';
 /******/ 			throw e;
 /******/ 		}
@@ -662,48 +745,27 @@ module.exports = require("node:string_decoder");
 /******/ 	}
 /******/
 /************************************************************************/
-/******/ 	/* webpack/runtime/compat get default export */
-/******/ 	(() => {
-/******/ 		// getDefaultExport function for compatibility with non-harmony modules
-/******/ 		__webpack_require__.n = (module) => {
-/******/ 			var getter = module && module.__esModule ?
-/******/ 				() => (module['default']) :
-/******/ 				() => (module);
-/******/ 			__webpack_require__.d(getter, { a: getter });
-/******/ 			return getter;
-/******/ 		};
-/******/ 	})();
-/******/
 /******/ 	/* webpack/runtime/define property getters */
-/******/ 	(() => {
-/******/ 		// define getter functions for harmony exports
-/******/ 		__webpack_require__.d = (exports, definition) => {
-/******/ 			for(var key in definition) {
-/******/ 				if(__webpack_require__.o(definition, key) && !__webpack_require__.o(exports, key)) {
-/******/ 					Object.defineProperty(exports, key, { enumerable: true, get: definition[key] });
-/******/ 				}
+/******/ 	// define getter/value functions for harmony exports
+/******/ 	__webpack_require__.d = (exports, definition) => {
+/******/ 		for(var key in definition) {
+/******/ 			if(__webpack_require__.o(definition, key) && !__webpack_require__.o(exports, key)) {
+/******/ 				Object.defineProperty(exports, key, { enumerable: true, get: definition[key] });
 /******/ 			}
-/******/ 		};
-/******/ 	})();
+/******/ 		}
+/******/ 	};
 /******/
 /******/ 	/* webpack/runtime/hasOwnProperty shorthand */
-/******/ 	(() => {
-/******/ 		__webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, prop))
-/******/ 	})();
+/******/ 	__webpack_require__.o = (obj, prop) => (Object.prototype.hasOwnProperty.call(obj, prop));
 /******/
 /******/ 	/* webpack/runtime/make namespace object */
-/******/ 	(() => {
-/******/ 		// define __esModule on exports
-/******/ 		__webpack_require__.r = (exports) => {
-/******/ 			if(typeof Symbol !== 'undefined' && Symbol.toStringTag) {
-/******/ 				Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
-/******/ 			}
-/******/ 			Object.defineProperty(exports, '__esModule', { value: true });
-/******/ 		};
-/******/ 	})();
+/******/ 	// define __esModule on exports
+/******/ 	__webpack_require__.r = (exports) => {
+/******/ 		Object.defineProperties(exports, { [Symbol.toStringTag]: { value: 'Module' }, __esModule: { value: true } });
+/******/ 	};
 /******/
 /************************************************************************/
-var __webpack_exports__ = {};
+let __webpack_exports__ = {};
 // This entry needs to be wrapped in an IIFE because it needs to be isolated against other modules in the chunk.
 (() => {
 /*!*****************************************************!*\
@@ -720,15 +782,10 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */   runWithErrorAndStatusCode: () => (/* binding */ runWithErrorAndStatusCode)
 /* harmony export */ });
 /* harmony import */ var node_child_process__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! node:child_process */ 731421);
-/* harmony import */ var node_child_process__WEBPACK_IMPORTED_MODULE_0___default = /*#__PURE__*/__webpack_require__.n(node_child_process__WEBPACK_IMPORTED_MODULE_0__);
 /* harmony import */ var node_fs__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! node:fs */ 973024);
-/* harmony import */ var node_fs__WEBPACK_IMPORTED_MODULE_1___default = /*#__PURE__*/__webpack_require__.n(node_fs__WEBPACK_IMPORTED_MODULE_1__);
 /* harmony import */ var node_os__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! node:os */ 848161);
-/* harmony import */ var node_os__WEBPACK_IMPORTED_MODULE_2___default = /*#__PURE__*/__webpack_require__.n(node_os__WEBPACK_IMPORTED_MODULE_2__);
 /* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! node:path */ 176760);
-/* harmony import */ var node_path__WEBPACK_IMPORTED_MODULE_3___default = /*#__PURE__*/__webpack_require__.n(node_path__WEBPACK_IMPORTED_MODULE_3__);
 /* harmony import */ var node_string_decoder__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! node:string_decoder */ 446193);
-/* harmony import */ var node_string_decoder__WEBPACK_IMPORTED_MODULE_4___default = /*#__PURE__*/__webpack_require__.n(node_string_decoder__WEBPACK_IMPORTED_MODULE_4__);
 /* harmony import */ var _utilities_npmrcUtilities__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ../utilities/npmrcUtilities */ 359480);
 /* harmony import */ var _utilities_executionUtilities__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ../utilities/executionUtilities */ 953844);
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.

@@ -9,12 +9,12 @@
     "_phase:build": ""
   },
   "dependencies": {
-    "@microsoft/api-extractor": "7.60.0",
+    "@microsoft/api-extractor": "7.61.1",
     "@rushstack/eslint-config": "4.9.0",
     "@rushstack/eslint-patch": "1.16.1",
     "@rushstack/eslint-plugin": "0.24.0",
-    "@rushstack/heft-node-rig": "2.11.55",
-    "@rushstack/heft": "1.3.4",
+    "@rushstack/heft-node-rig": "2.11.59",
+    "@rushstack/heft": "1.4.2",
     "@types/jest": "30.0.0",
     "@types/node": "20.17.19",
     "@typescript-eslint/eslint-plugin": "~8.56.1",
