@@ -56,7 +56,9 @@ import {
   getPnpmPatchRefreshFlag,
   PNPM_PATCH_EDITS_FOLDER_NAME,
   recoverPendingBuildsBeforeInstallAsync,
-  RUSH_PNPM_ROLLBACK_FILENAME
+  restorePendingBuildsBeforeInstallAsync,
+  RUSH_PNPM_ROLLBACK_FILENAME,
+  updateInterruptedInputsAsync
 } from '../pnpm/RushPnpmSyncState';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 
@@ -187,6 +189,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     const { fullUpgrade, allowShrinkwrapUpdates, variant } = this.options;
+    const { checkOnly, resolutionOnly, onlyShrinkwrap, rushPnpmContext } = this.options;
+    // Only a locked install that will run PNPM may take over an interrupted rush-pnpm command's state.
+    const recoversInterruptedCommand: boolean =
+      !checkOnly && !resolutionOnly && !onlyShrinkwrap && !rushPnpmContext;
+    if (recoversInterruptedCommand) {
+      // Reading the installed layout parses PNPM's metadata, which an interrupted command may have left incomplete.
+      await restorePendingBuildsBeforeInstallAsync(
+        subspace,
+        getEffectivePnpmOptions(subspace, this.rushConfiguration).pnpmOptions
+      );
+    }
 
     const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
     let previousLayout: IInstalledLayout | undefined;
@@ -606,9 +619,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
 
-    const { checkOnly, resolutionOnly, onlyShrinkwrap, rushPnpmContext } = this.options;
-    if (!checkOnly && !resolutionOnly && !onlyShrinkwrap && !rushPnpmContext) {
+    if (recoversInterruptedCommand) {
       await recoverPendingBuildsBeforeInstallAsync(subspace, pnpmOptions);
+    } else if (!rushPnpmContext) {
+      // This locked command keeps an interrupted command's state, but replaced the inputs it would restore.
+      await updateInterruptedInputsAsync(subspace);
     }
 
     this.#validatedEnvironment = undefined;

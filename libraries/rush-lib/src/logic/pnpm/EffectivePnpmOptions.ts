@@ -69,7 +69,10 @@ export function getEffectivePnpmCatalogs(
 
 /** PNPM 11+ reads the workspace file, but older versions read the merged package.json. */
 export function getEffectivePatchedDependencies(
-  { globalPatchedDependencies, unsupportedPackageJsonSettings }: PnpmOptionsConfiguration,
+  {
+    globalPatchedDependencies,
+    unsupportedPackageJsonSettings
+  }: Pick<PnpmOptionsConfiguration, 'globalPatchedDependencies' | 'unsupportedPackageJsonSettings'>,
   pnpmMajor: number
 ): Record<string, string> | undefined {
   if (pnpmMajor >= 11 || !unsupportedPackageJsonSettings) return globalPatchedDependencies;

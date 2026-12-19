@@ -563,6 +563,11 @@ importers:
         await install(true);
         expect(await FileSystem.existsAsync(journal)).toBe(true);
         expect(await FileSystem.readFileAsync(`${temp}/${modules}`)).toBe('ignoredBuilds: []');
+        // A later retry must not restore the older inputs over the regenerated ones.
+        expect((await JsonFile.loadAsync(journal)).files).toEqual({
+          'pnpm-workspace.yaml': await FileSystem.readFileAsync(`${temp}/pnpm-workspace.yaml`),
+          [modules]: 'ignoredBuilds: [a]'
+        });
         await expect(
           createInstallManager(config, subspace, 'canary', { rushPnpmContext: 'unlocked' }).doInstallAsync()
         ).rejects.toThrow('rush-pnpm command is running or was interrupted');
@@ -576,6 +581,38 @@ importers:
         await install(false);
         expect(await FileSystem.existsAsync(journal)).toBe(false);
         expect(await FileSystem.readFileAsync(`${temp}/${modules}`)).toBe('ignoredBuilds: [b]');
+      }
+    );
+
+    it.each([
+      ['11.29.0', ['consumer']],
+      ['12.24.0', []]
+    ])(
+      'restores pending approvals before reading the PNPM %s layout of a real install (filter: %j)',
+      async (version, filter) => {
+        const { config, subspace } = await prepareVariantSwitchAsync(version);
+        const temp = subspace.getSubspaceTempFolderPath();
+        const journal = `${temp}/rush-pnpm-rollback.json`;
+        const modules = `${temp}/node_modules/.modules.yaml`;
+        await JsonFile.saveAsync(
+          {
+            files: {
+              'pnpm-workspace.yaml': 'packages: []',
+              'node_modules/.modules.yaml': 'ignoredBuilds: [a]'
+            }
+          },
+          journal
+        );
+        // An interrupted PNPM write.
+        await FileSystem.writeFileAsync(modules, '{"layoutVersion": [', { ensureFolderExists: true });
+        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          expect(await FileSystem.existsAsync(journal)).toBe(false);
+        });
+        // Without the restore, reading the installed layout fails to parse the interrupted write.
+        await createInstallManager(config, subspace, 'canary', {
+          pnpmFilterArgumentValues: filter
+        }).doInstallAsync();
+        expect(await FileSystem.existsAsync(journal)).toBe(false);
       }
     );
 

@@ -746,7 +746,8 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         );
         await doBasicInstallAsync({
           terminal: this.#terminal,
-          isUnlocked: !!onEngine || this.command.safeForSimultaneousRushProcesses,
+          // Engine preparation holds the repository lock, as other commands that aren't run alongside others do.
+          isUnlocked: !onEngine && !!this.command.safeForSimultaneousRushProcesses,
           rushConfiguration: this.rushConfiguration,
           rushGlobalFolder: this.rushGlobalFolder,
           isDebug: this.parser.isDebug,
