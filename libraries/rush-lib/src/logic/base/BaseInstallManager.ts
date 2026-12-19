@@ -201,8 +201,9 @@ export abstract class BaseInstallManager {
       // Older Rush versions marked installs current even when PNPM resolved different peer variants.
       ...(isPnpmLockfileDeterministic(this.rushConfiguration) && { pnpmLockfileTrackingVersion: '1' })
     });
-    if (this.rushConfiguration.subspacesFeatureEnabled && this.rushConfiguration.variants.size > 0) {
-      // A partial or interrupted install can leave different variants installed in different subspaces.
+    if (this.rushConfiguration.subspacesFeatureEnabled) {
+      // Even after the last variant is removed, an unselected subspace may still have a legacy
+      // flag from a named install. Only an explicit null identifies a default installation.
       commonTempInstallFlag.mergeFromObject({ variant: variant ?? null });
     }
     if (isFilteredInstall && selectedProjects) {
@@ -227,10 +228,6 @@ export abstract class BaseInstallManager {
     }));
 
     const hotlinkManager: HotlinkManager = HotlinkManager.loadFromRushConfiguration(this.rushConfiguration);
-    const wasNodeModulesModifiedOutsideInstallation: boolean = await hotlinkManager.purgeLinksAsync(
-      this._terminal,
-      subspace.subspaceName
-    );
 
     // Allow us to defer the file read until we need it
     const canSkipInstallAsync: () => Promise<boolean> = async () => {
@@ -243,7 +240,7 @@ export abstract class BaseInstallManager {
     if (
       resolutionOnly ||
       cleanInstall ||
-      wasNodeModulesModifiedOutsideInstallation ||
+      hotlinkManager.hasAnyHotlinksInSubspace(subspace.subspaceName) ||
       !variantIsUpToDate ||
       !shrinkwrapIsUpToDate ||
       !(await canSkipInstallAsync()) ||
@@ -289,6 +286,12 @@ export abstract class BaseInstallManager {
       // Give plugins an opportunity to act before invoking the installation process
       if (!finishPreparationAsync && this.options.beforeInstallAsync !== undefined) {
         await this.options.beforeInstallAsync(subspace);
+      }
+
+      if (!resolutionOnly) {
+        // Purging a bridge deletes installed packages. Keep them until validation has passed
+        // and the previous success flag has been cleared.
+        await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
       }
 
       await Promise.all([

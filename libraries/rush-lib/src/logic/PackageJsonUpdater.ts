@@ -153,7 +153,7 @@ export class PackageJsonUpdater {
    * Like `pnpm update`, a dependency referenced through a PNPM catalog is upgraded by updating the catalog entry.
    */
   public async doRushUpgradeAsync(options: IPackageJsonUpdaterRushUpgradeOptions): Promise<void> {
-    const { projects, packagesToAdd, updateOtherPackages, skipUpdate, debugInstall, variant } = options;
+    const { projects, packagesToAdd, updateOtherPackages, variant } = options;
     const { DependencyAnalyzer } = await import(
       /* webpackChunkName: 'DependencyAnalyzer' */
       './DependencyAnalyzer'
@@ -338,14 +338,7 @@ export class PackageJsonUpdater {
       { concurrency: 10 }
     );
 
-    const subspacesToUpdate: ReadonlySet<Subspace> = skipUpdate
-      ? new Set()
-      : this.#getSubspacesToUpdate(projects);
-    await pendingCatalogUpdates.saveAsync(this.#terminal, subspacesToUpdate);
-
-    for (const subspace of subspacesToUpdate) {
-      await this.#doUpdateAsync(debugInstall, subspace, variant);
-    }
+    await this.#saveCatalogsAndUpdateAsync(pendingCatalogUpdates, options);
   }
 
   public async doRushUpdateAsync(options: IPackageJsonUpdaterRushBaseUpdateOptions): Promise<void> {
@@ -365,7 +358,6 @@ export class PackageJsonUpdater {
       throw new Error('only accept "rush add" or "rush remove"');
     }
 
-    const { skipUpdate, debugInstall, variant } = options;
     await Async.forEachAsync(
       allPackageUpdates,
       async ({ project }) => {
@@ -377,13 +369,22 @@ export class PackageJsonUpdater {
       { concurrency: 10 }
     );
 
+    await this.#saveCatalogsAndUpdateAsync(pendingCatalogUpdates, options);
+  }
+
+  async #saveCatalogsAndUpdateAsync(
+    pendingCatalogUpdates: PendingPnpmCatalogUpdates,
+    options: IPackageJsonUpdaterRushBaseUpdateOptions | IPackageJsonUpdaterRushUpgradeOptions
+  ): Promise<void> {
+    const { projects, skipUpdate, debugInstall, variant } = options;
     const subspacesToUpdate: ReadonlySet<Subspace> = skipUpdate
       ? new Set()
-      : this.#getSubspacesToUpdate(options.projects);
+      : this.#getSubspacesToUpdate(projects);
     await pendingCatalogUpdates.saveAsync(this.#terminal, subspacesToUpdate);
 
+    let remainingSubspaces: number = subspacesToUpdate.size;
     for (const subspace of subspacesToUpdate) {
-      await this.#doUpdateAsync(debugInstall, subspace, variant);
+      await this.#doUpdateAsync(debugInstall, subspace, variant, --remainingSubspaces > 0);
     }
   }
 
@@ -398,7 +399,8 @@ export class PackageJsonUpdater {
   async #doUpdateAsync(
     debugInstall: boolean,
     subspace: Subspace,
-    variant: string | undefined
+    variant: string | undefined,
+    skipVariantUpdate: boolean
   ): Promise<void> {
     this.#terminal.writeLine();
     this.#terminal.writeLine(Colorize.green('Running "rush update"'));
@@ -416,6 +418,7 @@ export class PackageJsonUpdater {
       offline: false,
       collectLogFile: false,
       variant,
+      skipVariantUpdate,
       maxInstallAttempts: RushConstants.defaultMaxInstallAttempts,
       pnpmFilterArgumentValues: [],
       selectedProjects: new Set(this.#rushConfiguration.projects),

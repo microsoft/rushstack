@@ -19,6 +19,7 @@ import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
 
 class TestWorkspaceInstallManager extends WorkspaceInstallManager {
@@ -431,6 +432,8 @@ importers:
       'preserves the installed variant and lockfiles when writes are disabled %s the full update hook',
       async (when) => {
         const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
+        jest.spyOn(HotlinkManager.prototype, 'hasAnyHotlinksInSubspace').mockReturnValue(true);
+        const purge = jest.spyOn(HotlinkManager.prototype, 'purgeLinksAsync').mockResolvedValue(true);
         if (when === 'before') {
           configQuery.mockResolvedValue(configResult({ lockfile: false }));
         }
@@ -446,6 +449,7 @@ importers:
         ).rejects.toThrow('cannot disable the shared PNPM lockfile');
 
         expect(beforeInstallAsync).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
+        expect(purge).not.toHaveBeenCalled();
         expect(await config.getCurrentlyInstalledVariantAsync()).toBeUndefined();
         expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');

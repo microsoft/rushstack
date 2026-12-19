@@ -958,7 +958,15 @@ importers:
       description: 'full install marked current by a Rush version that did not check lockfile drift',
       installLockfile: RESOLVED_SHRINKWRAP,
       filtered: false,
-      legacyMarker: true,
+      legacyMarker: 'before lockfile tracking',
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'legacy subspace install after the last named variant was removed',
+      installLockfile: COMMITTED_SHRINKWRAP,
+      filtered: false,
+      legacyMarker: 'before variant tracking',
       markerExists: true,
       reruns: true
     },
@@ -1032,6 +1040,7 @@ importers:
       await FileSystem.writeFileAsync(`${TEST_FOLDER}/common/config/rush/pnpm-config.json`, '{}');
       await FileSystem.writeFileAsync(`${path.dirname(TEMP_SHRINKWRAP_PATH)}/pnpm-workspace.yaml`, '');
       jest.spyOn(HotlinkManager, 'loadFromRushConfiguration').mockReturnValue({
+        hasAnyHotlinksInSubspace: () => false,
         purgeLinksAsync: () => Promise.resolve(false)
       } as unknown as HotlinkManager);
       const subspace: Subspace = {
@@ -1054,9 +1063,13 @@ importers:
         commonRushConfigFolder: `${TEST_FOLDER}/common/config/rush`,
         rushConfigurationJson: { suppressRushIsPublicVersionCheck: true },
         experimentsConfiguration: { configuration: {} },
-        subspacesFeatureEnabled: !!(installedVariant || nextVariant),
+        subspacesFeatureEnabled: !!(
+          installedVariant ||
+          nextVariant ||
+          legacyMarker === 'before variant tracking'
+        ),
         subspaces: [subspace],
-        variants: new Set(['canary']),
+        variants: new Set(legacyMarker ? [] : ['canary']),
         shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)'
       } as unknown as RushConfiguration;
       const commonOptions = {
@@ -1090,7 +1103,10 @@ importers:
         );
       if (legacyMarker) {
         await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, installLockfile);
-        await getCommonTempFlag(rushConfiguration, subspace, { npmrcHash: '<NO NPMRC>' }).createAsync();
+        await getCommonTempFlag(rushConfiguration, subspace, {
+          npmrcHash: '<NO NPMRC>',
+          ...(legacyMarker === 'before variant tracking' && { pnpmLockfileTrackingVersion: '1' })
+        }).createAsync();
       } else {
         const install: LifecycleInstallManager = createManager(false, filtered);
         install.nextShrinkwrap = installLockfile;
