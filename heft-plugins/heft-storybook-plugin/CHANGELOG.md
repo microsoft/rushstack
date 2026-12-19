@@ -1,6 +1,13 @@
 # Change Log - @rushstack/heft-storybook-plugin
 
-This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+This log was last generated on Sat, 19 Dec 2026 01:19:58 GMT and should not be manually modified.
+
+## 1.7.0
+Sat, 19 Dec 2026 01:19:58 GMT
+
+### Minor changes
+
+- Add Storybook 10 and 11 CLI conventions with managed ESM dev-server subprocesses and support for using the current project as its own storykit, including hoisted dependencies and transitions from separate storykits. Handle subprocess startup failures without uncaught errors and terminate remaining POSIX workers before restarting a dev server.
 
 ## 1.6.17
 Tue, 15 Dec 2026 06:04:48 GMT
