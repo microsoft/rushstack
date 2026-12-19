@@ -873,9 +873,7 @@ snapshots:
         await expect(modified({ specifier: '2.1.1', version: link }, true)).resolves.toBe(true);
         await expect(modified(undefined, false)).resolves.toBe(true);
         await expect(modified(retained.dependencies.ms, false)).resolves.toBe(true);
-        jest.replaceProperty(project.subspace.getPnpmOptions()!, 'pnpmWorkspaceSettings', {
-          excludeLinksFromLockfile: false
-        });
+        mockLinkExclusion(project.subspace, false);
         await expect(modified(undefined, true)).resolves.toBe(true);
       }
     );
@@ -895,9 +893,7 @@ snapshots:
         const project = getMockRushProjectWithCatalogs();
         jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
         const settings = { excludeLinksFromLockfile: true, autoInstallPeers };
-        jest.replaceProperty(project.subspace.getPnpmOptions()!, 'pnpmWorkspaceSettings', {
-          excludeLinksFromLockfile: true
-        });
+        mockLinkExclusion(project.subspace, true);
         jest.replaceProperty(project.rushConfiguration.pnpmOptions, 'autoInstallPeers', autoInstallPeers);
         jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
           name: 'app-a',
@@ -936,9 +932,7 @@ snapshots:
       async (override, excludeLinksFromLockfile, expected) => {
         const project = getMockRushProjectWithCatalogs();
         jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '11.29.0');
-        jest.replaceProperty(project.subspace.getPnpmOptions()!, 'pnpmWorkspaceSettings', {
-          excludeLinksFromLockfile
-        });
+        mockLinkExclusion(project.subspace, excludeLinksFromLockfile);
         jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
           name: 'app-a',
           version: '1.0.0',
@@ -1339,6 +1333,14 @@ function getMockRushProject2(): RushConfigurationProject {
     throw new Error(`Can not get project "bar"`);
   }
   return project;
+}
+
+function mockLinkExclusion(subspace: Subspace, excludeLinksFromLockfile: boolean): void {
+  const options = PnpmOptionsConfiguration.loadFromJsonObject(
+    { useWorkspaces: true, pnpmWorkspaceSettings: { excludeLinksFromLockfile } },
+    subspace.getSubspaceTempFolderPath()
+  );
+  jest.spyOn(subspace, 'getPnpmOptions').mockReturnValue(options);
 }
 
 function getMockRushProjectWithCatalogs(): RushConfigurationProject {
