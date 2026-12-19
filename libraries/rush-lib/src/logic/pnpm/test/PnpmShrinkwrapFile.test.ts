@@ -1177,7 +1177,9 @@ snapshots:
     const mixedCase = repo.replace(/repo$/, 'REPO');
     const physicalRepo = `${repo}-real`;
     const physicalTarget = `link:${physicalRepo}/vendor/tool`;
-    const networkRepo = '\\\\server\\share\\repo';
+    const networkShare = '\\\\server\\share\\mount';
+    const networkRepo = path.join(networkShare, rootedRepo);
+    const networkMixedCase = networkRepo.replace(/repo$/, 'REPO');
     it.each([
       ['11.29.0', physicalRepo, physicalTarget, relative, false],
       ['12.24.0', physicalRepo, physicalTarget, relative, false],
@@ -1190,6 +1192,11 @@ snapshots:
             ['12.19.0', networkRepo, absolute, relative, false],
             ['12.24.0', networkRepo, rooted, relative, false],
             ['12.24.0', networkRepo, absolute, 'link:../../vendor/other', true],
+            ['12.19.0', networkMixedCase, `link:${mixedCase}/vendor/tool`, relative, false],
+            ['12.19.0', networkMixedCase, absolute, relative, true],
+            ['12.24.0', `${networkRepo}-real`, physicalTarget, relative, false],
+            ['12.24.0', `${networkRepo}-real`, absolute, relative, true],
+            ['12.24.0', `${networkShare}-other\\repo`, absolute, relative, false],
             ['12.24.0', 'Z:\\physical', 'link:Z:/physical/vendor/tool', relative, false]
           ] as const)
         : [])
@@ -1199,15 +1206,20 @@ snapshots:
         const project = getMockRushProjectWithCatalogs();
         jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
         jest.replaceProperty(project, 'projectFolder', path.join(repo, 'apps', 'app-a'));
-        jest
-          .spyOn(project.subspace, 'getSubspaceTempFolderPath')
-          .mockReturnValue(path.join(repo, 'common', 'config'));
+        const workspaceRoot = path.join(repo, 'common', 'config');
+        jest.spyOn(project.subspace, 'getSubspaceTempFolderPath').mockReturnValue(workspaceRoot);
         jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
           name: 'app-a',
           version: '1.0.0',
           dependencies: { ms: '^2.1.0' }
         });
-        jest.spyOn(realpathSync, 'native').mockReturnValue(path.join(physicalRoot, 'common', 'config'));
+        jest
+          .spyOn(realpathSync, 'native')
+          .mockImplementation((folder) =>
+            folder === path.parse(workspaceRoot).root
+              ? `${networkShare.toUpperCase()}\\`
+              : path.join(physicalRoot, 'common', 'config')
+          );
         const lockfile = PnpmShrinkwrapFile.loadFromString(
           JSON.stringify({
             lockfileVersion: '9.0',

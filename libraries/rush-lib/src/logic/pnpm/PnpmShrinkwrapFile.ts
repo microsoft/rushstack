@@ -317,14 +317,18 @@ export function normalizePnpmVersionSpecifier(versionSpecifier: IPnpmVersionSpec
 
 function getPnpmRealPath(folder: string, pnpmVersion: string): string {
   const physical: string = realpathSync.native(folder);
-  // From 12.19 PNPM keeps mapped network drives but still resolves local drive substitutions.
+  // From 12.19 PNPM restores the mapped drive letter but keeps resolved junctions and folder casing.
   if (
     process.platform === 'win32' &&
     physical.startsWith('\\\\') &&
     /^[a-z]:[\\/]/i.test(folder) &&
     semver.gte(pnpmVersion, '12.19.0')
   ) {
-    return folder;
+    const driveRoot: string = path.parse(folder).root.toUpperCase();
+    const share: string = realpathSync.native(driveRoot);
+    return Path.isUnderOrEqual(physical, share)
+      ? path.join(driveRoot, path.relative(share, physical))
+      : folder;
   }
   return physical;
 }
