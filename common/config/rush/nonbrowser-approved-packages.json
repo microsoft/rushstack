@@ -715,6 +715,10 @@
       "allowedCategories": [ "tests" ]
     },
     {
+      "name": "fs-extra",
+      "allowedCategories": [ "libraries", "tests" ]
+    },
+    {
       "name": "git-repo-info",
       "allowedCategories": [ "libraries" ]
     },
