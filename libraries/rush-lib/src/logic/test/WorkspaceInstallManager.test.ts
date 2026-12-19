@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
+import { AlreadyReportedError, Async, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
@@ -20,6 +20,7 @@ import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { ProjectImpactGraphGenerator } from '../ProjectImpactGraphGenerator';
 import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
 
@@ -500,6 +501,49 @@ importers:
         expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: 'canary' });
       }
     );
+
+    it.each(['10.27.0', '12.24.0'])(
+      'invalidates cached success flags restored by beforeInstall if PNPM %s fails',
+      async (version) => {
+        const { config, subspace, flag } = await prepareVariantSwitchAsync(version);
+        const linkFlag: string = `${subspace.getSubspaceTempFolderPath()}/last-link.flag`;
+        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockRejectedValue(new Error('install failed'));
+        const manager = createInstallManager(config, subspace, 'canary', {
+          allowShrinkwrapUpdates: false,
+          beforeInstallAsync: async () => {
+            await flag.createAsync();
+            await JsonFile.saveAsync({}, linkFlag);
+          }
+        });
+        await expect(manager.doInstallAsync()).rejects.toThrow('install failed');
+        expect(await FileSystem.existsAsync(flag.path)).toBe(false);
+        expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
+      }
+    );
+
+    it('waits for the running installation before reporting a project impact graph failure', async () => {
+      const { config, subspace, flag } = await prepareVariantSwitchAsync();
+      jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+        ...config.experimentsConfiguration.configuration,
+        generateProjectImpactGraphDuringRushUpdate: true
+      });
+      const [installStarted, markStarted] = Async.getSignal();
+      let installFinished: boolean = false;
+      jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        markStarted();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        installFinished = true;
+      });
+      jest.spyOn(ProjectImpactGraphGenerator.prototype, 'generateAsync').mockImplementation(async () => {
+        await installStarted;
+        throw new Error('graph write failed');
+      });
+      await expect(createInstallManager(config, subspace, 'canary').doInstallAsync()).rejects.toThrow(
+        'graph write failed'
+      );
+      expect(installFinished).toBe(true);
+      expect(await FileSystem.existsAsync(flag.path)).toBe(false);
+    });
 
     it('does not publish the new variant or replace lockfiles if the success flag cannot be cleared', async () => {
       const { config, subspace, installedLockfile, flag } = await prepareVariantSwitchAsync();

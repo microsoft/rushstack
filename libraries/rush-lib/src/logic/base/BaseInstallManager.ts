@@ -269,6 +269,20 @@ export abstract class BaseInstallManager {
       }
 
       const { beforeInstallAsync } = this.options;
+      const clearFlagsAsync = async (): Promise<void> => {
+        await commonTempInstallFlag.clearAsync();
+        await this.#commonTempLinkFlag.clearAsync();
+      };
+      const runBeforeInstallAsync = async (): Promise<void> => {
+        if (beforeInstallAsync) {
+          try {
+            await beforeInstallAsync(subspace);
+          } finally {
+            // A plugin restoring cached modules may also have restored old success flags.
+            await clearFlagsAsync();
+          }
+        }
+      };
       const provisional: boolean = !!resolutionOnly || !!(validateBeforeInstallAsync && beforeInstallAsync);
       if (provisional) {
         // The hook and PNPM must see the requested lockfiles, but only a real installation
@@ -278,7 +292,7 @@ export abstract class BaseInstallManager {
           hasShrinkwrap,
           commonTempInstallFlag,
           async () => {
-            await beforeInstallAsync?.(subspace);
+            await runBeforeInstallAsync();
             if (resolutionOnly) {
               await this.installAsync(false, subspace);
             } else {
@@ -292,8 +306,7 @@ export abstract class BaseInstallManager {
       } else {
         await validateBeforeInstallAsync?.();
         // A failed sync must not leave a success flag for an incomplete installation.
-        await commonTempInstallFlag.clearAsync();
-        await this.#commonTempLinkFlag.clearAsync();
+        await clearFlagsAsync();
         this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
       }
       if (provisional || (cleanInstall && this.rushConfiguration.isPnpm)) {
@@ -307,15 +320,20 @@ export abstract class BaseInstallManager {
       await this.#publishInstallStateAsync(subspace, hasShrinkwrap);
 
       if (!validateBeforeInstallAsync) {
-        await beforeInstallAsync?.(subspace);
+        await runBeforeInstallAsync();
       }
       await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
 
-      await Promise.all([
+      // A failed graph write must not release the repository lock while PNPM is still running.
+      const results: PromiseSettledResult<void>[] = await Promise.allSettled([
         this.installAsync(cleanInstall, subspace),
-        // If allowed, generate the project impact graph
         allowShrinkwrapUpdates ? projectImpactGraphGenerator?.generateAsync() : undefined
       ]);
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          throw result.reason;
+        }
+      }
 
       shouldCreateInstallFlag = await this.saveShrinkwrapAfterInstallAsync(
         subspace,

@@ -93,9 +93,14 @@ plugins. This keeps `rush link`, the resolver cache and incremental builds in sy
 packages. Local links and pnpm-sync metadata also stay unchanged. If Rush is interrupted or cannot
 restore the files, run `rush install` before running `rush link` or building again.
 
-Run `rush-pnpm patch-commit`, `patch-remove`, `approve-builds`, `update` and `up` separately from other
-Rush commands that take the repository lock. These commands keep the lock until Rush has saved and
-applied the changes. If the follow-up update fails, the command reports failure even if PNPM succeeded.
+Run `rush-pnpm` commands that modify the workspace (such as `remove`, `link`, `prune` and `update`)
+separately from other Rush commands that take the repository lock. Read-only commands such as `list`
+and `why` do not require the lock. Rush keeps the lock through any follow-up update, and reports a
+failure if the update fails even if PNPM succeeded.
+
+`rush-pnpm patch-commit`, `patch-remove` and `approve-builds` require a `pnpm-config.json` in the
+selected subspace's configuration folder. If a subspace only inherits the common configuration,
+Rush now stops before running PNPM rather than applying changes it cannot save for that subspace.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

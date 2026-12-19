@@ -47,13 +47,70 @@ import { initializeDotEnv } from '../logic/dotenv';
 
 const RUSH_SKIP_CHECKS_PARAMETER: string = '--rush-skip-checks';
 const RUSH_PNPM_RECURSIVE_DEFAULT_COMMANDS: Set<string> = new Set(['outdated', 'why']);
-const RUSH_PNPM_UPDATE_COMMANDS: Set<string> = new Set([
+const RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS: Set<string> = new Set([
   'patch-commit',
   'patch-remove',
-  'approve-builds',
-  'update',
-  'up'
+  'approve-builds'
 ]);
+// PNPM can rewrite the wanted lockfile or node_modules even when Rush has nothing to sync back.
+const RUSH_PNPM_WORKSPACE_WRITERS: Set<string> = new Set([
+  ...RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS,
+  'patch',
+  'update',
+  'up',
+  'upgrade',
+  'remove',
+  'rm',
+  'uninstall',
+  'un',
+  'uni',
+  'link',
+  'ln',
+  'unlink',
+  'dislink',
+  'prune',
+  'dedupe',
+  'fetch',
+  'rebuild',
+  'rb',
+  'clean',
+  'purge',
+  'ci',
+  'clean-install',
+  'install-clean',
+  'ic',
+  'pipeline',
+  'approve',
+  'catalog',
+  // Blocked at the top level, but also available via `pnpm recursive`.
+  'add',
+  'import',
+  'install',
+  'i',
+  'install-test',
+  'it'
+]);
+
+function _writesWorkspace(commandName: string, pnpmArgs: string[]): boolean {
+  let index: number = 1;
+  while (['recursive', 'multi', 'm', 'pm'].includes(commandName)) {
+    commandName = pnpmArgs[index++];
+    if (!commandName || commandName.startsWith('-')) {
+      // Options before the nested verb are ambiguous without PNPM's parser.
+      return true;
+    }
+  }
+  switch (commandName) {
+    case 'permissions':
+      return pnpmArgs.includes('approve');
+    case 'audit':
+      return pnpmArgs.some(
+        (arg) => arg === '--fix' || arg.startsWith('--fix=') || arg === '--interactive' || arg === '-i'
+      );
+    default:
+      return RUSH_PNPM_WORKSPACE_WRITERS.has(commandName);
+  }
+}
 
 function _hasRecursiveFlag(pnpmArgs: string[]): boolean {
   return pnpmArgs.some((arg) => arg === '-r' || arg === '--recursive' || arg.startsWith('--recursive='));
@@ -320,7 +377,7 @@ export class RushPnpmCommandLineParser {
     // and set it to 0 only on success.
     process.exitCode = 1;
     try {
-      if (!this.#commandName || !RUSH_PNPM_UPDATE_COMMANDS.has(this.#commandName)) {
+      if (!this.#commandName || !_writesWorkspace(this.#commandName, this.#pnpmArgs)) {
         await this.#executeAndSyncAsync();
         return;
       }
@@ -336,6 +393,10 @@ export class RushPnpmCommandLineParser {
         throw new Error('Another Rush command is already running in this repository.');
       }
       try {
+        if (RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(this.#commandName)) {
+          // Refuse before PNPM mutates the workspace if Rush cannot save its decisions.
+          this.#getRequiredPnpmOptions();
+        }
         await this.#executeAndSyncAsync();
       } finally {
         // Preserve the daemon's invalidation signal for earlier native commands and this one.
@@ -346,6 +407,18 @@ export class RushPnpmCommandLineParser {
       process.exitCode = 1;
       _reportError(error as Error, this.#terminal, this.#debugEnabled);
     }
+  }
+
+  #getRequiredPnpmOptions(): PnpmOptionsConfiguration {
+    // Patches and approvals apply only to this subspace, not to every subspace sharing the fallback.
+    const pnpmOptions: PnpmOptionsConfiguration | undefined = this.#subspace.getPnpmOptions();
+    if (!pnpmOptions) {
+      throw new Error(
+        `The "rush-pnpm ${this.#commandName}" command cannot proceed without a pnpm-config.json file.` +
+          `  Create one in this folder: ${this.#subspace.getSubspaceConfigFolderPath()}`
+      );
+    }
+    return pnpmOptions;
   }
 
   async #executeAndSyncAsync(): Promise<void> {
@@ -696,20 +769,7 @@ export class RushPnpmCommandLineParser {
     switch (commandName) {
       case 'patch-remove':
       case 'patch-commit': {
-        // why need to throw error when pnpm-config.json not exists?
-        // 1. pnpm-config.json is required for `rush-pnpm patch-commit`. Rush writes the patched dependency to the pnpm-config.json when finishes.
-        // 2. we can not fallback to use Monorepo config folder (common/config/rush) due to that this command is intended to apply to input subspace only.
-        //    It will produce unexpected behavior if we use the fallback.
-        if (this.#subspace.getPnpmOptions() === undefined) {
-          const subspaceConfigFolder: string = this.#subspace.getSubspaceConfigFolderPath();
-          this.#terminal.writeErrorLine(
-            `The "rush-pnpm patch-commit" command cannot proceed without a pnpm-config.json file.` +
-              `  Create one in this folder: ${subspaceConfigFolder}`
-          );
-          break;
-        }
-
-        const pnpmOptions: PnpmOptionsConfiguration | undefined = this.#subspace.getPnpmOptions();
+        const pnpmOptions: PnpmOptionsConfiguration = this.#getRequiredPnpmOptions();
         const pnpmVersion: string = this.#rushConfiguration.packageManagerToolVersion;
         const semver: typeof import('semver') = await import('semver');
 
@@ -729,7 +789,7 @@ export class RushPnpmCommandLineParser {
         }
 
         const currentGlobalPatchedDependencies: Record<string, string> | undefined =
-          pnpmOptions?.globalPatchedDependencies;
+          pnpmOptions.globalPatchedDependencies;
 
         if (!Objects.areDeepEqual(currentGlobalPatchedDependencies, newGlobalPatchedDependencies)) {
           const commonTempPnpmPatchesFolder: string = `${subspaceTempFolder}/${RushConstants.pnpmPatchesFolderName}`;
@@ -755,7 +815,7 @@ export class RushPnpmCommandLineParser {
           }
 
           // Update patchedDependencies to pnpm configuration file
-          pnpmOptions?.updateGlobalPatchedDependencies(newGlobalPatchedDependencies);
+          pnpmOptions.updateGlobalPatchedDependencies(newGlobalPatchedDependencies);
 
           // Rerun installation to update
           await this.#doRushUpdateAsync();
@@ -769,16 +829,7 @@ export class RushPnpmCommandLineParser {
         break;
       }
       case 'approve-builds': {
-        if (this.#subspace.getPnpmOptions() === undefined) {
-          const subspaceConfigFolder: string = this.#subspace.getSubspaceConfigFolderPath();
-          this.#terminal.writeErrorLine(
-            `The "rush-pnpm approve-builds" command cannot proceed without a pnpm-config.json file.` +
-              `  Create one in this folder: ${subspaceConfigFolder}`
-          );
-          break;
-        }
-
-        const pnpmOptions: PnpmOptionsConfiguration | undefined = this.#subspace.getPnpmOptions();
+        const pnpmOptions: PnpmOptionsConfiguration = this.#getRequiredPnpmOptions();
         const pnpmVersion: string = this.#rushConfiguration.packageManagerToolVersion;
         const semver: typeof import('semver') = await import('semver');
 
@@ -788,12 +839,11 @@ export class RushPnpmCommandLineParser {
             `${subspaceTempFolder}/${RushConstants.pnpmWorkspaceFileName}`
           );
           const newGlobalAllowBuilds: Record<string, boolean> | undefined = workspaceFile?.allowBuilds;
-          const currentGlobalAllowBuilds: Record<string, boolean> | undefined =
-            pnpmOptions?.globalAllowBuilds;
+          const currentGlobalAllowBuilds: Record<string, boolean> | undefined = pnpmOptions.globalAllowBuilds;
 
           if (!Objects.areDeepEqual(currentGlobalAllowBuilds, newGlobalAllowBuilds)) {
             // Update allowBuilds to pnpm configuration file
-            pnpmOptions?.updateGlobalAllowBuilds(newGlobalAllowBuilds);
+            pnpmOptions.updateGlobalAllowBuilds(newGlobalAllowBuilds);
 
             // Rerun installation to update
             await this.#doRushUpdateAsync();
@@ -811,11 +861,11 @@ export class RushPnpmCommandLineParser {
           const newGlobalOnlyBuiltDependencies: string[] | undefined =
             commonPackageJson?.pnpm?.onlyBuiltDependencies;
           const currentGlobalOnlyBuiltDependencies: string[] | undefined =
-            pnpmOptions?.globalOnlyBuiltDependencies;
+            pnpmOptions.globalOnlyBuiltDependencies;
 
           if (!Objects.areDeepEqual(currentGlobalOnlyBuiltDependencies, newGlobalOnlyBuiltDependencies)) {
             // Update onlyBuiltDependencies to pnpm configuration file
-            await pnpmOptions?.updateGlobalOnlyBuiltDependenciesAsync(newGlobalOnlyBuiltDependencies);
+            await pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync(newGlobalOnlyBuiltDependencies);
 
             // Rerun installation to update
             await this.#doRushUpdateAsync();
