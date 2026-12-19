@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Initialize Rush's configured package manager before publishing or packing on a fresh checkout.",
+      "type": "none"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

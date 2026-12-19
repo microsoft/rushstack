@@ -59,6 +59,7 @@ export class PublishAction extends BaseRushAction {
   #prereleaseToken!: PrereleaseToken;
   #hotfixTagOverride!: string;
   readonly #pnpmPublishWorkspaceFolderPromises: Map<Subspace, Promise<string | undefined>> = new Map();
+  #localPackageManagerPromise: Promise<void> | undefined;
   #targetNpmrcPublishFolder!: string;
   #targetNpmrcPublishPath!: string;
 
@@ -436,6 +437,14 @@ export class PublishAction extends BaseRushAction {
     }
   }
 
+  #ensureLocalPackageManagerAsync(): Promise<void> {
+    return (this.#localPackageManagerPromise ??= InstallHelpers.ensureLocalPackageManagerAsync(
+      this.rushConfiguration,
+      this.rushGlobalFolder,
+      RushConstants.defaultMaxInstallAttempts
+    ));
+  }
+
   async #npmPublishAsync(packageName: string, packagePath: string): Promise<void> {
     const env: NodeJS.ProcessEnv = PublishUtilities.getEnvArgs(
       this.rushConfiguration.isPnpm ? this.rushConfiguration.packageManagerToolVersion : undefined,
@@ -475,6 +484,10 @@ export class PublishAction extends BaseRushAction {
         this.rushConfiguration.packageManager === 'yarn'
           ? 'npm'
           : this.rushConfiguration.packageManagerToolFilename;
+
+      if (this.#publish.value && this.rushConfiguration.packageManager !== 'yarn') {
+        await this.#ensureLocalPackageManagerAsync();
+      }
 
       // If the auth token was specified via the command line, avoid printing it on the console
       const secretSubstring: string | undefined = this.#npmAuthToken.value;
@@ -532,6 +545,10 @@ export class PublishAction extends BaseRushAction {
       this.#registryUrl.value
     );
     await this.#addPnpmWorkspaceConfigAsync(env, project);
+
+    if (this.#publish.value) {
+      await this.#ensureLocalPackageManagerAsync();
+    }
 
     await PublishUtilities.execCommandAsync({
       shouldExecute: this.#publish.value,
