@@ -5,7 +5,10 @@ import * as path from 'node:path';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
-import { checkExternalVirtualStoreLayoutAsync } from '../checkExternalVirtualStoreLayout';
+import {
+  checkExternalVirtualStoreLayoutAsync,
+  readIsolatedPnpmLayoutAsync
+} from '../checkExternalVirtualStoreLayout';
 
 describe(checkExternalVirtualStoreLayoutAsync.name, () => {
   const root: string = path.resolve(__dirname, '../../../../temp/test/external-virtual-store');
@@ -108,6 +111,24 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
       await expect(checkAsync(120, '../external/links')).rejects.toThrow(/virtualStoreDirMaxLength/);
     }
   );
+
+  it('uses the recorded installation to classify a PNPM 10 virtual store in the default global location', async () => {
+    await JsonFile.saveAsync(
+      {
+        nodeLinker: 'isolated',
+        packageManager: 'pnpm@10.27.0',
+        storeDir: '../../external',
+        virtualStoreDir: '../../external/links',
+        virtualStoreDirMaxLength: 60
+      },
+      manifest
+    );
+    expect(await readIsolatedPnpmLayoutAsync(workspace, true)).toBeUndefined();
+    expect(await readIsolatedPnpmLayoutAsync(workspace, false)).toMatchObject({
+      virtualStoreDir: path.join(store, 'links'),
+      isExternal: true
+    });
+  });
 
   it('recognizes the fixed PNPM 8 limit without guessing for an unknown installation', async () => {
     const layout = { nodeLinker: 'isolated', virtualStoreDir: '../../external' };

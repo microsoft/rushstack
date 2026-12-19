@@ -36,7 +36,8 @@ export const MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE: string = '10.12.1';
 async function usesGlobalVirtualStoreAsync(
   modulesFolder: string,
   installed: IModulesManifest,
-  virtualStoreDir: string
+  virtualStoreDir: string,
+  installedWithGlobalVirtualStore: boolean | undefined
 ): Promise<boolean> {
   const version: string | null =
     typeof installed.packageManager === 'string' && installed.packageManager.startsWith('pnpm@')
@@ -58,7 +59,9 @@ async function usesGlobalVirtualStoreAsync(
     return enabled;
   }
   // Without an explicit setting, only the canonical links directory indicates a shared store.
+  // PNPM 10 doesn't record the setting, and a private virtual store can also be configured there.
   return (
+    installedWithGlobalVirtualStore !== false &&
     typeof installed.storeDir === 'string' &&
     Path.isEqual(virtualStoreDir, path.resolve(modulesFolder, installed.storeDir, 'links'))
   );
@@ -84,9 +87,13 @@ export async function readPnpmModulesManifestAsync(
 /**
  * Reads the layout of an isolated installation with its own virtual store. Returns undefined for other
  * node linkers and for the global virtual store, whose links Rush must not interpret.
+ *
+ * @param installedWithGlobalVirtualStore - Whether Rush recorded that it enabled the global virtual store
+ * for this installation, if known. It disambiguates a virtual store in the default global location.
  */
 export async function readIsolatedPnpmLayoutAsync(
-  workspaceFolder: string
+  workspaceFolder: string,
+  installedWithGlobalVirtualStore?: boolean
 ): Promise<IInstalledLayout | undefined> {
   const modulesFolder: string = path.join(workspaceFolder, RushConstants.nodeModulesFolderName);
   const installed: IModulesManifest | undefined = await readPnpmModulesManifestAsync(modulesFolder);
@@ -94,7 +101,14 @@ export async function readIsolatedPnpmLayoutAsync(
     return;
   }
   const virtualStoreDir: string = path.resolve(modulesFolder, installed.virtualStoreDir);
-  if (await usesGlobalVirtualStoreAsync(modulesFolder, installed, virtualStoreDir)) {
+  if (
+    await usesGlobalVirtualStoreAsync(
+      modulesFolder,
+      installed,
+      virtualStoreDir,
+      installedWithGlobalVirtualStore
+    )
+  ) {
     return;
   }
   const packageManager: string | undefined =

@@ -807,7 +807,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   public updateGlobalAllowBuilds(allowBuilds: Record<string, boolean> | undefined): void {
     this.#json.globalAllowBuilds = allowBuilds;
     if (this.jsonFilename) {
-      JsonFile.save(this.#json, this.jsonFilename, { updateExistingFile: true });
+      JsonFile.save(this.#json, this.jsonFilename, { updateExistingFile: true, ignoreUndefinedValues: true });
     }
   }
 }

@@ -1528,8 +1528,14 @@ ${gitLfsHookHandling}
       if (this.options.beforeInstallAsync) {
         if (backups.get(installFlag.path) || backups.get(this.#commonTempLinkFlag.path)) {
           if (this.rushConfiguration.isPnpm) {
+            // The flag records whether Rush enabled the global virtual store, which PNPM 10 doesn't record.
+            const flagBackup: string | undefined = backups.get(installFlag.path);
+            const previousInstall: Partial<ILastInstallFlagJson> | undefined = flagBackup
+              ? await JsonFile.loadAsync(flagBackup).catch(() => undefined)
+              : undefined;
             const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(
-              subspace.getSubspaceTempFolderPath()
+              subspace.getSubspaceTempFolderPath(),
+              previousInstall?.pnpmGlobalVirtualStore === true
             );
             if (layout?.isExternal) {
               externalStore = layout.virtualStoreDir;

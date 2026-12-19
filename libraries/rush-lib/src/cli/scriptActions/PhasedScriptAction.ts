@@ -45,7 +45,10 @@ import type { IOperationGraphOptions, IOperationGraphTelemetry } from '../../log
 import { OperationGraph } from '../../logic/operations/OperationGraph';
 import type { IPhasedCommandTelemetryFields } from '../../logic/operations/PhasedCommandTelemetry';
 import { RushConstants } from '../../logic/RushConstants';
-import { beginPhasedExecution, setPhasedCommandEnvironment } from '../../logic/operations/PhasedCommandLock';
+import {
+  beginPhasedExecutionAsync,
+  setPhasedCommandEnvironment
+} from '../../logic/operations/PhasedCommandLock';
 import { EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { BuildCacheConfiguration } from '../../api/BuildCacheConfiguration';
@@ -1134,7 +1137,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       if (this.rushConfiguration.isPnpm && !this.command.safeForSimultaneousRushProcesses) {
         const folder: string = this.rushConfiguration.commonTempFolder;
         if (!onEngine) {
-          endPhasedExecution = beginPhasedExecution(graph, folder);
+          endPhasedExecution = await beginPhasedExecutionAsync(graph, folder);
         }
         graph.hooks.createEnvironmentForOperation.tap('PhasedScriptAction', (environment) => {
           setPhasedCommandEnvironment(graph, folder, environment);

@@ -564,10 +564,15 @@ importers:
       }
     );
 
-    it.each(['isolated', 'global', 'nested', 'pnpm9'])(
+    it.each(['isolated', 'global', 'nested', 'pnpm9', 'private links'])(
       'checks only private virtual stores on rollback after a hook replaces the %s store',
       async (kind) => {
         const { config, subspace, flag } = await prepareVariantSwitchAsync('10.27.0');
+        if (kind === 'global') {
+          // PNPM 10 doesn't record this setting, but Rush does.
+          flag.mergeFromObject({ pnpmGlobalVirtualStore: true });
+          await flag.createAsync();
+        }
         const temp = subspace.getSubspaceTempFolderPath();
         const linkFlag = `${temp}/last-link.flag`;
         await JsonFile.saveAsync({}, linkFlag);

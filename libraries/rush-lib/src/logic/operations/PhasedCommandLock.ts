@@ -9,21 +9,28 @@ import type { IOperationGraph } from './IOperationGraph';
 
 const LOCK_FOLDER: string = '_RUSH_PHASED_COMMAND_LOCK_FOLDER';
 const LOCK_ID: string = '_RUSH_PHASED_COMMAND_LOCK_ID';
-const activeExecutions: WeakMap<IOperationGraph, () => string> = new WeakMap();
+// Long enough for the other side to finish a brief check of the same lock.
+const PROOF_WAIT_MS: number = 10000;
+const graphIds: WeakMap<IOperationGraph, string> = new WeakMap();
 
-/** Scope the proof of ownership to one CLI execution or daemon lease, not the graph's lifetime. */
-export function beginPhasedExecution(graph: IOperationGraph, folder: string): () => void {
-  const id: string = `${process.pid}-${randomUUID()}`;
-  let proof: LockFile | undefined;
-  activeExecutions.set(graph, () => {
-    proof ??= LockFile.tryAcquire(folder, `rush-pack-${id}`);
-    if (!proof) throw new Error('Could not establish the phased command lock for rush-pnpm pack.');
-    return id;
-  });
-  return () => {
-    activeExecutions.delete(graph);
-    proof?.release();
-  };
+/**
+ * Persistent workers keep the environment of the lease that started them, so the identity belongs to
+ * the graph. The proof of ownership is held only during one CLI execution or daemon lease.
+ */
+export async function beginPhasedExecutionAsync(graph: IOperationGraph, folder: string): Promise<() => void> {
+  let id: string | undefined = graphIds.get(graph);
+  if (!id) {
+    id = `${process.pid}-${randomUUID()}`;
+    graphIds.set(graph, id);
+  }
+  let proof: LockFile;
+  try {
+    // A concurrent check can briefly hold the proof after the previous lease ended.
+    proof = await LockFile.acquireAsync(folder, `rush-pack-${id}`, PROOF_WAIT_MS);
+  } catch (error) {
+    throw new Error(`Could not establish the phased command lock for rush-pnpm pack: ${error}`);
+  }
+  return () => proof.release();
 }
 
 export function setPhasedCommandEnvironment(
@@ -31,7 +38,7 @@ export function setPhasedCommandEnvironment(
   folder: string,
   environment: NodeJS.ProcessEnv
 ): void {
-  const id: string | undefined = activeExecutions.get(graph)?.();
+  const id: string | undefined = graphIds.get(graph);
   if (id) {
     environment[LOCK_FOLDER] = folder;
     environment[LOCK_ID] = id;
@@ -45,7 +52,7 @@ export function clearPhasedCommandEnvironment(environment: NodeJS.ProcessEnv): v
   }
 }
 
-export function hasActivePhasedCommand(folder: string): boolean {
+export async function hasActivePhasedCommandAsync(folder: string): Promise<boolean> {
   const id: string | undefined = process.env[LOCK_ID];
   if (!id || process.env[LOCK_FOLDER] !== folder || process.env.INIT_CWD !== folder) return false;
   const match: RegExpExecArray | null = /^(\d+)-[a-f0-9-]{36}$/.exec(id);
@@ -54,8 +61,19 @@ export function hasActivePhasedCommand(folder: string): boolean {
   // A stale environment or an abandoned lock file is not sufficient. The same execution
   // must still hold the companion lock in this repository.
   if (!FileSystem.exists(LockFile.getLockFilePath(folder, name, Number(match[1])))) return false;
-  const probe: LockFile | undefined = LockFile.tryAcquire(folder, name);
-  if (!probe) return true;
-  probe.release();
-  return false;
+  let serialized: LockFile;
+  try {
+    // Another check that briefly holds an abandoned proof must not look like its owner.
+    serialized = await LockFile.acquireAsync(folder, `rush-pack-probe-${id}`, PROOF_WAIT_MS);
+  } catch {
+    return false;
+  }
+  try {
+    const probe: LockFile | undefined = LockFile.tryAcquire(folder, name);
+    if (!probe) return true;
+    probe.release();
+    return false;
+  } finally {
+    serialized.release();
+  }
 }
