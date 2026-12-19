@@ -19,6 +19,7 @@ import {
   FileSystem,
   AlreadyReportedError,
   Import,
+  Objects,
   Path,
   type IPackageJson,
   InternalError
@@ -352,13 +353,20 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public readonly hash: string;
 
   readonly #shrinkwrapJson: IPnpmShrinkwrapYaml;
+  readonly #environmentLockfile: LockfileFileV9 | undefined;
   readonly #integrities: Map<string, Map<string, string>>;
   #pnpmfileConfiguration: PnpmfileConfiguration | undefined;
 
-  private constructor(shrinkwrapJson: IPnpmShrinkwrapYaml, hash: string, subspaceHasNoProjects: boolean) {
+  private constructor(
+    shrinkwrapJson: IPnpmShrinkwrapYaml,
+    hash: string,
+    subspaceHasNoProjects: boolean,
+    environmentLockfile?: LockfileFileV9
+  ) {
     super();
     this.hash = hash;
     this.#shrinkwrapJson = shrinkwrapJson;
+    this.#environmentLockfile = environmentLockfile;
     cacheByLockfileHash.set(hash, this);
 
     // Normalize the data
@@ -453,7 +461,30 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     }
 
     const { subspaceHasNoProjects } = options;
-    const shrinkwrapJson: IPnpmShrinkwrapYaml = yamlModule.load(shrinkwrapContent) as IPnpmShrinkwrapYaml;
+    const documents: unknown[] = yamlModule.loadAll(shrinkwrapContent);
+    const shrinkwrapJson: IPnpmShrinkwrapYaml = documents.pop() as IPnpmShrinkwrapYaml;
+    let environmentLockfile: LockfileFileV9 | undefined;
+    if (documents.length > 0) {
+      // PNPM 12 can prepend a separate graph for config dependencies. Its package IDs may
+      // overlap the workspace's, so keep it separate for hashing and policy validation.
+      environmentLockfile = documents[0] as LockfileFileV9;
+      const environmentRoot: unknown = environmentLockfile?.importers?.['.'];
+      const workspaceRoot: unknown = shrinkwrapJson?.importers?.['.' as ProjectId];
+      if (
+        documents.length !== 1 ||
+        Number(environmentLockfile?.lockfileVersion) !== ShrinkwrapFileMajorVersion.V9 ||
+        !Objects.isRecord(environmentRoot) ||
+        !Objects.isRecord(environmentRoot.configDependencies) ||
+        Object.keys(environmentLockfile.importers ?? {}).length !== 1 ||
+        Number(shrinkwrapJson?.lockfileVersion) !== ShrinkwrapFileMajorVersion.V9 ||
+        !Objects.isRecord(workspaceRoot) ||
+        'configDependencies' in workspaceRoot
+      ) {
+        throw new Error(
+          'Expected a PNPM configuration dependency lockfile followed by a workspace lockfile.'
+        );
+      }
+    }
     const shrinkwrapFileMajorVersion: number = parseInt(String(shrinkwrapJson.lockfileVersion), 10);
     // PNPM can omit snapshots when the lockfile contains only workspace links.
     if (shrinkwrapFileMajorVersion >= ShrinkwrapFileMajorVersion.V9) {
@@ -485,7 +516,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
       }
 
-      return new PnpmShrinkwrapFile(lockfile, hash, subspaceHasNoProjects);
+      return new PnpmShrinkwrapFile(lockfile, hash, subspaceHasNoProjects, environmentLockfile);
     }
 
     return new PnpmShrinkwrapFile(shrinkwrapJson, hash, subspaceHasNoProjects);
@@ -519,19 +550,23 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       }
     }
 
-    for (const [pkgName, { resolution }] of this.packages) {
-      if (
-        resolution?.integrity?.startsWith('sha1') &&
-        !exemptPackageList.has(this.#parseDependencyPath(pkgName))
-      ) {
-        terminal.writeErrorLine(
-          'Error: An integrity field with "sha1" was detected in the pnpm-lock.yaml file located in subspace ' +
-            `${subspaceName}; this conflicts with the "disallowInsecureSha1" policy from pnpm-config.json.\n`
-        );
+    for (const packages of [this.packages, Object.entries(this.#environmentLockfile?.packages ?? {})]) {
+      for (const [pkgName, { resolution }] of packages) {
+        if (
+          resolution &&
+          'integrity' in resolution &&
+          resolution.integrity?.startsWith('sha1') &&
+          !exemptPackageList.has(this.#parseDependencyPath(pkgName))
+        ) {
+          terminal.writeErrorLine(
+            'Error: An integrity field with "sha1" was detected in the pnpm-lock.yaml file located in subspace ' +
+              `${subspaceName}; this conflicts with the "disallowInsecureSha1" policy from pnpm-config.json.\n`
+          );
 
-        customTipsConfiguration._showErrorTip(terminal, CustomTipId.TIP_RUSH_DISALLOW_INSECURE_SHA1);
+          customTipsConfiguration._showErrorTip(terminal, CustomTipId.TIP_RUSH_DISALLOW_INSECURE_SHA1);
 
-        return true; // Indicates an error was found
+          return true; // Indicates an error was found
+        }
       }
     }
     return false;
@@ -1521,19 +1556,27 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   }
 
   #serializeInternal(omitImporters: boolean = false): string {
-    // Ensure that if any of the top-level properties are provided but empty are removed. We populate the object
-    // properties when we read the shrinkwrap but PNPM does not set these top-level properties unless they are present.
-    const shrinkwrapToSerialize: { [key: string]: unknown } = {};
-    for (const [key, value] of Object.entries(this.#shrinkwrapJson)) {
-      if (omitImporters && key === 'importers') {
-        continue;
-      }
+    const workspace: string = serializeDocument(this.#shrinkwrapJson, omitImporters);
+    if (!this.#environmentLockfile) {
+      return workspace;
+    }
+    const environment: string = serializeDocument(this.#environmentLockfile, omitImporters);
+    return `---\n${environment}---\n${workspace}`;
+  }
+}
 
-      if (!value || typeof value !== 'object' || Object.keys(value).length > 0) {
-        shrinkwrapToSerialize[key] = value;
-      }
+function serializeDocument(document: IPnpmShrinkwrapYaml | LockfileFileV9, omitImporters: boolean): string {
+  // Omit empty top-level properties populated by Rush but not written by PNPM.
+  const shrinkwrapToSerialize: { [key: string]: unknown } = {};
+  for (const [key, value] of Object.entries(document)) {
+    if (omitImporters && key === 'importers') {
+      continue;
     }
 
-    return yamlModule.dump(shrinkwrapToSerialize, PNPM_SHRINKWRAP_YAML_FORMAT);
+    if (!value || typeof value !== 'object' || Object.keys(value).length > 0) {
+      shrinkwrapToSerialize[key] = value;
+    }
   }
+
+  return yamlModule.dump(shrinkwrapToSerialize, PNPM_SHRINKWRAP_YAML_FORMAT);
 }

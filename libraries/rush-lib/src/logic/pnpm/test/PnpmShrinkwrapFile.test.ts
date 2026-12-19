@@ -17,6 +17,91 @@ const VERSION: string = '1.4.0';
 const PRERELEASE_VERSION: string = '1.4.0-prerelease.0';
 
 describe(PnpmShrinkwrapFile.name, () => {
+  describe('PNPM 12 configuration dependencies', () => {
+    const environment: string = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      shared-config: {specifier: 1.0.0, version: 1.0.0}
+packages:
+  shared-config@1.0.0:
+    resolution: {integrity: sha512-config}
+  ms@2.1.2:
+    resolution: {integrity: sha512-transitive}
+snapshots:
+  shared-config@1.0.0:
+    dependencies: {ms: 2.1.2}
+  ms@2.1.2: {}
+`;
+    const workspace: string = `---
+lockfileVersion: '9.0'
+settings:
+  excludeLinksFromLockfile: true
+importers:
+  .: {}
+  ../../apps/app:
+    dependencies:
+      ms: {specifier: ^2.1.0, version: 2.1.2}
+packages:
+  ms@2.1.2:
+    resolution: {integrity: sha512-ms}
+snapshots:
+  ms@2.1.2: {}
+`;
+    const load = (text: string): PnpmShrinkwrapFile =>
+      PnpmShrinkwrapFile.loadFromString(text, { subspaceHasNoProjects: false });
+
+    it('uses only the workspace document for importers, settings and package resolution', () => {
+      const lockfile: PnpmShrinkwrapFile = load('\uFEFF' + (environment + workspace).replace(/\n/g, '\r\n'));
+      expect(lockfile.isWorkspaceCompatible).toBe(true);
+      expect(lockfile.getImporter('.')).toEqual({ specifiers: {} });
+      expect(lockfile.getImporter('../../apps/app')).toEqual({
+        dependencies: { ms: '2.1.2' },
+        specifiers: { ms: '^2.1.0' }
+      });
+      expect(lockfile.getEffectiveLinkExclusion(undefined)).toBe(true);
+      expect([...lockfile.packages.keys()]).toEqual(['ms@2.1.2']);
+      expect(lockfile.packages.get('ms@2.1.2')?.resolution.integrity).toBe('sha512-ms');
+      expect(lockfile.getShrinkwrapHash()).toBe(load(environment + workspace).getShrinkwrapHash());
+    });
+
+    it('includes configuration packages in the policy hash even when omitting importers', () => {
+      const lockfile: PnpmShrinkwrapFile = load(environment + workspace);
+      const changed: PnpmShrinkwrapFile = load(
+        environment.replace('sha512-config', 'sha512-other') + workspace
+      );
+      const options = { omitImportersFromPreventManualShrinkwrapChanges: true };
+      expect(lockfile.getShrinkwrapHash()).not.toBe(changed.getShrinkwrapHash());
+      expect(lockfile.getShrinkwrapHash(options)).not.toBe(changed.getShrinkwrapHash(options));
+      expect(lockfile.getShrinkwrapHash(options)).not.toBe(load(workspace).getShrinkwrapHash(options));
+    });
+
+    it('checks configuration package integrity even for a package also present in the workspace', () => {
+      const { rushConfiguration } = getMockRushProject();
+      const subspace: Subspace = rushConfiguration.defaultSubspace;
+      const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        `${__dirname}/jsonFiles/pnpm-config-disallow-sha1.json`,
+        subspace.getSubspaceTempFolderPath()
+      );
+      jest.spyOn(subspace, 'getPnpmOptions').mockReturnValue(options);
+      const terminal = new Terminal(new StringBufferTerminalProvider());
+      const lockfile: PnpmShrinkwrapFile = load(
+        environment.replace('sha512-transitive', 'sha1-ms') + workspace
+      );
+      expect(() => lockfile.validateShrinkwrapAfterUpdate(rushConfiguration, subspace, terminal)).toThrow(
+        AlreadyReportedError
+      );
+    });
+
+    it('rejects unrelated, incomplete or extra documents', () => {
+      expect(() => load(workspace + workspace)).toThrow();
+      expect(() => load(environment + environment)).toThrow();
+      expect(() => load(environment + '---\n')).toThrow();
+      expect(() => load(environment + workspace + workspace)).toThrow();
+    });
+  });
+
   describe('lockfiles without package snapshots', () => {
     it('detects excluded workspace targets by path, including aliases but not external links', () => {
       const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
