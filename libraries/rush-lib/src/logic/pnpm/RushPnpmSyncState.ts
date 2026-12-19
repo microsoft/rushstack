@@ -6,7 +6,7 @@ import { rename } from 'node:fs/promises';
 
 import * as semver from 'semver';
 
-import { FileConstants, FileSystem, type FolderItem, JsonFile } from '@rushstack/node-core-library';
+import { FileConstants, FileSystem, type FolderItem, JsonFile, Path } from '@rushstack/node-core-library';
 
 import { FlagFile } from '../../api/FlagFile';
 import type { Subspace } from '../../api/Subspace';
@@ -32,6 +32,9 @@ export const RUSH_PNPM_ROLLBACK_FILENAME: string = 'rush-pnpm-rollback.json';
  */
 export const RUSH_PNPM_LOCK_NAME: string = 'rush-pnpm';
 
+// Identifies the rush-pnpm process that holds the lock to the processes that PNPM starts for it.
+const RUSH_PNPM_LOCK_OWNER: string = '_RUSH_PNPM_LOCK_OWNER';
+
 export interface IRushPnpmRollback {
   // Generated files relative to the subspace temp folder.
   files: Record<string, string>;
@@ -39,10 +42,25 @@ export interface IRushPnpmRollback {
   patchFiles?: Record<string, string>;
   // Committed patch files being added, changed or removed. Those no mapping refers to are discarded.
   publishingPatchFiles?: string[];
+  // Patch files outside the generated folder that mappings referred to, by absolute path. PNPM deletes
+  // the file of a patch that it removes, which Rush restores while its configuration still uses it.
+  protectedPatchFiles?: Record<string, string>;
   // Decisions being saved, to distinguish an interrupted save from an interrupted install.
   allowBuilds?: Record<string, boolean>;
   onlyBuiltDependencies?: string[];
   ignoredBuiltDependencies?: string[];
+}
+
+/** Readers see either the previous contents or the new contents, never a partial write. */
+export async function writeFileAtomicallyAsync(file: string, contents: string): Promise<void> {
+  const temporary: string = `${file}.tmp`;
+  try {
+    await FileSystem.writeFileAsync(temporary, contents, { ensureFolderExists: true });
+    await rename(temporary, file);
+  } catch (error) {
+    await FileSystem.deleteFileAsync(temporary);
+    throw error;
+  }
 }
 
 /** Only publishes a complete record. */
@@ -50,6 +68,73 @@ export async function saveRushPnpmRollbackAsync(folder: string, rollback: IRushP
   const file: string = `${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`;
   await JsonFile.saveAsync(rollback, `${file}.tmp`, { ensureFolderExists: true });
   await rename(`${file}.tmp`, file);
+}
+
+/** Lets a Rush command that PNPM starts for `rush-pnpm` recognize the lock that `rush-pnpm` holds. */
+export function setRushPnpmLockOwner(environment: NodeJS.ProcessEnv, folder: string): void {
+  environment[RUSH_PNPM_LOCK_OWNER] = `${process.pid}:${folder}`;
+}
+
+/**
+ * Whether a `rush-pnpm` command that started this process holds its lock. That command waits for this
+ * process to exit before releasing the lock, so waiting for the lock would never end.
+ */
+export function isRushPnpmLockHeldByParent(folder: string, environment: NodeJS.ProcessEnv): boolean {
+  const match: RegExpExecArray | null = /^(\d+):(.+)$/s.exec(environment[RUSH_PNPM_LOCK_OWNER] ?? '');
+  if (!match || match[2] !== folder) return false;
+  try {
+    // The variable outlives the command in processes that keep running after it exits.
+    process.kill(Number(match[1]), 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function _getPathKey(file: string): string {
+  const resolved: string = path.resolve(file);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** The patch files outside the generated patches folder that these mappings refer to. */
+export async function readProtectedPatchFilesAsync(
+  tempFolder: string,
+  patchedDependencies: Record<string, string> | undefined
+): Promise<Record<string, string> | undefined> {
+  const generated: string = path.join(tempFolder, RushConstants.pnpmPatchesFolderName);
+  let protectedFiles: Record<string, string> | undefined;
+  for (const value of Object.values(patchedDependencies ?? {})) {
+    const file: string = path.resolve(tempFolder, value);
+    if (Path.isUnder(file, generated)) continue;
+    try {
+      (protectedFiles ??= {})[file] = await FileSystem.readFileAsync(file);
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error)) throw error;
+    }
+  }
+  return protectedFiles;
+}
+
+/** Restores the protected patch files that these mappings, as saved, still refer to. */
+export async function restoreProtectedPatchFilesAsync(
+  tempFolder: string,
+  protectedFiles: Record<string, string> | undefined,
+  patchedDependencies: Record<string, string> | undefined
+): Promise<void> {
+  if (!protectedFiles) return;
+  const referenced: Set<string> = new Set(
+    Object.values(patchedDependencies ?? {}).map((value) => _getPathKey(path.resolve(tempFolder, value)))
+  );
+  for (const [file, contents] of Object.entries(protectedFiles)) {
+    if (!referenced.has(_getPathKey(file))) continue;
+    let current: string | undefined;
+    try {
+      current = await FileSystem.readFileAsync(file);
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error)) throw error;
+    }
+    if (current !== contents) await writeFileAtomicallyAsync(file, contents);
+  }
 }
 
 export async function readRushPnpmRollbackAsync(folder: string): Promise<IRushPnpmRollback | undefined> {
@@ -113,14 +198,20 @@ async function _restorePendingBuildsAsync(
   }
 }
 
-/** A locked install reads the installed layout first, which an interrupted PNPM write may have left unreadable. */
+/**
+ * A locked install reads the installed layout and the configured patches first, which an interrupted
+ * command may have left unreadable or deleted.
+ */
 export async function restorePendingBuildsBeforeInstallAsync(
   subspace: Subspace,
-  options: PnpmOptionsConfiguration
+  options: PnpmOptionsConfiguration,
+  patchedDependencies: Record<string, string> | undefined
 ): Promise<void> {
   const folder: string = subspace.getSubspaceTempFolderPath();
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
-  if (interrupted) await _restorePendingBuildsAsync(folder, interrupted, options);
+  if (!interrupted) return;
+  await _restorePendingBuildsAsync(folder, interrupted, options);
+  await restoreProtectedPatchFilesAsync(folder, interrupted.protectedPatchFiles, patchedDependencies);
 }
 
 /** A locked install has regenerated the manifests and patches, but not PNPM's pending builds. */
@@ -197,26 +288,6 @@ function _getRemovedPatchKey(
   return !hasMatchingRange && fallback && removed.has(fallback) ? fallback : undefined;
 }
 
-/** Whether PNPM recorded an edit session whose folder still exists, which newer PNPM resolves by package name. */
-export async function hasOpenPnpmPatchEditAsync(tempFolder: string): Promise<boolean> {
-  let state: Record<string, unknown> | undefined;
-  try {
-    state = await JsonFile.loadAsync(
-      path.join(tempFolder, RushConstants.nodeModulesFolderName, PNPM_PATCH_EDITS_FOLDER_NAME, 'state.json')
-    );
-  } catch {
-    return false;
-  }
-  for (const editFolder of Object.keys(state ?? {})) {
-    try {
-      if ((await FileSystem.getStatisticsAsync(editFolder)).isDirectory()) return true;
-    } catch {
-      // PNPM's record can outlive its folder.
-    }
-  }
-  return false;
-}
-
 /**
  * PNPM 10 leaves the default edit folder occupied after patch-remove. Like `pnpm patch`, check
  * the folder itself: state.json can outlive a moved edit, and custom edit paths don't block reuse.
@@ -259,7 +330,8 @@ export async function checkPnpm10PatchRemovalAsync(
       const name: string = scoped ? `${item.name}/${entry.name}` : entry.name;
       const folder: string = path.join(edits, name);
       let id: string = name;
-      if (created.has(name)) {
+      // A versioned folder name is the one that "pnpm patch" would reuse, even if its manifest changed.
+      if (created.has(name) && name.indexOf('@', 1) < 0) {
         try {
           const manifest: { name?: unknown; version?: unknown } = await JsonFile.loadAsync(
             path.join(folder, FileConstants.PackageJson)

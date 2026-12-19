@@ -104,8 +104,11 @@ skip locking. A phased command that already holds the lock can still run `rush-p
 parallel across projects while that command is active, including from persistent workers that
 are reused between runs. Rush keeps the lock through any follow-up update and reports a failure
 if that update fails even if PNPM succeeded. Automatic installs of commands that run alongside other
-Rush commands (`safeForSimultaneousRushProcesses`) wait for a running `rush-pnpm` command, and
-`rush-pnpm` stops while such an install is running.
+Rush commands (`safeForSimultaneousRushProcesses`) wait for a running `rush-pnpm` command, then reload
+the Rush configuration so that they use settings it saved, such as catalogs. `rush-pnpm` stops while
+such an install is running. A Rush command started by `rush-pnpm` itself, for example through
+`rush-pnpm exec`, cannot install dependencies until `rush-pnpm` finishes, so it fails instead of
+waiting; run it separately.
 
 `rush-pnpm patch-commit`, `patch-remove` and `approve-builds` require a `pnpm-config.json` in the
 selected subspace's configuration folder. If a subspace only inherits the common configuration,
@@ -134,7 +137,12 @@ keeps the latest pending list. Review newly reported packages or fix the error a
 
 Patch commands update only changed files and mappings. Rush saves new patch files before the mappings
 that refer to them and deletes removed files only afterward, so a failed or interrupted command never
-leaves a mapping without its file. On PNPM 10 and older, Rush does not edit
+leaves a mapping without its file. Rush writes each patch file completely or not at all, and keeps a
+file that another mapping still uses, including mappings that refer to a committed file directly. If
+PNPM deletes such a file while Rush then refuses the change or the command fails, Rush restores it.
+Rush saves the mappings on top of `pnpm-config.json` as it is when the patch files are written. If
+another edit changed the mapping of the same patch while PNPM was running, Rush stops; run the command
+again. On PNPM 10 and older, Rush does not edit
 `unsupportedPackageJsonSettings`. It stops `patch-commit` and `patch-remove` if a mapping there would
 override the change; change the mapping there and run `rush update` instead.
 
@@ -143,7 +151,7 @@ folders: clean installs keep `node_modules/.pnpm_patches` in the subspace's temp
 leaves the edit folder occupied even after `patch-commit`. To avoid blocking a future `patch`,
 `rush-pnpm patch-remove` refuses to remove a patch while a matching default edit folder is nonempty.
 This also applies to version ranges, package-wide patches and the folders that PNPM names after
-GitHub-hosted dependencies.
+GitHub-hosted dependencies. A folder named after a version counts even if its `package.json` changed.
 Move the reported folder outside the Rush temp folder to keep your edits, then retry the removal.
 
 On PNPM 9 and newer, `rush install --check-only` compares each selected lockfile's patch hashes with
@@ -151,8 +159,8 @@ the configured patches, including in a fresh checkout. For PNPM 9 and 10 this in
 from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. Run `rush update` for each affected variant.
 If the follow-up install fails, retry the patch commit or run `rush update`. The retry compares your
 edits with the saved patch, so you can also revert the change. Retrying an unchanged patch refreshes the
-lockfile only if the command names an open edit folder or, on newer PNPM versions, a package with an
-open edit. A help request does not refresh the lockfile.
+lockfile only if PNPM writes the patch again. Help requests and commands that PNPM rejects without
+writing the patch do not refresh the lockfile.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

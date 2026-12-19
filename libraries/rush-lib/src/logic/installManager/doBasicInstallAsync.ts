@@ -4,7 +4,7 @@
 import { FileSystem, LockFile } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
-import type { RushConfiguration } from '../../api/RushConfiguration';
+import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { BaseInstallManager } from '../base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
@@ -13,7 +13,7 @@ import { SetupChecks } from '../SetupChecks';
 import { PurgeManager } from '../PurgeManager';
 import { VersionMismatchFinder } from '../versionMismatch/VersionMismatchFinder';
 import type { Subspace } from '../../api/Subspace';
-import { RUSH_PNPM_LOCK_NAME } from '../pnpm/RushPnpmSyncState';
+import { isRushPnpmLockHeldByParent, RUSH_PNPM_LOCK_NAME } from '../pnpm/RushPnpmSyncState';
 
 export interface IRunInstallOptions {
   afterInstallAsync?: IInstallManagerOptions['afterInstallAsync'];
@@ -29,7 +29,7 @@ export interface IRunInstallOptions {
 }
 
 export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<void> {
-  const { rushConfiguration, isUnlocked, terminal } = options;
+  const { rushConfiguration, isUnlocked, terminal, subspace } = options;
   if (!isUnlocked) {
     await _doBasicInstallAsync(options);
     return;
@@ -39,11 +39,25 @@ export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<
   await FileSystem.ensureFolderAsync(folder);
   let lock: LockFile | undefined = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME);
   if (!lock) {
+    if (isRushPnpmLockHeldByParent(folder, process.env)) {
+      throw new Error(
+        'This command cannot install dependencies while the "rush-pnpm" command that started it is running.' +
+          ' Run it after "rush-pnpm" finishes.'
+      );
+    }
     terminal.writeLine('Waiting for another Rush command to finish installing dependencies...');
     lock = await LockFile.acquireAsync(folder, RUSH_PNPM_LOCK_NAME);
   }
   try {
-    await _doBasicInstallAsync(options);
+    // rush-pnpm may have saved new settings, such as catalogs, after this command loaded its configuration.
+    const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+      rushConfiguration.rushJsonFile
+    );
+    await _doBasicInstallAsync({
+      ...options,
+      rushConfiguration: current,
+      subspace: current.getSubspace(subspace.subspaceName)
+    });
   } finally {
     lock.release();
   }

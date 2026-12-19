@@ -60,7 +60,7 @@ import {
   RUSH_PNPM_ROLLBACK_FILENAME,
   updateInterruptedInputsAsync
 } from '../pnpm/RushPnpmSyncState';
-import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
+import { getEffectivePatchedDependencies, getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -193,15 +193,18 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Only a locked install that will run PNPM may take over an interrupted rush-pnpm command's state.
     const recoversInterruptedCommand: boolean =
       !checkOnly && !resolutionOnly && !onlyShrinkwrap && !rushPnpmContext;
+    const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
     if (recoversInterruptedCommand) {
-      // Reading the installed layout parses PNPM's metadata, which an interrupted command may have left incomplete.
+      // Reading the installed layout parses PNPM's metadata, which an interrupted command may have left
+      // incomplete. Checking the lockfile also reads the configured patches, which PNPM may have deleted.
+      const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
       await restorePendingBuildsBeforeInstallAsync(
         subspace,
-        getEffectivePnpmOptions(subspace, this.rushConfiguration).pnpmOptions
+        pnpmOptions,
+        getEffectivePatchedDependencies(pnpmOptions, pnpmMajor)
       );
     }
 
-    const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
     let previousLayout: IInstalledLayout | undefined;
     if (
       this.rushConfiguration.isPnpm &&
