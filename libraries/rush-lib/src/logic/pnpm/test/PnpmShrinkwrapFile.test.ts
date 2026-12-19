@@ -1175,6 +1175,53 @@ snapshots:
     const relative = 'link:../../vendor/tool';
     const lowerDrive = repo.replace(/^[A-Z]:/, (drive) => drive.toLowerCase());
     const mixedCase = repo.replace(/repo$/, 'REPO');
+    const physicalRepo = `${repo}-real`;
+    const physicalTarget = `link:${physicalRepo}/vendor/tool`;
+    const networkRepo = '\\\\server\\share\\repo';
+    it.each([
+      ['11.29.0', physicalRepo, physicalTarget, relative, false],
+      ['12.24.0', physicalRepo, physicalTarget, relative, false],
+      ['12.24.0', physicalRepo, absolute, relative, true],
+      ...(isWindows
+        ? ([
+            ['11.29.0', networkRepo, absolute, relative, true],
+            ['12.18.0', networkRepo, absolute, absolute, false],
+            ['12.18.0', networkRepo, absolute, relative, true],
+            ['12.19.0', networkRepo, absolute, relative, false],
+            ['12.24.0', networkRepo, rooted, relative, false],
+            ['12.24.0', networkRepo, absolute, 'link:../../vendor/other', true],
+            ['12.24.0', 'Z:\\physical', 'link:Z:/physical/vendor/tool', relative, false]
+          ] as const)
+        : [])
+    ] as const)(
+      'checks PNPM %s workspace resolving to %s, override %s and reference %s',
+      async (pnpmVersion, physicalRoot, specifier, version, modified) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        jest.replaceProperty(project, 'projectFolder', path.join(repo, 'apps', 'app-a'));
+        jest
+          .spyOn(project.subspace, 'getSubspaceTempFolderPath')
+          .mockReturnValue(path.join(repo, 'common', 'config'));
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          dependencies: { ms: '^2.1.0' }
+        });
+        jest.spyOn(realpathSync, 'native').mockReturnValue(path.join(physicalRoot, 'common', 'config'));
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            overrides: { ms: specifier },
+            importers: { '../../apps/app-a': { dependencies: { ms: { specifier, version } } } }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        await expect(
+          lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+        ).resolves.toBe(modified);
+      }
+    );
+
     it.each([
       ...(isWindows
         ? ([

@@ -315,6 +315,20 @@ export function normalizePnpmVersionSpecifier(versionSpecifier: IPnpmVersionSpec
   }
 }
 
+function getPnpmRealPath(folder: string, pnpmVersion: string): string {
+  const physical: string = realpathSync.native(folder);
+  // From 12.19 PNPM keeps mapped network drives but still resolves local drive substitutions.
+  if (
+    process.platform === 'win32' &&
+    physical.startsWith('\\\\') &&
+    /^[a-z]:[\\/]/i.test(folder) &&
+    semver.gte(pnpmVersion, '12.19.0')
+  ) {
+    return folder;
+  }
+  return physical;
+}
+
 function linkTargetMatches(
   projectFolder: string,
   specifier: string,
@@ -1315,22 +1329,22 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const portablePaths: boolean = semver.gte(pnpmVersion, '12.6.0');
       const supportsBarePaths: boolean = isPnpm12 ? portablePaths : semver.gte(pnpmVersion, '11.27.1');
       const { isAbsolute, sep } = portablePaths ? path.win32 : path;
-      const getPnpmProjectFolder = (): string => {
-        if (process.platform !== 'win32') {
-          return project.projectFolder;
-        }
+      const getPnpmWorkspaceRoot = (): string => {
         // PNPM canonicalizes its working directory, but keeps the spelling of the importer and link target.
         let root: string | undefined = realWorkspaceRoots.get(subspace);
         if (!root) {
           if (!FileSystem.exists(workspaceRoot)) {
             // Standalone checks can run before Rush creates the temporary workspace.
-            const repo: string = realpathSync.native(project.rushConfiguration.rushJsonFolder);
-            return path.join(repo, project.projectRelativeFolder);
+            const { rushJsonFolder } = project.rushConfiguration;
+            return path.resolve(
+              getPnpmRealPath(rushJsonFolder, pnpmVersion),
+              path.relative(rushJsonFolder, workspaceRoot)
+            );
           }
-          root = realpathSync.native(workspaceRoot);
+          root = getPnpmRealPath(workspaceRoot, pnpmVersion);
           realWorkspaceRoots.set(subspace, root);
         }
-        return path.resolve(root, importerKey);
+        return root;
       };
       const shadowedDevDependencies: Set<string> = new Set();
       for (const dependency of allDependencies) {
@@ -1440,7 +1454,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             const legacyLink: boolean =
               protocol === 'link:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
             if (isPnpm12 && !portablePaths) {
-              expected = protocol + rebaseEarlyPnpm12Override(target, workspaceRoot, getPnpmProjectFolder());
+              const root: string = getPnpmWorkspaceRoot();
+              expected = protocol + rebaseEarlyPnpm12Override(target, root, path.resolve(root, importerKey));
             } else if ((!legacyLink && isAbsolute(target)) || (supportsBarePaths && /^~[\\/]/.test(target))) {
               if (portablePaths) {
                 expected = protocol + normalizePnpm12OverridePath(target, pnpmVersion);
@@ -1474,7 +1489,12 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             if (
               resolution.startsWith('link:') &&
               semver.satisfies(pnpmVersion, '>=11.28.0 <12 || >=12.15.0') &&
-              !linkTargetMatches(getPnpmProjectFolder(), expected, resolution, isPnpm12)
+              !linkTargetMatches(
+                path.resolve(getPnpmWorkspaceRoot(), importerKey),
+                expected,
+                resolution,
+                isPnpm12
+              )
             ) {
               return true;
             }
