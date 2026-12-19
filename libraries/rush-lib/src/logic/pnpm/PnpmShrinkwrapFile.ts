@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as os from 'node:os';
 import * as path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -42,6 +43,7 @@ import { getEffectivePnpmCatalogs, getEffectivePnpmOptions } from './EffectivePn
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
 import type { IPnpmfile, IPnpmfileContext } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
+import type { NpmrcBooleanSetting } from '../../utilities/npmrcUtilities';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
 import { convertLockfileV9ToLockfileObject } from './PnpmShrinkWrapFileConverters';
 
@@ -309,6 +311,30 @@ export function normalizePnpmVersionSpecifier(versionSpecifier: IPnpmVersionSpec
   } else {
     return versionSpecifier.version;
   }
+}
+
+function linkTargetMatches(
+  projectFolder: string,
+  specifier: string,
+  resolution: string,
+  pnpmVersion: string
+): boolean {
+  // JS PNPM expands the declaration but resolves the recorded path literally. PNPM 12 expands both.
+  const resolveTarget = (target: string): string =>
+    target.startsWith('~/')
+      ? path.resolve(os.homedir(), target.slice(2))
+      : path.resolve(projectFolder, target);
+  const declared: string = Path.convertToSlashes(specifier.slice(5));
+  const recorded: string = resolution.slice(5);
+  if (semver.lt(pnpmVersion, '12.0.0')) {
+    return (
+      resolveTarget(declared.replace(/^\/+(?=[a-z]:|[~./])/i, '')) === path.resolve(projectFolder, recorded)
+    );
+  }
+  return (
+    resolveTarget(declared.replace(/^\.\//, '')) ===
+    resolveTarget(Path.convertToSlashes(recorded).replace(/^\.\//, ''))
+  );
 }
 
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
@@ -994,7 +1020,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       this.overrides,
       project.rushConfiguration.packageManagerToolVersion
     ),
-    excludeLinksFromNpmrc?: boolean
+    excludeLinksFromNpmrc?: NpmrcBooleanSetting
   ): Promise<boolean> {
     const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
     const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
@@ -1171,15 +1197,19 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const importerDependenciesMeta: Set<string> = new Set(Object.keys(importer.dependenciesMeta ?? {}));
 
       const shadowedDevDependencies: Set<string> = new Set();
-      const recordedExclusion: boolean | undefined = this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
+      const recordedExclusion: NpmrcBooleanSetting | undefined =
+        this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
       const workspaceSetting: unknown = semver.gte(pnpmVersion, '10.6.0')
         ? getEffectivePnpmOptions(subspace, project.rushConfiguration).pnpmOptions.pnpmWorkspaceSettings
             ?.excludeLinksFromLockfile
         : undefined;
       // Workspace settings take precedence. Only a standalone comparison lacks the merged .npmrc.
-      const excludeLinksFromLockfile: boolean =
-        (workspaceSetting ??
-          (semver.lt(pnpmVersion, '11.0.0') && (excludeLinksFromNpmrc ?? recordedExclusion))) === true;
+      const exclusionSetting: unknown =
+        workspaceSetting ??
+        (semver.lt(pnpmVersion, '11.0.0') &&
+          (excludeLinksFromNpmrc === undefined ? recordedExclusion : excludeLinksFromNpmrc));
+      // PNPM compares the recorded scalar strictly, but filters links by truthiness.
+      const excludeLinksFromLockfile: boolean = !!exclusionSetting;
 
       for (const dependency of allDependencies) {
         const { name, version } = dependency;
@@ -1205,7 +1235,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
         const isPeer: boolean = dependencyType === DependencyType.Peer;
         const isLink: boolean = !isPeer && (override ?? version).startsWith('link:');
-        if (isLink && recordedExclusion !== undefined && recordedExclusion !== excludeLinksFromLockfile) {
+        if (isLink && recordedExclusion != null && recordedExclusion !== exclusionSetting) {
           return true;
         }
         const allowRetainedLink: boolean =
@@ -1279,19 +1309,11 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             specifier = specifierFromLockfile.specifier;
           }
 
-          if (allowRetainedLink) {
-            if (
-              !specifier?.startsWith('link:') ||
-              !normalizePnpmVersionSpecifier(specifierFromLockfile).startsWith('link:')
-            ) {
-              return true;
-            }
-            continue;
-          }
-
-          let expected: string = override ?? Path.convertToSlashes(version);
+          let expected: string = override ?? (isLink ? version : Path.convertToSlashes(version));
           const isBarePath: boolean =
-            !!override?.startsWith('.') && semver.satisfies(pnpmVersion, '>=11.27.1 <12 || >=12.6.0');
+            !!override &&
+            /^[./\\]/.test(override) &&
+            semver.satisfies(pnpmVersion, '>=11.27.1 <12 || >=12.6.0');
           if (override && (isBarePath || override.startsWith('file:') || override.startsWith('link:'))) {
             const protocol: string = isBarePath ? '' : override.slice(0, 5);
             const target: string = override.slice(protocol.length);
@@ -1302,7 +1324,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               (!legacyLink && path.win32.isAbsolute(target)) ||
               (/^~[\\/]/.test(target) && semver.gte(pnpmVersion, '11.27.1'))
             ) {
-              if (semver.gte(pnpmVersion, '12.0.0')) {
+              if (isBarePath || semver.gte(pnpmVersion, '12.0.0')) {
                 expected = Path.convertToSlashes(override);
               }
             } else {
@@ -1319,8 +1341,21 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               }
             }
           }
-          if (specifier !== expected && !isPeer) {
+          if (!isPeer && !allowRetainedLink && specifier !== expected) {
             return true;
+          }
+          if (!isPeer && expected.startsWith('link:')) {
+            const resolution: string = normalizePnpmVersionSpecifier(specifierFromLockfile);
+            if (allowRetainedLink && (!specifier?.startsWith('link:') || !resolution.startsWith('link:'))) {
+              return true;
+            }
+            if (
+              resolution.startsWith('link:') &&
+              semver.satisfies(pnpmVersion, '>=11.28.0 <12 || >=12.15.0') &&
+              !linkTargetMatches(project.projectFolder, expected, resolution, pnpmVersion)
+            ) {
+              return true;
+            }
           }
           if (dependencyType === DependencyType.Regular || dependencyType === DependencyType.Optional) {
             shadowedDevDependencies.add(name);

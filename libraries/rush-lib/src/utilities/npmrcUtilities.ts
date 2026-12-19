@@ -348,7 +348,8 @@ const ENVIRONMENT_VARIABLE_REGEX: RegExp = /\$\{([^\}]+)\}/g;
 function _expandEnvironmentVariables(
   text: string,
   env: NodeJS.ProcessEnv,
-  supportEnvVarFallbackSyntax: boolean
+  supportEnvVarFallbackSyntax: boolean,
+  preserveEmptyValues: boolean = false
 ): IEnvironmentVariableExpansionResult {
   let hasVariable: boolean = false;
   let hasUndefinedVariable: boolean = false;
@@ -384,7 +385,12 @@ function _expandEnvironmentVariables(
     }
 
     const environmentVariableValue: string | undefined = env[environmentVariableName];
-    if (environmentVariableValue) {
+    if (
+      environmentVariableValue ||
+      (preserveEmptyValues &&
+        environmentVariableValue === '' &&
+        !nameWithFallback.startsWith(`${environmentVariableName}:-`))
+    ) {
       return environmentVariableValue;
     } else if (fallback) {
       return fallback;
@@ -745,14 +751,33 @@ export function syncNpmrc(options: ISyncNpmrcOptions): string | undefined {
   }
 }
 
-/** Read a boolean from the merged, trimmed project .npmrc produced by syncNpmrc. */
-export function getNpmrcBooleanSetting(npmrcText: string, name: string): boolean | undefined {
+// PNPM distinguishes a literal null from an absent setting.
+// eslint-disable-next-line @rushstack/no-new-null
+export type NpmrcBooleanSetting = boolean | string | null;
+
+/** PNPM parses boolean literals before environment expansion, so interpolated values remain strings. */
+export function getNpmrcBooleanSetting(npmrcText: string, name: string): NpmrcBooleanSetting | undefined {
   for (const line of npmrcText.split('\n').reverse()) {
-    const setting: IParsedNpmrcSetting | undefined = _tryParseNpmrcSetting(line);
+    const text: string = line.split(/[;#]/, 1)[0].trim();
+    if (text === name) {
+      return true;
+    }
+    const setting: IParsedNpmrcSetting | undefined = _tryParseNpmrcSetting(text);
     if (setting?.name === name) {
-      const { expandedText } = _expandEnvironmentVariables(setting.value, process.env, true);
-      const value: string = expandedText.split(/[;#]/, 1)[0].trim();
-      return value === 'true' || value === '"true"' || value === "'true'";
+      const value: string = setting.value.trim().replace(/^(['"])(.*)\1$/, '$2');
+      switch (value) {
+        case '':
+        case 'true':
+          return true;
+        case 'false':
+          return false;
+        case 'null':
+          return null;
+        case 'undefined':
+          return undefined;
+        default:
+          return _expandEnvironmentVariables(value, process.env, true, true).expandedText;
+      }
     }
   }
 }

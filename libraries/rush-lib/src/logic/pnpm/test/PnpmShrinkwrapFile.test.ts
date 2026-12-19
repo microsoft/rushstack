@@ -832,6 +832,105 @@ snapshots:
     const auto = { dependencies: { ms: { specifier: '2.1.1', version: '2.1.1' } } };
     const link = 'link:../../common/vendor/ms';
     const retained = { dependencies: { ms: { specifier: link, version: link } } };
+    it.each([
+      ['10.27.0', 'direct', false],
+      ['11.27.1', 'direct', false],
+      ['11.28.0', 'direct', true],
+      ['11.29.0', 'overlap', true],
+      ['11.29.0', 'promoted', true]
+    ] as const)(
+      'checks the resolved target of a retained PNPM %s %s link',
+      async (pnpmVersion, kind, checksTarget) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        mockLinkExclusion(project.subspace, true);
+        const promoted = kind === 'promoted';
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          ...(promoted ? { peerDependencies: { ms: '2.1.1' } } : { dependencies: { ms: 'link:../new' } }),
+          ...(kind === 'overlap' && { devDependencies: { ms: '2.1.3' } })
+        });
+        for (const version of ['link:../old', 'link:../old/../new', undefined]) {
+          const importer = version ? { dependencies: { ms: { specifier: 'link:../old', version } } } : {};
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              settings: { excludeLinksFromLockfile: true },
+              overrides: promoted ? { ms: 'link:../../apps/new' } : {},
+              importers: { '../../apps/app-a': importer }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          await expect(
+            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+          ).resolves.toBe(checksTarget && version === 'link:../old');
+        }
+      }
+    );
+
+    it.each([
+      ['10.27.0', false],
+      ['11.29.0', true],
+      ['12.14.0', false],
+      ['12.15.0', true]
+    ] as const)(
+      'preserves the direct link specifier separately from the PNPM %s resolution',
+      async (pnpmVersion, checksTarget) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        const declared = 'link:..\\ms';
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          dependencies: { ms: declared }
+        });
+        for (const [specifier, version, modified] of [
+          [declared, 'link:../ms', false],
+          ['link:../ms', 'link:../ms', true],
+          [declared, 'link:../old', checksTarget]
+        ] as const) {
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              importers: { '../../apps/app-a': { dependencies: { ms: { specifier, version } } } }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          await expect(
+            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+          ).resolves.toBe(modified);
+        }
+      }
+    );
+
+    it.each(['true', 'false'])(
+      'keeps the interpolated PNPM 10 exclusion value "%s" distinct from a boolean',
+      async (value) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '10.27.0');
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          dependencies: { ms: link }
+        });
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            settings: { excludeLinksFromLockfile: value },
+            importers: { '../../apps/app-a': {} }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        await expect(
+          lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined, undefined, value)
+        ).resolves.toBe(false);
+        await expect(
+          lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined, undefined, true)
+        ).resolves.toBe(true);
+      }
+    );
+
     it.each(['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const)(
       'accepts PNPM 10 retained and omitted links in %s with .npmrc exclusion',
       async (field) => {
@@ -971,6 +1070,12 @@ snapshots:
       ['11.27.1', 'link:~/vendor/tool', 'link:../../common/temp/~/vendor/tool', true],
       ['11.27.1', 'file:~\\vendor\\tool.tgz', 'file:~\\vendor\\tool.tgz', false],
       ['10.27.0', 'file:C:\\vendor\\tool', 'file:C:\\vendor\\tool', false],
+      ['11.27.0', '\\vendor\\tool', '\\vendor\\tool', false],
+      ['11.27.1', '\\vendor\\tool', '/vendor/tool', false],
+      ['11.29.0', '\\\\srv\\share\\tool', '//srv/share/tool', false],
+      ['11.29.0', '\\\\srv\\share\\tool', '\\\\srv\\share\\tool', true],
+      ['12.5.0', '\\vendor\\tool', '\\vendor\\tool', false],
+      ['12.6.0', '\\vendor\\tool', '/vendor/tool', false],
       ['12.15.0', 'C:\\vendor\\tool', 'C:\\vendor\\tool', false],
       ['12.15.0', 'link:C:\\vendor\\tool', 'link:C:/vendor/tool', false],
       ['12.15.0', 'file:C:\\vendor\\tool', 'file:C:/vendor/tool', false],

@@ -31,7 +31,7 @@ import {
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
-import { getNpmrcBooleanSetting } from '../../utilities/npmrcUtilities';
+import { getNpmrcBooleanSetting, type NpmrcBooleanSetting } from '../../utilities/npmrcUtilities';
 import { InstallHelpers, type IResolvedPnpmSettings } from './InstallHelpers';
 import type { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import type { RepoStateFile } from '../RepoStateFile';
@@ -289,8 +289,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // To generate the workspace file, we will add each project to the file as we loop through and
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
     const { workspaceFile, configuredOverrides, configuredPackageExtensions } = pnpmSettings;
-    const excludeLinksFromNpmrc: boolean =
-      pnpmMajor < 11 && getNpmrcBooleanSetting(npmrcText ?? '', 'exclude-links-from-lockfile') === true;
+    const excludeLinksFromNpmrc: NpmrcBooleanSetting | undefined =
+      pnpmMajor < 11 && getNpmrcBooleanSetting(npmrcText ?? '', 'exclude-links-from-lockfile');
     // Overlapping selectors can change precedence even when only their declaration order changed.
     const overrides: PnpmOverrides = new PnpmOverrides(
       Object.entries(configuredOverrides),
@@ -440,7 +440,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           subspace,
           variant,
           overrides,
-          excludeLinksFromNpmrc
+          excludeLinksFromNpmrc === undefined ? false : excludeLinksFromNpmrc
         )
       ) {
         shrinkwrapWarnings.push(
