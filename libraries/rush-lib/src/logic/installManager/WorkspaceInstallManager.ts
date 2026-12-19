@@ -52,7 +52,11 @@ import {
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
-import { getPnpmPatchRefreshFlag, PnpmPatchEdits } from '../pnpm/PnpmPatchEdits';
+import {
+  getPnpmPatchRefreshFlag,
+  PNPM_PATCH_EDITS_FOLDER_NAME,
+  RUSH_PNPM_ROLLBACK_FILENAME
+} from '../pnpm/RushPnpmSyncState';
 import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 
 export interface IPnpmModules {
@@ -141,14 +145,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       throw new AlreadyReportedError();
     }
 
-    if (this.options.checkOnly || this.options.resolutionOnly) {
-      await super.doInstallAsync();
-      return;
-    }
-
-    const edits: PnpmPatchEdits = new PnpmPatchEdits(this.options.subspace.getSubspaceTempFolderPath());
-    await edits.preserveAsync(() => super.doInstallAsync());
-    if (this.options.allowShrinkwrapUpdates) {
+    await super.doInstallAsync();
+    // Only an update that saved this variant's lockfile completes its pending patch refresh.
+    if (this.options.allowShrinkwrapUpdates && !this.options.checkOnly && !this.options.resolutionOnly) {
       await this.#pendingPatchRefresh?.clearAsync();
     }
   }
@@ -587,6 +586,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // workspace packages were added in the loop above. Save the generated workspace file. Don't
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
+    // The PNPM inputs now come from the saved configuration, not from an interrupted rush-pnpm command.
+    await FileSystem.deleteFileAsync(
+      `${subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`
+    );
 
     this.#validatedEnvironment = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
@@ -732,6 +735,25 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     return Utilities.isFileTimestampCurrentAsync(lastModifiedDate, potentiallyChangedFiles);
   }
 
+  #recycleNodeModulesFolder(folder: string): void {
+    // A clean install must not discard unsaved "rush-pnpm patch" edits, which PNPM keeps here.
+    if (FileSystem.exists(`${folder}/${PNPM_PATCH_EDITS_FOLDER_NAME}`)) {
+      Utilities.createFolderWithRetry(this.installRecycler.recyclerFolder);
+      Utilities.retryUntilTimeout(
+        () => this.installRecycler.moveAllItemsInFolder(folder, [PNPM_PATCH_EDITS_FOLDER_NAME]),
+        7 * 1000,
+        (e) =>
+          new Error(
+            `Error: ${e}\nOften this is caused by a file lock from a process like the virus scanner.`
+          ),
+        'recycleFolder'
+      );
+    } else {
+      this.installRecycler.moveFolder(folder);
+      Utilities.createFolderWithRetry(folder);
+    }
+  }
+
   /**
    * Runs "pnpm install" in the common folder.
    */
@@ -759,9 +781,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         // eslint-disable-next-line no-console
         console.log('Deleting files from ' + commonNodeModulesFolder);
 
-        this.installRecycler.moveFolder(commonNodeModulesFolder);
-
-        Utilities.createFolderWithRetry(commonNodeModulesFolder);
+        this.#recycleNodeModulesFolder(commonNodeModulesFolder);
       }
     }
 
@@ -853,13 +873,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             checkLockfile?.();
             if (this.rushConfiguration.isPnpm && recycleOnRetry) {
               this._terminal.writeWarningLine(`Deleting the "node_modules" folder`);
-              this.installRecycler.moveFolder(commonNodeModulesFolder);
-
               // Leave the pnpm-store as is for the retry. This ensures that packages that have already
               // been downloaded need not be downloaded again, thereby potentially increasing the chances
               // of a subsequent successful install.
-
-              Utilities.createFolderWithRetry(commonNodeModulesFolder);
+              this.#recycleNodeModulesFolder(commonNodeModulesFolder);
             }
           }
         );

@@ -465,10 +465,12 @@ importers:
       return { ...fixture, flag };
     }
 
-    it('keeps recovered edits through a clean update and clears only a published patch refresh', async () => {
+    it('keeps patch edits through a clean update and clears only a published patch refresh', async () => {
       const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
       const temp = subspace.getSubspaceTempFolderPath();
       const edits = `${temp}/node_modules/.pnpm_patches`;
+      const installed = `${temp}/node_modules/b/index.js`;
+      const rollback = `${temp}/rush-pnpm-rollback.json`;
       const marker = `${temp}/.pnpm-patch-refresh-canary.flag`;
       const defaultMarker = `${temp}/.pnpm-patch-refresh.flag`;
       await FileSystem.deleteFileAsync(flag.path);
@@ -476,6 +478,8 @@ importers:
       await FileSystem.writeFileAsync(defaultMarker, '');
       await FileSystem.writeFileAsync(`${edits}/state.json`, '{}', { ensureFolderExists: true });
       await FileSystem.writeFileAsync(`${edits}/b/index.js`, 'edit', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(installed, 'installed', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(rollback, '{}');
       const command = jest
         .spyOn(Utilities, 'executeCommandWithRetryAsync')
         .mockRejectedValueOnce(new Error('install failed'))
@@ -487,6 +491,8 @@ importers:
           allowShrinkwrapUpdates: false
         }).doInstallAsync()
       ).rejects.toThrow(AlreadyReportedError);
+      // The workspace was regenerated from the saved configuration.
+      expect(await FileSystem.existsAsync(rollback)).toBe(false);
       configQuery.mockResolvedValue(configResult({ lockfile: false }));
       await expect(update()).rejects.toThrow('cannot disable the shared PNPM lockfile');
       configQuery.mockResolvedValue(configResult({}));
@@ -494,6 +500,7 @@ importers:
       expect(command).not.toHaveBeenCalled();
       await expect(update()).rejects.toThrow('install failed');
       expect(await FileSystem.existsAsync(marker)).toBe(true);
+      expect(await FileSystem.existsAsync(installed)).toBe(false);
       expect(await FileSystem.readFileAsync(`${edits}/b/index.js`)).toBe('edit');
       const sync = jest.spyOn(Utilities, 'syncFile');
       await update();

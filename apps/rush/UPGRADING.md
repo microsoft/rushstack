@@ -116,19 +116,22 @@ just like `update` and `up`. Rush applies only the entries PNPM changed on top o
 Help and version requests do not copy stale patch, approval or catalog settings back to the configuration.
 
 If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
-Rush restores the generated inputs, including pending approvals. On PNPM 10, resolve any conflict
+Rush restores the generated inputs, including pending approvals. If the process is interrupted before
+Rush saves the result, the next `rush-pnpm` command restores them, and the next `rush install` or
+`rush update` regenerates them from the configuration. On PNPM 10, resolve any conflict
 between `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` before retrying. On PNPM 11
 and newer, saving approvals migrates legacy build lists to `globalAllowBuilds`, keeping unrelated
 denials. Undecided packages stay pending. If the follow-up install fails after saving approvals, Rush
 keeps the latest pending list. Review newly reported packages or fix the error and run `rush update`.
 
-Patch commands update only changed files and mappings. Open patch edits survive clean installs and
-updates. On PNPM 10, `patch-remove` moves the old default edit directory to the path Rush reports,
-so you can start a fresh patch without losing unsaved work. If an install is interrupted, retry
-the patch commit or run `rush update` for the same variant. Restoring edits during a query or help
-request does not refresh the lockfile or clear the pending update. If both `.pnpm_patches.rush-backup` and
-`node_modules/.pnpm_patches` exist in the subspace's temp folder, Rush stops rather than overwrite
-newer work. Reconcile both folders, including `state.json`, before retrying.
+Patch commands update only changed files and mappings. Rush does not move or delete PNPM's patch edit
+folders: clean installs keep `node_modules/.pnpm_patches` in the subspace's temp folder. To discard
+open edits, delete that folder or run `rush purge`. PNPM 10's `patch-remove` keeps the removed
+patch's edit folder, so commit or delete it as PNPM reports before patching that package again. A
+patch change makes every variant's lockfile
+stale, so `rush install --check-only` fails until `rush update` publishes it for that variant. If an
+update after a patch change fails, retry the patch commit or run `rush update`. A help request does not
+refresh the lockfile or clear the pending update.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
