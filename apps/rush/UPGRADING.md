@@ -125,13 +125,14 @@ denials. Undecided packages stay pending. If the follow-up install fails after s
 keeps the latest pending list. Review newly reported packages or fix the error and run `rush update`.
 
 Patch commands update only changed files and mappings. Rush does not move or delete PNPM's patch edit
-folders: clean installs keep `node_modules/.pnpm_patches` in the subspace's temp folder. To discard
-open edits, delete that folder or run `rush purge`. PNPM 10's `patch-remove` keeps the removed
-patch's edit folder, so commit or delete it as PNPM reports before patching that package again. A
-patch change makes every variant's lockfile
-stale, so `rush install --check-only` fails until `rush update` publishes it for that variant. If an
-update after a patch change fails, retry the patch commit or run `rush update`. A help request does not
-refresh the lockfile or clear the pending update.
+folders: clean installs keep `node_modules/.pnpm_patches` in the subspace's temp folder. PNPM 10
+leaves the edit folder occupied even after `patch-commit`. To avoid blocking a future `patch`,
+`rush-pnpm patch-remove` refuses to remove a patch while its default edit folder is nonempty.
+Move the reported folder outside the Rush temp folder to keep your edits, then retry the removal.
+
+A patch change makes every variant's lockfile stale, so `rush install --check-only` fails until
+`rush update` publishes it for that variant. If an update after a patch change fails, retry the patch
+commit or run `rush update`. A help request does not refresh the lockfile or clear the pending update.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

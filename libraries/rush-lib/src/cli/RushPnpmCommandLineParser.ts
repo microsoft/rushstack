@@ -51,6 +51,7 @@ import {
 } from '../logic/pnpm/EffectivePnpmOptions';
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import {
+  checkPnpm10PatchRemovalAsync,
   getPnpmPatchRefreshFlag,
   markPnpmPatchRefreshPendingAsync,
   RUSH_PNPM_ROLLBACK_FILENAME
@@ -241,6 +242,7 @@ export class RushPnpmCommandLineParser {
   readonly #doRushUpdateAsyncOverride: (() => Promise<void>) | undefined;
   #mayHaveChangedOutputs: boolean = false;
   #approvalSaved: boolean = false;
+  #pnpm10PatchRemovalTargets: Set<string> | undefined;
   // PNPM answers some help requests that Rush cannot distinguish from a command without writing anything.
   #mayRequestHelp: boolean = false;
 
@@ -534,6 +536,14 @@ export class RushPnpmCommandLineParser {
       before = { catalogs: await _readCatalogsAsync(originalWorkspace) };
     } else if (commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(commandName)) {
       before = await this.#readSubspaceSettingsAsync();
+      const targets: ReadonlySet<string> | undefined = this.#pnpm10PatchRemovalTargets;
+      if (targets?.size && !this.#mayRequestHelp) {
+        // Refuse explicit targets before PNPM deletes the generated patches or runs an install.
+        await checkPnpm10PatchRemovalAsync(
+          folder,
+          Object.keys(before.patchedDependencies ?? {}).filter((key) => targets.has(key))
+        );
+      }
       const files: string[] = [RushConstants.pnpmWorkspaceFileName, FileConstants.PackageJson];
       if (commandName === 'approve-builds') {
         // PNPM removes approved packages from the pending list here.
@@ -733,6 +743,17 @@ export class RushPnpmCommandLineParser {
               ) + '\n'
             );
             throw new AlreadyReportedError();
+          }
+          if (semver.major(this.#rushConfiguration.packageManagerToolVersion) === 10) {
+            this.#pnpm10PatchRemovalTargets = new Set();
+            for (let i: number = commandIndex + 1; i < pnpmArgs.length; i++) {
+              const arg: string = pnpmArgs[i];
+              if (PNPM_OPTIONS_WITH_VALUE.has(arg)) {
+                i++;
+              } else if (!arg.startsWith('-')) {
+                this.#pnpm10PatchRemovalTargets.add(arg);
+              }
+            }
           }
           break;
         }
@@ -1018,6 +1039,13 @@ export class RushPnpmCommandLineParser {
           break;
         }
 
+        if (this.#pnpm10PatchRemovalTargets) {
+          // PNPM can prompt for targets or interpret help flags as selectors. Check the actual removal.
+          await checkPnpm10PatchRemovalAsync(
+            subspaceTempFolder,
+            Object.keys(previous ?? {}).filter((key) => patchedDependencies?.[key] === undefined)
+          );
+        }
         const rushPnpmPatchesFolder: string = this.#subspace.getSubspacePnpmPatchesFolderPath();
         const updated: Record<string, string> = { ...current };
         for (const [name, file] of Object.entries(previous ?? {})) {
