@@ -116,6 +116,19 @@ const INHERITANCE_TYPE_KEY_REGEX: RegExp = /^\$([^\.]+)\.inheritanceType$/;
 // the object with the one of the file that it extends. An object that is used as it is, for example because that
 // file no longer defines it, keeps them, and they must not reach PNPM as settings.
 function withoutInheritanceTypes<T>(value: T): T {
+  if (Array.isArray(value)) {
+    const entries: readonly unknown[] = value;
+    let stripped: unknown[] | undefined;
+    for (const [index, entry] of entries.entries()) {
+      const strippedEntry: unknown = withoutInheritanceTypes(entry);
+      if (strippedEntry !== entry) {
+        stripped ??= entries.slice();
+        stripped[index] = strippedEntry;
+      }
+    }
+    return (stripped ?? value) as T;
+  }
+
   if (!isRecord(value)) {
     return value;
   }

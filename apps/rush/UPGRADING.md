@@ -35,13 +35,12 @@ the new field.
    `replace` when it gets a value, even if the inherited value is empty, so that it keeps hiding what
    the file `extends`, also entries that are added there later. The `inheritanceType` is removed
    together with a setting that the command removes, and the settings that the file `extends` are not
-   validated on their own, only the merged result. Rush does not pass `$<name>.inheritanceType` keys
-   in `pnpmWorkspaceSettings` to PNPM, even when the file that it `extends` no longer defines the
-   settings that they apply to. Before it changes the file, Rush loads the new content with the real
-   loader from a private temporary folder (it creates no file next to `pnpm-config.json`) and refuses
-   to save it unless the settings that result from merging it with the files that it `extends` are
-   exactly the requested ones. An explicit empty list or map is saved as such, because it is not the
-   same as no setting.
+   validated on their own, only the merged result. Rush omits `$<name>.inheritanceType` keys from
+   `pnpm-workspace.yaml` at every level of `pnpmWorkspaceSettings`, including objects in arrays.
+   This also applies if the parent drops its settings. Before saving, Rush loads a copy from a private
+   temporary folder and checks that the merged settings match the requested values. It creates no
+   file next to `pnpm-config.json`. An explicit empty list or map is saved as such, because it is not
+   the same as no setting.
    See the credential migration below for private registries.
 2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
    `gitBranchLockfile`, or `mergeGitBranchLockfilesBranchPattern` in `pnpmWorkspaceSettings`.

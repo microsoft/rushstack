@@ -1319,6 +1319,25 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
     });
   });
 
+  it('keeps common/config/rush valid for another Rush command during approval verification', async () => {
+    const { rushConfiguration } = await setupAsync({
+      pnpmVersion: '12.24.0',
+      pnpmConfig: { useWorkspaces: true }
+    });
+    const save: typeof JsonFile.save = JsonFile.save;
+    const saveSpy: jest.SpyInstance = jest.spyOn(JsonFile, 'save').mockImplementationOnce((...args) => {
+      const saved: boolean = save(...args);
+      // Load a second Rush configuration while the verification copy still exists.
+      RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
+      return saved;
+    });
+
+    await rushConfiguration.pnpmOptions.updateGlobalAllowBuildsAsync({ probe: true });
+
+    expect(saveSpy).toHaveBeenCalled();
+    expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ probe: true });
+  });
+
   describe('with a pnpm-config.json that extends another file', () => {
     // Rush does not allow other files in the folder of pnpm-config.json
     const BASE_PNPM_CONFIG_FILENAME: string = `${TEST_TEMP_FOLDER}/base-pnpm-config.json`;
@@ -1428,6 +1447,42 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
           ).defaultSubspace.getPnpmOptions()?.pnpmWorkspaceSettings
         )
       ).toEqual({ strictDepBuilds: false, ignoredBuiltDependencies: [ignoredPackage] });
+    });
+
+    it('omits inheritance types inside arrays from the workspace YAML after the parent drops its settings', async () => {
+      await JsonFile.saveAsync(
+        { useWorkspaces: true, pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['base-ignore'] } },
+        BASE_PNPM_CONFIG_FILENAME
+      );
+      const rules = [{ '$patterns.inheritanceType': 'replace', patterns: ['one', 'two'] }];
+      const { rushConfiguration } = await setupAsync({
+        pnpmVersion: '10.25.0',
+        pnpmConfig: {
+          extends: EXTENDS_BASE,
+          '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: null, rules }
+        }
+      });
+      await rushConfiguration.pnpmOptions._addIgnoredBuiltDependenciesAsync(['declined']);
+      await JsonFile.saveAsync({ useWorkspaces: true }, BASE_PNPM_CONFIG_FILENAME);
+
+      const reloaded: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${TEST_TEMP_FOLDER}/rush.json`
+      );
+      const { workspaceFile } = InstallHelpers.resolvePnpmSettings(
+        reloaded,
+        reloaded.defaultSubspace,
+        new Terminal(new StringBufferTerminalProvider())
+      )!;
+      await workspaceFile.saveAsync(WORKSPACE_YAML_FILENAME, {});
+
+      const yaml: typeof import('js-yaml') = await import('js-yaml');
+      expect(yaml.load(await FileSystem.readFileAsync(WORKSPACE_YAML_FILENAME))).toEqual({
+        packages: [],
+        ignoredBuiltDependencies: ['declined'],
+        rules: [{ patterns: ['one', 'two'] }]
+      });
+      expect((await loadSavedConfigAsync()).pnpmWorkspaceSettings).toMatchObject({ rules });
     });
 
     it('does not change a file that overrides an inherited map with an empty one when nothing was approved', async () => {
