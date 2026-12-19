@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import { type DependencySpecifier, DependencySpecifierType } from '../../DependencySpecifier';
 import { PnpmShrinkwrapFile, parsePnpm9DependencyKey, parsePnpmDependencyKey } from '../PnpmShrinkwrapFile';
@@ -1167,11 +1168,24 @@ snapshots:
       }
     );
 
-    const rootedRepo = path
-      .join(__dirname, 'repo')
-      .replace(/^[a-z]:/i, '')
-      .replace(/\\/g, '/');
+    const repo = realpathSync.native(path.join(__dirname, 'repo')).replace(/\\/g, '/');
+    const rootedRepo = repo.replace(/^[a-z]:/i, '');
+    const absolute = `link:${repo}/vendor/tool`;
+    const rooted = `link:${rootedRepo}/vendor/tool`;
+    const relative = 'link:../../vendor/tool';
+    const lowerDrive = repo.replace(/^[A-Z]:/, (drive) => drive.toLowerCase());
+    const mixedCase = repo.replace(/repo$/, 'REPO');
     it.each([
+      ...(isWindows
+        ? ([
+            ['11.29.0', absolute, absolute, false, relative, lowerDrive],
+            ['12.5.1', rooted, relative, false, relative, mixedCase],
+            ['12.5.1', rooted, 'link:../../../repo/vendor/tool', true, relative, mixedCase],
+            ['12.24.0', absolute, absolute, false, relative, lowerDrive],
+            ['12.24.0', absolute, absolute, false, relative, mixedCase],
+            ['12.24.0', absolute, absolute, true, 'link:../../Vendor/tool', lowerDrive]
+          ] as const)
+        : []),
       ['8.15.9', 'link:../vendor/tool', 'link:../../common/vendor/tool', false],
       ['8.15.9', 'link:/vendor/tool', 'link:../../common/temp/vendor/tool', false],
       ['9.15.9', 'file:../vendor/tool.tgz', 'file:../../common/vendor/tool.tgz', false],
@@ -1188,6 +1202,7 @@ snapshots:
       ['10.27.0', 'file:C:\\vendor\\tool', 'file:../../common/temp/C:/vendor/tool', isWindows],
       ['11.29.0', 'link:C:/vendor/tool', 'link:C:/vendor/tool', !isWindows],
       ['11.29.0', 'link:C:/vendor/tool', 'link:../../common/temp/C:/vendor/tool', isWindows],
+      ['11.29.0', 'link:C:/vendor/tool', 'link:C:/vendor/tool', true, 'link:c:/vendor/tool'],
       ['11.27.0', '\\vendor\\tool', '\\vendor\\tool', false],
       ['11.27.1', '\\vendor\\tool', '/vendor/tool', !isWindows],
       ['11.29.0', '\\\\srv\\share\\tool', '//srv/share/tool', !isWindows],
@@ -1240,6 +1255,9 @@ snapshots:
       ['12.24.0', '..\\vendor\\tool', '../../common/vendor/tool', false],
       ['12.15.0', 'C:\\vendor\\tool', 'C:\\vendor\\tool', false],
       ['12.15.0', 'link:C:\\vendor\\tool', 'link:C:/vendor/tool', false],
+      ['12.15.0', 'link:c:/vendor/tool', 'link:c:/vendor/tool', !isWindows, 'link:C:/vendor/tool'],
+      ['12.24.0', 'link:C:/vendor/tool', 'link:C:/vendor/tool', !isWindows, 'link:c:/vendor/tool'],
+      ['12.24.0', 'link:C:/vendor/tool', 'link:C:/vendor/tool', true, 'link:D:/vendor/tool'],
       ['12.15.0', 'file:C:\\vendor\\tool', 'file:C:/vendor/tool', false],
       ['11.27.0', '../vendor/tool', '../vendor/tool', false],
       ['11.27.1', '../vendor/tool', '../../common/vendor/tool', false],
@@ -1253,11 +1271,17 @@ snapshots:
       ['12.8.0', 'file:~\\vendor\\tool.tgz', 'file:~/vendor/tool.tgz', false],
       ['12.24.0', 'link:~\\vendor\\tool', 'link:~/vendor/tool', false]
     ] as const)(
-      'checks PNPM %s override %s against importer specifier %s',
-      async (pnpmVersion, override, specifier, modified, resolution: string = specifier) => {
+      'checks PNPM %s override %s against importer specifier %s (case %#)',
+      async (pnpmVersion, override, specifier, modified, resolution: string = specifier, cwd?: string) => {
         const project: RushConfigurationProject = getMockRushProject();
         jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
         const subspace: Subspace = project.rushConfiguration.defaultSubspace;
+        if (cwd) {
+          jest.replaceProperty(project, 'projectFolder', path.join(cwd, 'apps', 'foo'));
+          jest
+            .spyOn(subspace, 'getSubspaceTempFolderPath')
+            .mockReturnValue(path.join(cwd, 'common', 'config'));
+        }
         const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
           `
 lockfileVersion: '${pnpmVersion.startsWith('8.') ? '6.0' : '9.0'}'
@@ -1268,7 +1292,7 @@ importers:
     dependencies:
       tslib: { specifier: '~2.3.1', version: 2.3.1 }
     devDependencies:
-      typescript: { specifier: '${specifier}', version: '${resolution}' }
+      typescript: { specifier: ${JSON.stringify(specifier)}, version: ${JSON.stringify(resolution)} }
 `,
           { subspaceHasNoProjects: false }
         );

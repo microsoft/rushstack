@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import crypto from 'node:crypto';
@@ -318,16 +319,21 @@ function linkTargetMatches(
   projectFolder: string,
   specifier: string,
   resolution: string,
-  pnpmVersion: string
+  isPnpm12: boolean
 ): boolean {
-  // JS PNPM expands the declaration but resolves the recorded path literally. PNPM 12 expands both.
-  const resolveTarget = (target: string): string =>
-    target.startsWith('~/')
+  const resolveTarget = (target: string): string => {
+    const resolved: string = target.startsWith('~/')
       ? path.resolve(os.homedir(), target.slice(2))
       : path.resolve(projectFolder, target);
+    // PNPM 12 ignores drive-letter case, not folder case.
+    return isPnpm12 && process.platform === 'win32'
+      ? resolved.replace(/^[a-z]:/, (drive) => drive.toUpperCase())
+      : resolved;
+  };
   const declared: string = Path.convertToSlashes(specifier.slice(5));
   const recorded: string = resolution.slice(5);
-  if (semver.lt(pnpmVersion, '12.0.0')) {
+  // JS PNPM expands the declaration but resolves the recorded path literally. PNPM 12 expands both.
+  if (!isPnpm12) {
     return (
       resolveTarget(declared.replace(/^\/+(?=[a-z]:|[~./])/i, '')) === path.resolve(projectFolder, recorded)
     );
@@ -383,6 +389,7 @@ function normalizePnpm12OverridePath(target: string, pnpmVersion: string): strin
 }
 
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
+const realWorkspaceRoots: WeakMap<Subspace, string> = new WeakMap();
 
 export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public readonly shrinkwrapFileMajorVersion: number;
@@ -1308,6 +1315,23 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const portablePaths: boolean = semver.gte(pnpmVersion, '12.6.0');
       const supportsBarePaths: boolean = isPnpm12 ? portablePaths : semver.gte(pnpmVersion, '11.27.1');
       const { isAbsolute, sep } = portablePaths ? path.win32 : path;
+      const getPnpmProjectFolder = (): string => {
+        if (process.platform !== 'win32') {
+          return project.projectFolder;
+        }
+        // PNPM canonicalizes its working directory, but keeps the spelling of the importer and link target.
+        let root: string | undefined = realWorkspaceRoots.get(subspace);
+        if (!root) {
+          if (!FileSystem.exists(workspaceRoot)) {
+            // Standalone checks can run before Rush creates the temporary workspace.
+            const repo: string = realpathSync.native(project.rushConfiguration.rushJsonFolder);
+            return path.join(repo, project.projectRelativeFolder);
+          }
+          root = realpathSync.native(workspaceRoot);
+          realWorkspaceRoots.set(subspace, root);
+        }
+        return path.resolve(root, importerKey);
+      };
       const shadowedDevDependencies: Set<string> = new Set();
       for (const dependency of allDependencies) {
         const { name, version } = dependency;
@@ -1416,7 +1440,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             const legacyLink: boolean =
               protocol === 'link:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
             if (isPnpm12 && !portablePaths) {
-              expected = protocol + rebaseEarlyPnpm12Override(target, workspaceRoot, project.projectFolder);
+              expected = protocol + rebaseEarlyPnpm12Override(target, workspaceRoot, getPnpmProjectFolder());
             } else if ((!legacyLink && isAbsolute(target)) || (supportsBarePaths && /^~[\\/]/.test(target))) {
               if (portablePaths) {
                 expected = protocol + normalizePnpm12OverridePath(target, pnpmVersion);
@@ -1450,7 +1474,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             if (
               resolution.startsWith('link:') &&
               semver.satisfies(pnpmVersion, '>=11.28.0 <12 || >=12.15.0') &&
-              !linkTargetMatches(project.projectFolder, expected, resolution, pnpmVersion)
+              !linkTargetMatches(getPnpmProjectFolder(), expected, resolution, isPnpm12)
             ) {
               return true;
             }
