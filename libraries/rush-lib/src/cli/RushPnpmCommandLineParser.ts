@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import {
@@ -35,6 +36,7 @@ import { InstallHelpers } from '../logic/installManager/InstallHelpers';
 import type { Subspace } from '../api/Subspace';
 import type { PnpmOptionsConfiguration } from '../logic/pnpm/PnpmOptionsConfiguration';
 import {
+  getCommonPnpmConfigFilePath,
   getEffectivePnpmOptions,
   getOtherSubspacesSharingPnpmConfig,
   mergePnpmCatalogs,
@@ -536,6 +538,7 @@ export class RushPnpmCommandLineParser {
           // Reject before PNPM runs, because it would run the approved build scripts without Rush recording them
           const approveBuildsPnpmOptions: PnpmOptionsConfiguration =
             this.#getApproveBuildsPnpmOptionsOrThrow();
+          this.#throwIfSharedBuildConfig();
           await approveBuildsPnpmOptions._checkCanSaveAsync();
           const isPnpm11OrNewer: boolean =
             parseInt(this.#rushConfiguration.packageManagerToolVersion, 10) >= 11;
@@ -862,9 +865,8 @@ export class RushPnpmCommandLineParser {
   }
 
   /**
-   * Returns the pnpm-config.json settings that belong to this subspace alone, which is the only place that
-   * "rush-pnpm approve-builds" can record approvals. If the subspace falls back to a pnpm-config.json that other
-   * subspaces also use, recording the approvals there would also allow the build scripts in those subspaces.
+   * Requires a local pnpm-config.json instead of falling back to the common file.
+   * File identity is checked separately before each write since links can change during the prompt.
    */
   #getApproveBuildsPnpmOptionsOrThrow(): PnpmOptionsConfiguration {
     const subspace: Subspace = this.#subspace;
@@ -894,6 +896,39 @@ export class RushPnpmCommandLineParser {
         `  To record the approvals for this subspace only, create a pnpm-config.json file in this folder: ` +
         subspaceConfigFolder
     );
+  }
+
+  #throwIfSharedBuildConfig(): void {
+    const rushConfiguration: RushConfiguration = this.#rushConfiguration;
+    if (!rushConfiguration.subspacesFeatureEnabled) {
+      return;
+    }
+
+    // stat follows symlinks and also identifies hard links. Check the current paths, not cached subspace
+    // settings: another subspace can start or stop using the common fallback while PNPM waits for answers.
+    const filename: string = this.#subspace.getPnpmConfigFilePath();
+    const owner: fs.BigIntStats = fs.statSync(filename, { bigint: true });
+    const tryStat = (filePath: string): fs.BigIntStats | undefined =>
+      fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
+    const common: fs.BigIntStats | undefined = tryStat(getCommonPnpmConfigFilePath(rushConfiguration));
+    const isOwner = (file: fs.BigIntStats | undefined): boolean =>
+      file?.dev === owner.dev && file.ino === owner.ino;
+    const sharedWith: string[] = [];
+    if (isOwner(common)) {
+      sharedWith.push('the common configuration');
+    }
+    for (const other of rushConfiguration.subspaces) {
+      if (other !== this.#subspace && isOwner(tryStat(other.getPnpmConfigFilePath()) ?? common)) {
+        sharedWith.push(`the "${other.subspaceName}" subspace`);
+      }
+    }
+    if (sharedWith.length > 0) {
+      throw new Error(
+        `The "rush-pnpm approve-builds" command cannot proceed because the "${this.#subspace.subspaceName}" ` +
+          `subspace shares ${filename} with ${sharedWith.join(', ')}. ` +
+          'Use a separate pnpm-config.json file instead of a link to a shared file.'
+      );
+    }
   }
 
   async #readBuildPolicySnapshotAsync(subspaceTempFolder: string): Promise<IBuildPolicySnapshot> {
@@ -1007,17 +1042,14 @@ export class RushPnpmCommandLineParser {
       if (approvals.length > 0 && globalNeverBuiltDependencies && !globalOnlyBuiltDependencies) {
         throw new Error(getNeverBuiltDependenciesConflictMessage());
       }
-      if (approvals.length > 0 || denials.length > 0) {
-        this.#throwIfBuildSettingsChanged(pnpmOptions, [
-          ...approvals.map((packageName) => `"${packageName}": true`),
-          ...denials.map((packageName) => `"${packageName}": false`)
-        ]);
-      }
 
+      // The two lists are saved separately. Until the first write succeeds, neither group is persisted.
+      const pendingDenials: string[] = denials.map((packageName) => `"${packageName}": false`);
       let isChanged: boolean = false;
       if (approvals.length > 0) {
         await this.#saveDecisionsAsync(
-          approvals.map((packageName) => `"${packageName}": true`),
+          pnpmOptions,
+          [...approvals.map((packageName) => `"${packageName}": true`), ...pendingDenials],
           () => pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...currentOnly, ...approvals])
         );
         isChanged = true;
@@ -1026,9 +1058,8 @@ export class RushPnpmCommandLineParser {
         // "globalNeverBuiltDependencies" cannot be combined with "globalOnlyBuiltDependencies" in PNPM 10.
         // The install decides whether the settings apply, and it uses the setting of the whole repository.
         if (this.#rushConfiguration.pnpmOptions.useWorkspaces && semver.gte(pnpmVersion, '10.6.0')) {
-          await this.#saveDecisionsAsync(
-            denials.map((packageName) => `"${packageName}": false`),
-            () => pnpmOptions._addIgnoredBuiltDependenciesAsync(denials)
+          await this.#saveDecisionsAsync(pnpmOptions, pendingDenials, () =>
+            pnpmOptions._addIgnoredBuiltDependenciesAsync(denials)
           );
           isChanged = true;
         } else {
@@ -1098,10 +1129,8 @@ export class RushPnpmCommandLineParser {
       return;
     }
 
-    this.#throwIfBuildSettingsChanged(pnpmOptions, newDecisions);
-
     // Update allowBuilds to pnpm configuration file
-    await this.#saveDecisionsAsync(newDecisions, () =>
+    await this.#saveDecisionsAsync(pnpmOptions, newDecisions, () =>
       pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds)
     );
 
@@ -1125,23 +1154,21 @@ export class RushPnpmCommandLineParser {
     );
   }
 
-  // The settings are merged with the ones that were loaded before PNPM ran, and PNPM may have run for a long
-  // time while it waited for answers, so a change that was made in the meantime must not be overwritten.
-  #throwIfBuildSettingsChanged(pnpmOptions: PnpmOptionsConfiguration, decisions: readonly string[]): void {
-    const changedSettings: string[] = pnpmOptions._getBuildSettingsChangedOnDisk();
-    if (changedSettings.length > 0) {
-      throw new Error(
-        `The ${changedSettings.map((name) => `"${name}"`).join(', ')} in ` +
-          `${pnpmOptions.jsonFilename ?? RushConstants.pnpmConfigFilename} changed while PNPM was running, so ` +
-          `Rush did not save the decisions of PNPM, which would overwrite that change.  ` +
-          getUnsavedDecisionsAdvice(decisions)
-      );
-    }
-  }
-
-  // PNPM has already recorded its decisions when Rush saves them, so a failure must say what to save
-  async #saveDecisionsAsync(decisions: readonly string[], saveAsync: () => Promise<void>): Promise<void> {
+  // PNPM has already recorded its decisions, so even a failure to reload the file must say what to save.
+  async #saveDecisionsAsync(
+    pnpmOptions: PnpmOptionsConfiguration,
+    decisions: readonly string[],
+    saveAsync: () => Promise<void>
+  ): Promise<void> {
     try {
+      this.#throwIfSharedBuildConfig();
+      const changedSettings: string[] = pnpmOptions._getBuildSettingsChangedOnDisk();
+      if (changedSettings.length > 0) {
+        throw new Error(
+          `The ${changedSettings.map((name) => `"${name}"`).join(', ')} in ` +
+            `${pnpmOptions.jsonFilename ?? RushConstants.pnpmConfigFilename} changed while PNPM was running.`
+        );
+      }
       await saveAsync();
     } catch (e) {
       throw new Error(
@@ -1240,7 +1267,7 @@ function getNeverBuiltDependenciesConflictMessage(): string {
 function getUnsavedDecisionsAdvice(decisions: readonly string[]): string {
   return (
     `PNPM recorded ${decisions.join(', ')}.  Add them to ${RushConstants.pnpmConfigFilename} yourself, ` +
-    'because running the command again may not ask about them.'
+    'using a file that belongs to this subspace alone, because running the command again may not ask about them.'
   );
 }
 

@@ -14,12 +14,12 @@ the new field.
    Move the packages from `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` into
    `globalAllowBuilds` (PNPM 10.26 and newer accept it too); Rush rejects a `pnpm-config.json`
    that specifies both. `globalAllowBuilds` requires `useWorkspaces`. `rush-pnpm approve-builds`
-   records its approvals and denials in the subspace's own `pnpm-config.json` (leaving a file that
-   it `extends` unchanged), and refuses to run for a subspace that falls back to a shared
-   `common/config/rush/pnpm-config.json`, because that would also allow the build scripts in the
-   other subspaces. It records only what PNPM changed, so a package that you removed from
-   `globalAllowBuilds` is not approved again by a later approval, and it does not overwrite a
-   `pnpm-config.json` that you changed while PNPM was waiting for answers. With PNPM 10.x and the
+   records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
+   `extends` unchanged. Use a separate file, not the common fallback or a symbolic or hard link to
+   the common file or another subspace's file. Rush checks this before running PNPM and before each
+   save. Rush records only what PNPM changed, so an unrelated approval does not restore packages
+   you removed from `globalAllowBuilds`. If you change the build policy while PNPM waits for
+   answers, Rush stops instead of overwriting your changes. With PNPM 10.x and the
    legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
    `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`; PNPM 10 does not build a package that is
    already installed when its approval changes, so run `rush install --purge` afterwards (or migrate to
@@ -27,8 +27,9 @@ the new field.
    record the result, for example when `pnpm-config.json` cannot be written, for
    `globalNeverBuiltDependencies` without `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy
    list that a file it `extends` defines (even one that is not a list) would become visible again. If
-   saving fails after PNPM ran, the command fails and lists what PNPM recorded, so that you can add it
-   yourself; running the command again may not ask about the same packages. An `inheritanceType`
+   Rush cannot reload or save the file after PNPM runs, the error lists the approvals and denials
+   still to record. Add them manually to the subspace's own file; running the command again may not
+   ask about the same packages. An `inheritanceType`
    that you set on these settings is honored (`replace` is kept, `merge` keeps the entries and `null`
    masks that the file has). A list, map or `pnpmWorkspaceSettings` that the file hides with `null`,
    including `ignoredBuiltDependencies` hidden inside merged `pnpmWorkspaceSettings`, is written with
