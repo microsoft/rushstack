@@ -1256,14 +1256,21 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    *
    * @internal
    */
-  public async _checkCanSaveAsync(): Promise<string> {
+  public async _checkCanSaveAsync(): Promise<void> {
+    // access(W_OK) does not check Windows ACLs. Exercise the same exclusive creation as the save.
+    const { temporary } = await this.#stageBuildFileAsync();
+    await FileSystem.deleteFileAsync(temporary);
+  }
+
+  async #stageBuildFileAsync(): Promise<{ target: string; temporary: string }> {
     const filename: string = this.#getJsonFilenameOrThrow();
     try {
       const target: string = await fs.promises.realpath(filename);
       const fileHandle: fs.promises.FileHandle = await fs.promises.open(target, 'r+');
       await fileHandle.close();
-      await fs.promises.access(path.dirname(target), fs.constants.W_OK);
-      return target;
+      const temporary: string = path.join(path.dirname(target), `.pnpm-config-${randomUUID()}.tmp`);
+      await fs.promises.copyFile(target, temporary, fs.constants.COPYFILE_EXCL);
+      return { target, temporary };
     } catch (e) {
       throw new Error(`Cannot save ${filename} because it cannot be written: ${(e as Error).message}`);
     }
@@ -1423,12 +1430,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   // Edit a copy so that a failed write cannot truncate the configuration (including earlier decisions).
   // Resolve links before renaming, and use a hidden file that Rush accepts in common/config/rush.
   async #saveBuildFileAsync(content: JsonObject): Promise<void> {
-    const filename: string = await this._checkCanSaveAsync();
-    const temporary: string = path.join(path.dirname(filename), `.pnpm-config-${randomUUID()}.tmp`);
-    await fs.promises.copyFile(filename, temporary, fs.constants.COPYFILE_EXCL);
+    const { target, temporary } = await this.#stageBuildFileAsync();
     try {
       await JsonFile.saveAsync(content, temporary, { updateExistingFile: true, ignoreUndefinedValues: true });
-      await fs.promises.rename(temporary, filename);
+      await fs.promises.rename(temporary, target);
     } catch (error) {
       await FileSystem.deleteFileAsync(temporary);
       throw error;

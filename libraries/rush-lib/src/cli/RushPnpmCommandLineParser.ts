@@ -547,7 +547,7 @@ export class RushPnpmCommandLineParser {
             approveBuildsPnpmOptions,
             semver
           );
-          this.#throwIfSharedBuildConfig(settings);
+          this.#throwIfSharedBuildConfig(settings, this.#rushConfiguration);
           await approveBuildsPnpmOptions._checkCanSaveAsync();
           if (settings.includes('globalAllowBuilds')) {
             if (
@@ -927,37 +927,62 @@ export class RushPnpmCommandLineParser {
     return settings;
   }
 
-  #throwIfSharedBuildConfig(settings: readonly PnpmBuildSetting[]): void {
-    const rushConfiguration: RushConfiguration = this.#rushConfiguration;
-    if (!rushConfiguration.subspacesFeatureEnabled) {
+  #throwIfSharedBuildConfig(
+    settings: readonly PnpmBuildSetting[],
+    rushConfiguration: RushConfiguration
+  ): void {
+    if (!rushConfiguration.subspacesFeatureEnabled && !this.#rushConfiguration.subspacesFeatureEnabled) {
       return;
+    }
+
+    const subspace: Subspace = rushConfiguration.getSubspace(this.#subspace.subspaceName);
+    const filename: string = subspace.getPnpmConfigFilePath();
+    if (!Path.isEqual(filename, this.#subspace.getPnpmConfigFilePath())) {
+      throw new Error(
+        `The configuration folder for "${subspace.subspaceName}" changed while PNPM was running.`
+      );
     }
 
     // stat follows symlinks and also identifies hard links. Check the current paths, not cached subspace
     // settings: another subspace can start or stop using the common fallback while PNPM waits for answers.
-    const filename: string = this.#subspace.getPnpmConfigFilePath();
     const owner: fs.BigIntStats = fs.statSync(filename, { bigint: true });
+    const isOwner = (source: string, file: fs.BigIntStats): boolean => {
+      if (hasFileId(owner) && hasFileId(file)) {
+        return file.dev === owner.dev && file.ino === owner.ino;
+      }
+      if (Path.isEqual(fs.realpathSync.native(filename), fs.realpathSync.native(source))) {
+        return true;
+      }
+      if (owner.nlink > 1n && file.nlink > 1n && owner.size === file.size) {
+        throw new Error(
+          `Cannot determine whether ${filename} and ${source} are hard links to the same file ` +
+            'because the file system does not provide file IDs. Use a separate pnpm-config.json file.'
+        );
+      }
+      return false;
+    };
     const sharesPolicy = (configPath: string): boolean | undefined => {
-      for (const source of getPnpmBuildPolicySources(configPath, settings)) {
-        const file: fs.BigIntStats | undefined = fs.statSync(source, { bigint: true, throwIfNoEntry: false });
-        if (!file) {
-          if (source === configPath) {
-            return undefined;
+      try {
+        for (const source of getPnpmBuildPolicySources(configPath, settings)) {
+          const file: fs.BigIntStats | undefined = fs.statSync(source, {
+            bigint: true,
+            throwIfNoEntry: false
+          });
+          if (!file) {
+            if (source === configPath) {
+              return undefined;
+            }
+            throw new Error(`${source} does not exist.`);
           }
-          throw new Error(`Cannot determine the build policy of ${configPath}: ${source} does not exist.`);
-        }
-        if (hasFileId(owner) && hasFileId(file)) {
-          if (file.dev === owner.dev && file.ino === owner.ino) {
+          if (isOwner(source, file)) {
             return true;
           }
-        } else if (Path.isEqual(fs.realpathSync.native(filename), fs.realpathSync.native(source))) {
-          return true;
-        } else if (owner.nlink > 1n && file.nlink > 1n && owner.size === file.size) {
-          throw new Error(
-            `Cannot determine whether ${filename} and ${source} are hard links to the same file ` +
-              'because the file system does not provide file IDs. Use a separate pnpm-config.json file.'
-          );
         }
+      } catch (error) {
+        throw new Error(
+          `Build approvals are blocked until the configuration in ${configPath} is fixed. ` +
+            `Rush cannot rule out a shared build policy: ${(error as Error).message}`
+        );
       }
       return false;
     };
@@ -967,7 +992,7 @@ export class RushPnpmCommandLineParser {
       sharedWith.push('the common configuration');
     }
     for (const other of rushConfiguration.subspaces) {
-      if (other !== this.#subspace && (sharesPolicy(other.getPnpmConfigFilePath()) ?? common)) {
+      if (other !== subspace && (sharesPolicy(other.getPnpmConfigFilePath()) ?? common)) {
         sharedWith.push(`the "${other.subspaceName}" subspace`);
       }
     }
@@ -1208,7 +1233,11 @@ export class RushPnpmCommandLineParser {
     saveAsync: () => Promise<void>
   ): Promise<void> {
     try {
-      this.#throwIfSharedBuildConfig(settings);
+      // Both the list of subspaces and split-workspace config locations can change during the prompt.
+      this.#throwIfSharedBuildConfig(
+        settings,
+        RushConfiguration.loadFromConfigurationFile(this.#rushConfiguration.rushJsonFile)
+      );
       const changedSettings: string[] = pnpmOptions._getBuildSettingsChangedOnDisk();
       if (changedSettings.length > 0) {
         throw new Error(

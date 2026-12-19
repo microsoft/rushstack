@@ -1678,12 +1678,22 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
     }
   }
 
-  async function validateOwnerAsync(pnpmVersion: string = '12.24.0'): Promise<void> {
-    const rushConfiguration: RushConfiguration = loadRushConfiguration(pnpmVersion);
-    await RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds'], {
+  function approvalOptions(
+    name: string = 'own-config-subspace',
+    rushConfiguration: RushConfiguration = loadRushConfiguration()
+  ): Parameters<typeof RushPnpmCommandLineParser._postExecuteForTestingAsync>[0] {
+    return {
+      commandName: 'approve-builds',
+      doRushUpdateAsync: jest.fn(),
+      terminal: new Terminal(new StringBufferTerminalProvider()),
       rushConfiguration,
-      subspace: rushConfiguration.getSubspace('own-config-subspace')
-    });
+      subspace: rushConfiguration.getSubspace(name)
+    };
+  }
+
+  async function validateOwnerAsync(pnpmVersion?: string): Promise<void> {
+    const options = approvalOptions('own-config-subspace', loadRushConfiguration(pnpmVersion));
+    await RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds'], options);
   }
 
   function loadRushConfiguration(pnpmVersion: string = '12.24.0'): RushConfiguration {
@@ -1708,37 +1718,43 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
   });
 
   it.each(['default', 'other-subspace'])(
-    'rejects the "%s" subspace before PNPM runs because it shares the common pnpm-config.json',
-    async (subspaceName: string) => {
-      const rushConfiguration: RushConfiguration = loadRushConfiguration();
-
-      // Recording the approvals in the common pnpm-config.json would also allow the scripts in the other subspaces
+    'rejects the shared fallback for "%s" before PNPM runs',
+    async (name) => {
+      const other = name === 'default' ? 'other-subspace' : 'default';
       await expect(
-        RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds', '--yes'], {
-          rushConfiguration,
-          subspace: rushConfiguration.getSubspace(subspaceName)
-        })
+        RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(
+          ['approve-builds', '--yes'],
+          approvalOptions(name)
+        )
       ).rejects.toThrow(
         new RegExp(
-          `"${subspaceName}" subspace has no pnpm-config\\.json file of its own[\\s\\S]*also allow them in those subspaces`
+          `"${name}" subspace has no pnpm-config\\.json .*also used by the "${other}" .*also allow them`
         )
       );
     }
   );
 
-  it('names the other subspaces that share the pnpm-config.json', async () => {
-    const rushConfiguration: RushConfiguration = loadRushConfiguration();
-
-    await expect(
-      RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds'], {
-        rushConfiguration,
-        subspace: rushConfiguration.getSubspace('default')
-      })
-    ).rejects.toThrow(/also used by the "other-subspace" subspace/);
-  });
-
   it('accepts a subspace that has a pnpm-config.json of its own', async () => {
     await expect(validateOwnerAsync()).resolves.toBeUndefined();
+  });
+
+  it('still rejects a common .pnpmfile.cjs when ignoring hidden approval files', async () => {
+    await FileSystem.writeFileAsync(`${TEST_TEMP_FOLDER}/common/config/rush/.pnpmfile.cjs`, '');
+    await expect(validateOwnerAsync()).rejects.toThrow(/remove this file: .*\.pnpmfile\.cjs/);
+  });
+
+  it.each([
+    ['{', 'Unexpected end of input'],
+    ['{"extends":"./missing.json"}', 'missing.json'],
+    ['{"extends":"@rushstack/missing-config"}', '@rushstack/missing-config'],
+    ['{"extends":"./pnpm-config.json"}', 'Circular reference']
+  ])('explains why a broken sibling blocks approvals: %s', async (json, cause) => {
+    await FileSystem.writeFileAsync(OTHER_PNPM_CONFIG_FILENAME, json);
+    await expect(validateOwnerAsync()).rejects.toThrow(
+      new RegExp(
+        `Build approvals are blocked until .*other-subspace[/\\\\]pnpm-config\\.json.*fixed[\\s\\S]*${cause}`
+      )
+    );
   });
 
   it.each(['10.25.0', '12.24.0'])(
@@ -1855,64 +1871,62 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
     }
   );
 
-  it('refuses to write after another subspace links to the owner while PNPM is running', async () => {
-    const rushConfiguration: RushConfiguration = loadRushConfiguration();
-    const subspace: Subspace = rushConfiguration.getSubspace('own-config-subspace');
-    const other: Subspace = rushConfiguration.getSubspace('other-subspace');
-    const before: string = await FileSystem.readFileAsync(OWN_PNPM_CONFIG_FILENAME);
-    await RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds'], {
-      rushConfiguration,
-      subspace
-    });
-    await FileSystem.createHardLinkAsync({
-      linkTargetPath: OWN_PNPM_CONFIG_FILENAME,
-      newLinkPath: other.getPnpmConfigFilePath()
-    });
-    await JsonFile.saveAsync(
-      { packages: [], allowBuilds: { probe: true } },
-      `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`,
-      { ensureFolderExists: true }
-    );
-    const doRushUpdateAsync: jest.Mock = jest.fn();
-    await expect(
-      RushPnpmCommandLineParser._postExecuteForTestingAsync({
-        commandName: 'approve-builds',
-        doRushUpdateAsync,
-        rushConfiguration,
-        subspace,
-        terminal: new Terminal(new StringBufferTerminalProvider())
-      })
-    ).rejects.toThrow(/"other-subspace"[\s\S]*PNPM recorded "probe": true/);
-    expect(doRushUpdateAsync).not.toHaveBeenCalled();
-    expect(await FileSystem.readFileAsync(OWN_PNPM_CONFIG_FILENAME)).toBe(before);
-    expect(
-      loadRushConfiguration().getSubspace('other-subspace').getPnpmOptions()?.globalAllowBuilds
-    ).toBeUndefined();
-  });
+  it.each(['hard link', 'new subspace'])(
+    'refuses to write after a %s shares the policy during the prompt',
+    async (change) => {
+      const options = approvalOptions();
+      const { rushConfiguration, subspace } = options;
+      const before: string = await FileSystem.readFileAsync(OWN_PNPM_CONFIG_FILENAME);
+      await RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds'], options);
+      const other = change === 'hard link' ? 'other-subspace' : 'new-subspace';
+      if (change === 'hard link') {
+        await FileSystem.createHardLinkAsync({
+          linkTargetPath: OWN_PNPM_CONFIG_FILENAME,
+          newLinkPath: OTHER_PNPM_CONFIG_FILENAME
+        });
+      } else {
+        const subspacesFile = `${rushConfiguration.commonRushConfigFolder}/subspaces.json`;
+        const subspaces = JsonFile.load(subspacesFile);
+        subspaces.subspaceNames.push(other);
+        JsonFile.save(subspaces, subspacesFile);
+        const rush = JsonFile.load(rushConfiguration.rushJsonFile);
+        rush.projects[0].subspaceName = other;
+        JsonFile.save(rush, rushConfiguration.rushJsonFile);
+        JsonFile.save(
+          { extends: '../own-config-subspace/pnpm-config.json' },
+          `${TEST_TEMP_FOLDER}/common/config/subspaces/${other}/pnpm-config.json`,
+          { ensureFolderExists: true }
+        );
+      }
+      await JsonFile.saveAsync(
+        { packages: [], allowBuilds: { probe: true } },
+        `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`,
+        { ensureFolderExists: true }
+      );
+      await expect(RushPnpmCommandLineParser._postExecuteForTestingAsync(options)).rejects.toThrow(
+        new RegExp(`"${other}"[\\s\\S]*PNPM recorded "probe": true`)
+      );
+      expect(options.doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(await FileSystem.readFileAsync(OWN_PNPM_CONFIG_FILENAME)).toBe(before);
+      expect(loadRushConfiguration().getSubspace(other).getPnpmOptions()?.globalAllowBuilds).toBeUndefined();
+    }
+  );
 
   it('never writes the approvals of a subspace without its own pnpm-config.json to the shared one', async () => {
-    const rushConfiguration: RushConfiguration = loadRushConfiguration();
-    const subspace: Subspace = rushConfiguration.getSubspace('default');
-    const doRushUpdateAsync: jest.Mock = jest.fn();
+    const options = approvalOptions('default');
     const commonPnpmConfig: string = await FileSystem.readFileAsync(COMMON_PNPM_CONFIG_FILENAME);
     await FileSystem.writeFileAsync(
-      `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`,
+      `${options.subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`,
       JSON.stringify({ packages: [], allowBuilds: { [TARBALL_SELECTOR]: true } }),
       { ensureFolderExists: true }
     );
 
     // The command can still reach this point when the checks are skipped with "--rush-skip-checks"
-    await expect(
-      RushPnpmCommandLineParser._postExecuteForTestingAsync({
-        commandName: 'approve-builds',
-        doRushUpdateAsync,
-        rushConfiguration,
-        subspace,
-        terminal: new Terminal(new StringBufferTerminalProvider())
-      })
-    ).rejects.toThrow(/no pnpm-config\.json file of its own/);
+    await expect(RushPnpmCommandLineParser._postExecuteForTestingAsync(options)).rejects.toThrow(
+      /no pnpm-config\.json file of its own/
+    );
 
-    expect(doRushUpdateAsync).not.toHaveBeenCalled();
+    expect(options.doRushUpdateAsync).not.toHaveBeenCalled();
     expect(await FileSystem.readFileAsync(COMMON_PNPM_CONFIG_FILENAME)).toEqual(commonPnpmConfig);
   });
 
@@ -1922,8 +1936,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
       { globalOnlyBuiltDependencies: ['esbuild'], globalCatalogs: { default: { react: '^17.0.0' } } },
       OWN_PNPM_CONFIG_FILENAME
     );
-    const rushConfiguration: RushConfiguration = loadRushConfiguration('10.27.0');
-    const subspace: Subspace = rushConfiguration.getSubspace('own-config-subspace');
+    const options = approvalOptions('own-config-subspace', loadRushConfiguration('10.27.0'));
     const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
     await JsonFile.saveAsync(
       {
@@ -1933,16 +1946,11 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
           ignoredBuiltDependencies: ['rush-probe-build']
         }
       },
-      `${subspace.getSubspaceTempFolderPath()}/package.json`,
+      `${options.subspace.getSubspaceTempFolderPath()}/package.json`,
       { ensureFolderExists: true }
     );
-    const doRushUpdateAsync: jest.Mock = jest.fn();
-
     await RushPnpmCommandLineParser._postExecuteForTestingAsync({
-      commandName: 'approve-builds',
-      doRushUpdateAsync,
-      rushConfiguration,
-      subspace,
+      ...options,
       terminal: new Terminal(terminalProvider)
     });
 
@@ -1950,14 +1958,13 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
       globalOnlyBuiltDependencies: ['esbuild', 'approved'],
       pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['rush-probe-build'] }
     });
-    expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+    expect(options.doRushUpdateAsync).toHaveBeenCalledTimes(1);
     expect(terminalProvider.getWarningOutput()).not.toContain('no place to record');
   });
 
   it('records the approvals in the pnpm-config.json of the subspace only', async () => {
-    const rushConfiguration: RushConfiguration = loadRushConfiguration();
-    const subspace: Subspace = rushConfiguration.getSubspace('own-config-subspace');
-    const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
+    const options = approvalOptions();
+    const { rushConfiguration, subspace, terminal } = options;
     const commonPnpmConfig: string = await FileSystem.readFileAsync(COMMON_PNPM_CONFIG_FILENAME);
     const workspaceYamlFilename: string = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
     await FileSystem.writeFileAsync(
@@ -1976,13 +1983,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
       await FileSystem.writeFileAsync(workspaceYamlFilename, JSON.stringify({ packages: [], allowBuilds }));
     });
 
-    await RushPnpmCommandLineParser._postExecuteForTestingAsync({
-      commandName: 'approve-builds',
-      doRushUpdateAsync,
-      rushConfiguration,
-      subspace,
-      terminal
-    });
+    await RushPnpmCommandLineParser._postExecuteForTestingAsync({ ...options, doRushUpdateAsync });
 
     const ownConfig: Record<string, unknown> = await JsonFile.loadAsync(OWN_PNPM_CONFIG_FILENAME);
     expect(ownConfig.globalAllowBuilds).toEqual({ [TARBALL_SELECTOR]: true });

@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
@@ -484,6 +485,24 @@ describe(PnpmOptionsConfiguration.name, () => {
         testConfigPath
       };
     }
+
+    it('rejects approval preflight if the folder denies staging a copy despite allowing access', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
+      const before = await FileSystem.readFileAsync(testConfigPath);
+      // Windows access(W_OK) can succeed even when the ACL denies creating files.
+      await fs.promises.access(path.dirname(testConfigPath), fs.constants.W_OK);
+      const copy = jest
+        .spyOn(fs.promises, 'copyFile')
+        .mockRejectedValueOnce(new Error('EACCES: cannot create'));
+      try {
+        await expect(pnpmConfiguration._checkCanSaveAsync()).rejects.toThrow(/cannot be written.*EACCES/);
+      } finally {
+        copy.mockRestore();
+      }
+      await pnpmConfiguration._checkCanSaveAsync();
+      expect(FileSystem.readFolderItemNames(TEST_TEMP_FOLDER)).toEqual([path.basename(testConfigPath)]);
+      expect(await FileSystem.readFileAsync(testConfigPath)).toBe(before);
+    });
 
     it('saves a pnpm-config.json that has no $schema property and updates the loaded settings', async () => {
       const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });

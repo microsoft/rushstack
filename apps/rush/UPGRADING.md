@@ -17,7 +17,9 @@ the new field.
    records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
    `extends` unchanged. Use a separate file, not the common fallback or a symbolic or hard link to
    a shared file. Rush also checks whether the common configuration or another subspace inherits
-   the affected settings through `extends`. It checks before running PNPM and before each save.
+   the affected settings through `extends`. Before each save, Rush reloads `rush.json` and
+   `subspaces.json` to catch subspaces added or moved during the prompt. If Rush cannot determine
+   who inherits the policy, it blocks approvals and identifies the configuration to fix.
    Rush records only what PNPM changed, so an unrelated approval does not restore packages
    you removed from `globalAllowBuilds`. If you change the build policy while PNPM waits for
    answers, Rush stops instead of overwriting your changes. With PNPM 10.x and the
@@ -41,8 +43,9 @@ the new field.
    `pnpm-workspace.yaml` at every level of `pnpmWorkspaceSettings`, including objects in arrays.
    This also applies if the parent drops its settings. Before saving, Rush loads a copy from a private
    temporary folder and checks that the merged settings match the requested values. Each save
-   replaces `pnpm-config.json` with a completed copy in the same folder, so both the file and its
-   folder must be writable. If saving a PNPM 10 denial fails, previously saved approvals stay intact.
+   replaces `pnpm-config.json` with a completed copy in the same folder. Before running PNPM,
+   Rush checks that the file is writable and that it can create and remove a copy in that folder.
+   If saving a PNPM 10 denial fails, previously saved approvals stay intact.
    An explicit empty list or map is saved as such, because it is not the same as no setting.
    See the credential migration below for private registries.
 2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
