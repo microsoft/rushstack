@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Remove fs-extra from Rush's transitive dependency graph.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
