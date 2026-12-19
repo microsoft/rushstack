@@ -1167,6 +1167,10 @@ snapshots:
       }
     );
 
+    const rootedRepo = path
+      .join(__dirname, 'repo')
+      .replace(/^[a-z]:/i, '')
+      .replace(/\\/g, '/');
     it.each([
       ['8.15.9', 'link:../vendor/tool', 'link:../../common/vendor/tool', false],
       ['8.15.9', 'link:/vendor/tool', 'link:../../common/temp/vendor/tool', false],
@@ -1200,6 +1204,10 @@ snapshots:
         false
       ],
       ['12.4.0', 'link:\\vendor\\tool', 'link:../../common/temp/\\vendor\\tool', isWindows],
+      ['12.4.0', `file:${rootedRepo}/vendor/tool/`, 'file:../../vendor/tool', !isWindows],
+      ['12.5.1', `link:${rootedRepo}/./x/../tool`, 'link:../../x/../tool', !isWindows],
+      ['12.5.1', `link:${rootedRepo}/APPS/tool`, 'link:../../APPS/tool', !isWindows],
+      ['12.5.1', `link:${rootedRepo}/APPS/tool`, 'link:../tool', true],
       ['12.5.0', '\\vendor\\tool', '\\vendor\\tool', false],
       ['12.6.0', '\\vendor\\tool', '/vendor/tool', false],
       ['12.6.0', 'link:../vendor/tool', 'link:../../common/vendor/tool', false],
@@ -1212,8 +1220,19 @@ snapshots:
       ['12.6.0', 'link:C:/', isWindows ? 'link:C:/' : 'link:C:', false],
       ['12.6.0', 'link:~/vendor/tool/', 'link:~/vendor/tool', false],
       ['12.22.0', 'link:~/', 'link:~', false],
+      ['12.22.0', 'link:~//tool', 'link:~/tool', false],
+      ['12.22.0', 'link:~//tool', 'link:/tool', true],
       ['12.23.0', 'link:~/', 'link:~/', false],
       ['12.23.0', 'link:~/../tool/', 'link:~/../tool', false],
+      ['12.23.0', 'link:~//tool', 'link:~/tool', true],
+      ['12.23.0', 'link:~//tool', 'link:/tool', false],
+      ['12.23.0', 'link:~//', 'link:/', false],
+      ['12.23.0', 'file:~//x/../tool/', 'file:/tool', false],
+      ['12.24.0', 'link:~\\\\tool', 'link:/tool', false],
+      ['12.24.0', 'link:~///tool/', 'link:/tool', false],
+      ['12.22.0', 'link:~/C:/tool', 'link:~/C:/tool', false, 'link:C:/tool'],
+      ['12.23.0', 'link:~/C:/tool', isWindows ? 'link:C:/tool' : 'link:~/C:/tool', false, 'link:C:/tool'],
+      ['12.23.0', 'link:~/C:/tool', isWindows ? 'link:C:/tool' : 'link:~/C:/tool', true, 'link:~/C:/tool'],
       ['12.24.0', 'file:~\\vendor\\tool\\', 'file:~/vendor/tool', false],
       ['12.24.0', 'link:~/vendor/tool/', 'link:~/vendor/tool/', true],
       ['12.24.0', 'link:..\\vendor\\tool', 'link:../../common/vendor/tool', false],
@@ -1235,7 +1254,7 @@ snapshots:
       ['12.24.0', 'link:~\\vendor\\tool', 'link:~/vendor/tool', false]
     ] as const)(
       'checks PNPM %s override %s against importer specifier %s',
-      async (pnpmVersion, override, specifier, modified) => {
+      async (pnpmVersion, override, specifier, modified, resolution: string = specifier) => {
         const project: RushConfigurationProject = getMockRushProject();
         jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
         const subspace: Subspace = project.rushConfiguration.defaultSubspace;
@@ -1243,13 +1262,13 @@ snapshots:
           `
 lockfileVersion: '${pnpmVersion.startsWith('8.') ? '6.0' : '9.0'}'
 overrides:
-  typescript: '${override}'
+  typescript: ${JSON.stringify(override)}
 importers:
   ../../apps/foo:
     dependencies:
       tslib: { specifier: '~2.3.1', version: 2.3.1 }
     devDependencies:
-      typescript: { specifier: '${specifier}', version: '${specifier}' }
+      typescript: { specifier: '${specifier}', version: '${resolution}' }
 `,
           { subspaceHasNoProjects: false }
         );

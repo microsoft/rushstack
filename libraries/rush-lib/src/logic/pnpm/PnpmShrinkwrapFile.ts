@@ -332,9 +332,12 @@ function linkTargetMatches(
       resolveTarget(declared.replace(/^\/+(?=[a-z]:|[~./])/i, '')) === path.resolve(projectFolder, recorded)
     );
   }
+  // A drive after "~/" can remain in the specifier, but PNPM resolves it without the home prefix.
+  const driveAfterHome: RegExp = /^~\/(?=[a-z]:(?:\/|$))/i;
+  const reference: string = Path.convertToSlashes(recorded).replace(/^\.\//, '');
   return (
-    resolveTarget(declared.replace(/^\.\//, '')) ===
-    resolveTarget(Path.convertToSlashes(recorded).replace(/^\.\//, ''))
+    !driveAfterHome.test(reference) &&
+    resolveTarget(declared.replace(/^\.\//, '').replace(driveAfterHome, '')) === resolveTarget(reference)
   );
 }
 
@@ -346,13 +349,37 @@ function rebaseEarlyPnpm12Override(target: string, workspaceRoot: string, projec
   }
 
   // Before 12.6 PNPM dropped "." components but preserved ".." in the importer specifier.
-  // A rooted Windows path without a drive starts at the workspace drive's root.
-  const base: string = specifier.startsWith('/') ? path.parse(workspaceRoot).root : workspaceRoot;
-  const prefix: string = Path.convertToSlashes(path.relative(projectFolder, base));
-  return `${prefix}/${specifier}`
-    .split('/')
-    .filter((part) => part !== '' && part !== '.')
-    .join('/');
+  const parts: string[] = specifier.split('/').filter((part) => part !== '' && part !== '.');
+  if (specifier.startsWith('/')) {
+    // For a rooted Windows path without a drive, PNPM compares components case-sensitively.
+    const projectParts: string[] = projectFolder.slice(path.parse(projectFolder).root.length).split(path.sep);
+    let shared: number = 0;
+    while (shared < projectParts.length && projectParts[shared] === parts[shared]) {
+      shared++;
+    }
+    return [...projectParts.slice(shared).map(() => '..'), ...parts.slice(shared)].join('/');
+  }
+  const prefix: string = Path.convertToSlashes(path.relative(projectFolder, workspaceRoot));
+  return [prefix, ...parts].filter(Boolean).join('/');
+}
+
+function normalizePnpm12OverridePath(target: string, pnpmVersion: string): string {
+  // Joining "." drops trailing separators except at a native root.
+  if (target.startsWith('~/')) {
+    if (semver.lt(pnpmVersion, '12.23.0')) {
+      return path.posix.join(target, '.');
+    }
+    // From 12.23 PNPM joins the normalized remainder to "~", unless it is already absolute.
+    target = target.slice(2);
+    if (target.startsWith('/')) {
+      return path.posix.join(target, '.');
+    }
+    if (!path.isAbsolute(target)) {
+      const relativeTarget: string = path.posix.join(target, '.');
+      return relativeTarget === '.' ? '~/' : `~/${relativeTarget}`;
+    }
+  }
+  return Path.convertToSlashes(path.join(target, '.'));
 }
 
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
@@ -1392,14 +1419,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               expected = protocol + rebaseEarlyPnpm12Override(target, workspaceRoot, project.projectFolder);
             } else if ((!legacyLink && isAbsolute(target)) || (supportsBarePaths && /^~[\\/]/.test(target))) {
               if (portablePaths) {
-                // Joining "." drops trailing separators except at a native root. From 12.23
-                // PNPM also keeps the "~/" prefix outside the path being normalized.
-                if (target.startsWith('~/') && semver.gte(pnpmVersion, '12.23.0')) {
-                  const relativeTarget: string = path.posix.join('.', target.slice(2), '.');
-                  expected = `${protocol}~/${relativeTarget === '.' ? '' : relativeTarget}`;
-                } else {
-                  expected = protocol + Path.convertToSlashes(path.join(target, '.'));
-                }
+                expected = protocol + normalizePnpm12OverridePath(target, pnpmVersion);
               } else if (isBarePath) {
                 expected = Path.convertToSlashes(target);
               }
