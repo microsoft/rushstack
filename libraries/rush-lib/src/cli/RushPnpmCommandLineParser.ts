@@ -29,6 +29,7 @@ import { NodeJsCompatibility } from '../logic/NodeJsCompatibility';
 import { RushConstants } from '../logic/RushConstants';
 import { RushGlobalFolder } from '../api/RushGlobalFolder';
 import { PurgeManager } from '../logic/PurgeManager';
+import { acquireRepositoryLockAsync } from '../logic/RepositoryLockWait';
 import type { IBuiltInPluginConfiguration } from '../pluginFramework/PluginLoader/BuiltInPluginLoader';
 import type { BaseInstallManager } from '../logic/base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../logic/base/BaseInstallManagerTypes';
@@ -122,7 +123,7 @@ export class RushPnpmCommandLineParser {
   readonly #doRushUpdateAsyncOverride: (() => Promise<void>) | undefined;
   // The generated build settings as they were before PNPM ran "approve-builds"
   #approveBuildsBaseline: IBuildPolicySnapshot | undefined;
-  #approvalInputs: { rushJson: Buffer; subspacesJson: Buffer | undefined } | undefined;
+  readonly #approvalInputs: IApprovalInputs | undefined;
 
   private constructor(
     options: IRushPnpmCommandLineParserOptions,
@@ -139,6 +140,9 @@ export class RushPnpmCommandLineParser {
       this.#pnpmArgs = [];
       this.#commandName = testOptions.commandName;
       this.#subspace = testOptions.subspace;
+      if (this.#commandName === 'approve-builds') {
+        this.#approvalInputs = readApprovalInputs(this.#rushConfiguration.rushJsonFile);
+      }
       return;
     }
 
@@ -149,6 +153,12 @@ export class RushPnpmCommandLineParser {
     });
 
     initializeDotEnv(terminal, rushJsonFilePath);
+
+    // Reading the project manifests can take long enough for the repository configuration to change.
+    this.#pnpmArgs = process.argv.slice(process.argv[2] === '--subspace' ? 4 : 2);
+    if (rushJsonFilePath && this.#pnpmArgs[0] === 'approve-builds') {
+      this.#approvalInputs = readApprovalInputs(rushJsonFilePath);
+    }
 
     const rushConfiguration: RushConfiguration | undefined = rushJsonFilePath
       ? RushConfiguration.loadFromConfigurationFile(rushJsonFilePath)
@@ -181,7 +191,6 @@ export class RushPnpmCommandLineParser {
       );
     }
 
-    let pnpmArgs: string[] = [];
     let subspaceName: string = 'default';
 
     if (process.argv.indexOf('--subspace') >= 0) {
@@ -192,19 +201,7 @@ export class RushPnpmCommandLineParser {
       }
 
       subspaceName = process.argv[3];
-
-      // 0 = node.exe
-      // 1 = rush-pnpm
-      // 2 = --subspace
-      // 3 = <subspace_name>
-      pnpmArgs = process.argv.slice(4);
-    } else {
-      // 0 = node.exe
-      // 1 = rush-pnpm
-      pnpmArgs = process.argv.slice(2);
     }
-
-    this.#pnpmArgs = pnpmArgs;
 
     const subspace: Subspace = rushConfiguration.getSubspace(subspaceName);
     this.#subspace = subspace;
@@ -265,7 +262,7 @@ export class RushPnpmCommandLineParser {
       testOptions?.rushConfiguration ?? Object.create(RushConfiguration.prototype);
     const subspace: Subspace = testOptions?.subspace ?? Object.create(null);
     const parser: RushPnpmCommandLineParser = new RushPnpmCommandLineParser({}, terminal, false, {
-      commandName: '',
+      commandName: pnpmArgs[0] ?? '',
       doRushUpdateAsync: async () => {},
       rushConfiguration,
       subspace,
@@ -325,9 +322,22 @@ export class RushPnpmCommandLineParser {
     // promise exception), so we start with the assumption that the exit code is 1
     // and set it to 0 only on success.
     process.exitCode = 1;
-    if (this.#commandName === 'approve-builds') {
+    try {
+      if (this.#commandName !== 'approve-builds') {
+        await this.#executeAndSyncAsync();
+        return;
+      }
+
+      // Even "rush install --check-only" regenerates the files in which PNPM records its answers.
+      const { lock } = await acquireRepositoryLockAsync({
+        lockFolder: this.#rushConfiguration.commonTempFolder,
+        wait: undefined,
+        terminal: this.#terminal
+      });
+      if (!lock) {
+        throw new Error('Another Rush command is already running in this repository.');
+      }
       try {
-        this.#checkApprovalInputs();
         // The settings are merged with what the file has at this point, which the answers of PNPM must not
         // overwrite if the file is changed while PNPM waits for them, so load them before PNPM runs
         this.#subspace.getPnpmOptions();
@@ -335,22 +345,21 @@ export class RushPnpmCommandLineParser {
         this.#approveBuildsBaseline = await this.#readBuildPolicySnapshotAsync(
           this.#subspace.getSubspaceTempFolderPath()
         );
-      } catch (error) {
-        _reportError(error as Error, this.#terminal, this.#debugEnabled);
-        return;
+        await this.#executeAndSyncAsync();
+      } finally {
+        lock.release();
       }
+    } catch (error) {
+      // PNPM may have succeeded, but the command also needs to record and apply its decisions.
+      process.exitCode = 1;
+      _reportError(error as Error, this.#terminal, this.#debugEnabled);
     }
+  }
 
+  async #executeAndSyncAsync(): Promise<void> {
     await this.#executeAsync();
-
     if (process.exitCode === 0) {
-      try {
-        await this.#postExecuteAsync();
-      } catch (error) {
-        // PNPM already succeeded, but Rush could not record its result, so the command did not succeed
-        process.exitCode = 1;
-        _reportError(error as Error, this.#terminal, this.#debugEnabled);
-      }
+      await this.#postExecuteAsync();
     }
   }
 
@@ -515,7 +524,7 @@ export class RushPnpmCommandLineParser {
           break;
         }
         case 'approve-builds': {
-          this.#checkApprovalInputs();
+          this.#checkApprovalInputs('before PNPM could start');
           const semver: typeof import('semver') = await import('semver');
           /**
            * The "approve-builds" command was introduced in PNPM version 10.1.0
@@ -702,6 +711,9 @@ export class RushPnpmCommandLineParser {
       }
     }
 
+    if (this.#commandName === 'approve-builds') {
+      this.#checkApprovalInputs('before PNPM could start');
+    }
     try {
       const { exitCode } = await Utilities.executeCommandAsync({
         command: rushConfiguration.packageManagerToolFilename,
@@ -1229,37 +1241,32 @@ export class RushPnpmCommandLineParser {
     );
   }
 
-  // The in-process update uses the original tool versions and project graph, including injected
-  // dependencies from other subspaces. Snapshot both files before preflight and recheck before each save.
-  #checkApprovalInputs(): void {
-    const { rushJsonFile, commonRushConfigFolder } = this.#rushConfiguration;
-    const rushJson: Buffer = FileSystem.readFileToBuffer(rushJsonFile);
-    let subspacesJson: Buffer | undefined;
-    try {
-      subspacesJson = FileSystem.readFileToBuffer(
-        `${commonRushConfigFolder}/${RushConstants.subspacesConfigFilename}`
-      );
-    } catch (error) {
-      if (!FileSystem.isNotExistError(error as Error)) {
-        throw error;
-      }
-    }
-
+  #checkApprovalInputs(when: 'before PNPM could start' | 'while PNPM was running'): void {
     if (!this.#approvalInputs) {
-      this.#approvalInputs = { rushJson, subspacesJson };
-      return;
+      throw new Error('Missing the repository configuration snapshot for "approve-builds".');
     }
+    const { rushJson, subspacesJson } = readApprovalInputs(this.#rushConfiguration.rushJsonFile);
     if (!this.#approvalInputs.rushJson.equals(rushJson)) {
-      throw new Error(`${RushConstants.rushJsonFilename} changed while PNPM was running.`);
+      throw new Error(`${RushConstants.rushJsonFilename} changed ${when}.`);
     }
     const previous: Buffer | undefined = this.#approvalInputs.subspacesJson;
     if (previous ? !subspacesJson?.equals(previous) : subspacesJson !== undefined) {
-      throw new Error(`${RushConstants.subspacesConfigFilename} changed while PNPM was running.`);
+      throw new Error(`${RushConstants.subspacesConfigFilename} changed ${when}.`);
     }
   }
 
   #checkApprovalContext(current: RushConfiguration): void {
-    if (current.pnpmOptions.useWorkspaces !== this.#rushConfiguration.pnpmOptions.useWorkspaces) {
+    const original: RushConfiguration = this.#rushConfiguration;
+    if (
+      current.rushConfigurationJson.rushVersion !== original.rushConfigurationJson.rushVersion ||
+      current.packageManager !== original.packageManager ||
+      current.packageManagerToolVersion !== original.packageManagerToolVersion
+    ) {
+      throw new Error(
+        `The Rush version or package manager in ${RushConstants.rushJsonFilename} changed while PNPM was running.`
+      );
+    }
+    if (current.pnpmOptions.useWorkspaces !== original.pnpmOptions.useWorkspaces) {
       throw new Error('The "useWorkspaces" setting changed while PNPM was running.');
     }
 
@@ -1276,6 +1283,7 @@ export class RushPnpmCommandLineParser {
         `The projects or their folders in "${subspace.subspaceName}" changed while PNPM was running.`
       );
     }
+    this.#checkApprovalInputs('while PNPM was running');
   }
 
   // PNPM has already recorded its decisions, so even a failure to reload the file must say what to save.
@@ -1286,7 +1294,7 @@ export class RushPnpmCommandLineParser {
     saveAsync: () => Promise<void>
   ): Promise<void> {
     try {
-      this.#checkApprovalInputs();
+      this.#checkApprovalInputs('while PNPM was running');
       const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         this.#rushConfiguration.rushJsonFile
       );
@@ -1317,8 +1325,16 @@ export class RushPnpmCommandLineParser {
     this.#terminal.writeLine(Colorize.green('Running "rush update"'));
     this.#terminal.writeLine();
 
+    // Reload after saving so both the new policy and any catalog or injected manifest edits reach install.
+    let rushConfiguration: RushConfiguration = this.#rushConfiguration;
+    let subspace: Subspace = this.#subspace;
+    if (this.#commandName === 'approve-builds') {
+      rushConfiguration = RushConfiguration.loadFromConfigurationFile(rushConfiguration.rushJsonFile);
+      this.#checkApprovalContext(rushConfiguration);
+      subspace = rushConfiguration.getSubspace(subspace.subspaceName);
+    }
     const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
-    const purgeManager: PurgeManager = new PurgeManager(this.#rushConfiguration, rushGlobalFolder);
+    const purgeManager: PurgeManager = new PurgeManager(rushConfiguration, rushGlobalFolder);
     const installManagerOptions: IInstallManagerOptions = {
       debug: this.#debugEnabled,
       allowShrinkwrapUpdates: true,
@@ -1332,9 +1348,9 @@ export class RushPnpmCommandLineParser {
       variant: process.env[EnvironmentVariableNames.RUSH_VARIANT], // For `rush-pnpm`, only use the env var
       maxInstallAttempts: RushConstants.defaultMaxInstallAttempts,
       pnpmFilterArgumentValues: [],
-      selectedProjects: new Set(this.#rushConfiguration.projects),
+      selectedProjects: new Set(rushConfiguration.projects),
       checkOnly: false,
-      subspace: this.#subspace,
+      subspace,
       terminal: this.#terminal
     };
 
@@ -1344,7 +1360,7 @@ export class RushPnpmCommandLineParser {
     );
     const installManager: BaseInstallManager =
       await installManagerFactoryModule.InstallManagerFactory.getInstallManagerAsync(
-        this.#rushConfiguration,
+        rushConfiguration,
         rushGlobalFolder,
         purgeManager,
         installManagerOptions
@@ -1355,6 +1371,33 @@ export class RushPnpmCommandLineParser {
       await purgeManager.startDeleteAllAsync();
     }
   }
+}
+
+interface IApprovalInputs {
+  rushJson: Buffer;
+  subspacesJson: Buffer | undefined;
+}
+
+// The first snapshot precedes RushConfiguration itself, so derive the common folder from rush.json.
+function readApprovalInputs(rushJsonFile: string): IApprovalInputs {
+  const rushJson: Buffer = FileSystem.readFileToBuffer(rushJsonFile);
+  const commonRushConfigFolder: string = path.join(
+    path.dirname(rushJsonFile),
+    RushConstants.commonFolderName,
+    'config',
+    'rush'
+  );
+  let subspacesJson: Buffer | undefined;
+  try {
+    subspacesJson = FileSystem.readFileToBuffer(
+      path.join(commonRushConfigFolder, RushConstants.subspacesConfigFilename)
+    );
+  } catch (error) {
+    if (!FileSystem.isNotExistError(error as Error)) {
+      throw error;
+    }
+  }
+  return { rushJson, subspacesJson };
 }
 
 interface IPnpmWorkspaceYamlCatalogs {
