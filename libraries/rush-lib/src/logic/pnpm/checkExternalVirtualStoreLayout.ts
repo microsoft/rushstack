@@ -58,8 +58,11 @@ async function usesGlobalVirtualStoreAsync(
   if (typeof enabled === 'boolean') {
     return enabled;
   }
-  // Without an explicit setting, only the canonical links directory indicates a shared store.
-  // PNPM 10 doesn't record the setting, and a private virtual store can also be configured there.
+  // On PNPM 10 even a private store can be named storeDir/links. Without a successful
+  // Rush installation confirming the global setting, keep the resize check enabled.
+  if (version?.startsWith('10.') && installedWithGlobalVirtualStore !== true) {
+    return false;
+  }
   return (
     installedWithGlobalVirtualStore !== false &&
     typeof installed.storeDir === 'string' &&

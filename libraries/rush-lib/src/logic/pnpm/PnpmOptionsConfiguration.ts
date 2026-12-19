@@ -18,7 +18,7 @@ const BUILD_POLICY_GUIDANCE: string =
   'For PNPM 10.x, use "globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them. ' +
   'For PNPM 11 and newer, use "globalAllowBuilds".';
 
-/** PNPM can rewrite unchanged patch paths as absolute paths during a patch command. */
+/** PNPM may remove relative path segments or make paths absolute when rewriting unchanged patches. */
 export function normalizePatchedDependencies(
   patchedDependencies: Record<string, string> | undefined,
   commonTempFolder: string
@@ -26,10 +26,10 @@ export function normalizePatchedDependencies(
   if (!patchedDependencies) return undefined;
   const normalized: Record<string, string> = {};
   for (const [dependency, patchPath] of Object.entries(patchedDependencies)) {
-    normalized[dependency] =
-      path.isAbsolute(patchPath) && Path.isUnder(patchPath, commonTempFolder)
-        ? Path.convertToSlashes(path.relative(commonTempFolder, patchPath))
-        : patchPath;
+    const absolutePath: string = path.resolve(commonTempFolder, patchPath);
+    normalized[dependency] = Path.isUnder(absolutePath, commonTempFolder)
+      ? Path.convertToSlashes(path.relative(commonTempFolder, absolutePath))
+      : patchPath;
   }
   return normalized;
 }
@@ -786,6 +786,12 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   ): Promise<void> {
     if (onlyBuiltDependencies && this.#json.globalAllowBuilds) {
       throw new Error('Cannot add globalOnlyBuiltDependencies to a configuration with globalAllowBuilds.');
+    }
+    if (onlyBuiltDependencies && this.#json.globalNeverBuiltDependencies) {
+      throw new Error(
+        'PNPM 10 cannot use globalOnlyBuiltDependencies and globalNeverBuiltDependencies together. ' +
+          'Resolve the build policy in pnpm-config.json before retrying approve-builds.'
+      );
     }
     this.#json.globalOnlyBuiltDependencies = onlyBuiltDependencies;
     await JsonFile.saveAsync(this.#json, this.#getJsonFilenameOrThrow(), {

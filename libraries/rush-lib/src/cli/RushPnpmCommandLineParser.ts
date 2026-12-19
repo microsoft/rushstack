@@ -95,16 +95,19 @@ function _getCommandIndex(args: readonly string[], pnpmVersion: string): number 
       // Older PNPM versions can resolve these as project scripts.
       return index;
     }
-    if (PNPM_OPTIONS_WITH_VALUE.has(arg)) {
-      index += args[index + 1] === '--' ? 1 : 2;
+    // PNPM can reinterpret a value such as "-C" as another option, or "=--" as a separator.
+    // Leave ambiguous operands to the unresolved-command check below.
+    const operand: string | undefined = args[index + 1];
+    if (PNPM_OPTIONS_WITH_VALUE.has(arg) && (operand === '--' || !operand?.startsWith('-'))) {
+      index += operand === '--' ? 1 : 2;
     } else if (PNPM_PREFIX_FLAGS.has(arg)) {
       // PNPM accepts an explicit boolean, including after a shorthand such as "-w true".
-      index += args[index + 1] === 'true' || args[index + 1] === 'false' ? 2 : 1;
+      index += operand === 'true' || operand === 'false' ? 2 : 1;
     } else if (
       RUSH_PNPM_DISPATCH_COMMANDS.has(arg) ||
       // PNPM prints help or its version for these, even before a nested command.
       (!separated && INFORMATIONAL_FLAG.test(arg)) ||
-      /^--(?:filter|filter-prod|dir|reporter|config\.reporter|loglevel|color|config\.color)=/.test(arg)
+      /^--(?:filter|filter-prod|dir|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/.test(arg)
     ) {
       expectVersion ||= arg === 'with';
       index++;
@@ -150,7 +153,7 @@ function _isInformationalRequest(args: readonly string[], commandIndex: number):
   // Leave less familiar spellings to PNPM and compare its actual settings before syncing.
   for (let i: number = commandIndex + 1; i < args.length; i++) {
     const arg: string = args[i];
-    if (arg === '--') return false;
+    if (arg === '--' || arg.endsWith('=--')) return false;
     if (PNPM_OPTIONS_WITH_VALUE.has(arg) && args[i + 1] !== '--') {
       i++;
     } else if (INFORMATIONAL_FLAG.test(arg)) {
@@ -490,6 +493,15 @@ export class RushPnpmCommandLineParser {
   async #executeAndSyncAsync(): Promise<void> {
     const commandName: string | undefined = this.#commandName;
     const folder: string = this.#subspace.getSubspaceTempFolderPath();
+    // A previous process may have stopped during its follow-up install. Recover under the
+    // repository lock, before PNPM needs state.json or creates a new edit directory.
+    const recoveredEdits: boolean = await FileSystem.existsAsync(this.#patchEditsBackup);
+    if (recoveredEdits) {
+      await this.#restorePatchEditsAsync();
+      this.#terminal.writeWarningLine(
+        'Recovered PNPM patch edits from an interrupted installation. Run "rush update" if the lockfile still needs refreshing.'
+      );
+    }
     const workspaceFilename: string = `${folder}/${RushConstants.pnpmWorkspaceFileName}`;
     const generatedFiles: Map<string, string | undefined> = new Map();
     let before: IPnpmSyncSettings | undefined;
@@ -513,7 +525,7 @@ export class RushPnpmCommandLineParser {
     try {
       await this.#executeAsync();
       if (process.exitCode === 0) {
-        await this.#postExecuteAsync(before);
+        await this.#postExecuteAsync(before, recoveredEdits);
         completed = true;
       }
     } finally {
@@ -918,7 +930,7 @@ export class RushPnpmCommandLineParser {
       : pnpmOptions;
   }
 
-  async #postExecuteAsync(before?: IPnpmSyncSettings): Promise<void> {
+  async #postExecuteAsync(before?: IPnpmSyncSettings, recoveredEdits: boolean = false): Promise<void> {
     const commandName: string | undefined = this.#commandName;
     if (!commandName) {
       return;
@@ -934,19 +946,25 @@ export class RushPnpmCommandLineParser {
           this.#getRequiredPnpmOptions(),
           subspaceTempFolder
         );
-        const previous: Record<string, string> | undefined = before
-          ? before.patchedDependencies
-          : pnpmOptions.globalPatchedDependencies;
+        const current: Record<string, string> | undefined = normalizePatchedDependencies(
+          pnpmOptions.globalPatchedDependencies,
+          subspaceTempFolder
+        );
+        const previous: Record<string, string> | undefined = before ? before.patchedDependencies : current;
         if (
           before &&
           Objects.areDeepEqual(previous, patchedDependencies) &&
           Objects.areDeepEqual(before.patchFiles, patchFiles)
         ) {
+          // A retry can produce the identical patch after persistence but before the lockfile refresh.
+          if (recoveredEdits && commandName === 'patch-commit') {
+            await this.#doRushUpdateAsync();
+          }
           break;
         }
 
         const rushPnpmPatchesFolder: string = this.#subspace.getSubspacePnpmPatchesFolderPath();
-        const updated: Record<string, string> = { ...pnpmOptions.globalPatchedDependencies };
+        const updated: Record<string, string> = { ...current };
         for (const [name, file] of Object.entries(previous ?? {})) {
           if (patchedDependencies?.[name] === undefined && updated[name] === file) {
             delete updated[name];
@@ -955,32 +973,12 @@ export class RushPnpmCommandLineParser {
         for (const [name, file] of Object.entries(patchedDependencies ?? {})) {
           if (previous?.[name] !== file) updated[name] = file;
         }
-        if (!Objects.areDeepEqual(pnpmOptions.globalPatchedDependencies ?? {}, updated)) {
+        if (!Objects.areDeepEqual(current ?? {}, updated)) {
           pnpmOptions.updateGlobalPatchedDependencies(Object.keys(updated).length ? updated : undefined);
         }
         await _applyPatchFilesAsync(rushPnpmPatchesFolder, before?.patchFiles, patchFiles);
 
-        // A clean Rush update recycles node_modules, including the edit directories and state.json
-        // that PNPM needs to retry patch-commit. Preserve the entire edit session, not the packages.
-        const edits: string = `${subspaceTempFolder}/${RushConstants.nodeModulesFolderName}/.pnpm_patches`;
-        const backup: string = `${subspaceTempFolder}/.pnpm_patches.rush-backup`;
-        const preserveEdits: boolean =
-          commandName === 'patch-commit' && (await FileSystem.existsAsync(edits));
-        if (preserveEdits) {
-          await FileSystem.moveAsync({ sourcePath: edits, destinationPath: backup, overwrite: false });
-        }
-        try {
-          await this.#doRushUpdateAsync();
-        } finally {
-          if (preserveEdits) {
-            await FileSystem.moveAsync({
-              sourcePath: backup,
-              destinationPath: edits,
-              ensureFolderExists: true,
-              overwrite: false
-            });
-          }
-        }
+        await this.#doRushUpdateAsync();
 
         this.#terminal.writeWarningLine(
           `Rush refreshed the ${RushConstants.pnpmConfigFilename}, shrinkwrap file and patch files under the ` +
@@ -1110,7 +1108,49 @@ export class RushPnpmCommandLineParser {
     }
   }
 
+  get #patchEditsFolder(): string {
+    return `${this.#subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm_patches`;
+  }
+
+  get #patchEditsBackup(): string {
+    return `${this.#subspace.getSubspaceTempFolderPath()}/.pnpm_patches.rush-backup`;
+  }
+
+  async #restorePatchEditsAsync(): Promise<void> {
+    if (await FileSystem.existsAsync(this.#patchEditsFolder)) {
+      throw new Error(
+        `Cannot restore "${this.#patchEditsBackup}" because "${this.#patchEditsFolder}" also exists. ` +
+          'Reconcile the two patch edit folders before retrying. Rush has kept both.'
+      );
+    }
+    await FileSystem.moveAsync({
+      sourcePath: this.#patchEditsBackup,
+      destinationPath: this.#patchEditsFolder,
+      ensureFolderExists: true,
+      overwrite: false
+    });
+  }
+
   async #doRushUpdateAsync(): Promise<void> {
+    // Any follow-up install can recycle node_modules, including unrelated edits and PNPM's state.json.
+    const preserveEdits: boolean = await FileSystem.existsAsync(this.#patchEditsFolder);
+    if (preserveEdits) {
+      await FileSystem.moveAsync({
+        sourcePath: this.#patchEditsFolder,
+        destinationPath: this.#patchEditsBackup,
+        overwrite: false
+      });
+    }
+    try {
+      await this.#runInstallAsync();
+    } finally {
+      if (preserveEdits) {
+        await this.#restorePatchEditsAsync();
+      }
+    }
+  }
+
+  async #runInstallAsync(): Promise<void> {
     if (this.#doRushUpdateAsyncOverride) {
       await this.#doRushUpdateAsyncOverride();
       return;

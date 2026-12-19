@@ -666,6 +666,7 @@ importers:
       'update --full',
       'install with cached modules restored by a hook',
       'PNPM 10 private links',
+      'missing marker with PNPM 10 private links',
       'restored PNPM 10 private links'
     ])(
       'preserves the previous installation when PNPM 12 refuses an external store resize during %s',
@@ -673,6 +674,7 @@ importers:
         const { config, subspace, installedLockfile, flag } = await prepareVariantSwitchAsync();
         const temp: string = subspace.getSubspaceTempFolderPath();
         const privateLinks = command.endsWith('private links');
+        const missingMarker = command.startsWith('missing marker');
         const store: string = privateLinks ? `${temp}/store/links` : `${temp}/external`;
         await FileSystem.ensureFolderAsync(`${store}/old-package`);
         const restoreModules: boolean = command.includes('restored');
@@ -695,6 +697,9 @@ importers:
           await writeManifestAsync();
         }
         const previousFlag: string = await FileSystem.readFileAsync(flag.path);
+        if (missingMarker) {
+          await FileSystem.deleteFileAsync(flag.path);
+        }
         const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
         const fullUpgrade: boolean = command === 'update --full' || (privateLinks && !restoreModules);
         const settings: Record<string, unknown> = {
@@ -727,7 +732,7 @@ importers:
         await expect(manager.doInstallAsync()).rejects.toThrow('virtualStoreDirMaxLength from 60 to 120');
         expect(install).not.toHaveBeenCalled();
         expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-        if (restoreModules) {
+        if (restoreModules || missingMarker) {
           expect(await FileSystem.existsAsync(flag.path)).toBe(false);
         } else {
           expect(await FileSystem.readFileAsync(flag.path)).toBe(previousFlag);

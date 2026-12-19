@@ -28,8 +28,9 @@ the new field.
    reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
    Rush checks for an in-place external store resize before starting the PNPM 12 install. This includes
    layouts restored from a cache by a `beforeInstall` plugin. If Rush refuses the resize, it keeps
-   the previous temporary lockfile, installed variant and success flag. Do not rely on this check
-   after removing the install metadata.
+   the previous temporary lockfile, installed variant and success flag. For a PNPM 10 installation,
+   Rush still checks `storeDir/links` if `last-install.flag` is missing: a private virtual store
+   can also use that path. Do not rely on this check after removing `.modules.yaml`.
    PNPM 12 can report a successful frozen install and create the new folders while dependencies
    still point at the old ones. Recreating only the subspace's
    `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
@@ -112,14 +113,20 @@ behind a prefix, put the command first, for example `rush-pnpm update --latest` 
 options between `pm` and `update`. The `upgrade` alias syncs catalog changes back to `pnpm-config.json`
 just like `update` and `up`. Rush applies only the entries PNPM changed on top of the current
 `pnpm-config.json`, preserving unrelated edits, including edits saved while PNPM was running.
-If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
-Rush restores the generated inputs, including pending approvals, and preserves patch edits across a
-clean follow-up install. Editing an existing patch updates only the changed files and mappings.
-On PNPM 11 and newer, saving a build approval migrates legacy build lists to `globalAllowBuilds`.
-Undecided packages stay pending. If the follow-up install fails after saving approvals, Rush keeps the
-latest pending list. Approve any newly reported packages as appropriate, or fix the error and run
-`rush update` to finish the installation.
 Help and version requests do not copy stale patch, approval or catalog settings back to the configuration.
+
+If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
+Rush restores the generated inputs, including pending approvals. On PNPM 10, resolve any conflict
+between `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` before retrying. On PNPM 11
+and newer, saving approvals migrates legacy build lists to `globalAllowBuilds`, keeping unrelated
+denials. Undecided packages stay pending. If the follow-up install fails after saving approvals, Rush
+keeps the latest pending list. Review newly reported packages or fix the error and run `rush update`.
+
+Patch commands update only changed files and mappings. Open patch edits survive clean follow-up
+installs triggered by patches, approvals or catalog updates. If a follow-up install is interrupted,
+`rush-pnpm` restores the edits on the next run. If both `.pnpm_patches.rush-backup` and
+`node_modules/.pnpm_patches` exist in the subspace's temp folder, Rush stops rather than overwrite
+newer work. Reconcile both folders, including `state.json`, before retrying.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

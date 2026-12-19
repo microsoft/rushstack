@@ -72,12 +72,14 @@ export function getEffectiveAllowBuilds({
   globalOnlyBuiltDependencies,
   globalNeverBuiltDependencies
 }: PnpmOptionsConfiguration): Record<string, boolean> | undefined {
-  if (globalAllowBuilds || (!globalOnlyBuiltDependencies && !globalNeverBuiltDependencies)) {
+  if (!globalOnlyBuiltDependencies && !globalNeverBuiltDependencies) {
     return globalAllowBuilds;
   }
+  // An explicit decision takes precedence over a legacy denial for the same package.
   return Object.fromEntries([
     ...(globalOnlyBuiltDependencies ?? []).map((pkg) => [pkg, true]),
-    ...(globalNeverBuiltDependencies ?? []).map((pkg) => [pkg, false])
+    ...(globalNeverBuiltDependencies ?? []).map((pkg) => [pkg, false]),
+    ...Object.entries(globalAllowBuilds ?? {})
   ]);
 }
 
