@@ -505,6 +505,7 @@ export interface ICreateOperationsContext {
     readonly phaseSelection: ReadonlySet<IPhase>;
     readonly projectConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration>;
     readonly projectSelection: ReadonlySet<RushConfigurationProject>;
+    readonly remainderArgs?: ReadonlyArray<string>;
     readonly rushConfiguration: RushConfiguration;
 }
 
