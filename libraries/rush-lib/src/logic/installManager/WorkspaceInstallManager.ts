@@ -577,7 +577,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             subspace,
             variant,
             overrides,
-            !!linkExclusion
+            shrinkwrapFile.getEffectiveLinkExclusion(linkExclusion)
           )
         ) {
           shrinkwrapWarnings.push(

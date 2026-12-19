@@ -121,10 +121,15 @@ describe(WorkspaceInstallManager.name, () => {
       delete process.env.npm_config_userconfig;
       delete process.env.NPM_CONFIG_USERCONFIG;
       delete process.env.PNPM_CONFIG_HOME;
+      delete process.env.PNPM_CONFIG_GLOBAL_PNPMFILE;
+      delete process.env.PNPM_CONFIG_PNPMFILE;
+      delete process.env.npm_config_global_pnpmfile;
+      delete process.env.npm_config_pnpmfile;
       delete process.env.npm_config_globalconfig;
       delete process.env.npm_config_prefix;
       delete process.env.npm_config_workspace_prefix;
       delete process.env.MISSING_SCOPE;
+      delete process.env.MISSING_ROOT;
       delete process.env.NOT_SET;
       delete process.env.UNSET_GLOB;
       delete process.env.DESTDIR;
@@ -319,13 +324,27 @@ describe(WorkspaceInstallManager.name, () => {
       ['11.29.0', 'interpolated', true],
       ['12.24.0', 'interpolated', false],
       ['10.27.0', 'kebab', false],
-      ['10.27.0', 'plugin', true],
-      ['10.27.0', 'ignored-plugin', false],
+      ['10.27.0', 'plugin', undefined],
+      ['10.27.0', 'ignored-plugin', undefined],
+      ['10.34.9', 'object-plugin', undefined],
+      ['10.27.0', 'pnpmfile-array', undefined],
+      ['10.27.0', 'global-pnpmfile', undefined],
+      ['10.27.0', 'rush-pnpmfile', false],
+      ['11.29.0', 'environment-pnpmfile', undefined],
+      ['12.24.0', 'environment-pnpmfile', undefined],
       ['10.27.0', 'bootstrap', false],
+      ['9.15.9', 'quoted-false', false],
+      ['10.27.0', 'quoted-false', false],
+      ['10.27.0', 'quoted-true', true],
+      ['11.29.0', 'padded', false],
+      ['12.8.0', 'padded', true],
+      ['12.24.0', 'padded', true],
       ['12.14.0', 'include', false],
       ['12.15.0', 'include', true],
       ['12.24.0', 'wildcard', true],
-      ['12.24.0', 'include-env', false]
+      ['12.24.0', 'include-env', false],
+      ['12.24.0', 'config-include', undefined],
+      ['12.24.0', 'config-include-env', false]
     ] as const)('checks PNPM %s %s exclusion even without links', async (pnpmVersion, source, expected) => {
       process.env.NPM_CONFIG_CHECK_EXCLUDE = 'true';
       process.env.CHECK_EXCLUDE = 'false';
@@ -360,10 +379,34 @@ describe(WorkspaceInstallManager.name, () => {
       } else if (source === 'bootstrap') {
         npmrcText = 'exclude-links-from-lockfile=false\nuse-node-version=20.19.0';
         workspaceSettings.configDependencies = { 'other-config': '1.0.0+sha512-YQ==' };
-      } else if (source === 'plugin' || source === 'ignored-plugin') {
+      } else if (source === 'plugin' || source === 'ignored-plugin' || source === 'object-plugin') {
+        // The plugin is not installed. Validation must not install it or assume its setting.
         npmrcText = 'exclude-links-from-lockfile=false';
-        workspaceSettings.configDependencies = { [plugin]: '1.0.0+sha512-YQ==' };
+        workspaceSettings.configDependencies = {
+          [plugin]:
+            source === 'object-plugin'
+              ? { tarball: 'https://example.invalid/plugin.tgz', integrity: '1.0.0+sha512-YQ==' }
+              : '1.0.0+sha512-YQ=='
+        };
         workspaceSettings.ignorePnpmfile = source === 'ignored-plugin';
+      } else if (source === 'pnpmfile-array' || source === 'global-pnpmfile' || source === 'rush-pnpmfile') {
+        npmrcText = {
+          'pnpmfile-array': 'exclude-links-from-lockfile=false\npnpmfile[]=../../settings.cjs',
+          'global-pnpmfile': 'exclude-links-from-lockfile=false\nglobal-pnpmfile=../../settings.cjs',
+          'rush-pnpmfile': 'pnpmfile=.pnpmfile.cjs\nglobal-pnpmfile=./global-pnpmfile.cjs'
+        }[source];
+      } else if (source === 'environment-pnpmfile') {
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = `${tempFolderPath}/settings.cjs`;
+      } else if (source === 'quoted-false' || source === 'quoted-true') {
+        npmrcText = `exclude-links-from-lockfile="${expected}" ${source === 'quoted-false' ? '#' : ';'} keep`;
+      } else if (source === 'padded') {
+        process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = ' true\r\n';
+      } else if (source === 'config-include' || source === 'config-include-env') {
+        workspaceSettings.configDependencies = { 'shared-config': '1.0.0+sha512-YQ==' };
+        workspaceSettings.include = { 'shared-config': ['excludeLinksFromLockfile'] };
+        if (source === 'config-include-env') {
+          process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'false';
+        }
       } else if (source === 'include' || source === 'wildcard' || source === 'include-env') {
         workspaceSettings.include = {
           './settings.yaml': source === 'wildcard' ? '*' : ['excludeLinksFromLockfile']
@@ -408,16 +451,6 @@ describe(WorkspaceInstallManager.name, () => {
           'excludeLinksFromLockfile: true'
         );
       }
-      if (source === 'plugin' || source === 'ignored-plugin') {
-        const folder = `${workingDirectory}/node_modules/.pnpm-config/${plugin}`;
-        await JsonFile.saveAsync({ name: plugin, version: '1.0.0' }, `${folder}/package.json`, {
-          ensureFolderExists: true
-        });
-        await FileSystem.writeFileAsync(
-          `${folder}/pnpmfile.cjs`,
-          'exports.hooks = { updateConfig: async config => ({ ...config, excludeLinksFromLockfile: true }) };'
-        );
-      }
       if (npmrcText) {
         await FileSystem.writeFileAsync(`${workingDirectory}/.npmrc`, npmrcText);
       }
@@ -446,13 +479,116 @@ describe(WorkspaceInstallManager.name, () => {
           lockfile,
           npmrcText
         );
-        const stale = recorded !== undefined && recorded !== expected;
+        // Rush leaves settings that hooks or config dependencies may change to PNPM's own check.
+        const stale = expected !== undefined && recorded !== undefined && recorded !== expected;
         expect(shrinkwrapWarnings).toEqual(
           stale ? [expect.stringContaining('excludeLinksFromLockfile')] : []
         );
         expect(shrinkwrapIsUpToDate).toBe(!stale);
       }
       expect(query).not.toHaveBeenCalled();
+    });
+
+    (process.platform === 'win32' ? it.each : it.skip.each)([
+      ['11.0.6', '%ROOT%', false],
+      ['11.29.0', '%ROOT%', true],
+      ['11.29.0', '%ROOTDIR%', true],
+      ['12.24.0', '%ROOTDIR%', true],
+      [
+        '11.29.0',
+        '%MISSING_ROOT%',
+        'XDG_CONFIG_HOME contains an unexpanded environment variable: %MISSING_ROOT%'
+      ],
+      ['12.24.0', '%ROOTDIR%-%MISSING_ROOT%', 'unexpanded environment variable: %MISSING_ROOT%']
+    ] as const)(
+      'expands PNPM %s Windows config directory %s as PNPM does',
+      async (pnpmVersion, configHome, expected) => {
+        await FileSystem.writeFileAsync(
+          `${tempFolderPath}/config/pnpm/config.yaml`,
+          'excludeLinksFromLockfile: true',
+          { ensureFolderExists: true }
+        );
+        const configuration = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          environmentVariables: {
+            XDG_CONFIG_HOME: { value: configHome, override: true },
+            ROOTDIR: { value: '%ROOT%', override: true },
+            ROOT: { value: `${tempFolderPath}/config`, override: true }
+          }
+        });
+        configuration.defaultSubspace
+          .getRepoState()
+          .refreshState(configuration, configuration.defaultSubspace);
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            settings: { excludeLinksFromLockfile: true },
+            importers: {
+              '.': {},
+              '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
+              '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } },
+              '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
+            }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        const result = createInstallManager(configuration, false).prepareCommonTempForTestAsync(
+          configuration.defaultSubspace,
+          lockfile,
+          ''
+        );
+        if (typeof expected === 'string') {
+          await expect(result).rejects.toThrow(expected);
+        } else {
+          await expect(result).resolves.toEqual({
+            shrinkwrapIsUpToDate: expected,
+            shrinkwrapWarnings: expected ? [] : [expect.stringContaining('excludeLinksFromLockfile')]
+          });
+        }
+      }
+    );
+
+    it('checks links using the recorded setting when an updateConfig hook may change it', async () => {
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = `${tempFolderPath}/settings.cjs`;
+      const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
+      configuration.defaultSubspace.getRepoState().refreshState(configuration, configuration.defaultSubspace);
+      const project = configuration.projectsByName.get('a')!;
+      const link = 'link:../new';
+      jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+        name: 'a',
+        version: '1.0.0',
+        dependencies: { ms: link }
+      });
+      const manager = createInstallManager(configuration, false);
+      const retained = { dependencies: { ms: { specifier: link, version: link } } };
+      for (const [recorded, importer, upToDate] of [
+        [true, {}, true],
+        [false, retained, true],
+        [false, {}, false]
+      ] as const) {
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            settings: { excludeLinksFromLockfile: recorded },
+            importers: {
+              '.': {},
+              '../../../a': importer,
+              '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } },
+              '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
+            }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        const { shrinkwrapIsUpToDate, shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(
+          configuration.defaultSubspace,
+          lockfile,
+          ''
+        );
+        expect(shrinkwrapIsUpToDate).toBe(upToDate);
+        expect(shrinkwrapWarnings).toEqual(
+          upToDate ? [] : ['Dependencies of project "a" do not match the current shrinkwrap.']
+        );
+      }
     });
 
     it.each(['npm_config_userconfig', 'npm_config_exclude_links_from_lockfile'])(

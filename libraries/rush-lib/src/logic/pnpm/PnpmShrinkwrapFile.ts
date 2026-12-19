@@ -1017,6 +1017,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return configured !== undefined && recorded != null && recorded !== configured;
   }
 
+  /** PNPM filters links by the setting's truthiness. If Rush cannot determine it, PNPM checks the recorded value. */
+  public getEffectiveLinkExclusion(configured: PnpmLinkExclusion | undefined): boolean {
+    return !!(configured === undefined
+      ? this.#shrinkwrapJson.settings?.excludeLinksFromLockfile
+      : configured);
+  }
+
   public override async isWorkspaceProjectModifiedAsync(
     project: RushConfigurationProject,
     subspace: Subspace,
@@ -1210,9 +1217,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         if (this.isLinkExclusionModified(configured)) {
           return true;
         }
-        excludeLinksFromLockfile = !!(configured === undefined
-          ? this.#shrinkwrapJson.settings?.excludeLinksFromLockfile
-          : configured);
+        excludeLinksFromLockfile = this.getEffectiveLinkExclusion(configured);
       }
 
       const shadowedDevDependencies: Set<string> = new Set();
