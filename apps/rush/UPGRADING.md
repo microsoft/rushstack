@@ -84,9 +84,11 @@ default lockfile is current. Repositories without named variants keep their exis
 To remove all of the variants, refresh the default installation first; once the last variant is removed,
 the default installation needs one more `rush update`.
 
-`rush install --check-only` no longer selects an installed variant. In repositories using subspaces,
+`rush install --check-only` no longer selects an installed variant, and `rush install --resolution-only`
+no longer selects one or deletes installed packages. In repositories using subspaces,
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
-The first install in each subspace after upgrading replaces older flags with a clean install, even if
+The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
+resolution-only run, replaces older flags with a clean install, even if
 no variants are currently configured. This prevents reuse of a named installation after switching
 branches or removing the last variant. If an update stops partway through, the next install can tell
 which subspaces still need to switch variants.

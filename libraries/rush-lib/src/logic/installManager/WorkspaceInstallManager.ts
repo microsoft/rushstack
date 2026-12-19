@@ -855,7 +855,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           installArgs.push('--filter', arg);
         }
       }
-      await runPnpmAsync(installArgs, { checkLockfile });
+      await runPnpmAsync(installArgs, { checkLockfile, recycleOnRetry: !options.resolutionOnly });
       checkLockfile?.();
     };
 

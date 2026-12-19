@@ -182,7 +182,8 @@ export abstract class BaseInstallManager {
       npmrcHash,
       projectImpactGraphIsUpToDate,
       variantIsUpToDate,
-      finishPreparationAsync
+      finishPreparationAsync,
+      validateAfterHook
     } = await this.prepareAsync(subspace, variant, projectImpactGraphGenerator);
 
     if (this.options.checkOnly) {
@@ -267,12 +268,12 @@ export abstract class BaseInstallManager {
         }
       }
 
-      if (finishPreparationAsync) {
+      if (validateAfterHook) {
         // A plugin can change the package manager configuration. Recheck it before replacing any
         // lockfiles, switching the installed variant, or clearing the previous install marker.
         await this.options.beforeInstallAsync?.(subspace);
-        await finishPreparationAsync();
       }
+      await finishPreparationAsync?.();
 
       if (!resolutionOnly) {
         // Delete the successful install file to indicate the install transaction has started
@@ -284,7 +285,7 @@ export abstract class BaseInstallManager {
       }
 
       // Give plugins an opportunity to act before invoking the installation process
-      if (!finishPreparationAsync && this.options.beforeInstallAsync !== undefined) {
+      if (!validateAfterHook && this.options.beforeInstallAsync !== undefined) {
         await this.options.beforeInstallAsync(subspace);
       }
 
@@ -295,8 +296,8 @@ export abstract class BaseInstallManager {
       }
 
       await Promise.all([
-        // Perform the actual install
-        this.installAsync(cleanInstall, subspace),
+        // Perform the actual install. Resolution doesn't install packages, so keep the existing ones.
+        this.installAsync(cleanInstall && !resolutionOnly, subspace),
         // If allowed, generate the project impact graph
         allowShrinkwrapUpdates ? projectImpactGraphGenerator?.generateAsync() : undefined
       ]);
@@ -319,6 +320,7 @@ export abstract class BaseInstallManager {
         }
       }
     } else {
+      await finishPreparationAsync?.();
       // eslint-disable-next-line no-console
       console.log('Installation is already up-to-date.');
     }
@@ -492,6 +494,7 @@ export abstract class BaseInstallManager {
     projectImpactGraphIsUpToDate: boolean;
     variantIsUpToDate: boolean;
     finishPreparationAsync?: () => Promise<void>;
+    validateAfterHook?: boolean;
   }> {
     const terminal: ITerminal = this._terminal;
     const { allowShrinkwrapUpdates } = this.options;
@@ -753,15 +756,13 @@ export abstract class BaseInstallManager {
     let variantIsUpToDate: boolean = false;
     let finishPreparationAsync: (() => Promise<void>) | undefined;
     if (!this.options.checkOnly) {
-      if (validateAfterHookAsync) {
-        // A stale lockfile already requires installation, regardless of the current variant.
-        finishPreparationAsync = async () => {
-          await validateAfterHookAsync();
-          await this.#syncInstallStateAsync(subspace, variant, shrinkwrapFile);
-        };
-      } else {
-        variantIsUpToDate = await this.#syncInstallStateAsync(subspace, variant, shrinkwrapFile);
-      }
+      variantIsUpToDate = await this.#isInstalledVariantCurrentAsync(variant);
+      // Don't replace the temporary lockfiles or switch the installed variant until every check
+      // that keeps the previous installation (and its success marker) has passed.
+      finishPreparationAsync = async () => {
+        await validateAfterHookAsync?.();
+        await this.#syncInstallStateAsync(subspace, variant, shrinkwrapFile);
+      };
     }
 
     return {
@@ -769,36 +770,51 @@ export abstract class BaseInstallManager {
       npmrcHash,
       projectImpactGraphIsUpToDate,
       variantIsUpToDate,
-      finishPreparationAsync
+      finishPreparationAsync,
+      // A plugin can change the package manager configuration, so recheck it after the hook.
+      validateAfterHook: !!validateAfterHookAsync
     };
+  }
+
+  async #isInstalledVariantCurrentAsync(variant: string | undefined): Promise<boolean> {
+    if (this.options.skipVariantUpdate) {
+      // The subspace's last-install flag checks its own variant.
+      return true;
+    }
+    try {
+      const { variant: installedVariant }: ICurrentVariantJson = await JsonFile.loadAsync(
+        this.rushConfiguration.currentVariantJsonFilePath
+      );
+      return installedVariant === (variant ?? null);
+    } catch {
+      return false;
+    }
   }
 
   async #syncInstallStateAsync(
     subspace: Subspace,
     variant: string | undefined,
     shrinkwrapFile: BaseShrinkwrapFile | undefined
-  ): Promise<boolean> {
+  ): Promise<void> {
     this.#syncTempShrinkwrap(subspace, variant, shrinkwrapFile);
-    if (this.options.skipVariantUpdate) {
-      // The subspace's last-install flag checks its own variant.
-      return true;
+    if (this.options.skipVariantUpdate || this.options.resolutionOnly) {
+      // Resolution alone doesn't install the variant.
+      return;
     }
 
     // Bulk scripts use this file to select the installed lockfile.
     const currentVariantJson: ICurrentVariantJson = { variant: variant ?? null };
-    const variantIsUpToDate: boolean = !(await JsonFile.saveAsync(
+    const variantChanged: boolean = await JsonFile.saveAsync(
       currentVariantJson,
       this.rushConfiguration.currentVariantJsonFilePath,
       { onlyIfChanged: true }
-    ));
+    );
     this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
 
-    if (!variantIsUpToDate && !variant && this.rushConfiguration.variants.size > 0) {
+    if (variantChanged && !variant && this.rushConfiguration.variants.size > 0) {
       this._terminal.writeLine();
       this._terminal.writeLine(Colorize.bold('Using the default variant for installation.'));
     }
-
-    return variantIsUpToDate;
   }
 
   /**

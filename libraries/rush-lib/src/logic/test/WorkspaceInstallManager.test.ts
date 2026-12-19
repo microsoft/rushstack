@@ -403,7 +403,7 @@ importers:
       return { config, subspace, installedLockfile };
     }
 
-    it.each(['missing lockfile', 'successful check-only'])(
+    it.each(['missing lockfile', 'successful check-only', 'store path mismatch'])(
       'preserves the installed variant and lockfiles on a %s',
       async (scenario) => {
         const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
@@ -413,20 +413,55 @@ importers:
           allowShrinkwrapUpdates: false,
           checkOnly
         });
-        if (checkOnly) {
+        if (scenario === 'missing lockfile') {
+          await expect(manager.doInstallAsync()).rejects.toThrow(AlreadyReportedError);
+        } else {
           await FileSystem.writeFileAsync(
             subspace.getCommittedShrinkwrapFilePath('canary'),
             installedInjectedLockfile
           );
-          await manager.doInstallAsync();
-        } else {
-          await expect(manager.doInstallAsync()).rejects.toThrow(AlreadyReportedError);
+          if (checkOnly) {
+            await manager.doInstallAsync();
+          } else {
+            // The previous installation used another store, so its success marker is kept.
+            const flag: string = `${subspace.getSubspaceTempFolderPath()}/last-install.flag`;
+            await JsonFile.saveAsync(
+              { packageManager: 'pnpm', storePath: `${config.rushJsonFolder}/store` },
+              flag
+            );
+            await expect(manager.doInstallAsync()).rejects.toThrow('store path does not match');
+            expect(await FileSystem.existsAsync(flag)).toBe(true);
+          }
         }
         expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
         expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
       }
     );
+
+    it('keeps the installed packages and variant after resolving another variant', async () => {
+      const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
+      subspace.getRepoState().refreshState(config, subspace, 'canary');
+      await FileSystem.writeFileAsync(
+        subspace.getCommittedShrinkwrapFilePath('canary'),
+        installedInjectedLockfile
+      );
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+
+      // Without a success marker, a real installation would start from a clean node_modules folder.
+      await createInstallManager(config, subspace, 'canary', {
+        allowShrinkwrapUpdates: false,
+        resolutionOnly: true
+      }).doInstallAsync();
+
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(install.mock.calls[0][0].args).toContain('--resolution-only');
+      expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
+      expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
+      expect(await FileSystem.existsAsync(`${subspace.getSubspaceTempFolderPath()}/last-install.flag`)).toBe(
+        false
+      );
+    });
 
     it.each(['before', 'during'])(
       'preserves the installed variant and lockfiles when writes are disabled %s the full update hook',

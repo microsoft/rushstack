@@ -802,13 +802,15 @@ importers:
       injected?: boolean;
       closure?: boolean;
       pnpmVersion?: string;
+      resolutionOnly?: boolean;
     }
 
     function createManager({
       frozen = false,
       injected = false,
       closure = false,
-      pnpmVersion = '12.15.0'
+      pnpmVersion = '12.15.0',
+      resolutionOnly = false
     }: IFilteredInstallOptions = {}): TestWorkspaceInstallManager {
       const projects = ['app', 'lib'].map((name) => ({ packageName: name, projectFolder: name }));
       for (const { packageName } of projects) {
@@ -861,7 +863,8 @@ importers:
           networkConcurrency: undefined,
           collectLogFile: false,
           variant: undefined,
-          maxInstallAttempts: 2
+          maxInstallAttempts: 2,
+          resolutionOnly
         }
       );
     }
@@ -916,23 +919,31 @@ importers:
 
     it.each([
       { retried: 'validation', recycled: false },
-      { retried: 'installation', recycled: true }
-    ])('recycles node_modules only to retry the $retried', async ({ retried, recycled }) => {
-      jest.spyOn(console, 'error').mockImplementation(() => undefined);
-      const manager: TestWorkspaceInstallManager = createManager();
-      const installed: string = `${path.dirname(TEMP_SHRINKWRAP_PATH)}/node_modules/.modules.yaml`;
-      FileSystem.writeFile(installed, '{}', { ensureFolderExists: true });
-      let failed: boolean = false;
-      const run = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async ({ args }) => {
-        if (!failed && args.includes('--lockfile-only') === (retried === 'validation')) {
-          failed = true;
-          throw new Error('transient failure');
-        }
-      });
-      await manager.runAsync();
-      expect(run).toHaveBeenCalledTimes(3);
-      expect(FileSystem.exists(installed)).toBe(!recycled);
-    });
+      { retried: 'installation', recycled: true },
+      { retried: 'resolution', recycled: false, resolutionOnly: true, pnpmVersion: '10.27.0' }
+    ])(
+      'recycles node_modules only to retry the $retried',
+      async ({ retried, recycled, resolutionOnly, pnpmVersion }) => {
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const manager: TestWorkspaceInstallManager = createManager({ resolutionOnly, pnpmVersion });
+        const installed: string = `${path.dirname(TEMP_SHRINKWRAP_PATH)}/node_modules/.modules.yaml`;
+        FileSystem.writeFile(installed, '{}', { ensureFolderExists: true });
+        let failed: boolean = false;
+        const run = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async ({ args }) => {
+          if (!failed && args.includes('--lockfile-only') === (retried === 'validation')) {
+            failed = true;
+            throw new Error('transient failure');
+          }
+        });
+        await manager.runAsync();
+        // Only PNPM 12.15 and newer validate filtered installs separately.
+        expect(run).toHaveBeenCalledTimes(resolutionOnly ? 2 : 3);
+        expect(run.mock.calls.some(([{ args }]) => args.includes('--resolution-only'))).toBe(
+          !!resolutionOnly
+        );
+        expect(FileSystem.exists(installed)).toBe(!recycled);
+      }
+    );
 
     it.each([false, true])(
       'refuses lockfile drift before materialization or retry (retry=%s)',
@@ -967,6 +978,15 @@ importers:
       installLockfile: COMMITTED_SHRINKWRAP,
       filtered: false,
       legacyMarker: 'before variant tracking',
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'legacy subspace install and resolution-only checks',
+      installLockfile: COMMITTED_SHRINKWRAP,
+      filtered: false,
+      legacyMarker: 'before variant tracking',
+      resolutionOnly: true,
       markerExists: true,
       reruns: true
     },
@@ -1023,6 +1043,7 @@ importers:
       installLockfile,
       filtered,
       legacyMarker,
+      resolutionOnly,
       markerExists,
       reruns,
       installedVariant,
@@ -1089,7 +1110,11 @@ importers:
           { packageName: 'project', projectFolder, subspace } as RushConfigurationProject
         ])
       };
-      const createManager = (allowShrinkwrapUpdates: boolean, isFiltered: boolean): LifecycleInstallManager =>
+      const createManager = (
+        allowShrinkwrapUpdates: boolean,
+        isFiltered: boolean,
+        isResolutionOnly: boolean = false
+      ): LifecycleInstallManager =>
         new LifecycleInstallManager(
           rushConfiguration,
           {} as RushGlobalFolder,
@@ -1097,6 +1122,7 @@ importers:
           {
             ...commonOptions,
             allowShrinkwrapUpdates,
+            resolutionOnly: isResolutionOnly,
             variant: allowShrinkwrapUpdates ? nextVariant : installedVariant,
             pnpmFilterArgumentValues: isFiltered ? ['project'] : []
           }
@@ -1113,9 +1139,20 @@ importers:
         await install.doInstallAsync();
         expect(install.installCount).toBe(1);
       }
-      expect(await FileSystem.existsAsync(`${path.dirname(TEMP_SHRINKWRAP_PATH)}/last-install.flag`)).toBe(
-        markerExists
-      );
+      const flagPath: string = `${path.dirname(TEMP_SHRINKWRAP_PATH)}/last-install.flag`;
+      expect(await FileSystem.existsAsync(flagPath)).toBe(markerExists);
+
+      if (resolutionOnly) {
+        // Resolution doesn't install packages, so it must keep them and leave the marker to a real install.
+        const flag: string = await FileSystem.readFileAsync(flagPath);
+        for (let i: number = 0; i < 2; i++) {
+          const check: LifecycleInstallManager = createManager(false, false, true);
+          check.nextShrinkwrap = installLockfile;
+          await check.doInstallAsync();
+          expect(check.cleanInstalls).toEqual([false]);
+        }
+        expect(await FileSystem.readFileAsync(flagPath)).toEqual(flag);
+      }
 
       const update: LifecycleInstallManager = createManager(true, false);
       update.nextShrinkwrap = RESOLVED_SHRINKWRAP;

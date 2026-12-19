@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Fix `rush install` and `rush install --check-only` accepting stale PNPM catalogs. Preserve the installed variant during checks, track it per subspace, and prevent `rush update` from keeping or deleting a lockfile when PNPM 9 or newer is configured not to write it. Repositories using both installation variants and injected dependencies must run `rush update` for the default installation and `rush update --variant <name>` for each named variant once after upgrading.",
+      "comment": "Fix `rush install` and `rush install --check-only` accepting stale PNPM catalogs. Preserve the installed variant and packages during checks, resolution-only installs and refused installations, track the installed variant per subspace, and prevent `rush update` from keeping or deleting a lockfile when PNPM 9 or newer is configured not to write it. Repositories using both installation variants and injected dependencies must run `rush update` for the default installation and `rush update --variant <name>` for each named variant once after upgrading.",
       "type": "patch"
     }
   ],
