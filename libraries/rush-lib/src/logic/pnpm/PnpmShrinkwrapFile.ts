@@ -1392,7 +1392,14 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               expected = protocol + rebaseEarlyPnpm12Override(target, workspaceRoot, project.projectFolder);
             } else if ((!legacyLink && isAbsolute(target)) || (supportsBarePaths && /^~[\\/]/.test(target))) {
               if (portablePaths) {
-                expected = protocol + Path.convertToSlashes(path.normalize(target));
+                // Joining "." drops trailing separators except at a native root. From 12.23
+                // PNPM also keeps the "~/" prefix outside the path being normalized.
+                if (target.startsWith('~/') && semver.gte(pnpmVersion, '12.23.0')) {
+                  const relativeTarget: string = path.posix.join('.', target.slice(2), '.');
+                  expected = `${protocol}~/${relativeTarget === '.' ? '' : relativeTarget}`;
+                } else {
+                  expected = protocol + Path.convertToSlashes(path.join(target, '.'));
+                }
               } else if (isBarePath) {
                 expected = Path.convertToSlashes(target);
               }
