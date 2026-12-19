@@ -1592,7 +1592,15 @@ export class FileSystem {
    */
   public static async getRealPathAsync(linkPath: string): Promise<string> {
     return await _wrapExceptionAsync(() => {
-      return fsPromises.realpath(linkPath);
+      return new Promise<string>((resolve, reject) => {
+        fs.realpath(linkPath, (error, resolvedPath) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve(resolvedPath);
+          }
+        });
+      });
     });
   }
 
