@@ -741,6 +741,18 @@
       "shouldPublish": false
     },
     {
+      "packageName": "heft-storybook-v10-test",
+      "projectFolder": "build-tests/heft-storybook-v10-test",
+      "reviewCategory": "tests",
+      "shouldPublish": false
+    },
+    {
+      "packageName": "heft-storybook-v11-test",
+      "projectFolder": "build-tests/heft-storybook-v11-test",
+      "reviewCategory": "tests",
+      "shouldPublish": false
+    },
+    {
       "packageName": "heft-storybook-v6-react-tutorial",
       "projectFolder": "build-tests-samples/heft-storybook-v6-react-tutorial",
       "reviewCategory": "tests",
