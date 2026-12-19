@@ -1,0 +1,509 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+import * as semver from 'semver';
+
+import { FileSystem, Import, PackageName, Path } from '@rushstack/node-core-library';
+import type { ITerminal } from '@rushstack/terminal';
+
+import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
+import type { RushConfiguration } from '../../api/RushConfiguration';
+import type { Subspace } from '../../api/Subspace';
+import { Utilities } from '../../utilities/Utilities';
+import { InstallHelpers } from '../installManager/InstallHelpers';
+import { RushConstants } from '../RushConstants';
+import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
+
+// JS PNPM compares the scalar strictly, but filters links by its truthiness.
+// eslint-disable-next-line @rushstack/no-new-null
+export type PnpmLinkExclusion = boolean | string | number | null;
+
+const ini: typeof import('ini') = Import.lazy('ini', require);
+const yaml: typeof import('js-yaml') = Import.lazy('js-yaml', require);
+const settingName: 'excludeLinksFromLockfile' = 'excludeLinksFromLockfile';
+const npmrcName: 'exclude-links-from-lockfile' = 'exclude-links-from-lockfile';
+type Settings = Record<string, unknown>;
+class UnresolvedVariableError extends Error {}
+
+interface IIncludedSetting {
+  value?: unknown;
+  // The setting comes from a config dependency, which may not be installed yet.
+  unknown: boolean;
+  hooks: boolean;
+}
+
+/**
+ * Resolve the install setting once per workspace, without running PNPM. Even `pnpm config list`
+ * can install config dependencies and Node. Returns undefined if Rush cannot determine the
+ * setting, for example because an updateConfig hook or a config dependency may change it.
+ * PNPM itself then verifies the recorded setting during installation.
+ * Standalone importer checks have no prepared .npmrc and can fall back to the recorded setting.
+ */
+export async function getPnpmLinkExclusionAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  npmrcText?: string,
+  terminal?: ITerminal
+): Promise<PnpmLinkExclusion | undefined> {
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  const major: number = semver.major(version);
+  const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+  const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
+    suppressOutput: true,
+    npmrcFolder: npmrcText === undefined ? undefined : workingDirectory
+  });
+  const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
+    InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration);
+  const env: NodeJS.ProcessEnv = executionOptions.keepEnvironment
+    ? environment
+    : Utilities.createEnvironmentForRushCommand({
+        initialEnvironment: environment,
+        preserveNpmUserConfig: executionOptions.preserveNpmUserConfig
+      });
+
+  const workspace: Settings = semver.gte(version, '10.6.0')
+    ? (getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings ?? {})
+    : {};
+  const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
+  let value: unknown;
+  let npmrc: Settings = {};
+  let globalSettings: Settings = {};
+  if (npmrcText !== undefined && major >= 8) {
+    if (major < 11) {
+      const configDir: string = path.resolve(workingDirectory, getConfigDir(version, env, home));
+      npmrc = await readNpmrcAsync(npmrcText, env, version, workingDirectory, home, configDir, terminal);
+      value = npmrc[npmrcName];
+    } else if (major === 11 || semver.gte(version, '12.22.0')) {
+      const configDir: string = path.resolve(workingDirectory, getConfigDir(version, env, home));
+      const globalFile: string = path.join(configDir, 'config.yaml');
+      if (await FileSystem.existsAsync(globalFile)) {
+        globalSettings = await readYamlAsync(globalFile);
+        value = getYamlSetting(globalSettings, version, env);
+      }
+    }
+  }
+
+  // Rush sorts top-level workspace keys before PNPM expands them. The last spelling wins.
+  const local: unknown = getYamlSetting(workspace, version, env, true);
+  if (local !== undefined) {
+    value = local;
+  }
+  let unknown: boolean = false;
+  let hooks: boolean = false;
+  if (workspace.include && semver.gte(version, '12.15.0')) {
+    const included: IIncludedSetting = await readIncludedSettingAsync(
+      workspace,
+      workingDirectory,
+      version,
+      env
+    );
+    ({ unknown, hooks } = included);
+    if (included.value !== undefined) {
+      value = included.value;
+    }
+  }
+  // Rush normalizes both prefixes to uppercase. Earlier PNPM 11 enumerates only lowercase keys.
+  if (semver.gte(version, '11.0.6')) {
+    // Unlike PNPM 11, PNPM 12 trims the value.
+    const override: string | undefined =
+      major >= 12
+        ? env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE?.trim()
+        : env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
+    if (override === 'true' || override === 'false') {
+      value = override === 'true';
+      unknown = false;
+    }
+  }
+  if (value === undefined && npmrcText !== undefined) {
+    value = false;
+  }
+  // Read everything first, so that invalid configuration is still reported.
+  if (
+    unknown ||
+    (semver.gte(version, '10.8.0') &&
+      (hooks || hasConfigHooks(rushConfiguration, workspace, npmrc, globalSettings, workingDirectory, env)))
+  ) {
+    return undefined;
+  }
+  if (value == null || typeof value === 'boolean' || typeof value === 'string' || typeof value === 'number') {
+    return value;
+  }
+  throw new Error(`Invalid PNPM "${settingName}" setting.`);
+}
+
+const pnpmfileSettings: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
+
+function isPnpmfileSetting(key: string): boolean {
+  return pnpmfileSettings.has(key.replace(/[-_]/g, '').toLowerCase());
+}
+
+/**
+ * Since PNPM 10.8, updateConfig hooks can change any setting. Rush's generated pnpmfile shims
+ * have no updateConfig hook, so only other pnpmfiles and config dependency plugins matter.
+ */
+function hasConfigHooks(
+  rushConfiguration: RushConfiguration,
+  workspace: Settings,
+  npmrc: Settings,
+  globalSettings: Settings,
+  cwd: string,
+  env: NodeJS.ProcessEnv
+): boolean {
+  const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
+  const shims: string[] = [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename].map((filename) =>
+    path.join(cwd, filename)
+  );
+  const isUserPnpmfile = (value: unknown): boolean =>
+    Array.isArray(value)
+      ? value.some(isUserPnpmfile)
+      : !!value &&
+        (typeof value !== 'string' || !shims.some((shim) => Path.isEqual(path.resolve(cwd, value), shim)));
+  const hasUserPnpmfile = (settings: Settings, expandKeys: boolean = false): boolean =>
+    Object.keys(settings).some(
+      (key) => isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key])
+    );
+
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  const { configDependencies } = workspace;
+  return (
+    // The legacy .npmrc view already includes the npm_config_* environment overrides.
+    hasUserPnpmfile(npmrc) ||
+    hasUserPnpmfile(globalSettings) ||
+    hasUserPnpmfile(workspace, semver.satisfies(version, '>=10.7.0 <12')) ||
+    Object.keys(env).some(
+      (name) => /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) && isUserPnpmfile(env[name])
+    ) ||
+    (semver.gte(version, '10.13.0') &&
+      isMapping(configDependencies) &&
+      Object.keys(configDependencies).some(
+        (name) =>
+          name.startsWith('pnpm-plugin-') ||
+          name.startsWith('@pnpm/plugin-') ||
+          name.includes('/pnpm-plugin-')
+      ))
+  );
+}
+
+function getConfigDir(version: string, env: NodeJS.ProcessEnv, home: string): string {
+  // PNPM 11.28.1 and 12.8 expand nested Windows %NAME% references in directory variables.
+  const expand: (name: string) => string =
+    process.platform === 'win32' && semver.satisfies(version, '>=11.28.1 <12 || >=12.8.0')
+      ? (name: string): string => expandWindowsDirectory(name, env)
+      : (name: string): string => env[name] ?? '';
+  if (env.PNPM_CONFIG_HOME && semver.gte(version, '12.23.0')) {
+    return expand('PNPM_CONFIG_HOME');
+  }
+  if (env.XDG_CONFIG_HOME || (env.XDG_CONFIG_HOME === '' && semver.satisfies(version, '>=12 <12.24'))) {
+    return path.join(expand('XDG_CONFIG_HOME'), 'pnpm');
+  }
+  if (process.platform === 'win32' && env.LOCALAPPDATA) {
+    return path.join(expand('LOCALAPPDATA'), 'pnpm', 'config');
+  }
+  return path.join(home, process.platform === 'darwin' ? 'Library/Preferences' : '.config', 'pnpm');
+}
+
+interface IWindowsVariableReference {
+  name: string;
+  before: string;
+  after: string;
+}
+
+function findWindowsVariable(value: string): IWindowsVariableReference | undefined {
+  for (let start: number = value.indexOf('%'); start !== -1; start = value.indexOf('%', start + 1)) {
+    const end: number = value.indexOf('%', start + 1);
+    if (end === -1) {
+      return undefined;
+    }
+    const name: string = value.slice(start + 1, end);
+    if (/^[\w\-.() ]+$/.test(name) && !name.startsWith(' ') && !name.endsWith(' ')) {
+      return { name, before: value.slice(0, start), after: value.slice(end + 1) };
+    }
+  }
+  return undefined;
+}
+
+function expandWindowsDirectory(variableName: string, env: NodeJS.ProcessEnv): string {
+  let current: string = env[variableName] ?? '';
+  const seen: Set<string> = new Set();
+  while (findWindowsVariable(current) && !seen.has(current) && seen.size < 32) {
+    seen.add(current);
+    const next: string | undefined = substituteWindowsVariables(current, env);
+    if (next === undefined) {
+      break;
+    }
+    current = next;
+  }
+  const remaining: IWindowsVariableReference | undefined = findWindowsVariable(current);
+  if (remaining) {
+    throw new Error(`${variableName} contains an unexpanded environment variable: %${remaining.name}%`);
+  }
+  return current;
+}
+
+function substituteWindowsVariables(value: string, env: NodeJS.ProcessEnv): string | undefined {
+  const maxLength: number = 32767;
+  let next: string = '';
+  let rest: string = value;
+  let changed: boolean = false;
+  let reference: IWindowsVariableReference | undefined;
+  while ((reference = findWindowsVariable(rest))) {
+    next += reference.before;
+    rest = reference.after;
+    const upperName: string = reference.name.toUpperCase();
+    const key: string | undefined = Object.prototype.hasOwnProperty.call(env, reference.name)
+      ? reference.name
+      : Object.keys(env).find((candidate) => candidate.toUpperCase() === upperName);
+    const replacement: string | undefined = key === undefined ? undefined : env[key];
+    if (replacement === undefined) {
+      next += `%${reference.name}%`;
+      continue;
+    }
+    if (next.length + replacement.length > maxLength) {
+      return undefined;
+    }
+    next += replacement;
+    changed = true;
+  }
+  next += rest;
+  return changed && next.length <= maxLength ? next : undefined;
+}
+
+function isMapping(value: unknown): value is Settings {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+async function readYamlAsync(filename: string): Promise<Settings> {
+  const text: string = await FileSystem.readFileAsync(filename);
+  let settings: unknown;
+  try {
+    settings = yaml.load(text) ?? {};
+  } catch (error) {
+    if (!(error instanceof yaml.YAMLException)) {
+      throw error;
+    }
+    // YAML diagnostics can contain lines from a user configuration file.
+    throw new Error(`Unable to parse PNPM configuration in "${filename}".`);
+  }
+  if (!isMapping(settings)) {
+    throw new Error(`Expected a mapping in "${filename}".`);
+  }
+  return settings;
+}
+
+function getYamlSetting(
+  settings: Settings,
+  version: string,
+  env: NodeJS.ProcessEnv,
+  sortKeys: boolean = false
+): unknown {
+  const rust: boolean = semver.major(version) >= 12;
+  let value: unknown = settings[settingName];
+  if (!rust && semver.gte(version, '10.7.0')) {
+    const keys: string[] = Object.keys(settings);
+    for (const key of sortKeys ? keys.sort() : keys) {
+      if (expandSetting(key, env) === settingName) {
+        value = settings[key];
+      }
+    }
+  }
+  if (typeof value === 'string' && semver.satisfies(version, '>=10.7.0 <12 || >=12.7.0')) {
+    value = expandSetting(value, env, rust);
+  }
+  if (!rust) {
+    return value;
+  }
+  if (value == null || typeof value === 'boolean') {
+    return value ?? undefined;
+  }
+  if (value !== 'true' && value !== 'false') {
+    throw new Error(`PNPM requires a boolean for "pnpmWorkspaceSettings.${settingName}".`);
+  }
+  return value === 'true';
+}
+
+async function readIncludedSettingAsync(
+  workspace: Settings,
+  cwd: string,
+  version: string,
+  env: NodeJS.ProcessEnv
+): Promise<IIncludedSetting> {
+  if (!isMapping(workspace.include)) {
+    throw new Error('Expected a mapping for "include" in pnpm-workspace.yaml.');
+  }
+  const result: IIncludedSetting = { unknown: false, hooks: false };
+  let claimed: boolean = false;
+  const claim = (): void => {
+    if (claimed || Object.hasOwn(workspace, settingName)) {
+      throw new Error(`Multiple sources own "${settingName}" in pnpm-workspace.yaml.`);
+    }
+    claimed = true;
+  };
+  for (const [source, keys] of Object.entries(workspace.include)) {
+    const all: boolean = keys === '*';
+    const names: unknown[] = Array.isArray(keys) ? keys : [];
+    const owns: boolean = all || names.includes(settingName);
+    const pnpmfiles: boolean =
+      all || names.some((name) => typeof name === 'string' && isPnpmfileSetting(name));
+    if (!owns && !pnpmfiles) {
+      continue;
+    }
+    if (/^\.\.?\//.test(source) && /\.ya?ml$/.test(source)) {
+      const settings: Settings = await readYamlAsync(path.resolve(cwd, source));
+      if (
+        Object.keys(settings).some(
+          (key) => isPnpmfileSetting(key) && (all || names.includes(key)) && settings[key] != null
+        )
+      ) {
+        result.hooks = true;
+      }
+      if (owns && (!all || Object.hasOwn(settings, settingName))) {
+        claim();
+        result.value = getYamlSetting(settings, version, env);
+      }
+    } else if (
+      PackageName.isValidName(source) &&
+      isMapping(workspace.configDependencies) &&
+      Object.hasOwn(workspace.configDependencies, source)
+    ) {
+      // Never install config dependencies while validating. PNPM checks their settings itself.
+      result.hooks ||= pnpmfiles;
+      if (owns) {
+        if (!all) {
+          claim();
+        }
+        result.unknown = true;
+      }
+    } else if (owns) {
+      throw new Error(`Invalid PNPM configuration source for "${settingName}".`);
+    }
+  }
+  return result;
+}
+
+// @pnpm/npm-conf decodes quoted JSON, then boolean literals, and then substitutes variables.
+// An interpolated "false" is a string.
+function parseNpmrcFields(fields: Settings, env: NodeJS.ProcessEnv): Settings {
+  const parsed: Settings = Object.create(null);
+  for (const [rawKey, rawValue] of Object.entries(fields)) {
+    const key: string = expandSetting(rawKey, env);
+    let value: unknown = rawValue;
+    if (typeof rawValue === 'string') {
+      let text: string = rawValue.trim();
+      if (/^".*"$/.test(text)) {
+        try {
+          text = JSON.parse(text);
+        } catch {
+          // Do not expose the value, which might be a credential.
+          throw new Error(`Unable to parse the PNPM "${key}" setting.`);
+        }
+      }
+      if (text === 'true' || text === 'false' || text === 'null') {
+        value = JSON.parse(text);
+      } else if (text === 'undefined') {
+        value = undefined;
+      } else if (!text && key === npmrcName) {
+        value = true;
+      } else {
+        value = expandSetting(text, env);
+      }
+    }
+    parsed[key] = value;
+  }
+  return parsed;
+}
+
+async function readNpmrcAsync(
+  projectText: string,
+  env: NodeJS.ProcessEnv,
+  version: string,
+  cwd: string,
+  home: string,
+  configDir: string,
+  terminal: ITerminal | undefined
+): Promise<Settings> {
+  const overrides: Settings = Object.create(null);
+  for (const [name, value] of Object.entries(env)) {
+    if (value && /^npm_config_/i.test(name)) {
+      const key: string = name.slice('npm_config_'.length).toLowerCase().replace(/_/g, '-');
+      overrides[key] = key === 'hoist-pattern' || key === 'public-hoist-pattern' ? [value] : value;
+    }
+  }
+  // Invalid environment overrides are fatal, but a bad file is skipped as a whole.
+  const environment: Settings = parseNpmrcFields(overrides, env);
+  const readAsync = async (filename: string, text?: string): Promise<Settings> => {
+    try {
+      return parseNpmrcFields(ini.parse(text ?? (await FileSystem.readFileAsync(filename))), env);
+    } catch (error) {
+      if (error instanceof UnresolvedVariableError) {
+        terminal?.writeWarningLine(`Ignoring "${filename}" because an environment variable is undefined.`);
+      } else if (!FileSystem.isNotExistError(error) && error.code !== 'EISDIR') {
+        terminal?.writeWarningLine(`Unable to read "${filename}" while checking "${settingName}".`);
+      }
+      return {};
+    }
+  };
+  const resolve = (value: unknown, fallback: string): string =>
+    typeof value !== 'string' || !value
+      ? fallback
+      : /^~[\\/]/.test(value)
+        ? path.resolve(home, value.slice(2))
+        : path.resolve(cwd, value);
+
+  const project: Settings = await readAsync(path.join(cwd, '.npmrc'), projectText);
+  const prefix: string = resolve(environment['workspace-prefix'] ?? project['workspace-prefix'], cwd);
+  const workspace: Settings = Path.isEqual(prefix, cwd) ? {} : await readAsync(path.join(prefix, '.npmrc'));
+  const local: Settings = { ...workspace, ...project, ...environment };
+  // npm-conf 3.0.3 snapshots trusted paths before loading the project and workspace.
+  const trustedPaths: boolean = semver.gte(version, '10.34.3');
+  const userPath: string = resolve(
+    (trustedPaths ? environment : local).userconfig,
+    path.join(home, '.npmrc')
+  );
+  const user: Settings = await readAsync(userPath);
+  const paths: Settings = trustedPaths ? environment : { ...user, ...local };
+  const nodeDir: string = path.dirname(process.execPath);
+  const nodePrefix: string =
+    process.platform === 'win32' ? nodeDir : path.join(env.DESTDIR || '', path.dirname(nodeDir));
+  const globalPrefix: string = resolve(paths.prefix, env.PREFIX || nodePrefix);
+  const globalPath: string = resolve(paths.globalconfig, path.resolve(cwd, globalPrefix, 'etc/npmrc'));
+  return {
+    ...(await readAsync(path.join(configDir, 'rc'))),
+    ...(await readAsync(globalPath)),
+    ...user,
+    ...local
+  };
+}
+
+function expandSetting(value: string, env: NodeJS.ProcessEnv, supportOptional: boolean = false): string {
+  return value.replace(/(\\*)\$\{([^${}]+)\}/g, (token: string, escapes: string, expression: string) => {
+    const prefix: string = escapes.slice(0, Math.floor(escapes.length / 2));
+    if (escapes.length % 2) {
+      return prefix + token.slice(escapes.length);
+    }
+    const optional: boolean = supportOptional && /^[^?-]+\?$/.test(expression);
+    const match: RegExpMatchArray | null = expression.match(/^(?<name>[^:-]+)(?::?-(?<fallback>.+))?$/);
+    const name: string = optional ? expression.slice(0, -1) : (match?.groups?.name ?? expression);
+    const fallback: string | undefined = optional ? '' : match?.groups?.fallback;
+    // A copied environment loses the case-insensitive lookup of Windows process.env.
+    let replacement: string | undefined = Object.prototype.hasOwnProperty.call(env, name)
+      ? env[name]
+      : undefined;
+    if (replacement === undefined && process.platform === 'win32') {
+      const upperName: string = name.toUpperCase();
+      const key: string | undefined = Object.keys(env).find(
+        (candidate) => candidate.toUpperCase() === upperName
+      );
+      replacement = key === undefined ? undefined : env[key];
+    }
+    if (replacement === undefined || (replacement === '' && expression.startsWith(`${name}:-`))) {
+      replacement = fallback;
+    }
+    if (replacement === undefined) {
+      throw new UnresolvedVariableError('Unable to resolve an environment variable in PNPM configuration.');
+    }
+    return prefix + replacement;
+  });
+}

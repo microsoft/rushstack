@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { realpathSync } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -18,6 +20,7 @@ import {
   FileSystem,
   AlreadyReportedError,
   Import,
+  Objects,
   Path,
   type IPackageJson,
   InternalError
@@ -38,7 +41,9 @@ import { PnpmfileConfiguration } from './PnpmfileConfiguration';
 import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
-import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
+import { getEffectivePnpmCatalogs, getEffectivePnpmOptions } from './EffectivePnpmOptions';
+import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from './PnpmLinkExclusion';
+import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
 import type { IPnpmfile, IPnpmfileContext } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
@@ -310,7 +315,99 @@ export function normalizePnpmVersionSpecifier(versionSpecifier: IPnpmVersionSpec
   }
 }
 
+function getPnpmRealPath(folder: string, pnpmVersion: string): string {
+  const physical: string = realpathSync.native(folder);
+  // From 12.19 PNPM restores the mapped drive letter but keeps resolved junctions and folder casing.
+  if (
+    process.platform === 'win32' &&
+    physical.startsWith('\\\\') &&
+    /^[a-z]:[\\/]/i.test(folder) &&
+    semver.gte(pnpmVersion, '12.19.0')
+  ) {
+    const driveRoot: string = path.parse(folder).root.toUpperCase();
+    const share: string = realpathSync.native(driveRoot);
+    return Path.isUnderOrEqual(physical, share)
+      ? path.join(driveRoot, path.relative(share, physical))
+      : folder;
+  }
+  return physical;
+}
+
+function linkTargetMatches(
+  projectFolder: string,
+  specifier: string,
+  resolution: string,
+  isPnpm12: boolean
+): boolean {
+  const resolveTarget = (target: string): string => {
+    const resolved: string = target.startsWith('~/')
+      ? path.resolve(os.homedir(), target.slice(2))
+      : path.resolve(projectFolder, target);
+    // PNPM 12 ignores drive-letter case, not folder case.
+    return isPnpm12 && process.platform === 'win32'
+      ? resolved.replace(/^[a-z]:/, (drive) => drive.toUpperCase())
+      : resolved;
+  };
+  const declared: string = Path.convertToSlashes(specifier.slice(5));
+  const recorded: string = resolution.slice(5);
+  // JS PNPM expands the declaration but resolves the recorded path literally. PNPM 12 expands both.
+  if (!isPnpm12) {
+    return (
+      resolveTarget(declared.replace(/^\/+(?=[a-z]:|[~./])/i, '')) === path.resolve(projectFolder, recorded)
+    );
+  }
+  // A drive after "~/" can remain in the specifier, but PNPM resolves it without the home prefix.
+  const driveAfterHome: RegExp = /^~\/(?=[a-z]:(?:\/|$))/i;
+  const reference: string = Path.convertToSlashes(recorded).replace(/^\.\//, '');
+  return (
+    !driveAfterHome.test(reference) &&
+    resolveTarget(declared.replace(/^\.\//, '').replace(driveAfterHome, '')) === resolveTarget(reference)
+  );
+}
+
+function rebaseEarlyPnpm12Override(target: string, workspaceRoot: string, projectFolder: string): string {
+  const isWindows: boolean = process.platform === 'win32';
+  const specifier: string = isWindows ? Path.convertToSlashes(target) : target;
+  if (path.isAbsolute(target) && (!isWindows || path.parse(target).root.length > 1)) {
+    return specifier;
+  }
+
+  // Before 12.6 PNPM dropped "." components but preserved ".." in the importer specifier.
+  const parts: string[] = specifier.split('/').filter((part) => part !== '' && part !== '.');
+  if (specifier.startsWith('/')) {
+    // For a rooted Windows path without a drive, PNPM compares components case-sensitively.
+    const projectParts: string[] = projectFolder.slice(path.parse(projectFolder).root.length).split(path.sep);
+    let shared: number = 0;
+    while (shared < projectParts.length && projectParts[shared] === parts[shared]) {
+      shared++;
+    }
+    return [...projectParts.slice(shared).map(() => '..'), ...parts.slice(shared)].join('/');
+  }
+  const prefix: string = Path.convertToSlashes(path.relative(projectFolder, workspaceRoot));
+  return [prefix, ...parts].filter(Boolean).join('/');
+}
+
+function normalizePnpm12OverridePath(target: string, pnpmVersion: string): string {
+  // Joining "." drops trailing separators except at a native root.
+  if (target.startsWith('~/')) {
+    if (semver.lt(pnpmVersion, '12.23.0')) {
+      return path.posix.join(target, '.');
+    }
+    // From 12.23 PNPM joins the normalized remainder to "~", unless it is already absolute.
+    target = target.slice(2);
+    if (target.startsWith('/')) {
+      return path.posix.join(target, '.');
+    }
+    if (!path.isAbsolute(target)) {
+      const relativeTarget: string = path.posix.join(target, '.');
+      return relativeTarget === '.' ? '~/' : `~/${relativeTarget}`;
+    }
+  }
+  return Path.convertToSlashes(path.join(target, '.'));
+}
+
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
+const realWorkspaceRoots: WeakMap<Subspace, string> = new WeakMap();
 
 export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public readonly shrinkwrapFileMajorVersion: number;
@@ -325,13 +422,20 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public readonly hash: string;
 
   readonly #shrinkwrapJson: IPnpmShrinkwrapYaml;
+  readonly #environmentLockfile: LockfileFileV9 | undefined;
   readonly #integrities: Map<string, Map<string, string>>;
   #pnpmfileConfiguration: PnpmfileConfiguration | undefined;
 
-  private constructor(shrinkwrapJson: IPnpmShrinkwrapYaml, hash: string, subspaceHasNoProjects: boolean) {
+  private constructor(
+    shrinkwrapJson: IPnpmShrinkwrapYaml,
+    hash: string,
+    subspaceHasNoProjects: boolean,
+    environmentLockfile?: LockfileFileV9
+  ) {
     super();
     this.hash = hash;
     this.#shrinkwrapJson = shrinkwrapJson;
+    this.#environmentLockfile = environmentLockfile;
     cacheByLockfileHash.set(hash, this);
 
     // Normalize the data
@@ -426,7 +530,30 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     }
 
     const { subspaceHasNoProjects } = options;
-    const shrinkwrapJson: IPnpmShrinkwrapYaml = yamlModule.load(shrinkwrapContent) as IPnpmShrinkwrapYaml;
+    const documents: unknown[] = yamlModule.loadAll(shrinkwrapContent);
+    const shrinkwrapJson: IPnpmShrinkwrapYaml = documents.pop() as IPnpmShrinkwrapYaml;
+    let environmentLockfile: LockfileFileV9 | undefined;
+    if (documents.length > 0) {
+      // PNPM 12 can prepend a separate graph for config dependencies. Its package IDs may
+      // overlap the workspace's, so keep it separate for hashing and policy validation.
+      environmentLockfile = documents[0] as LockfileFileV9;
+      const environmentRoot: unknown = environmentLockfile?.importers?.['.'];
+      const workspaceRoot: unknown = shrinkwrapJson?.importers?.['.' as ProjectId];
+      if (
+        documents.length !== 1 ||
+        Number(environmentLockfile?.lockfileVersion) !== ShrinkwrapFileMajorVersion.V9 ||
+        !Objects.isRecord(environmentRoot) ||
+        !Objects.isRecord(environmentRoot.configDependencies) ||
+        Object.keys(environmentLockfile.importers ?? {}).length !== 1 ||
+        Number(shrinkwrapJson?.lockfileVersion) !== ShrinkwrapFileMajorVersion.V9 ||
+        !Objects.isRecord(workspaceRoot) ||
+        'configDependencies' in workspaceRoot
+      ) {
+        throw new Error(
+          'Expected a PNPM configuration dependency lockfile followed by a workspace lockfile.'
+        );
+      }
+    }
     const shrinkwrapFileMajorVersion: number = parseInt(String(shrinkwrapJson.lockfileVersion), 10);
     // PNPM can omit snapshots when the lockfile contains only workspace links.
     if (shrinkwrapFileMajorVersion >= ShrinkwrapFileMajorVersion.V9) {
@@ -458,10 +585,14 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
       }
 
-      return new PnpmShrinkwrapFile(lockfile, hash, subspaceHasNoProjects);
+      return new PnpmShrinkwrapFile(lockfile, hash, subspaceHasNoProjects, environmentLockfile);
     }
 
     return new PnpmShrinkwrapFile(shrinkwrapJson, hash, subspaceHasNoProjects);
+  }
+
+  public hasEnvironmentLockfileChanges(other: PnpmShrinkwrapFile): boolean {
+    return !Objects.areDeepEqual(this.#environmentLockfile, other.#environmentLockfile);
   }
 
   public getShrinkwrapHash(experimentsConfig?: IExperimentsJson): string {
@@ -492,19 +623,23 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       }
     }
 
-    for (const [pkgName, { resolution }] of this.packages) {
-      if (
-        resolution?.integrity?.startsWith('sha1') &&
-        !exemptPackageList.has(this.#parseDependencyPath(pkgName))
-      ) {
-        terminal.writeErrorLine(
-          'Error: An integrity field with "sha1" was detected in the pnpm-lock.yaml file located in subspace ' +
-            `${subspaceName}; this conflicts with the "disallowInsecureSha1" policy from pnpm-config.json.\n`
-        );
+    for (const packages of [this.packages, Object.entries(this.#environmentLockfile?.packages ?? {})]) {
+      for (const [pkgName, { resolution }] of packages) {
+        if (
+          resolution &&
+          'integrity' in resolution &&
+          resolution.integrity?.startsWith('sha1') &&
+          !exemptPackageList.has(this.#parseDependencyPath(pkgName))
+        ) {
+          terminal.writeErrorLine(
+            'Error: An integrity field with "sha1" was detected in the pnpm-lock.yaml file located in subspace ' +
+              `${subspaceName}; this conflicts with the "disallowInsecureSha1" policy from pnpm-config.json.\n`
+          );
 
-        customTipsConfiguration._showErrorTip(terminal, CustomTipId.TIP_RUSH_DISALLOW_INSECURE_SHA1);
+          customTipsConfiguration._showErrorTip(terminal, CustomTipId.TIP_RUSH_DISALLOW_INSECURE_SHA1);
 
-        return true; // Indicates an error was found
+          return true; // Indicates an error was found
+        }
       }
     }
     return false;
@@ -985,10 +1120,27 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return integrityMap;
   }
 
+  public isLinkExclusionModified(configured: PnpmLinkExclusion | undefined): boolean {
+    const recorded: PnpmLinkExclusion | undefined = this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
+    return configured !== undefined && recorded != null && recorded !== configured;
+  }
+
+  /** PNPM filters links by the setting's truthiness. If Rush cannot determine it, PNPM checks the recorded value. */
+  public getEffectiveLinkExclusion(configured: PnpmLinkExclusion | undefined): boolean {
+    return !!(configured === undefined
+      ? this.#shrinkwrapJson.settings?.excludeLinksFromLockfile
+      : configured);
+  }
+
   public override async isWorkspaceProjectModifiedAsync(
     project: RushConfigurationProject,
     subspace: Subspace,
-    variant: string | undefined
+    variant: string | undefined,
+    overrides: PnpmOverrides = new PnpmOverrides(
+      this.overrides,
+      project.rushConfiguration.packageManagerToolVersion
+    ),
+    excludeLinksFromLockfile?: boolean
   ): Promise<boolean> {
     const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
     const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
@@ -1068,12 +1220,18 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
     // Use a new PackageJsonEditor since it will classify each dependency type, making tracking the
     // found versions much simpler.
-    const { dependencyList, devDependencyList, dependencyMetaList } = PackageJsonEditor.fromObject(
-      this.#pnpmfileConfiguration.transform(transformedPackageJson),
+    transformedPackageJson = this.#pnpmfileConfiguration.transform(transformedPackageJson);
+    const editor: PackageJsonEditor = PackageJsonEditor.fromObject(
+      transformedPackageJson,
       project.packageJsonEditor.filePath
     );
 
-    const allDependencies: PackageJsonDependency[] = [...dependencyList, ...devDependencyList];
+    const pnpmVersion: string = project.rushConfiguration.packageManagerToolVersion;
+    const resolveOverride: ResolvePnpmOverride = overrides.forProject(
+      transformedPackageJson,
+      getEffectivePnpmCatalogs(subspace, project.rushConfiguration)
+    );
+    const allDependencies: PackageJsonDependency[] = [...editor.dependencyList, ...editor.devDependencyList];
 
     if (this.shrinkwrapFileMajorVersion < ShrinkwrapFileMajorVersion.V6) {
       // PNPM <= v7
@@ -1144,7 +1302,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         if (!foundDependency) {
           return true;
         }
-        const resolvedVersion: string = this.overrides.get(importerPackageName) ?? foundDependency.version;
+        const resolvedVersion: string = resolveOverride(foundDependency) ?? foundDependency.version;
         if (resolvedVersion !== importerVersionSpecifier) {
           return true;
         }
@@ -1158,12 +1316,88 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const importerDevDependencies: Set<string> = new Set(Object.keys(importer.devDependencies ?? {}));
       const importerDependenciesMeta: Set<string> = new Set(Object.keys(importer.dependenciesMeta ?? {}));
 
-      const regularDependencyNames: Set<string> = new Set(dependencyList.map(({ name }) => name));
+      // Standalone comparisons lack the merged project .npmrc. Use the recorded value if necessary.
+      if (excludeLinksFromLockfile === undefined) {
+        const configured: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+          project.rushConfiguration,
+          subspace
+        );
+        if (this.isLinkExclusionModified(configured)) {
+          return true;
+        }
+        excludeLinksFromLockfile = this.getEffectiveLinkExclusion(configured);
+      }
 
-      for (const { dependencyType, name, version } of allDependencies) {
-        let isOptional: boolean = false;
+      const isPnpm12: boolean = semver.gte(pnpmVersion, '12.0.0');
+      // Starting with 12.6 PNPM recognizes Windows roots and separators even on POSIX.
+      const portablePaths: boolean = semver.gte(pnpmVersion, '12.6.0');
+      const supportsBarePaths: boolean = isPnpm12 ? portablePaths : semver.gte(pnpmVersion, '11.27.1');
+      const { isAbsolute, sep } = portablePaths ? path.win32 : path;
+      const getPnpmWorkspaceRoot = (): string => {
+        // PNPM canonicalizes its working directory, but keeps the spelling of the importer and link target.
+        let root: string | undefined = realWorkspaceRoots.get(subspace);
+        if (!root) {
+          if (!FileSystem.exists(workspaceRoot)) {
+            // Standalone checks can run before Rush creates the temporary workspace.
+            const { rushJsonFolder } = project.rushConfiguration;
+            return path.resolve(
+              getPnpmRealPath(rushJsonFolder, pnpmVersion),
+              path.relative(rushJsonFolder, workspaceRoot)
+            );
+          }
+          root = getPnpmRealPath(workspaceRoot, pnpmVersion);
+          realWorkspaceRoots.set(subspace, root);
+        }
+        return root;
+      };
+      const shadowedDevDependencies: Set<string> = new Set();
+      for (const dependency of allDependencies) {
+        const { name, version } = dependency;
+        if (dependency.dependencyType === DependencyType.Dev && shadowedDevDependencies.has(name)) {
+          continue;
+        }
+        let override: string | undefined = resolveOverride(dependency);
+        if (override === '-' && semver.gte(pnpmVersion, '9.12.0')) {
+          // Do not consume a removed edge: any leftover importer entry makes the lockfile stale.
+          continue;
+        }
+        let dependencyType: DependencyType = dependency.dependencyType;
+        // PNPM 10.2 through 12.16 adds non-range peer overrides to dependencies, even without autoInstallPeers.
+        if (
+          dependencyType === DependencyType.Peer &&
+          override !== undefined &&
+          semver.satisfies(pnpmVersion, '>=10.2.0 <12.17.0') &&
+          !semver.validRange(override) &&
+          !override.includes('workspace:') &&
+          !override.includes('catalog:')
+        ) {
+          dependencyType = DependencyType.Regular;
+        }
+        const isPeer: boolean = dependencyType === DependencyType.Peer;
+        const isLink: boolean = !isPeer && (override ?? version).startsWith('link:');
+        const excludeLink: boolean = isLink && excludeLinksFromLockfile;
+        const allowRetainedLink: boolean = excludeLink && !isPnpm12;
+        if (allowRetainedLink) {
+          // PNPM 10/11 filters links after applying precedence, even if the lockfile retained the link.
+          shadowedDevDependencies.add(name);
+        } else if (excludeLink) {
+          // PNPM 12's frozen check filters links first, exposing any surviving dev or auto-installed peer.
+          if (
+            dependency.dependencyType !== DependencyType.Peer ||
+            !project.rushConfiguration.pnpmOptions.autoInstallPeers
+          ) {
+            continue;
+          }
+          const devDependency: PackageJsonDependency | undefined = editor.tryGetDevDependency(name);
+          if (devDependency) {
+            const devSpecifier: string = resolveOverride(devDependency) ?? devDependency.version;
+            if (devSpecifier !== '-' && !devSpecifier.startsWith('link:')) {
+              continue;
+            }
+          }
+          override = undefined;
+        }
         let specifierFromLockfile: IPnpmVersionSpecifier | undefined;
-        let isDevDepFallThrough: boolean = false;
         switch (dependencyType) {
           case DependencyType.Optional: {
             specifierFromLockfile = importer.optionalDependencies?.[name];
@@ -1171,25 +1405,20 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             break;
           }
 
-          case DependencyType.Peer: {
-            // Peer dependencies of workspace projects may be installed as regular dependencies
-            isOptional = true; // fall through
-          }
-
+          // A peer can be omitted, installed as a regular dependency or provided by a dev dependency.
+          case DependencyType.Peer:
           case DependencyType.Dev: {
             specifierFromLockfile = importer.devDependencies?.[name];
             if (specifierFromLockfile) {
-              // If the dev dependency is not found, it may be installed as a regular dependency,
-              // so fall through
-              importerDevDependencies.delete(name);
+              // A peer must not consume a declared dev dependency that may itself be removed.
+              if (!isPeer || !editor.tryGetDevDependency(name)) {
+                importerDevDependencies.delete(name);
+              }
               break;
             }
-            // If not a peer and not also a regular dependency, the lockfile is stale.
-            if (!isOptional && !regularDependencyNames.has(name)) {
-              return true;
+            if (!isPeer) {
+              break;
             }
-            // If fall through, there is a chance the package declares an inconsistent version, ignore it.
-            isDevDepFallThrough = true;
           }
 
           // eslint-disable-next-line no-fallthrough
@@ -1200,7 +1429,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
 
         if (!specifierFromLockfile) {
-          if (!isOptional) {
+          if (!isPeer && !allowRetainedLink) {
             return true;
           }
         } else {
@@ -1217,34 +1446,70 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             specifier = specifierFromLockfile.specifier;
           }
 
-          const override: string | undefined = this.overrides.get(name);
-          let expected: string = Path.convertToSlashes(override ?? version);
-          if (override?.startsWith('file:') || override?.startsWith('link:')) {
-            const protocol: string = override.slice(0, 5);
-            const target: string = override.slice(protocol.length);
-            const pnpmVersion: string = project.rushConfiguration.packageManagerToolVersion;
-            // PNPM 11.27.1 started preserving home-relative overrides verbatim. PNPM 12 normalizes slashes.
-            if (/^~[\\/]/.test(target) && semver.gte(pnpmVersion, '11.27.1')) {
-              if (semver.lt(pnpmVersion, '12.0.0')) {
-                expected = override;
+          let expected: string = override ?? (isLink ? version : Path.convertToSlashes(version));
+          const isBarePath: boolean =
+            supportsBarePaths &&
+            !!override &&
+            (override[0] === '.' || override[0] === '/' || override[0] === sep);
+          if (override && (isBarePath || override.startsWith('file:') || override.startsWith('link:'))) {
+            const protocol: string = isBarePath ? '' : override.slice(0, 5);
+            const rawTarget: string = override.slice(protocol.length);
+            const target: string = portablePaths ? Path.convertToSlashes(rawTarget) : rawTarget;
+            const legacyLink: boolean =
+              protocol === 'link:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
+            if (isPnpm12 && !portablePaths) {
+              const root: string = getPnpmWorkspaceRoot();
+              expected = protocol + rebaseEarlyPnpm12Override(target, root, path.resolve(root, importerKey));
+            } else if ((!legacyLink && isAbsolute(target)) || (supportsBarePaths && /^~[\\/]/.test(target))) {
+              if (portablePaths) {
+                expected = protocol + normalizePnpm12OverridePath(target, pnpmVersion);
+              } else if (isBarePath) {
+                expected = Path.convertToSlashes(target);
               }
-            } else if (!path.isAbsolute(target)) {
-              // Relative overrides start at the workspace root, not at the package declaring the dependency.
-              const absoluteTarget: string = path.resolve(workspaceRoot, target);
+            } else {
+              // PNPM 8 joins even absolute link: targets to the workspace root.
+              const absoluteTarget: string = path.join(workspaceRoot, target);
               // PNPM 8 records an absolute native path for file: overrides, unlike PNPM 9+.
               expected =
                 protocol === 'file:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6
                   ? `file:${absoluteTarget}`
-                  : protocol + Path.convertToSlashes(path.relative(project.projectFolder, absoluteTarget));
+                  : protocol + path.relative(project.projectFolder, absoluteTarget).replace(/[\\/]+/g, '/');
+              if (portablePaths && expected === protocol) {
+                expected = `${protocol}.`;
+              } else if (isBarePath && !expected.startsWith('.')) {
+                // A bare child path needs "./" so it cannot be read as a hosted Git shorthand.
+                expected = expected ? `./${expected}` : '.';
+              }
             }
           }
-          if (specifier !== expected && !isDevDepFallThrough && !isOptional) {
+          if (!isPeer && !allowRetainedLink && specifier !== expected) {
             return true;
+          }
+          if (!isPeer && expected.startsWith('link:')) {
+            const resolution: string = normalizePnpmVersionSpecifier(specifierFromLockfile);
+            if (allowRetainedLink && (!specifier?.startsWith('link:') || !resolution.startsWith('link:'))) {
+              return true;
+            }
+            if (
+              resolution.startsWith('link:') &&
+              semver.satisfies(pnpmVersion, '>=11.28.0 <12 || >=12.15.0') &&
+              !linkTargetMatches(
+                path.resolve(getPnpmWorkspaceRoot(), importerKey),
+                expected,
+                resolution,
+                isPnpm12
+              )
+            ) {
+              return true;
+            }
+          }
+          if (dependencyType === DependencyType.Regular || dependencyType === DependencyType.Optional) {
+            shadowedDevDependencies.add(name);
           }
         }
       }
 
-      for (const { name, injected } of dependencyMetaList) {
+      for (const { name, injected } of editor.dependencyMetaList) {
         if (importer.dependenciesMeta?.[name]?.injected === injected) {
           importerDependenciesMeta.delete(name);
         }
@@ -1395,19 +1660,27 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   }
 
   #serializeInternal(omitImporters: boolean = false): string {
-    // Ensure that if any of the top-level properties are provided but empty are removed. We populate the object
-    // properties when we read the shrinkwrap but PNPM does not set these top-level properties unless they are present.
-    const shrinkwrapToSerialize: { [key: string]: unknown } = {};
-    for (const [key, value] of Object.entries(this.#shrinkwrapJson)) {
-      if (omitImporters && key === 'importers') {
-        continue;
-      }
+    const workspace: string = serializeDocument(this.#shrinkwrapJson, omitImporters);
+    if (!this.#environmentLockfile) {
+      return workspace;
+    }
+    const environment: string = serializeDocument(this.#environmentLockfile, omitImporters);
+    return `---\n${environment}---\n${workspace}`;
+  }
+}
 
-      if (!value || typeof value !== 'object' || Object.keys(value).length > 0) {
-        shrinkwrapToSerialize[key] = value;
-      }
+function serializeDocument(document: IPnpmShrinkwrapYaml | LockfileFileV9, omitImporters: boolean): string {
+  // Omit empty top-level properties populated by Rush but not written by PNPM.
+  const shrinkwrapToSerialize: { [key: string]: unknown } = {};
+  for (const [key, value] of Object.entries(document)) {
+    if (omitImporters && key === 'importers') {
+      continue;
     }
 
-    return yamlModule.dump(shrinkwrapToSerialize, PNPM_SHRINKWRAP_YAML_FORMAT);
+    if (!value || typeof value !== 'object' || Object.keys(value).length > 0) {
+      shrinkwrapToSerialize[key] = value;
+    }
   }
+
+  return yamlModule.dump(shrinkwrapToSerialize, PNPM_SHRINKWRAP_YAML_FORMAT);
 }

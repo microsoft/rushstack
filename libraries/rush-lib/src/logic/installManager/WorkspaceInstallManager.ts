@@ -40,6 +40,8 @@ import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import { BaseProjectShrinkwrapFile } from '../base/BaseProjectShrinkwrapFile';
 import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../api/CustomTipsConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
+import { PnpmOverrides } from '../pnpm/PnpmOverrides';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
@@ -142,7 +144,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    */
   protected override async prepareCommonTempAsync(
     subspace: Subspace,
-    shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined
+    shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined,
+    npmrcText?: string
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
     // Block use of the RUSH_TEMP_FOLDER environment variable
     if (EnvironmentConfiguration.rushTempFolderOverride !== undefined) {
@@ -423,14 +426,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         );
       }
 
-      // Now validate that the shrinkwrap file matches what is in the package.json
-      if (await shrinkwrapFile?.isWorkspaceProjectModifiedAsync(rushProject, subspace, variant)) {
-        shrinkwrapWarnings.push(
-          `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
-        );
-        shrinkwrapIsUpToDate = false;
-      }
-
       const dependencyMetaList: ReadonlyArray<PackageJsonDependencyMeta> = packageJson.dependencyMetaList;
       if (dependencyMetaList.length !== 0) {
         const dependenciesMeta: IDependenciesMetaTable = {};
@@ -555,6 +550,43 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // workspace packages were added in the loop above. Save the generated workspace file. Don't
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
+
+    if (shrinkwrapFile) {
+      const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+        this.rushConfiguration,
+        subspace,
+        npmrcText ?? '',
+        this._terminal
+      );
+      if (shrinkwrapFile.isLinkExclusionModified(linkExclusion)) {
+        shrinkwrapWarnings.push(
+          'The excludeLinksFromLockfile setting does not match the current shrinkwrap.'
+        );
+        shrinkwrapIsUpToDate = false;
+      }
+
+      // Overlapping selectors can change precedence even when only their declaration order changed.
+      const overrides: PnpmOverrides = new PnpmOverrides(
+        Object.entries(configuredOverrides),
+        this.rushConfiguration.packageManagerToolVersion
+      );
+      for (const rushProject of subspace.getProjects()) {
+        if (
+          await shrinkwrapFile.isWorkspaceProjectModifiedAsync(
+            rushProject,
+            subspace,
+            variant,
+            overrides,
+            shrinkwrapFile.getEffectiveLinkExclusion(linkExclusion)
+          )
+        ) {
+          shrinkwrapWarnings.push(
+            `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
+          );
+          shrinkwrapIsUpToDate = false;
+        }
+      }
+    }
 
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
   }
