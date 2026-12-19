@@ -1347,6 +1347,82 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       ]);
     });
 
+    it('does not bring back an inherited approval that the file hides when it records an approval', async () => {
+      await JsonFile.saveAsync(
+        { useWorkspaces: true, globalAllowBuilds: { 'unrelated-script': true } },
+        BASE_PNPM_CONFIG_FILENAME
+      );
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '12.24.0',
+        pnpmConfig: {
+          extends: EXTENDS_BASE,
+          '$globalAllowBuilds.inheritanceType': 'merge',
+          globalAllowBuilds: null
+        }
+      });
+
+      expect(await runAsync(context, 0)).toEqual({ exitCode: 0 });
+
+      expect(await loadSavedConfigAsync()).toEqual({
+        extends: EXTENDS_BASE,
+        '$globalAllowBuilds.inheritanceType': 'replace',
+        globalAllowBuilds: { [TARBALL_SELECTOR]: true }
+      });
+      // The immediate update and a later install use the same policy
+      expect(context.allowBuildsSeenByUpdate).toEqual([{ [TARBALL_SELECTOR]: true }]);
+      expect(
+        TestUtilities.stripAnnotations(
+          RushConfiguration.loadFromConfigurationFile(
+            `${TEST_TEMP_FOLDER}/rush.json`
+          ).defaultSubspace.getPnpmOptions()?.globalAllowBuilds
+        )
+      ).toEqual({ [TARBALL_SELECTOR]: true });
+    });
+
+    it('does not change the file that it extends or bring back its ignored packages when it records a denial with PNPM 10', async () => {
+      const ignoredPackage: string = 'rush-probe-build';
+      await JsonFile.saveAsync(
+        {
+          useWorkspaces: true,
+          globalOnlyBuiltDependencies: ['existing-allow'],
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['base-ignore'], strictDepBuilds: false }
+        },
+        BASE_PNPM_CONFIG_FILENAME
+      );
+      const baseContent: string = await FileSystem.readFileAsync(BASE_PNPM_CONFIG_FILENAME);
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '10.25.0',
+        pnpmConfig: {
+          extends: EXTENDS_BASE,
+          '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: null }
+        }
+      });
+
+      expect(
+        await runPnpmAsync(context, 0, async () => {
+          await writePackageJsonPnpmAsync({ ignoredBuiltDependencies: [ignoredPackage] });
+        })
+      ).toEqual({ exitCode: 0 });
+
+      expect(await FileSystem.readFileAsync(BASE_PNPM_CONFIG_FILENAME)).toEqual(baseContent);
+      expect(await loadSavedConfigAsync()).toEqual({
+        extends: EXTENDS_BASE,
+        '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+        pnpmWorkspaceSettings: {
+          '$ignoredBuiltDependencies.inheritanceType': 'replace',
+          ignoredBuiltDependencies: [ignoredPackage]
+        }
+      });
+      expect(
+        TestUtilities.stripAnnotations(
+          RushConfiguration.loadFromConfigurationFile(
+            `${TEST_TEMP_FOLDER}/rush.json`
+          ).defaultSubspace.getPnpmOptions()?.pnpmWorkspaceSettings
+        )
+      ).toEqual({ strictDepBuilds: false, ignoredBuiltDependencies: [ignoredPackage] });
+    });
+
     it('does not change a file that overrides an inherited map with an empty one when nothing was approved', async () => {
       await JsonFile.saveAsync(
         { useWorkspaces: true, globalAllowBuilds: { old: true } },
