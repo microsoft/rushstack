@@ -746,6 +746,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         );
         await doBasicInstallAsync({
           terminal: this.#terminal,
+          isUnlocked: !!onEngine || this.command.safeForSimultaneousRushProcesses,
           rushConfiguration: this.rushConfiguration,
           rushGlobalFolder: this.rushGlobalFolder,
           isDebug: this.parser.isDebug,

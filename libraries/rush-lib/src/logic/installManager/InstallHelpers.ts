@@ -394,7 +394,8 @@ export class InstallHelpers {
         packageExtensions: globalPackageExtensions,
         peerDependencyRules: globalPeerDependencyRules,
         allowedDeprecatedVersions: globalAllowedDeprecatedVersions,
-        patchedDependencies: globalPatchedDependencies,
+        // The manifest merge must not change the subspace's configured patch paths.
+        patchedDependencies: globalPatchedDependencies && { ...globalPatchedDependencies },
         ignoredOptionalDependencies: globalIgnoredOptionalDependencies,
         trustPolicy,
         trustPolicyExclude,

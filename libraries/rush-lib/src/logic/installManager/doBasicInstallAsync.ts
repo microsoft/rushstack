@@ -19,6 +19,7 @@ export interface IRunInstallOptions {
   rushConfiguration: RushConfiguration;
   rushGlobalFolder: RushGlobalFolder;
   isDebug: boolean;
+  isUnlocked: boolean;
   terminal: ITerminal;
   variant: string | undefined;
   subspace: Subspace;
@@ -50,6 +51,7 @@ export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<
     purgeManager,
     {
       debug: isDebug,
+      rushPnpmContext: options.isUnlocked ? 'unlocked' : undefined,
       allowShrinkwrapUpdates: false,
       checkOnly: false,
       bypassPolicy: false,

@@ -117,10 +117,14 @@ Help and version requests do not copy stale patch, approval or catalog settings 
 
 If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
 Rush restores the generated inputs, including pending approvals. If the process is interrupted before
-Rush saves the result, the next locked `rush-pnpm` command restores them. `rush install --check-only`
-does not discard this recovery information. If Rush cannot read `rush-pnpm-rollback.json` in the
-subspace temp folder, it stops rather than discarding the file. On PNPM 10, resolve any conflict
-between `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` before retrying. On PNPM 11
+Rush saves the result, the next locked `rush-pnpm` command restores them using the saved patch files
+and mappings. A regular `rush install` or `rush update` also handles the interruption before PNPM
+runs, so the next approval uses the new installation's pending builds. `rush install --check-only`
+leaves recovery pending. If an automatic install without the repository lock encounters a pending
+command, let that command finish and run `rush install` before retrying. If Rush cannot read
+`rush-pnpm-rollback.json` in the subspace temp folder, it stops rather than discarding the file.
+On PNPM 10, resolve any conflict between `globalOnlyBuiltDependencies` and
+`globalNeverBuiltDependencies` before retrying. On PNPM 11
 and newer, saving approvals migrates legacy build lists to `globalAllowBuilds`, keeping unrelated
 denials. Undecided packages stay pending. If the follow-up install fails after saving approvals, Rush
 keeps the latest pending list. Review newly reported packages or fix the error and run `rush update`.
@@ -128,11 +132,13 @@ keeps the latest pending list. Review newly reported packages or fix the error a
 Patch commands update only changed files and mappings. Rush does not move or delete PNPM's patch edit
 folders: clean installs keep `node_modules/.pnpm_patches` in the subspace's temp folder. PNPM 10
 leaves the edit folder occupied even after `patch-commit`. To avoid blocking a future `patch`,
-`rush-pnpm patch-remove` refuses to remove a patch while its default edit folder is nonempty.
+`rush-pnpm patch-remove` refuses to remove a patch while a matching default edit folder is nonempty.
+This also applies to version ranges and package-wide patches.
 Move the reported folder outside the Rush temp folder to keep your edits, then retry the removal.
 
 On PNPM 9 and newer, `rush install --check-only` compares each selected lockfile's patch hashes with
-the configured patches, including in a fresh checkout. Run `rush update` for each affected variant.
+the configured patches, including in a fresh checkout. For PNPM 9 and 10 this includes patch mappings
+from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. Run `rush update` for each affected variant.
 If the follow-up install fails, retry the patch commit or run `rush update`. The retry compares your
 edits with the saved patch, so you can also revert the change. A help request does not refresh the lockfile.
 

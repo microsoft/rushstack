@@ -52,7 +52,12 @@ import {
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
-import { getPnpmPatchRefreshFlag, PNPM_PATCH_EDITS_FOLDER_NAME } from '../pnpm/RushPnpmSyncState';
+import {
+  getPnpmPatchRefreshFlag,
+  PNPM_PATCH_EDITS_FOLDER_NAME,
+  recoverPendingBuildsBeforeInstallAsync,
+  RUSH_PNPM_ROLLBACK_FILENAME
+} from '../pnpm/RushPnpmSyncState';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 
 export interface IPnpmModules {
@@ -139,6 +144,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         )
       );
       throw new AlreadyReportedError();
+    }
+
+    if (
+      this.options.rushPnpmContext === 'unlocked' &&
+      (await FileSystem.existsAsync(
+        `${this.options.subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`
+      ))
+    ) {
+      throw new Error(
+        'A rush-pnpm command is running or was interrupted. Wait for it to finish, then run "rush install".'
+      );
     }
 
     await super.doInstallAsync();
@@ -249,11 +265,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // For v9 lockfiles the selected lockfile itself is authoritative.
     const patchesChanged: boolean =
       pnpmMajor >= 9 && shrinkwrapFile
-        ? shrinkwrapFile.hasOutdatedPatches(
-            subspace.getSubspaceTempFolderPath(),
-            pnpmMajor,
-            pnpmOptions.globalPatchedDependencies
-          )
+        ? shrinkwrapFile.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions)
         : !!this.#pendingPatchRefresh;
     if (patchesChanged) {
       shrinkwrapWarnings.push('The lockfile still needs to be refreshed after a PNPM patch change.');
@@ -593,6 +605,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // workspace packages were added in the loop above. Save the generated workspace file. Don't
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
+
+    const { checkOnly, resolutionOnly, onlyShrinkwrap, rushPnpmContext } = this.options;
+    if (!checkOnly && !resolutionOnly && !onlyShrinkwrap && !rushPnpmContext) {
+      await recoverPendingBuildsBeforeInstallAsync(subspace, pnpmOptions);
+    }
 
     this.#validatedEnvironment = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;

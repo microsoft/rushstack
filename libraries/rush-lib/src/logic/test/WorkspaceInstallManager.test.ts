@@ -498,6 +498,87 @@ importers:
       }
     );
 
+    it.each([
+      ['9.15.9', '46lhja5dudj25ymuv7xmv4h4by'],
+      ['10.27.0', patchHash]
+    ])(
+      'validates patches from the merged PNPM %s package.json before and after update',
+      async (version, hash) => {
+        const fixture = await prepareVariantSwitchAsync(version);
+        const filename = fixture.subspace.getPnpmConfigFilePath();
+        await JsonFile.saveAsync(
+          {
+            ...(await JsonFile.loadAsync(filename)),
+            globalPatchedDependencies: { a: 'patches/a.patch', b: 'patches/overridden.patch' },
+            unsupportedPackageJsonSettings: { pnpm: { patchedDependencies: { b: 'patches/b.patch' } } }
+          },
+          filename
+        );
+        const config = RushConfiguration.loadFromConfigurationFile(fixture.config.rushJsonFile);
+        const subspace = config.getSubspace('consumer-subspace');
+        const patches = subspace.getSubspacePnpmPatchesFolderPath();
+        const lockfile = `${installedInjectedLockfile}\npatchedDependencies:
+  a: { hash: ${hash}, path: patches/a.patch }
+  b: { hash: ${hash}, path: patches/b.patch }
+`;
+        await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath('canary'), lockfile);
+        for (const name of ['a', 'b']) {
+          await FileSystem.writeFileAsync(`${patches}/${name}.patch`, 'V1\n', { ensureFolderExists: true });
+        }
+        const check = (): Promise<void> =>
+          createInstallManager(config, subspace, 'canary', {
+            checkOnly: true,
+            allowShrinkwrapUpdates: false
+          }).doInstallAsync();
+        await check();
+        const result = PnpmShrinkwrapFile.loadFromString(lockfile, { subspaceHasNoProjects: false });
+        const terminal = new Terminal(new StringBufferTerminalProvider());
+        result.validateShrinkwrapAfterUpdate(config, subspace, terminal);
+        expect(subspace.getPnpmOptions()!.globalPatchedDependencies!.b).toBe('patches/overridden.patch');
+        await FileSystem.writeFileAsync(`${patches}/b.patch`, 'V2\n');
+        await expect(check()).rejects.toThrow(AlreadyReportedError);
+        expect(() => result.validateShrinkwrapAfterUpdate(config, subspace, terminal)).toThrow(
+          'outdated patches'
+        );
+      }
+    );
+
+    it.each([false, true])(
+      'recovers pending approvals before a real install (update: %s)',
+      async (update) => {
+        const { config, subspace } = await prepareVariantSwitchAsync('11.29.0');
+        const temp = subspace.getSubspaceTempFolderPath();
+        const journal = `${temp}/rush-pnpm-rollback.json`;
+        const modules = 'node_modules/.modules.yaml';
+        await JsonFile.saveAsync(
+          { files: { 'pnpm-workspace.yaml': 'packages: []', [modules]: 'ignoredBuilds: [a]' } },
+          journal
+        );
+        await FileSystem.writeFileAsync(`${temp}/${modules}`, 'ignoredBuilds: []');
+        const install = (checkOnly: boolean): Promise<void> =>
+          createInstallManager(config, subspace, 'canary', {
+            checkOnly,
+            allowShrinkwrapUpdates: !checkOnly && update
+          }).doInstallAsync();
+        await install(true);
+        expect(await FileSystem.existsAsync(journal)).toBe(true);
+        expect(await FileSystem.readFileAsync(`${temp}/${modules}`)).toBe('ignoredBuilds: []');
+        await expect(
+          createInstallManager(config, subspace, 'canary', { rushPnpmContext: 'unlocked' }).doInstallAsync()
+        ).rejects.toThrow('rush-pnpm command is running or was interrupted');
+        expect(await FileSystem.existsAsync(journal)).toBe(true);
+        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          expect(await FileSystem.existsAsync(journal)).toBe(false);
+          await FileSystem.writeFileAsync(`${temp}/${modules}`, 'ignoredBuilds: [b]', {
+            ensureFolderExists: true
+          });
+        });
+        await install(false);
+        expect(await FileSystem.existsAsync(journal)).toBe(false);
+        expect(await FileSystem.readFileAsync(`${temp}/${modules}`)).toBe('ignoredBuilds: [b]');
+      }
+    );
+
     it('keeps patch edits through a clean update and clears only a published patch refresh', async () => {
       const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
       const temp = subspace.getSubspaceTempFolderPath();
@@ -512,7 +593,7 @@ importers:
       await FileSystem.writeFileAsync(`${edits}/state.json`, '{}', { ensureFolderExists: true });
       await FileSystem.writeFileAsync(`${edits}/b/index.js`, 'edit', { ensureFolderExists: true });
       await FileSystem.writeFileAsync(installed, 'installed', { ensureFolderExists: true });
-      await FileSystem.writeFileAsync(rollback, '{}');
+      await JsonFile.saveAsync({ files: { 'pnpm-workspace.yaml': 'packages: []' } }, rollback);
       await FileSystem.writeFileAsync(
         subspace.getCommittedShrinkwrapFilePath('canary'),
         `${installedInjectedLockfile}\npatchedDependencies: { removed: obsolete }\n`
@@ -532,7 +613,7 @@ importers:
         }).doInstallAsync()
       ).rejects.toThrow(AlreadyReportedError);
       // Regeneration doesn't restore pending approvals and can race a live rush-pnpm command.
-      expect(await FileSystem.readFileAsync(rollback)).toBe('{}');
+      expect(await FileSystem.existsAsync(rollback)).toBe(true);
       configQuery.mockResolvedValue(configResult({ lockfile: false }));
       await expect(update()).rejects.toThrow('cannot disable the shared PNPM lockfile');
       configQuery.mockResolvedValue(configResult({}));
@@ -552,7 +633,7 @@ importers:
       );
       expect(await FileSystem.existsAsync(marker)).toBe(false);
       expect(await FileSystem.existsAsync(defaultMarker)).toBe(true);
-      expect(await FileSystem.readFileAsync(rollback)).toBe('{}');
+      expect(await FileSystem.existsAsync(rollback)).toBe(false);
       expect(await FileSystem.readFileAsync(`${edits}/state.json`)).toBe('{}');
       expect(await FileSystem.readFileAsync(`${edits}/b/index.js`)).toBe('edit');
     });

@@ -39,7 +39,11 @@ import { PnpmfileConfiguration } from './PnpmfileConfiguration';
 import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
-import { getEffectivePnpmOptions, type PnpmCatalogs } from './EffectivePnpmOptions';
+import {
+  getEffectivePatchedDependencies,
+  getEffectivePnpmOptions,
+  type PnpmCatalogs
+} from './EffectivePnpmOptions';
 import { tryGetPnpmCatalogVersion } from './PnpmCatalogReference';
 import type { IPnpmfile, IPnpmfileContext } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
@@ -550,8 +554,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public hasOutdatedPatches(
     tempFolder: string,
     pnpmMajor: number,
-    configured: Record<string, string> = {}
+    pnpmOptions: PnpmOptionsConfiguration
   ): boolean {
+    const configured: Record<string, string> = getEffectivePatchedDependencies(pnpmOptions, pnpmMajor) ?? {};
     // The v9 lockfile types describe PNPM 9 and 10. PNPM 11+ stores just the hash.
     const locked: Record<string, PatchFile | string> = this.#shrinkwrapJson.patchedDependencies ?? {};
     if (Object.keys(configured).length !== Object.keys(locked).length) return true;
@@ -600,11 +605,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     if (
       rushConfiguration.pnpmOptions.useWorkspaces &&
       pnpmMajor >= 9 &&
-      this.hasOutdatedPatches(
-        subspace.getSubspaceTempFolderPath(),
-        pnpmMajor,
-        pnpmOptions.globalPatchedDependencies
-      )
+      this.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions)
     ) {
       throw new Error(
         `PNPM left outdated patches in "${subspace.getTempShrinkwrapFilename()}". ` +
