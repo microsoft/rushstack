@@ -203,11 +203,15 @@ describe(WorkspaceInstallManager.name, () => {
       ['10.27.0', undefined, { CHECK_EXCLUDE: 'false' }, 'false'],
       ['10.27.0', undefined, { NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE: 'false' }, 'true'],
       ['10.27.0', true, { ['npm_config_exclude_links_from_lockfile']: 'false' }, true],
+      ['11.0.5', false, { ['npm_config_exclude_links_from_lockfile']: 'true' }, false],
+      ['11.0.6', false, { ['npm_config_exclude_links_from_lockfile']: 'true' }, true],
       ['11.29.0', '${CHECK_EXCLUDE}', { CHECK_EXCLUDE: 'false' }, 'false'],
       ['11.29.0', true, { PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE: 'false' }, false],
       ['11.29.0', false, { ['npm_config_exclude_links_from_lockfile']: 'true' }, true],
       ['11.29.0', true, { PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE: '0' }, true],
       ['12.8.0', 'false', {}, false],
+      ['12.8.0', '${CHECK_EXCLUDE?}', { CHECK_EXCLUDE: 'false' }, false],
+      ['12.24.0', '${CHECK_EXCLUDE?}', { CHECK_EXCLUDE: 'true' }, true],
       ['12.24.0', '${CHECK_EXCLUDE}', { CHECK_EXCLUDE: 'false' }, false],
       ['12.24.0', false, { PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE: 'true' }, true]
     ] as const)(
@@ -253,6 +257,38 @@ describe(WorkspaceInstallManager.name, () => {
             recorded !== expected
           );
         }
+      }
+    );
+
+    it.each([
+      ['10.27.0', undefined, 'exclude-links-from-lockfile=${NPM_CONFIG_CHECK_EXCLUDE}'],
+      ['12.24.0', '${MISSING_LINK_SETTING?}', undefined]
+    ] as const)(
+      'does not expand PNPM %s link settings for a workspace with no links',
+      async (pnpmVersion, setting, npmrc) => {
+        process.env.NPM_CONFIG_CHECK_EXCLUDE = 'true';
+        delete process.env.MISSING_LINK_SETTING;
+        const configuration = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          excludeLinksFromLockfile: setting
+        });
+        const manager = createInstallManager(configuration);
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            importers: {
+              '.': {},
+              '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } }
+            }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        const warnings = await manager.prepareCommonTempForTestAsync(
+          configuration.defaultSubspace,
+          lockfile,
+          npmrc
+        );
+        expect(warnings).not.toContain('Dependencies of project "b" do not match the current shrinkwrap.');
       }
     );
 

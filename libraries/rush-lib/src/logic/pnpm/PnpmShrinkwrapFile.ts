@@ -1021,10 +1021,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       this.overrides,
       project.rushConfiguration.packageManagerToolVersion
     ),
-    linkExclusion: NpmrcBooleanSetting | undefined = InstallHelpers.getPnpmLinkExclusion(
-      project.rushConfiguration,
-      subspace
-    )
+    getLinkExclusion: () => NpmrcBooleanSetting | undefined = () =>
+      InstallHelpers.getPnpmLinkExclusion(project.rushConfiguration, subspace)
   ): Promise<boolean> {
     const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
     const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
@@ -1203,11 +1201,6 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const shadowedDevDependencies: Set<string> = new Set();
       const recordedExclusion: NpmrcBooleanSetting | undefined =
         this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
-      // Only a standalone comparison lacks the merged .npmrc.
-      const exclusionSetting: NpmrcBooleanSetting | undefined =
-        linkExclusion === undefined ? recordedExclusion : linkExclusion;
-      // PNPM compares the recorded scalar strictly, but filters links by truthiness.
-      const excludeLinksFromLockfile: boolean = !!exclusionSetting;
 
       for (const dependency of allDependencies) {
         const { name, version } = dependency;
@@ -1233,15 +1226,21 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
         const isPeer: boolean = dependencyType === DependencyType.Peer;
         const isLink: boolean = !isPeer && (override ?? version).startsWith('link:');
-        if (isLink && recordedExclusion != null && recordedExclusion !== exclusionSetting) {
-          return true;
+        let excludeLink: boolean = false;
+        if (isLink) {
+          // Only a standalone comparison lacks the merged .npmrc. Compare the scalar strictly,
+          // but filter links by truthiness (a string "false" is truthy on JS PNPM).
+          const configured: NpmrcBooleanSetting | undefined = getLinkExclusion();
+          if (configured !== undefined && recordedExclusion != null && recordedExclusion !== configured) {
+            return true;
+          }
+          excludeLink = !!(configured === undefined ? recordedExclusion : configured);
         }
-        const allowRetainedLink: boolean =
-          isLink && excludeLinksFromLockfile && semver.lt(pnpmVersion, '12.0.0');
+        const allowRetainedLink: boolean = excludeLink && semver.lt(pnpmVersion, '12.0.0');
         if (allowRetainedLink) {
           // PNPM 10/11 filters links after applying precedence, even if the lockfile retained the link.
           shadowedDevDependencies.add(name);
-        } else if (isLink && excludeLinksFromLockfile) {
+        } else if (excludeLink) {
           // PNPM 12's frozen check filters links first, exposing any surviving dev or auto-installed peer.
           if (
             dependency.dependencyType !== DependencyType.Peer ||

@@ -37,6 +37,21 @@ describe('npmrcUtilities', () => {
     expect(getNpmrcBooleanSetting(`${key}=false\n${key}${suffix}\r\n`, key, {})).toBe(true);
   });
 
+  it('ignores a project .npmrc exclusion that cannot expand in the child environment', () => {
+    const key = 'exclude-links-from-lockfile';
+    const warn = jest.fn();
+    expect(getNpmrcBooleanSetting(`${key}=\${NPM_CONFIG_CHECK_EXCLUDE}`, key, {}, warn)).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(key));
+  });
+
+  it('matches the platform casing rules for variable names in a preserved child environment', () => {
+    const key = 'exclude-links-from-lockfile';
+    const env = { ['check_exclude']: 'true' };
+    expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE:-false}`, key, env)).toBe(
+      process.platform === 'win32' ? 'true' : 'false'
+    );
+  });
+
   it.each(['true', 'false', ''])('does not coerce an interpolated "%s" to a boolean', (value) => {
     const key = 'exclude-links-from-lockfile';
     const env = { CHECK_EXCLUDE: value };

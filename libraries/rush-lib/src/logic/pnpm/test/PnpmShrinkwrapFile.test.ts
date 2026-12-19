@@ -833,6 +833,32 @@ snapshots:
     const link = 'link:../../common/vendor/ms';
     const retained = { dependencies: { ms: { specifier: link, version: link } } };
     it.each([
+      ['11.29.0', /Unable to resolve an environment variable/],
+      ['12.24.0', /requires a boolean/]
+    ] as const)(
+      'rejects a missing optional boolean for an effective PNPM %s link',
+      async (pnpmVersion, error) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        jest.replaceProperty(process, 'env', { ...process.env });
+        delete process.env.MISSING_LINK_SETTING;
+        mockLinkExclusion(project.subspace, '${MISSING_LINK_SETTING?}');
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          dependencies: { ms: link }
+        });
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({ lockfileVersion: '9.0', importers: { '../../apps/app-a': retained } }),
+          { subspaceHasNoProjects: false }
+        );
+        await expect(
+          lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+        ).rejects.toThrow(error);
+      }
+    );
+
+    it.each([
       ['10.27.0', 'direct', false],
       ['11.27.1', 'direct', false],
       ['11.28.0', 'direct', true],
@@ -923,10 +949,22 @@ snapshots:
           { subspaceHasNoProjects: false }
         );
         await expect(
-          lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined, undefined, value)
+          lockfile.isWorkspaceProjectModifiedAsync(
+            project,
+            project.subspace,
+            undefined,
+            undefined,
+            () => value
+          )
         ).resolves.toBe(false);
         await expect(
-          lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined, undefined, true)
+          lockfile.isWorkspaceProjectModifiedAsync(
+            project,
+            project.subspace,
+            undefined,
+            undefined,
+            () => true
+          )
         ).resolves.toBe(true);
       }
     );
@@ -962,7 +1000,7 @@ snapshots:
             project.subspace,
             undefined,
             undefined,
-            linkExclusion
+            linkExclusion === undefined ? undefined : () => linkExclusion
           );
         };
         await expect(modified(undefined)).resolves.toBe(false);
@@ -1440,7 +1478,7 @@ function getMockRushProject2(): RushConfigurationProject {
   return project;
 }
 
-function mockLinkExclusion(subspace: Subspace, excludeLinksFromLockfile: boolean): void {
+function mockLinkExclusion(subspace: Subspace, excludeLinksFromLockfile: boolean | string): void {
   const options = PnpmOptionsConfiguration.loadFromJsonObject(
     { useWorkspaces: true, pnpmWorkspaceSettings: { excludeLinksFromLockfile } },
     subspace.getSubspaceTempFolderPath()

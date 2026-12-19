@@ -289,9 +289,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // To generate the workspace file, we will add each project to the file as we loop through and
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
     const { workspaceFile, configuredOverrides, configuredPackageExtensions } = pnpmSettings;
-    const linkExclusion: NpmrcBooleanSetting | undefined = shrinkwrapFile
-      ? InstallHelpers.getPnpmLinkExclusion(this.rushConfiguration, subspace, npmrcText ?? '')
-      : undefined;
+    // Only an effective link dependency needs this setting, including links introduced by overrides.
+    let linkExclusion: NpmrcBooleanSetting | undefined;
+    const getLinkExclusion = (): NpmrcBooleanSetting | undefined => {
+      if (linkExclusion === undefined) {
+        linkExclusion = InstallHelpers.getPnpmLinkExclusion(
+          this.rushConfiguration,
+          subspace,
+          npmrcText ?? '',
+          this._terminal
+        );
+      }
+      return linkExclusion;
+    };
     // Overlapping selectors can change precedence even when only their declaration order changed.
     const overrides: PnpmOverrides = new PnpmOverrides(
       Object.entries(configuredOverrides),
@@ -441,7 +451,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           subspace,
           variant,
           overrides,
-          linkExclusion
+          getLinkExclusion
         )
       ) {
         shrinkwrapWarnings.push(

@@ -348,8 +348,7 @@ const ENVIRONMENT_VARIABLE_REGEX: RegExp = /\$\{([^\}]+)\}/g;
 function _expandEnvironmentVariables(
   text: string,
   env: NodeJS.ProcessEnv,
-  supportEnvVarFallbackSyntax: boolean,
-  preserveEmptyValues: boolean = false
+  supportEnvVarFallbackSyntax: boolean
 ): IEnvironmentVariableExpansionResult {
   let hasVariable: boolean = false;
   let hasUndefinedVariable: boolean = false;
@@ -384,17 +383,8 @@ function _expandEnvironmentVariables(
       environmentVariableName = nameWithFallback;
     }
 
-    const environmentVariableValue: string | undefined =
-      env[environmentVariableName] ??
-      (preserveEmptyValues && process.platform === 'win32'
-        ? env[environmentVariableName.toUpperCase()]
-        : undefined);
-    if (
-      environmentVariableValue ||
-      (preserveEmptyValues &&
-        environmentVariableValue === '' &&
-        !nameWithFallback.startsWith(`${environmentVariableName}:-`))
-    ) {
+    const environmentVariableValue: string | undefined = env[environmentVariableName];
+    if (environmentVariableValue) {
       return environmentVariableValue;
     } else if (fallback) {
       return fallback;
@@ -759,21 +749,54 @@ export function syncNpmrc(options: ISyncNpmrcOptions): string | undefined {
 // eslint-disable-next-line @rushstack/no-new-null
 export type NpmrcBooleanSetting = boolean | string | null;
 
-export function expandPnpmSetting(value: string, env: NodeJS.ProcessEnv): string {
-  const { expandedText, hasUndefinedVariable } = _expandEnvironmentVariables(value, env, true, true);
-  if (hasUndefinedVariable) {
-    throw new Error(
-      'Unable to resolve an environment variable in the PNPM "excludeLinksFromLockfile" setting.'
-    );
-  }
-  return expandedText;
+/** Unlike Rush's .npmrc trimming, PNPM distinguishes an empty variable from an absent one. */
+export function expandPnpmSetting(
+  value: string,
+  env: NodeJS.ProcessEnv,
+  supportOptionalVariables: boolean = false
+): string | undefined {
+  let unresolved: boolean = false;
+  const result: string = value.replace(
+    /(\\*)\$\{([^${}]+)\}/g,
+    (token: string, escapes: string, expression: string) => {
+      const prefix: string = escapes.slice(0, Math.floor(escapes.length / 2));
+      if (escapes.length % 2) {
+        return prefix + token.slice(escapes.length);
+      }
+      const optional: boolean = supportOptionalVariables && /^[^?-]+\?$/.test(expression);
+      const match: RegExpMatchArray | null = expression.match(ENV_VAR_WITH_FALLBACK_REGEX);
+      const name: string = optional ? expression.slice(0, -1) : (match?.groups?.name ?? expression);
+      const fallback: string | undefined = optional ? '' : match?.groups?.fallback;
+      // A copied environment loses the case-insensitive lookup of Windows process.env.
+      let replacement: string | undefined = Object.prototype.hasOwnProperty.call(env, name)
+        ? env[name]
+        : undefined;
+      if (replacement === undefined && process.platform === 'win32') {
+        const upperName: string = name.toUpperCase();
+        const key: string | undefined = Object.keys(env).find(
+          (candidate) => candidate.toUpperCase() === upperName
+        );
+        replacement = key === undefined ? undefined : env[key];
+      }
+      if (replacement === undefined || (replacement === '' && expression.startsWith(`${name}:-`))) {
+        replacement = fallback;
+      }
+      if (replacement === undefined) {
+        unresolved = true;
+        return token;
+      }
+      return prefix + replacement;
+    }
+  );
+  return unresolved ? undefined : result;
 }
 
 /** PNPM parses boolean literals before environment expansion, so interpolated values remain strings. */
 export function getNpmrcBooleanSetting(
   npmrcText: string,
   name: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  onWarning?: (message: string) => void
 ): NpmrcBooleanSetting | undefined {
   for (const [key, value] of Object.entries(env)) {
     if (
@@ -791,12 +814,18 @@ export function getNpmrcBooleanSetting(
     }
     const setting: IParsedNpmrcSetting | undefined = _tryParseNpmrcSetting(text);
     if (setting?.name === name) {
-      return _parseNpmrcBoolean(setting.value, env);
+      return _parseNpmrcBoolean(setting.value, env, () =>
+        onWarning?.(`Ignoring "${name}" in .npmrc because an environment variable is undefined.`)
+      );
     }
   }
 }
 
-function _parseNpmrcBoolean(raw: string, env: NodeJS.ProcessEnv): NpmrcBooleanSetting | undefined {
+function _parseNpmrcBoolean(
+  raw: string,
+  env: NodeJS.ProcessEnv,
+  onUnresolved?: () => void
+): NpmrcBooleanSetting | undefined {
   const value: string = raw.trim().replace(/^(['"])(.*)\1$/, '$2');
   switch (value) {
     case '':
@@ -808,8 +837,13 @@ function _parseNpmrcBoolean(raw: string, env: NodeJS.ProcessEnv): NpmrcBooleanSe
       return null;
     case 'undefined':
       return undefined;
-    default:
-      return expandPnpmSetting(value, env);
+    default: {
+      const expanded: string | undefined = expandPnpmSetting(value, env);
+      if (expanded === undefined) {
+        onUnresolved?.();
+      }
+      return expanded;
+    }
   }
 }
 

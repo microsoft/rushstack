@@ -542,7 +542,8 @@ export class InstallHelpers {
   public static getPnpmLinkExclusion(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
-    npmrcText?: string
+    npmrcText?: string,
+    terminal?: ITerminal
   ): NpmrcBooleanSetting | undefined {
     const version: string = rushConfiguration.packageManagerToolVersion;
     const major: number = semver.major(version);
@@ -562,7 +563,12 @@ export class InstallHelpers {
       : undefined;
     if (typeof workspace === 'string') {
       if (semver.satisfies(version, '>=10.7.0 <12 || >=12.7.0')) {
-        workspace = expandPnpmSetting(workspace, env);
+        workspace = expandPnpmSetting(workspace, env, major >= 12);
+        if (workspace === undefined) {
+          throw new Error(
+            'Unable to resolve an environment variable in the PNPM "excludeLinksFromLockfile" setting.'
+          );
+        }
       }
       // Rust PNPM deserializes the expanded YAML as a boolean. JS PNPM keeps the string.
       if (major >= 12) {
@@ -572,8 +578,9 @@ export class InstallHelpers {
         workspace = workspace === 'true';
       }
     }
-    if (major >= 11) {
-      // Rush already translates legacy npm_config_ aliases to PNPM_CONFIG_ for these versions.
+    // Rush normalizes both prefixes to uppercase. Older PNPM 11 enumerates only lowercase keys,
+    // even on Windows where individual lookups would be case-insensitive.
+    if (semver.gte(version, '11.0.6')) {
       const override: string | undefined = env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
       if (override === 'true' || override === 'false') {
         return override === 'true';
@@ -589,7 +596,8 @@ export class InstallHelpers {
     const setting: NpmrcBooleanSetting | undefined = getNpmrcBooleanSetting(
       npmrcText ?? '',
       'exclude-links-from-lockfile',
-      env
+      env,
+      (message) => terminal?.writeWarningLine(message)
     );
     return setting === undefined && npmrcText !== undefined ? false : setting;
   }
