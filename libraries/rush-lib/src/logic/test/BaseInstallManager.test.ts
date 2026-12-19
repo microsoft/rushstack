@@ -767,9 +767,13 @@ importers:
     'validates the new lockfile rather than the old lockfile when the new lockfile is insecure=%s',
     async (newIsInsecure) => {
       jest.restoreAllMocks();
-      const insecure: string = await FileSystem.readFileAsync(
-        `${__dirname}/../pnpm/test/yamlFiles/pnpm-lock-v9/sha1-integrity-non-exempted-package.yaml`
-      );
+      const insecure: string = `lockfileVersion: '9.0'
+packages:
+  graphql@16.13.1:
+    resolution: {integrity: sha1-KQzv7h3EqVCA2u7BOFut5Vqbl5o=}
+snapshots:
+  graphql@16.13.1: {}
+`;
       const secure: string = insecure.replace(/sha1-/g, 'sha512-');
       const operation: Promise<{ committedShrinkwrap: string; output: string; warnings: string }> =
         saveShrinkwrapAsync({

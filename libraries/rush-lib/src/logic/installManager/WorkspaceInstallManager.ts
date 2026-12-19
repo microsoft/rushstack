@@ -52,12 +52,8 @@ import {
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
-import {
-  getPnpmPatchRefreshFlag,
-  PNPM_PATCH_EDITS_FOLDER_NAME,
-  RUSH_PNPM_ROLLBACK_FILENAME
-} from '../pnpm/RushPnpmSyncState';
-import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
+import { getPnpmPatchRefreshFlag, PNPM_PATCH_EDITS_FOLDER_NAME } from '../pnpm/RushPnpmSyncState';
+import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -246,9 +242,20 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     // Check inputs that can change without changing the dependency specifiers in package.json.
+    const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
     const patchRefresh: FlagFile = getPnpmPatchRefreshFlag(subspace.getSubspaceTempFolderPath(), variant);
     this.#pendingPatchRefresh = (await FileSystem.existsAsync(patchRefresh.path)) ? patchRefresh : undefined;
-    if (this.#pendingPatchRefresh) {
+    // A local retry marker can be missing in a new checkout or left behind after a branch switch.
+    // For v9 lockfiles the selected lockfile itself is authoritative.
+    const patchesChanged: boolean =
+      pnpmMajor >= 9 && shrinkwrapFile
+        ? shrinkwrapFile.hasOutdatedPatches(
+            subspace.getSubspaceTempFolderPath(),
+            pnpmMajor,
+            pnpmOptions.globalPatchedDependencies
+          )
+        : !!this.#pendingPatchRefresh;
+    if (patchesChanged) {
       shrinkwrapWarnings.push('The lockfile still needs to be refreshed after a PNPM patch change.');
       shrinkwrapIsUpToDate = false;
     }
@@ -257,7 +264,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Variants share repo-state.json, but each has its own lockfile.
     const catalogsChanged: boolean =
       repoState.pnpmCatalogsHash !== catalogsHash ||
-      !!shrinkwrapFile?.hasOutdatedCatalogs(getEffectivePnpmCatalogs(subspace, this.rushConfiguration));
+      !!shrinkwrapFile?.hasOutdatedCatalogs(pnpmOptions.globalCatalogs);
     if (!repoState.isValid) {
       shrinkwrapWarnings.push(
         `The ${RushConstants.repoStateFilename} file is invalid. There may be a merge conflict marker in the file.`
@@ -586,10 +593,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // workspace packages were added in the loop above. Save the generated workspace file. Don't
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
-    // The PNPM inputs now come from the saved configuration, not from an interrupted rush-pnpm command.
-    await FileSystem.deleteFileAsync(
-      `${subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`
-    );
 
     this.#validatedEnvironment = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
@@ -599,7 +602,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       pnpmMajor >= 9 &&
       // A full update or a missing or unreadable lockfile removes the temporary lockfiles before installing.
       ((!shrinkwrapFile && subspace.getProjects().length > 0) ||
-        this.#pendingPatchRefresh ||
+        patchesChanged ||
         catalogsChanged ||
         injectedInputsChanged ||
         (!!(catalogsHash || injectedHash) && needsUpdate))

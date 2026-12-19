@@ -576,8 +576,13 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
             expect(await FileSystem.existsAsync(`${temp}/${marker}`)).toBe(true);
           }
         }
-        for (const [file, contents] of Object.entries(generated)) {
-          expect(await FileSystem.readFileAsync(`${temp}/${file}`)).toBe(contents);
+        if (commandName === 'patch-commit') {
+          // Persistence succeeded. A retry must see the saved patch even if installation failed.
+          expect(await FileSystem.readFileAsync(`${temp}/${patch}`)).toBe('new');
+        } else {
+          for (const [file, contents] of Object.entries(generated)) {
+            expect(await FileSystem.readFileAsync(`${temp}/${file}`)).toBe(contents);
+          }
         }
         expect(await FileSystem.existsAsync(`${temp}/rush-pnpm-rollback.json`)).toBe(false);
         const retry = createParserForCommand(TEST_TEMP_FOLDER, commandName);
@@ -684,9 +689,9 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   );
 
-  it.each([false, true])(
-    'retries an interrupted patch commit from its original inputs (incomplete record: %s)',
-    async (incomplete) => {
+  it.each(['before save', 'after save', 'corrupt journal', 'unpublished journal'])(
+    'retries an interrupted patch commit against the persisted patch (%s)',
+    async (stage) => {
       await setPnpmVersionAsync('11.29.0');
       const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-commit');
       const temp = parserOptions.rushConfiguration.commonTempFolder;
@@ -702,24 +707,29 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
         },
         pnpmConfigFilename
       );
-      await FileSystem.writeFileAsync(committed, 'V1', { ensureFolderExists: true });
+      const saved = stage === 'after save' ? 'V2' : 'V1';
+      const requested = stage === 'after save' ? 'V1' : 'V2';
+      await FileSystem.writeFileAsync(committed, saved, { ensureFolderExists: true });
       await FileSystem.writeFileAsync(workspace, mapping);
       await FileSystem.writeFileAsync(`${temp}/.pnpm-patch-refresh.flag`, '');
-      if (incomplete) {
-        // The record was being written, so PNPM did not run.
-        await FileSystem.writeFileAsync(patch, 'V1', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(patch, stage === 'unpublished journal' ? 'V1' : 'V2', {
+        ensureFolderExists: true
+      });
+      if (stage === 'unpublished journal') {
+        await FileSystem.writeFileAsync(`${rollback}.tmp`, '{"files":');
+      } else if (stage === 'corrupt journal') {
         await FileSystem.writeFileAsync(rollback, '{"files":');
       } else {
-        // PNPM wrote the new patch, and the process stopped before Rush saved it.
-        await FileSystem.writeFileAsync(patch, 'V2', { ensureFolderExists: true });
         await JsonFile.saveAsync(
           { files: { 'pnpm-workspace.yaml': mapping }, patchFiles: { 'a.patch': 'V1' } },
           rollback
         );
       }
       const execute: jest.Mock = jest.fn(async () => {
-        expect(await FileSystem.readFileAsync(patch)).toBe('V1');
-        await FileSystem.writeFileAsync(patch, 'V2');
+        expect(await FileSystem.existsAsync(`${rollback}.tmp`)).toBe(false);
+        expect((await JsonFile.loadAsync(rollback)).patchFiles).toEqual({ 'a.patch': saved });
+        expect(await FileSystem.readFileAsync(patch)).toBe(saved);
+        await FileSystem.writeFileAsync(patch, requested);
         return { exitCode: 0, signal: null };
       });
       jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
@@ -729,10 +739,18 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
         await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [
           'edit'
         ]);
+        if (stage === 'corrupt journal') {
+          expect(process.exitCode).toBe(1);
+          expect(execute).not.toHaveBeenCalled();
+          expect(doRushUpdateAsync).not.toHaveBeenCalled();
+          expect(await FileSystem.readFileAsync(rollback)).toBe('{"files":');
+          expect(await FileSystem.readFileAsync(committed)).toBe('V1');
+          return;
+        }
         expect(process.exitCode).toBe(0);
         expect(execute).toHaveBeenCalledTimes(1);
         expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
-        expect(await FileSystem.readFileAsync(committed)).toBe('V2');
+        expect(await FileSystem.readFileAsync(committed)).toBe(requested);
         expect(await FileSystem.existsAsync(rollback)).toBe(false);
       } finally {
         jest.restoreAllMocks();
@@ -740,7 +758,12 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
       }
     }
   );
-  it.each(['list', 'patch-commit --silent --help', 'patch-commit edit --help --color=always'])(
+  it.each([
+    'list',
+    'patch-commit -rh',
+    'patch-commit --silent --help',
+    'patch-commit edit --help --color=always'
+  ])(
     'retains a pending patch refresh across %s and a failed update without installing on a read',
     async (command) => {
       await setPnpmVersionAsync('11.29.0');
@@ -775,6 +798,59 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
           expect(process.exitCode).toBe(exitCode);
         }
         expect(doRushUpdateAsync).toHaveBeenCalledTimes(2);
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it.each([true, false])(
+    'only restores interrupted approvals that were not persisted (saved: %s)',
+    async (saved) => {
+      await setPnpmVersionAsync('11.29.0');
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(
+        TEST_TEMP_FOLDER,
+        'approve-builds'
+      );
+      const temp = parserOptions.rushConfiguration.commonTempFolder;
+      const pending = `${temp}/node_modules/.modules.yaml`;
+      const journal = `${temp}/rush-pnpm-rollback.json`;
+      const workspace = `${temp}/pnpm-workspace.yaml`;
+      await JsonFile.saveAsync({ ignoredBuilds: ['a'] }, pending, { ensureFolderExists: true });
+      const originalExitCode = process.exitCode;
+      const execute: jest.Mock = jest.fn(async () => {
+        if ((await JsonFile.loadAsync(pending)).ignoredBuilds.length) {
+          await JsonFile.saveAsync({ allowBuilds: { a: execute.mock.calls.length > 1 } }, workspace);
+          await JsonFile.saveAsync({ ignoredBuilds: [] }, pending);
+        }
+        return { exitCode: 0, signal: null };
+      });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const save = PnpmOptionsConfiguration.prototype.updateGlobalAllowBuilds;
+      let atSave: string = '';
+      jest
+        .spyOn(PnpmOptionsConfiguration.prototype, 'updateGlobalAllowBuilds')
+        .mockImplementationOnce(function (
+          this: PnpmOptionsConfiguration,
+          decisions: Record<string, boolean> | undefined
+        ) {
+          atSave = FileSystem.readFile(journal);
+          if (saved) save.call(this, decisions);
+        });
+      const doRushUpdateAsync = jest.fn(async () => {
+        expect(await FileSystem.existsAsync(journal)).toBe(false);
+      });
+      try {
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, ['!a']);
+        expect(process.exitCode).toBe(0);
+        // Replay a process stop immediately before or after the pnpm-config.json write.
+        await FileSystem.writeFileAsync(journal, atSave);
+        const retry = createParserForCommand(TEST_TEMP_FOLDER, 'approve-builds');
+        await RushPnpmCommandLineParser._runForTestingAsync(retry.parserOptions, ['--all']);
+        expect(process.exitCode).toBe(0);
+        expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalAllowBuilds).toEqual({ a: !saved });
+        expect(await FileSystem.existsAsync(journal)).toBe(false);
       } finally {
         jest.restoreAllMocks();
         process.exitCode = originalExitCode;
@@ -1119,6 +1195,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
     'approve-builds --reporter=---- esbuild --help',
     'pm approve-builds --loglevel --- esbuild --help',
     'approve-builds --reporter --loglevel=--- esbuild --help',
+    'approve-builds esbuild --reporter=--loglevel --help',
     'pm --reporter append-only patch-remove',
     'with current pm approve-builds',
     'with --silent current approve-builds --all',

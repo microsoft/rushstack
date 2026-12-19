@@ -465,6 +465,39 @@ importers:
       return { ...fixture, flag };
     }
 
+    const patchHash = '44a465bcb3b0dca03df75f910d58d2e86889315cce0946e7454d39b6d61632b0';
+    it.each([
+      ['9.15.9', '{ hash: 46lhja5dudj25ymuv7xmv4h4by, path: patches/a.patch }'],
+      ['10.27.0', `{ hash: ${patchHash}, path: patches/a.patch }`],
+      ['11.29.0', patchHash],
+      ['12.24.0', patchHash]
+    ])(
+      'checks the selected PNPM %s lockfile against shared patches, not local flags',
+      async (version, record) => {
+        const { config, subspace } = await prepareVariantSwitchAsync(version);
+        const temp = subspace.getSubspaceTempFolderPath();
+        const file = `${subspace.getSubspacePnpmPatchesFolderPath()}/a.patch`;
+        subspace.getPnpmOptions()!.updateGlobalPatchedDependencies({ 'a@1.0.0': './patches/a.patch' });
+        await FileSystem.writeFileAsync(
+          subspace.getCommittedShrinkwrapFilePath('canary'),
+          `${installedInjectedLockfile}\npatchedDependencies:\n  a@1.0.0: ${record}\n`
+        );
+        const check = (): Promise<void> =>
+          createInstallManager(config, subspace, 'canary', {
+            checkOnly: true,
+            allowShrinkwrapUpdates: false
+          }).doInstallAsync();
+        await FileSystem.writeFileAsync(file, 'V2\n', { ensureFolderExists: true });
+        await expect(check()).rejects.toThrow(AlreadyReportedError);
+        await FileSystem.writeFileAsync(file, 'V1\r\n');
+        await FileSystem.writeFileAsync(`${temp}/.pnpm-patch-refresh-canary.flag`, '{}');
+        await check();
+        subspace.getPnpmOptions()!.updateGlobalPatchedDependencies(undefined);
+        await FileSystem.deleteFileAsync(`${temp}/.pnpm-patch-refresh-canary.flag`);
+        await expect(check()).rejects.toThrow(AlreadyReportedError);
+      }
+    );
+
     it('keeps patch edits through a clean update and clears only a published patch refresh', async () => {
       const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
       const temp = subspace.getSubspaceTempFolderPath();
@@ -480,10 +513,17 @@ importers:
       await FileSystem.writeFileAsync(`${edits}/b/index.js`, 'edit', { ensureFolderExists: true });
       await FileSystem.writeFileAsync(installed, 'installed', { ensureFolderExists: true });
       await FileSystem.writeFileAsync(rollback, '{}');
+      await FileSystem.writeFileAsync(
+        subspace.getCommittedShrinkwrapFilePath('canary'),
+        `${installedInjectedLockfile}\npatchedDependencies: { removed: obsolete }\n`
+      );
       const command = jest
         .spyOn(Utilities, 'executeCommandWithRetryAsync')
         .mockRejectedValueOnce(new Error('install failed'))
-        .mockResolvedValue(undefined);
+        .mockResolvedValueOnce(undefined)
+        .mockImplementation(async () =>
+          FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), installedInjectedLockfile)
+        );
       const update = (): Promise<void> => createInstallManager(config, subspace, 'canary').doInstallAsync();
       await expect(
         createInstallManager(config, subspace, 'canary', {
@@ -491,8 +531,8 @@ importers:
           allowShrinkwrapUpdates: false
         }).doInstallAsync()
       ).rejects.toThrow(AlreadyReportedError);
-      // The workspace was regenerated from the saved configuration.
-      expect(await FileSystem.existsAsync(rollback)).toBe(false);
+      // Regeneration doesn't restore pending approvals and can race a live rush-pnpm command.
+      expect(await FileSystem.readFileAsync(rollback)).toBe('{}');
       configQuery.mockResolvedValue(configResult({ lockfile: false }));
       await expect(update()).rejects.toThrow('cannot disable the shared PNPM lockfile');
       configQuery.mockResolvedValue(configResult({}));
@@ -503,6 +543,8 @@ importers:
       expect(await FileSystem.existsAsync(installed)).toBe(false);
       expect(await FileSystem.readFileAsync(`${edits}/b/index.js`)).toBe('edit');
       const sync = jest.spyOn(Utilities, 'syncFile');
+      await expect(update()).rejects.toThrow('PNPM left outdated patches');
+      expect(await FileSystem.existsAsync(marker)).toBe(true);
       await update();
       expect(sync).toHaveBeenCalledWith(
         subspace.getTempShrinkwrapFilename(),
@@ -510,6 +552,7 @@ importers:
       );
       expect(await FileSystem.existsAsync(marker)).toBe(false);
       expect(await FileSystem.existsAsync(defaultMarker)).toBe(true);
+      expect(await FileSystem.readFileAsync(rollback)).toBe('{}');
       expect(await FileSystem.readFileAsync(`${edits}/state.json`)).toBe('{}');
       expect(await FileSystem.readFileAsync(`${edits}/b/index.js`)).toBe('edit');
     });

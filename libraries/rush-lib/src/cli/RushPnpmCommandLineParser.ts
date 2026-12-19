@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { rename } from 'node:fs/promises';
 
 import {
   AlreadyReportedError,
@@ -160,8 +161,8 @@ function _isInformationalRequest(args: readonly string[], commandIndex: number):
   // Leave less familiar spellings to PNPM and compare its actual settings before syncing.
   for (let i: number = commandIndex + 1; i < args.length; i++) {
     const arg: string = args[i];
-    // PNPM 11 also splits values such as "--loglevel=---" into an option and a separator.
-    if (PNPM_SEPARATOR.test(arg) || /=-{2,}$/.test(arg)) return false;
+    // PNPM can split "--reporter=--loglevel" and consume the following "--help" as an operand.
+    if (PNPM_SEPARATOR.test(arg) || arg.includes('=-')) return false;
     if (PNPM_OPTIONS_WITH_VALUE.has(arg)) {
       // Depending on the option, PNPM may parse an option-like operand as another option or a separator.
       if (args[i + 1]?.startsWith('-')) return false;
@@ -241,7 +242,7 @@ export class RushPnpmCommandLineParser {
   #subspace: Subspace;
   readonly #doRushUpdateAsyncOverride: (() => Promise<void>) | undefined;
   #mayHaveChangedOutputs: boolean = false;
-  #approvalSaved: boolean = false;
+  #rollback: IRushPnpmRollback | undefined;
   #pnpm10PatchRemovalTargets: Set<string> | undefined;
   // PNPM answers some help requests that Rush cannot distinguish from a command without writing anything.
   #mayRequestHelp: boolean = false;
@@ -503,28 +504,76 @@ export class RushPnpmCommandLineParser {
     return pnpmOptions;
   }
 
-  async #executeAndSyncAsync(): Promise<void> {
-    const commandName: string | undefined = this.#commandName;
+  async #saveRollbackAsync(rollback: IRushPnpmRollback): Promise<void> {
+    // The repository lock serializes writers. Only publish a complete snapshot, including when
+    // recording the intended approval immediately before pnpm-config.json is saved.
+    const file: string = `${this.#subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`;
+    await JsonFile.saveAsync(rollback, `${file}.tmp`, { ensureFolderExists: true });
+    await rename(`${file}.tmp`, file);
+    this.#rollback = rollback;
+  }
+
+  async #recoverInterruptedCommandAsync(): Promise<void> {
     const folder: string = this.#subspace.getSubspaceTempFolderPath();
     const rollbackFile: string = `${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`;
-    // An earlier command may have stopped after PNPM changed its inputs but before Rush saved the
-    // result. Start from the same inputs again, so that a retry reports the same changes.
-    let interrupted: IRushPnpmRollback | undefined;
+    let interrupted: IRushPnpmRollback;
     try {
       interrupted = await JsonFile.loadAsync(rollbackFile);
     } catch (error) {
-      // An incomplete file was being written before PNPM ran, so there is nothing to restore.
-      if (!FileSystem.isNotExistError(error)) {
+      if (FileSystem.isNotExistError(error)) return;
+      throw error;
+    }
+    if (
+      !interrupted?.files ||
+      typeof interrupted.files !== 'object' ||
+      Array.isArray(interrupted.files) ||
+      !(
+        RushConstants.pnpmWorkspaceFileName in interrupted.files ||
+        interrupted.absentFiles?.includes(RushConstants.pnpmWorkspaceFileName)
+      )
+    ) {
+      throw new Error(`Invalid rush-pnpm recovery file: "${rollbackFile}".`);
+    }
+
+    if (interrupted.allowBuilds || interrupted.onlyBuiltDependencies) {
+      // A stop between the config write and retiring the journal must not make a denied build pending.
+      const options: PnpmOptionsConfiguration = this.#loadLatestPnpmOptions(
+        this.#getRequiredPnpmOptions(),
+        folder
+      );
+      const decisions: Record<string, boolean> = getEffectiveAllowBuilds(options) ?? {};
+      if (
+        interrupted.allowBuilds
+          ? Object.entries(interrupted.allowBuilds).every(([name, value]) => decisions[name] === value)
+          : Objects.areDeepEqual(interrupted.onlyBuiltDependencies, options.globalOnlyBuiltDependencies)
+      ) {
         await FileSystem.deleteFileAsync(rollbackFile);
+        this.#terminal.writeWarningLine(
+          'Build decisions were saved before interruption. Run "rush update" to apply them.'
+        );
+        return;
       }
     }
-    if (interrupted) {
-      await _restoreRollbackAsync(folder, interrupted);
-      await FileSystem.deleteFileAsync(rollbackFile);
-      this.#terminal.writeWarningLine(
-        'Rush discarded the unsaved PNPM changes of an interrupted "rush-pnpm" command. Run it again if needed.'
-      );
+    if (interrupted.patchFiles) {
+      // A patch may already have been overwritten before the interruption. A retry can deliberately
+      // change it back, so its baseline must be the saved file, not the older generated copy.
+      const committed: string = this.#subspace.getSubspacePnpmPatchesFolderPath();
+      for (const name of Object.keys(interrupted.patchFiles)) {
+        const saved: string | undefined = await _tryReadFileAsync(`${committed}/${name}`);
+        if (saved !== undefined) interrupted.patchFiles[name] = saved;
+      }
     }
+    await _restoreRollbackAsync(folder, interrupted);
+    await FileSystem.deleteFileAsync(rollbackFile);
+    this.#terminal.writeWarningLine(
+      'Rush discarded the unsaved PNPM changes of an interrupted "rush-pnpm" command. Run it again if needed.'
+    );
+  }
+
+  async #executeAndSyncAsync(): Promise<void> {
+    const commandName: string | undefined = this.#commandName;
+    const folder: string = this.#subspace.getSubspaceTempFolderPath();
+    await this.#recoverInterruptedCommandAsync();
 
     const rollback: IRushPnpmRollback = { files: {} };
     let before: IPnpmSyncSettings | undefined;
@@ -561,7 +610,7 @@ export class RushPnpmCommandLineParser {
       }
     }
     if (before) {
-      await JsonFile.saveAsync(rollback, rollbackFile);
+      await this.#saveRollbackAsync(rollback);
     }
 
     let completed: boolean = false;
@@ -572,13 +621,11 @@ export class RushPnpmCommandLineParser {
         completed = true;
       }
     } finally {
-      // Before persistence, restore PNPM's inputs for a retry. Once approvals were saved,
-      // a failed full install may have discovered other pending builds. Keep its metadata.
-      if (before) {
-        if (!completed && !this.#approvalSaved) {
-          await _restoreRollbackAsync(folder, rollback);
+      if (this.#rollback) {
+        if (!completed) {
+          await _restoreRollbackAsync(folder, this.#rollback);
         }
-        await FileSystem.deleteFileAsync(rollbackFile);
+        await FileSystem.deleteFileAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`);
       }
     }
   }
@@ -633,7 +680,9 @@ export class RushPnpmCommandLineParser {
       if (_isInformationalRequest(pnpmArgs, commandIndex)) {
         return;
       }
-      this.#mayRequestHelp = pnpmArgs.some((arg) => INFORMATIONAL_FLAG.test(arg));
+      this.#mayRequestHelp = pnpmArgs.some((arg) =>
+        /^(-[a-zA-Z?]*[hH?v][a-zA-Z?]*|--(help|usage|version)(=.*)?)$/.test(arg)
+      );
       const commandName: string = pnpmArgs[commandIndex];
       this.#commandName = commandName;
       if (commandIndex === 0) {
@@ -1086,11 +1135,15 @@ export class RushPnpmCommandLineParser {
             ([name, decision]) => typeof decision === 'boolean' && decision !== before?.allowBuilds?.[name]
           );
           if (!decisions.length) break;
+          const changes: Record<string, boolean> = Object.fromEntries(decisions);
           const updated: Record<string, boolean> = {
             ...getEffectiveAllowBuilds(pnpmOptions),
-            ...Object.fromEntries(decisions)
+            ...changes
           };
           if (!Objects.areDeepEqual(pnpmOptions.globalAllowBuilds, updated)) {
+            if (this.#rollback) {
+              await this.#saveRollbackAsync({ ...this.#rollback, allowBuilds: changes });
+            }
             pnpmOptions.updateGlobalAllowBuilds(updated);
           }
         } else {
@@ -1111,10 +1164,12 @@ export class RushPnpmCommandLineParser {
             }
           }
           if (!changed) break;
+          if (this.#rollback) {
+            await this.#saveRollbackAsync({ ...this.#rollback, onlyBuiltDependencies: [...updated] });
+          }
           await pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...updated]);
         }
 
-        this.#approvalSaved = true;
         await this.#doRushUpdateAsync();
 
         this.#terminal.writeWarningLine(
@@ -1196,6 +1251,14 @@ export class RushPnpmCommandLineParser {
   }
 
   async #doRushUpdateAsync(): Promise<void> {
+    if (this.#rollback && this.#commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(this.#commandName)) {
+      // Patches and decisions are now persisted. An install failure must not undo their generated
+      // inputs or resurrect an obsolete pending-build list.
+      this.#rollback = undefined;
+      await FileSystem.deleteFileAsync(
+        `${this.#subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`
+      );
+    }
     if (this.#doRushUpdateAsyncOverride) {
       await this.#doRushUpdateAsyncOverride();
       return;
@@ -1265,13 +1328,16 @@ interface IRushPnpmRollback {
   absentFiles?: string[];
   // The temp patch files, if the command could change them.
   patchFiles?: Record<string, string>;
+  // Decisions being saved, to distinguish an interrupted save from an interrupted install.
+  allowBuilds?: Record<string, boolean>;
+  onlyBuiltDependencies?: string[];
 }
 
 async function _restoreRollbackAsync(folder: string, rollback: IRushPnpmRollback): Promise<void> {
   for (const name of rollback.absentFiles ?? []) {
     await FileSystem.deleteFileAsync(`${folder}/${name}`);
   }
-  for (const [name, contents] of Object.entries(rollback.files ?? {})) {
+  for (const [name, contents] of Object.entries(rollback.files)) {
     const file: string = `${folder}/${name}`;
     if ((await _tryReadFileAsync(file)) !== contents) {
       await FileSystem.writeFileAsync(file, contents, { ensureFolderExists: true });

@@ -117,8 +117,9 @@ Help and version requests do not copy stale patch, approval or catalog settings 
 
 If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
 Rush restores the generated inputs, including pending approvals. If the process is interrupted before
-Rush saves the result, the next `rush-pnpm` command restores them, and the next `rush install` or
-`rush update` regenerates them from the configuration. On PNPM 10, resolve any conflict
+Rush saves the result, the next locked `rush-pnpm` command restores them. `rush install --check-only`
+does not discard this recovery information. If Rush cannot read `rush-pnpm-rollback.json` in the
+subspace temp folder, it stops rather than discarding the file. On PNPM 10, resolve any conflict
 between `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` before retrying. On PNPM 11
 and newer, saving approvals migrates legacy build lists to `globalAllowBuilds`, keeping unrelated
 denials. Undecided packages stay pending. If the follow-up install fails after saving approvals, Rush
@@ -130,9 +131,10 @@ leaves the edit folder occupied even after `patch-commit`. To avoid blocking a f
 `rush-pnpm patch-remove` refuses to remove a patch while its default edit folder is nonempty.
 Move the reported folder outside the Rush temp folder to keep your edits, then retry the removal.
 
-A patch change makes every variant's lockfile stale, so `rush install --check-only` fails until
-`rush update` publishes it for that variant. If an update after a patch change fails, retry the patch
-commit or run `rush update`. A help request does not refresh the lockfile or clear the pending update.
+On PNPM 9 and newer, `rush install --check-only` compares each selected lockfile's patch hashes with
+the configured patches, including in a fresh checkout. Run `rush update` for each affected variant.
+If the follow-up install fails, retry the patch commit or run `rush update`. The retry compares your
+edits with the saved patch, so you can also revert the change. A help request does not refresh the lockfile.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
