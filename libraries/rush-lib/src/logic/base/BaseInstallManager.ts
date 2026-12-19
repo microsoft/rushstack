@@ -58,6 +58,7 @@ import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import type { PnpmResolutionMode } from '../pnpm/PnpmOptionsConfiguration';
 import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfiguration';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
+import { readIsolatedPnpmLayoutAsync, type IInstalledLayout } from '../pnpm/checkExternalVirtualStoreLayout';
 import type { Subspace } from '../../api/Subspace';
 import { ProjectImpactGraphGenerator } from '../ProjectImpactGraphGenerator';
 import { FlagFile } from '../../api/FlagFile';
@@ -1476,7 +1477,7 @@ ${gitLfsHookHandling}
     return files;
   }
 
-  #getInstalledModulesStamp(subspace: Subspace): string {
+  #getInstalledModulesStamp(subspace: Subspace, externalStore: string | undefined): string {
     // A cache restore can replace entire directories while preserving their old timestamps.
     const modules: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`;
     const paths: string[] = [
@@ -1484,6 +1485,9 @@ ${gitLfsHookHandling}
       `${modules}/${RushConstants.pnpmModulesFilename}`,
       `${modules}/${RushConstants.pnpmVirtualStoreFolderName}/lock.yaml`
     ];
+    if (externalStore) {
+      paths.push(externalStore, `${externalStore}/lock.yaml`);
+    }
     for (const project of subspace.getProjects()) {
       paths.push(`${project.projectFolder}/${RushConstants.nodeModulesFolderName}`);
     }
@@ -1505,6 +1509,7 @@ ${gitLfsHookHandling}
     let keepChanges: boolean = false;
     let restoreFlags: boolean = true;
     let previousModulesStamp: string | undefined;
+    let externalStore: string | undefined;
     try {
       for (const file of this.#getProvisionalFiles(subspace, installFlag, hasShrinkwrap)) {
         // Renaming preserves the exact content and timestamp, even after a filtered install.
@@ -1522,7 +1527,15 @@ ${gitLfsHookHandling}
       this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
       if (this.options.beforeInstallAsync) {
         if (backups.get(installFlag.path) || backups.get(this.#commonTempLinkFlag.path)) {
-          previousModulesStamp = this.#getInstalledModulesStamp(subspace);
+          if (this.rushConfiguration.isPnpm) {
+            const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(
+              subspace.getSubspaceTempFolderPath()
+            );
+            if (layout?.isExternal) {
+              externalStore = layout.virtualStoreDir;
+            }
+          }
+          previousModulesStamp = this.#getInstalledModulesStamp(subspace, externalStore);
         }
         restoreFlags = false;
         try {
@@ -1547,7 +1560,7 @@ ${gitLfsHookHandling}
           if (file === installFlag.path || file === this.#commonTempLinkFlag.path) {
             // Rolling back lockfiles cannot undo a plugin's changes to the installed packages.
             if (restoreFlags && previousModulesStamp !== undefined) {
-              restoreFlags = previousModulesStamp === this.#getInstalledModulesStamp(subspace);
+              restoreFlags = previousModulesStamp === this.#getInstalledModulesStamp(subspace, externalStore);
               previousModulesStamp = undefined;
             }
             if (!restoreFlags) {

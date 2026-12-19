@@ -45,6 +45,7 @@ import type { IOperationGraphOptions, IOperationGraphTelemetry } from '../../log
 import { OperationGraph } from '../../logic/operations/OperationGraph';
 import type { IPhasedCommandTelemetryFields } from '../../logic/operations/PhasedCommandTelemetry';
 import { RushConstants } from '../../logic/RushConstants';
+import { PHASED_COMMAND_LOCK_FOLDER_ENV_VAR } from '../../logic/RepositoryLockWait';
 import { EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { BuildCacheConfiguration } from '../../api/BuildCacheConfiguration';
@@ -1129,6 +1130,12 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
 
       const graph: OperationGraph = new OperationGraph(operations, graphOptions);
       ownedGraph = graph;
+      if (this.rushConfiguration.isPnpm && !this.command.safeForSimultaneousRushProcesses) {
+        graph.hooks.createEnvironmentForOperation.tap('PhasedScriptAction', (environment) => {
+          environment[PHASED_COMMAND_LOCK_FOLDER_ENV_VAR] = this.rushConfiguration.commonTempFolder;
+          return environment;
+        });
+      }
       if (onEngine) {
         // BaseRushAction prepends the repository bin directory by mutating PATH. Engine hosts
         // instead supply that same prefix only to operation environments, before plugin transforms.

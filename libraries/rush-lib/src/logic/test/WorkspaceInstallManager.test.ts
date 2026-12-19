@@ -564,6 +564,40 @@ importers:
       }
     );
 
+    it.each(['isolated', 'global'])(
+      'checks only private virtual stores on rollback after a hook replaces the %s store',
+      async (kind) => {
+        const { config, subspace, flag } = await prepareVariantSwitchAsync('10.27.0');
+        const temp = subspace.getSubspaceTempFolderPath();
+        const linkFlag = `${temp}/last-link.flag`;
+        await JsonFile.saveAsync({}, linkFlag);
+        await JsonFile.saveAsync(
+          {
+            nodeLinker: 'isolated',
+            virtualStoreDir: '../store/links',
+            virtualStoreDirMaxLength: 60,
+            storeDir: kind === 'global' ? '../store' : '../content'
+          },
+          `${temp}/node_modules/.modules.yaml`
+        );
+        const store = `${temp}/store/links`;
+        await FileSystem.ensureFolderAsync(`${store}/old-package`);
+        const manager = createInstallManager(config, subspace, 'canary', {
+          allowShrinkwrapUpdates: false,
+          resolutionOnly: true,
+          beforeInstallAsync: async () => {
+            await FileSystem.moveAsync({ sourcePath: store, destinationPath: `${store}.old` });
+            await FileSystem.ensureFolderAsync(`${store}/other-package`);
+            throw new Error('cache restore failed');
+          }
+        });
+        await expect(manager.doInstallAsync()).rejects.toThrow('cache restore failed');
+        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+        expect(await FileSystem.existsAsync(flag.path)).toBe(kind === 'global');
+        expect(await FileSystem.existsAsync(linkFlag)).toBe(kind === 'global');
+      }
+    );
+
     it('waits for the running installation before reporting a project impact graph failure', async () => {
       const { config, subspace, flag } = await prepareVariantSwitchAsync();
       jest.replaceProperty(config.experimentsConfiguration, 'configuration', {

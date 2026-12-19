@@ -26,7 +26,7 @@ import { NodeJsCompatibility } from '../logic/NodeJsCompatibility';
 import { RushConstants } from '../logic/RushConstants';
 import { RushGlobalFolder } from '../api/RushGlobalFolder';
 import { PurgeManager } from '../logic/PurgeManager';
-import { acquireRepositoryLockAsync } from '../logic/RepositoryLockWait';
+import { acquireRepositoryLockAsync, PHASED_COMMAND_LOCK_FOLDER_ENV_VAR } from '../logic/RepositoryLockWait';
 import type { IBuiltInPluginConfiguration } from '../pluginFramework/PluginLoader/BuiltInPluginLoader';
 import type { BaseInstallManager } from '../logic/base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../logic/base/BaseInstallManagerTypes';
@@ -47,68 +47,41 @@ import { initializeDotEnv } from '../logic/dotenv';
 
 const RUSH_SKIP_CHECKS_PARAMETER: string = '--rush-skip-checks';
 const RUSH_PNPM_RECURSIVE_DEFAULT_COMMANDS: Set<string> = new Set(['outdated', 'why']);
+const RUSH_PNPM_DISPATCH_COMMANDS: Set<string> = new Set(['recursive', 'multi', 'm', 'pm', 'with']);
+const RUSH_PNPM_CATALOG_COMMANDS: Set<string> = new Set(['update', 'up', 'upgrade']);
 const RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS: Set<string> = new Set([
   'patch-commit',
   'patch-remove',
   'approve-builds'
 ]);
 
-// Resolve dispatch prefixes without changing the arguments passed to PNPM. An ambiguous
-// prefix stays unrecognized, so it cannot accidentally turn a writer into a query.
-function _getCommandIndex(args: readonly string[]): number {
+// Resolve dispatch prefixes without changing the arguments passed to PNPM.
+function _getCommandIndex(args: readonly string[], pnpmVersion: string): number {
   let index: number = 0;
   while (index < args.length) {
     const arg: string = args[index];
-    if (['recursive', 'multi', 'm', 'pm', '--', '--silent', '-s', '--recursive', '-r'].includes(arg)) {
-      index++;
-    } else if (
+    if ((arg === 'pm' || arg === 'with') && parseInt(pnpmVersion, 10) < 11) {
+      // Older PNPM versions can resolve these as project scripts.
+      return index;
+    }
+    if (
       ['with', '--filter', '-F', '--filter-prod', '--dir', '-C', '--reporter', '--loglevel'].includes(arg)
     ) {
       if (!args[index + 1] || args[index + 1].startsWith('-')) {
         return 0;
       }
       index += 2;
-    } else if (/^--(?:filter|filter-prod|dir|reporter|config\.reporter|loglevel)=/.test(arg)) {
+    } else if (
+      RUSH_PNPM_DISPATCH_COMMANDS.has(arg) ||
+      ['--', '--silent', '-s', '--recursive', '-r', '--no-color', '--stream'].includes(arg) ||
+      /^--(?:filter|filter-prod|dir|reporter|config\.reporter|loglevel)=/.test(arg)
+    ) {
       index++;
     } else {
       return arg.startsWith('-') ? 0 : index;
     }
   }
   return 0;
-}
-
-// Unknown commands may mutate the workspace or the repository-local store. Only
-// recognized queries can run while Rush has another variant's lockfiles staged.
-function _isReadOnlyCommand(commandName: string, args: readonly string[]): boolean {
-  switch (commandName) {
-    case 'help':
-    case 'list':
-    case 'ls':
-    case 'll':
-    case 'la':
-    case 'why':
-    case 'outdated':
-    case 'licenses':
-    case 'root':
-    case 'bin':
-    case 'view':
-    case 'info':
-      return true;
-    case 'peers':
-      return args[0] === 'check';
-    case 'store':
-      return args[0] === 'path' || args[0] === 'status';
-    case 'config':
-      return args[0] === 'get' || args[0] === 'list';
-    case 'dedupe':
-      return args.length === 1 && args[0] === '--check';
-    case 'audit':
-      return args.every((arg) =>
-        ['--json', '--prod', '-P', '--dev', '-D', '--no-optional', 'signatures'].includes(arg)
-      );
-    default:
-      return false;
-  }
 }
 
 function _hasRecursiveFlag(pnpmArgs: string[]): boolean {
@@ -173,7 +146,6 @@ export class RushPnpmCommandLineParser {
   readonly #rushConfiguration: RushConfiguration;
   readonly #pnpmArgs: string[];
   #commandName: string | undefined;
-  #isReadOnly: boolean = false;
   readonly #debugEnabled: boolean;
   #subspace: Subspace;
   readonly #doRushUpdateAsyncOverride: (() => Promise<void>) | undefined;
@@ -383,7 +355,8 @@ export class RushPnpmCommandLineParser {
     // and set it to 0 only on success.
     process.exitCode = 1;
     try {
-      if (this.#isReadOnly) {
+      // Even "dedupe --check" can remove installed packages, and "build --help" can run a script.
+      if (this.#pnpmArgs.length === 1 && ['-v', '--version', '-h', '--help'].includes(this.#pnpmArgs[0])) {
         await this.#executeAsync();
         return;
       }
@@ -396,6 +369,15 @@ export class RushPnpmCommandLineParser {
         terminal: this.#terminal
       });
       if (!lock) {
+        // Phased commands already hold this repository's lock while packing projects in parallel.
+        if (
+          this.#pnpmArgs[0] === 'pack' &&
+          process.env.INIT_CWD === this.#rushConfiguration.commonTempFolder &&
+          process.env[PHASED_COMMAND_LOCK_FOLDER_ENV_VAR] === this.#rushConfiguration.commonTempFolder
+        ) {
+          await this.#executeAsync();
+          return;
+        }
         throw new Error('Another Rush command is already running in this repository.');
       }
       try {
@@ -428,9 +410,13 @@ export class RushPnpmCommandLineParser {
   }
 
   async #executeAndSyncAsync(): Promise<void> {
+    const previousCatalogs: PnpmCatalogs | undefined =
+      this.#commandName && RUSH_PNPM_CATALOG_COMMANDS.has(this.#commandName)
+        ? await this.#readWorkspaceCatalogsAsync()
+        : undefined;
     await this.#executeAsync();
     if (process.exitCode === 0) {
-      await this.#postExecuteAsync();
+      await this.#postExecuteAsync(previousCatalogs);
     }
   }
 
@@ -446,15 +432,11 @@ export class RushPnpmCommandLineParser {
     }
     const firstArg: string = pnpmArgs[0];
 
-    // A help token after "--" is a positional argument and does not prevent PNPM from writing.
-    const helpIndex: number = pnpmArgs.findIndex((arg) => arg === '-h' || arg === '--help' || arg === '-?');
+    // Help and version requests do not produce decisions to synchronize. After "--" these
+    // are positional arguments, and PNPM can still execute the requested command.
     const separatorIndex: number = pnpmArgs.indexOf('--');
-    if (helpIndex !== -1 && (separatorIndex === -1 || helpIndex < separatorIndex)) {
-      this.#isReadOnly = helpIndex === 0 || (helpIndex === 1 && pnpmArgs.length === 2);
-      return;
-    }
-    if (pnpmArgs.length === 1 && (firstArg === '-v' || firstArg === '--version')) {
-      this.#isReadOnly = true;
+    const options: string[] = separatorIndex === -1 ? pnpmArgs : pnpmArgs.slice(0, separatorIndex);
+    if (options.some((arg) => /^(-[hH?v]+|--(help|usage|version)(=true)?)$/.test(arg))) {
       return;
     }
 
@@ -485,17 +467,26 @@ export class RushPnpmCommandLineParser {
         throw new AlreadyReportedError();
       }
 
-      const commandIndex: number = _getCommandIndex(pnpmArgs);
+      const commandIndex: number = _getCommandIndex(
+        pnpmArgs,
+        this.#rushConfiguration.packageManagerToolVersion
+      );
       const commandName: string = pnpmArgs[commandIndex];
+      if (RUSH_PNPM_DISPATCH_COMMANDS.has(firstArg)) {
+        const ambiguous: string | undefined = options.find(
+          (arg) =>
+            arg !== commandName &&
+            (RUSH_PNPM_CATALOG_COMMANDS.has(arg) || RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(arg))
+        );
+        if (ambiguous) {
+          throw new Error(
+            `Cannot determine how to synchronize "${ambiguous}"; put the command first: rush-pnpm ${ambiguous} ...`
+          );
+        }
+      }
       this.#commandName = commandName;
-      this.#isReadOnly =
-        (separatorIndex === -1 || separatorIndex > commandIndex) &&
-        _isReadOnlyCommand(commandName, pnpmArgs.slice(commandIndex + 1));
       if (commandIndex === 0) {
         _addDefaultRecursiveFlagIfNeeded(commandName, pnpmArgs);
-      }
-      if (this.#isReadOnly) {
-        return;
       }
 
       // Warn about commands known not to work
@@ -636,11 +627,19 @@ export class RushPnpmCommandLineParser {
           break;
         }
 
-        // Known safe
+        // Recognized commands that do not require special handling here
         case 'audit':
+        case 'bin':
+        case 'config':
+        case 'dedupe':
         case 'exec':
+        case 'help':
+        case 'info':
+        case 'licenses':
         case 'list':
         /* synonym */
+        case 'la':
+        case 'll':
         case 'ls':
         case 'outdated':
         case 'pack':
@@ -657,6 +656,7 @@ export class RushPnpmCommandLineParser {
         case 'test':
         /* synonym */
         case 't':
+        case 'view':
         case 'why': {
           break;
         }
@@ -683,6 +683,7 @@ export class RushPnpmCommandLineParser {
     const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(
       isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env, npmConfigAliases) : process.env
     );
+    pnpmEnvironmentMap.unset(PHASED_COMMAND_LOCK_FOLDER_ENV_VAR);
     pnpmEnvironmentMap.set('NPM_CONFIG_WORKSPACE_DIR', workspaceFolder);
 
     if (rushConfiguration.pnpmOptions.pnpmStorePath) {
@@ -774,7 +775,15 @@ export class RushPnpmCommandLineParser {
     }
   }
 
-  async #postExecuteAsync(): Promise<void> {
+  async #readWorkspaceCatalogsAsync(): Promise<PnpmCatalogs | undefined> {
+    const filename: string = `${this.#subspace.getSubspaceTempFolderPath()}/${RushConstants.pnpmWorkspaceFileName}`;
+    const yaml: typeof import('js-yaml') = await import('js-yaml');
+    const workspace: IPnpmWorkspaceYamlCatalogs = (yaml.load(await FileSystem.readFileAsync(filename)) ??
+      {}) as IPnpmWorkspaceYamlCatalogs;
+    return getCatalogsFromWorkspaceYaml(workspace);
+  }
+
+  async #postExecuteAsync(previousCatalogs?: PnpmCatalogs): Promise<void> {
     const commandName: string | undefined = this.#commandName;
     if (!commandName) {
       return;
@@ -910,13 +919,12 @@ export class RushPnpmCommandLineParser {
           break;
         }
 
-        const workspaceYamlFilename: string = `${subspaceTempFolder}/pnpm-workspace.yaml`;
-        const yamlModule: typeof import('js-yaml') = await import('js-yaml');
-        const workspaceYamlContent: string = await FileSystem.readFileAsync(workspaceYamlFilename);
-        const workspaceYaml: IPnpmWorkspaceYamlCatalogs = (yamlModule.load(workspaceYamlContent) ??
-          {}) as IPnpmWorkspaceYamlCatalogs;
+        // A no-op must not copy the stale generated workspace over a user's catalog edits.
+        let newGlobalCatalogs: PnpmCatalogs | undefined = await this.#readWorkspaceCatalogsAsync();
+        if (Objects.areDeepEqual(previousCatalogs, newGlobalCatalogs)) {
+          break;
+        }
         const currentGlobalCatalogs: PnpmCatalogs | undefined = pnpmOptions.globalCatalogs;
-        let newGlobalCatalogs: PnpmCatalogs | undefined = getCatalogsFromWorkspaceYaml(workspaceYaml);
 
         // This subspace's workspace can't show which entries other subspaces sharing the file use,
         // so never remove any
