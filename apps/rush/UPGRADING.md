@@ -25,7 +25,8 @@ the new field.
    builds. Rush holds the repository lock while PNPM records decisions and until the following
    `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
    The update reloads the saved settings, catalogs and project manifests, including those of
-   injected dependencies from other subspaces.
+   injected dependencies from other subspaces. After an approval or update, the next daemon build
+   discards its previous incremental results, just as it does after a standalone `rush update`.
    Rush records only what PNPM changed, so an unrelated approval does not restore packages
    you removed from `globalAllowBuilds`. If you change the build policy while PNPM waits for
    answers, Rush stops instead of overwriting your changes. With PNPM 10.x and the

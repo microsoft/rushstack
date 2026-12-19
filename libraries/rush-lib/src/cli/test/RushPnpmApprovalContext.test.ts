@@ -25,15 +25,26 @@ class PrepareOnlyInstallManager extends WorkspaceInstallManager {
   }
 }
 
-// On Unix, a second acquisition in the same process is not a competing lock.
-function canStartInstall(commonTempFolder: string): boolean {
+// Like BaseRushAction, exit without releasing the lock so the next owner sees a native command.
+function tryNativeCommand(commonTempFolder: string): boolean {
   const script =
     `const { LockFile } = require(${JSON.stringify(require.resolve('@rushstack/node-core-library'))});` +
     `const lock = LockFile.tryAcquire(${JSON.stringify(commonTempFolder)}, 'rush');` +
-    `lock?.release(); process.stdout.write(lock ? 'acquired' : 'busy');`;
+    `process.stdout.write(lock ? 'acquired' : 'busy');`;
   const result = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' });
   expect(['acquired', 'busy']).toContain(result);
   return result === 'acquired';
+}
+
+function expectLockReleased(commonTempFolder: string, dirty: boolean): void {
+  // Unix identifies a native command by its PID file once the process exits. Check it before
+  // reacquiring in this same process, which would overwrite that file.
+  for (const filename of LockFile.getLockFilePaths(commonTempFolder, 'rush')) {
+    expect(FileSystem.exists(filename)).toBe(dirty);
+  }
+  const next = LockFile.tryAcquire(commonTempFolder, 'rush');
+  expect(next).toBeDefined();
+  next?.release();
 }
 
 describe('rush-pnpm approve-builds repository inputs', () => {
@@ -102,6 +113,10 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         return { exitCode: 0, signal: null };
       });
       jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(runPnpm);
+      // The fixture has no PNPM executable to answer the update's "pnpm config list --json" query.
+      jest
+        .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
+        .mockResolvedValue({ stdout: '{}', stderr: '', exitCode: 0, signal: null });
       const errors = (): string =>
         terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
       const initializeAsync = (): Promise<RushPnpmCommandLineParser> =>
@@ -134,7 +149,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     });
 
     it('checks for edits after reading the generated policy and before spawning PNPM', async () => {
-      const { initializeAsync, runPnpm, owner, before, errors } = setup();
+      const { config, initializeAsync, runPnpm, owner, before, errors } = setup();
       const parser = await initializeAsync();
       const load = PnpmWorkspaceFile.tryLoadAsync;
       jest.spyOn(PnpmWorkspaceFile, 'tryLoadAsync').mockImplementationOnce(async (filename) => {
@@ -147,6 +162,38 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(process.exitCode).toBe(1);
       expect(errors()).toContain('subspaces.json changed before PNPM could start');
       expect(FileSystem.readFile(owner)).toBe(before);
+      expectLockReleased(config.commonTempFolder, false);
+    });
+
+    it.each([false, true])(
+      'preserves the daemon invalidation signal on a no-op (dirty: %s)',
+      async (dirty) => {
+        const { config, initializeAsync, runPnpm, update } = setup();
+        const parser = await initializeAsync();
+        if (dirty) {
+          expect(tryNativeCommand(config.commonTempFolder)).toBe(true);
+        }
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(0);
+        expect(runPnpm).toHaveBeenCalledTimes(1);
+        expect(update).not.toHaveBeenCalled();
+        expectLockReleased(config.commonTempFolder, dirty);
+      }
+    );
+
+    it('invalidates daemon state if PNPM fails after recording an approval', async () => {
+      const { config, initializeAsync, runPnpm, update } = setup();
+      const parser = await initializeAsync();
+      const approve = runPnpm.getMockImplementation()!;
+      runPnpm.mockImplementationOnce(async () => {
+        await approve();
+        return { exitCode: 2, signal: null };
+      });
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(2);
+      expect(update).not.toHaveBeenCalled();
+      expectLockReleased(config.commonTempFolder, true);
     });
 
     it.each(['12.24.0', '10.25.0'])(
@@ -159,7 +206,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         jest.spyOn(PnpmWorkspaceFile, 'tryLoadAsync').mockImplementation(async (filename) => {
           // A check-only install can overwrite both the baseline and the generated answers.
           if (!update.mock.calls.length) {
-            couldInstall.push(canStartInstall(config.commonTempFolder));
+            couldInstall.push(tryNativeCommand(config.commonTempFolder));
           }
           return await load(filename);
         });
@@ -177,9 +224,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
             : { globalAllowBuilds: { allowed: true } }
         );
         expect(update).toHaveBeenCalledTimes(1);
-        expect(
-          LockFile.getLockFilePaths(config.commonTempFolder, 'rush').some((file) => FileSystem.exists(file))
-        ).toBe(false);
+        expectLockReleased(config.commonTempFolder, true);
       }
     );
 
@@ -188,14 +233,14 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       const parser = await initializeAsync();
       let couldInstall: boolean | undefined;
       jest.spyOn(PrepareOnlyInstallManager.prototype, 'doInstallAsync').mockImplementationOnce(async () => {
-        couldInstall = canStartInstall(config.commonTempFolder);
+        couldInstall = tryNativeCommand(config.commonTempFolder);
         throw new Error('install failed');
       });
       await parser.executeAsync();
       expect(process.exitCode).toBe(1);
       expect(errors()).toContain('install failed');
       expect(couldInstall).toBe(false);
-      expect(canStartInstall(config.commonTempFolder)).toBe(true);
+      expectLockReleased(config.commonTempFolder, true);
     });
 
     it('does not start PNPM if an install holds the repository lock', async () => {

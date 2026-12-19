@@ -124,6 +124,7 @@ export class RushPnpmCommandLineParser {
   // The generated build settings as they were before PNPM ran "approve-builds"
   #approveBuildsBaseline: IBuildPolicySnapshot | undefined;
   readonly #approvalInputs: IApprovalInputs | undefined;
+  #approvalMayHaveChangedOutputs: boolean = false;
 
   private constructor(
     options: IRushPnpmCommandLineParserOptions,
@@ -347,7 +348,9 @@ export class RushPnpmCommandLineParser {
         );
         await this.#executeAndSyncAsync();
       } finally {
-        lock.release();
+        // The daemon uses a leftover lock file to invalidate its incremental builds. Preserve
+        // that signal from earlier native commands as well as from this approval and update.
+        lock.release(!lock.dirtyWhenAcquired && !this.#approvalMayHaveChangedOutputs);
       }
     } catch (error) {
       // PNPM may have succeeded, but the command also needs to record and apply its decisions.
@@ -713,6 +716,8 @@ export class RushPnpmCommandLineParser {
 
     if (this.#commandName === 'approve-builds') {
       this.#checkApprovalInputs('before PNPM could start');
+      // Even if PNPM fails, it may already have run build scripts.
+      this.#approvalMayHaveChangedOutputs = true;
     }
     try {
       const { exitCode } = await Utilities.executeCommandAsync({
@@ -1090,6 +1095,10 @@ export class RushPnpmCommandLineParser {
       await this.#readBuildPolicySnapshotAsync(subspaceTempFolder),
       ignoredByWorkspaceSettings
     );
+    if (decisions.approved.length === 0 && decisions.denied.length === 0) {
+      this.#approvalMayHaveChangedOutputs = false;
+      return;
+    }
     const configFilename: string = RushConstants.pnpmConfigFilename;
 
     if (!settings.includes('globalAllowBuilds')) {
