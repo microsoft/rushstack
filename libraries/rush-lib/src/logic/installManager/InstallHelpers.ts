@@ -27,9 +27,12 @@ import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import { getLockfileOverrides } from '../pnpm/PnpmOverrides';
 import { merge } from '../../utilities/objectUtilities';
 import {
+  expandPnpmSetting,
+  getNpmrcBooleanSetting,
   getNpmrcEnvironmentVariables,
   getNpmrcSettingNames,
   isSensitiveNpmConfigEnvironmentVariable,
+  type NpmrcBooleanSetting,
   normalizePnpmEnvironmentVariables
 } from '../../utilities/npmrcUtilities';
 import type { Subspace } from '../../api/Subspace';
@@ -535,6 +538,62 @@ export class InstallHelpers {
     };
   }
 
+  /** Resolve the value PNPM records, without expanding the generated workspace file itself. */
+  public static getPnpmLinkExclusion(
+    rushConfiguration: RushConfiguration,
+    subspace: Subspace,
+    npmrcText?: string
+  ): NpmrcBooleanSetting | undefined {
+    const version: string = rushConfiguration.packageManagerToolVersion;
+    const major: number = semver.major(version);
+    const initialEnvironment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
+      rushConfiguration,
+      { suppressOutput: true }
+    );
+    const { keepEnvironment, preserveNpmUserConfig } =
+      InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration);
+    // Match the spawn-time filter, including the removal of inherited npm configuration.
+    const env: NodeJS.ProcessEnv = keepEnvironment
+      ? initialEnvironment
+      : Utilities.createEnvironmentForRushCommand({ initialEnvironment, preserveNpmUserConfig });
+    let workspace: unknown = semver.gte(version, '10.6.0')
+      ? getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings
+          ?.excludeLinksFromLockfile
+      : undefined;
+    if (typeof workspace === 'string') {
+      if (semver.satisfies(version, '>=10.7.0 <12 || >=12.7.0')) {
+        workspace = expandPnpmSetting(workspace, env);
+      }
+      // Rust PNPM deserializes the expanded YAML as a boolean. JS PNPM keeps the string.
+      if (major >= 12) {
+        if (workspace !== 'true' && workspace !== 'false') {
+          throw new Error('PNPM requires a boolean for "pnpmWorkspaceSettings.excludeLinksFromLockfile".');
+        }
+        workspace = workspace === 'true';
+      }
+    }
+    if (major >= 11) {
+      // Rush already translates legacy npm_config_ aliases to PNPM_CONFIG_ for these versions.
+      const override: string | undefined = env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
+      if (override === 'true' || override === 'false') {
+        return override === 'true';
+      }
+    }
+    if (typeof workspace === 'boolean' || typeof workspace === 'string') {
+      return workspace;
+    }
+    if (major >= 11) {
+      return false;
+    }
+    // PNPM 10 applies workspace settings after the environment and .npmrc.
+    const setting: NpmrcBooleanSetting | undefined = getNpmrcBooleanSetting(
+      npmrcText ?? '',
+      'exclude-links-from-lockfile',
+      env
+    );
+    return setting === undefined && npmrcText !== undefined ? false : setting;
+  }
+
   /**
    * Returns the environment that the package manager should be invoked with, including any
    * credentials that were moved out of the generated `.npmrc` file in `npmrcFolder`.
@@ -544,6 +603,7 @@ export class InstallHelpers {
     options: {
       debug?: boolean;
       npmrcFolder?: string;
+      suppressOutput?: boolean;
     } = {}
   ): NodeJS.ProcessEnv {
     let configurationEnvironment: IConfigurationEnvironment | undefined = undefined;
@@ -810,6 +870,7 @@ function _mergeEnvironmentVariables(
   environmentVariables?: IConfigurationEnvironment,
   options: {
     debug?: boolean;
+    suppressOutput?: boolean;
   } = {}
 ): NodeJS.ProcessEnv {
   const packageManagerEnv: NodeJS.ProcessEnv = { ...baseEnv };
@@ -821,6 +882,8 @@ function _mergeEnvironmentVariables(
   );
 
   if (environmentVariables) {
+    // eslint-disable-next-line no-console
+    const log: ((message: string) => void) | undefined = options.suppressOutput ? undefined : console.log;
     // eslint-disable-next-line guard-for-in
     for (const envVar in environmentVariables) {
       let setEnvironmentVariable: boolean = true;
@@ -830,42 +893,30 @@ function _mergeEnvironmentVariables(
         envVar,
         environmentVariables[envVar].value
       );
-      // eslint-disable-next-line no-console
-      console.log(`\nProcessing definition for environment variable: ${envVar}`);
+      log?.(`\nProcessing definition for environment variable: ${envVar}`);
 
       if (existingName !== undefined) {
         setEnvironmentVariable = false;
-        // eslint-disable-next-line no-console
-        console.log(`Environment variable already defined:`);
-        // eslint-disable-next-line no-console
-        console.log(`  Name: ${envVar}`);
-        // eslint-disable-next-line no-console
-        console.log(
-          `  Existing value: ${formatEnvironmentValue(existingName, packageManagerEnv[existingName])}`
-        );
-        // eslint-disable-next-line no-console
-        console.log(`  Value set in ${RushConstants.rushJsonFilename}: ${configuredValue}`);
+        log?.(`Environment variable already defined:`);
+        log?.(`  Name: ${envVar}`);
+        log?.(`  Existing value: ${formatEnvironmentValue(existingName, packageManagerEnv[existingName])}`);
+        log?.(`  Value set in ${RushConstants.rushJsonFilename}: ${configuredValue}`);
 
         if (environmentVariables[envVar].override) {
           setEnvironmentVariable = true;
-          // eslint-disable-next-line no-console
-          console.log(
+          log?.(
             `Overriding the environment variable with the value set in ${RushConstants.rushJsonFilename}.`
           );
         } else {
-          // eslint-disable-next-line no-console
-          console.log(Colorize.yellow(`WARNING: Not overriding the value of the environment variable.`));
+          log?.(Colorize.yellow(`WARNING: Not overriding the value of the environment variable.`));
         }
       }
 
       if (setEnvironmentVariable) {
         if (options.debug) {
-          // eslint-disable-next-line no-console
-          console.log(`Setting environment variable for package manager.`);
-          // eslint-disable-next-line no-console
-          console.log(`  Name: ${envVar}`);
-          // eslint-disable-next-line no-console
-          console.log(`  Value: ${configuredValue}`);
+          log?.(`Setting environment variable for package manager.`);
+          log?.(`  Name: ${envVar}`);
+          log?.(`  Value: ${configuredValue}`);
         }
         if (existingName !== undefined && existingName !== envVar) {
           delete packageManagerEnv[existingName];

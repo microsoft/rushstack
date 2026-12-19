@@ -384,7 +384,11 @@ function _expandEnvironmentVariables(
       environmentVariableName = nameWithFallback;
     }
 
-    const environmentVariableValue: string | undefined = env[environmentVariableName];
+    const environmentVariableValue: string | undefined =
+      env[environmentVariableName] ??
+      (preserveEmptyValues && process.platform === 'win32'
+        ? env[environmentVariableName.toUpperCase()]
+        : undefined);
     if (
       environmentVariableValue ||
       (preserveEmptyValues &&
@@ -755,8 +759,31 @@ export function syncNpmrc(options: ISyncNpmrcOptions): string | undefined {
 // eslint-disable-next-line @rushstack/no-new-null
 export type NpmrcBooleanSetting = boolean | string | null;
 
+export function expandPnpmSetting(value: string, env: NodeJS.ProcessEnv): string {
+  const { expandedText, hasUndefinedVariable } = _expandEnvironmentVariables(value, env, true, true);
+  if (hasUndefinedVariable) {
+    throw new Error(
+      'Unable to resolve an environment variable in the PNPM "excludeLinksFromLockfile" setting.'
+    );
+  }
+  return expandedText;
+}
+
 /** PNPM parses boolean literals before environment expansion, so interpolated values remain strings. */
-export function getNpmrcBooleanSetting(npmrcText: string, name: string): NpmrcBooleanSetting | undefined {
+export function getNpmrcBooleanSetting(
+  npmrcText: string,
+  name: string,
+  env: NodeJS.ProcessEnv
+): NpmrcBooleanSetting | undefined {
+  for (const [key, value] of Object.entries(env)) {
+    if (
+      value &&
+      /^npm_config_/i.test(key) &&
+      _environmentVariableSuffixToSettingName(key.slice('npm_config_'.length)) === name
+    ) {
+      return _parseNpmrcBoolean(value, env);
+    }
+  }
   for (const line of npmrcText.split('\n').reverse()) {
     const text: string = line.split(/[;#]/, 1)[0].trim();
     if (text === name) {
@@ -764,21 +791,25 @@ export function getNpmrcBooleanSetting(npmrcText: string, name: string): NpmrcBo
     }
     const setting: IParsedNpmrcSetting | undefined = _tryParseNpmrcSetting(text);
     if (setting?.name === name) {
-      const value: string = setting.value.trim().replace(/^(['"])(.*)\1$/, '$2');
-      switch (value) {
-        case '':
-        case 'true':
-          return true;
-        case 'false':
-          return false;
-        case 'null':
-          return null;
-        case 'undefined':
-          return undefined;
-        default:
-          return _expandEnvironmentVariables(value, process.env, true, true).expandedText;
-      }
+      return _parseNpmrcBoolean(setting.value, env);
     }
+  }
+}
+
+function _parseNpmrcBoolean(raw: string, env: NodeJS.ProcessEnv): NpmrcBooleanSetting | undefined {
+  const value: string = raw.trim().replace(/^(['"])(.*)\1$/, '$2');
+  switch (value) {
+    case '':
+    case 'true':
+      return true;
+    case 'false':
+      return false;
+    case 'null':
+      return null;
+    case 'undefined':
+      return undefined;
+    default:
+      return expandPnpmSetting(value, env);
   }
 }
 

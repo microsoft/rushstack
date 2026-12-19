@@ -40,6 +40,7 @@ import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import { getEffectivePnpmCatalogs, getEffectivePnpmOptions } from './EffectivePnpmOptions';
+import { InstallHelpers } from '../installManager/InstallHelpers';
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
 import type { IPnpmfile, IPnpmfileContext } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
@@ -1020,7 +1021,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       this.overrides,
       project.rushConfiguration.packageManagerToolVersion
     ),
-    excludeLinksFromNpmrc?: NpmrcBooleanSetting
+    linkExclusion: NpmrcBooleanSetting | undefined = InstallHelpers.getPnpmLinkExclusion(
+      project.rushConfiguration,
+      subspace
+    )
   ): Promise<boolean> {
     const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
     const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
@@ -1199,15 +1203,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const shadowedDevDependencies: Set<string> = new Set();
       const recordedExclusion: NpmrcBooleanSetting | undefined =
         this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
-      const workspaceSetting: unknown = semver.gte(pnpmVersion, '10.6.0')
-        ? getEffectivePnpmOptions(subspace, project.rushConfiguration).pnpmOptions.pnpmWorkspaceSettings
-            ?.excludeLinksFromLockfile
-        : undefined;
-      // Workspace settings take precedence. Only a standalone comparison lacks the merged .npmrc.
-      const exclusionSetting: unknown =
-        workspaceSetting ??
-        (semver.lt(pnpmVersion, '11.0.0') &&
-          (excludeLinksFromNpmrc === undefined ? recordedExclusion : excludeLinksFromNpmrc));
+      // Only a standalone comparison lacks the merged .npmrc.
+      const exclusionSetting: NpmrcBooleanSetting | undefined =
+        linkExclusion === undefined ? recordedExclusion : linkExclusion;
       // PNPM compares the recorded scalar strictly, but filters links by truthiness.
       const excludeLinksFromLockfile: boolean = !!exclusionSetting;
 

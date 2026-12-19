@@ -19,28 +19,30 @@ describe('npmrcUtilities', () => {
   it('reads the last active link exclusion setting from the merged .npmrc', () => {
     const key = 'exclude-links-from-lockfile';
     const common = `${key}=true\n; ${key}=false`;
-    expect(getNpmrcBooleanSetting(common, key)).toBe(true);
-    expect(getNpmrcBooleanSetting(`${common}\n${key}=false`, key)).toBe(false);
-    expect(getNpmrcBooleanSetting(`${common}\n${key}=null`, key)).toBeNull();
-    expect(getNpmrcBooleanSetting(`${common}\n${key}=undefined`, key)).toBeUndefined();
-    expect(getNpmrcBooleanSetting(`# ${key}=true`, key)).toBeUndefined();
+    expect(getNpmrcBooleanSetting(common, key, {})).toBe(true);
+    expect(getNpmrcBooleanSetting(`${common}\n${key}=false`, key, {})).toBe(false);
+    expect(getNpmrcBooleanSetting(`${common}\n${key}=null`, key, {})).toBeNull();
+    expect(getNpmrcBooleanSetting(`${common}\n${key}=undefined`, key, {})).toBeUndefined();
+    expect(getNpmrcBooleanSetting(`# ${key}=true`, key, {})).toBeUndefined();
+    expect(getNpmrcBooleanSetting(common, key, { ['npm_config_exclude_links_from_lockfile']: 'false' })).toBe(
+      false
+    );
+    expect(getNpmrcBooleanSetting(common, key, { PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE: 'false' })).toBe(
+      true
+    );
   });
 
   it.each(['', '='])('treats a final bare or empty boolean setting ("%s") as true', (suffix) => {
     const key = 'exclude-links-from-lockfile';
-    expect(getNpmrcBooleanSetting(`${key}=false\n${key}${suffix}\r\n`, key)).toBe(true);
+    expect(getNpmrcBooleanSetting(`${key}=false\n${key}${suffix}\r\n`, key, {})).toBe(true);
   });
 
   it.each(['true', 'false', ''])('does not coerce an interpolated "%s" to a boolean', (value) => {
     const key = 'exclude-links-from-lockfile';
-    const env = jest.replaceProperty(process, 'env', { ...process.env, CHECK_EXCLUDE: value });
-    try {
-      expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE}`, key)).toBe(value);
-      expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE-false}`, key)).toBe(value);
-      expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE:-false}`, key)).toBe(value || 'false');
-    } finally {
-      env.restore();
-    }
+    const env = { CHECK_EXCLUDE: value };
+    expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE}`, key, env)).toBe(value);
+    expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE-false}`, key, env)).toBe(value);
+    expect(getNpmrcBooleanSetting(`${key}=\${CHECK_EXCLUDE:-false}`, key, env)).toBe(value || 'false');
   });
 
   it('collapses retained npm aliases before merging PNPM settings', () => {

@@ -945,7 +945,7 @@ snapshots:
         const importerField = promoted ? 'dependencies' : field;
         const modified = async (
           entry: { specifier: string; version: string } | undefined,
-          fromNpmrc?: boolean
+          linkExclusion?: boolean
         ): Promise<boolean> => {
           const importer = entry ? { [importerField]: { ms: entry } } : {};
           const lockfile = PnpmShrinkwrapFile.loadFromString(
@@ -962,7 +962,7 @@ snapshots:
             project.subspace,
             undefined,
             undefined,
-            fromNpmrc
+            linkExclusion
           );
         };
         await expect(modified(undefined)).resolves.toBe(false);
@@ -973,7 +973,7 @@ snapshots:
         await expect(modified(undefined, false)).resolves.toBe(true);
         await expect(modified(retained.dependencies.ms, false)).resolves.toBe(true);
         mockLinkExclusion(project.subspace, false);
-        await expect(modified(undefined, true)).resolves.toBe(true);
+        await expect(modified(undefined)).resolves.toBe(true);
       }
     );
 
