@@ -1966,10 +1966,6 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
   it('records the approvals in the pnpm-config.json of the subspace only', async () => {
     const options = approvalOptions();
     const { rushConfiguration, subspace, terminal } = options;
-    // Moving a project between two other subspaces does not affect this approval.
-    const rush = JsonFile.load(rushConfiguration.rushJsonFile);
-    rush.projects[0].subspaceName = 'other-subspace';
-    JsonFile.save(rush, rushConfiguration.rushJsonFile);
     const commonPnpmConfig: string = await FileSystem.readFileAsync(COMMON_PNPM_CONFIG_FILENAME);
     const workspaceYamlFilename: string = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
     await FileSystem.writeFileAsync(

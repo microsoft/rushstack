@@ -17,11 +17,11 @@ the new field.
    records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
    `extends` unchanged. Use a separate file, not the common fallback or a symbolic or hard link to
    a shared file. Rush also checks whether the common configuration or another subspace inherits
-   the affected settings through `extends`. Before each save, Rush reloads `rush.json` and
-   `subspaces.json` to catch subspaces added or moved during the prompt. Rush stops if the package
-   manager, its pinned version, `useWorkspaces`, or the selected subspace's projects or project
-   folders changed. If Rush cannot determine who inherits the policy, it blocks approvals and
-   identifies the configuration to fix.
+   the affected settings through `extends`. Before each save, Rush stops if `rush.json`,
+   `subspaces.json` or `useWorkspaces` changed during approval. Even a comment edit to either
+   file counts. The update uses the original tool versions and project graph, including injected
+   dependencies from other subspaces. If Rush cannot determine who inherits the policy, it blocks
+   approvals and identifies the configuration to fix.
    Rush records only what PNPM changed, so an unrelated approval does not restore packages
    you removed from `globalAllowBuilds`. If you change the build policy while PNPM waits for
    answers, Rush stops instead of overwriting your changes. With PNPM 10.x and the

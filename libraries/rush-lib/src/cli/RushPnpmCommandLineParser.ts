@@ -122,6 +122,7 @@ export class RushPnpmCommandLineParser {
   readonly #doRushUpdateAsyncOverride: (() => Promise<void>) | undefined;
   // The generated build settings as they were before PNPM ran "approve-builds"
   #approveBuildsBaseline: IBuildPolicySnapshot | undefined;
+  #approvalInputs: { rushJson: Buffer; subspacesJson: Buffer | undefined } | undefined;
 
   private constructor(
     options: IRushPnpmCommandLineParserOptions,
@@ -326,6 +327,7 @@ export class RushPnpmCommandLineParser {
     process.exitCode = 1;
     if (this.#commandName === 'approve-builds') {
       try {
+        this.#checkApprovalInputs();
         // The settings are merged with what the file has at this point, which the answers of PNPM must not
         // overwrite if the file is changed while PNPM waits for them, so load them before PNPM runs
         this.#subspace.getPnpmOptions();
@@ -513,6 +515,7 @@ export class RushPnpmCommandLineParser {
           break;
         }
         case 'approve-builds': {
+          this.#checkApprovalInputs();
           const semver: typeof import('semver') = await import('semver');
           /**
            * The "approve-builds" command was introduced in PNPM version 10.1.0
@@ -1226,20 +1229,37 @@ export class RushPnpmCommandLineParser {
     );
   }
 
-  #checkApprovalContext(current: RushConfiguration): void {
-    // The in-process update would still use the original pinned tool, even for a compatible version change.
-    const original: RushConfiguration = this.#rushConfiguration;
-    if (
-      current.packageManager !== original.packageManager ||
-      current.packageManagerToolVersion !== original.packageManagerToolVersion
-    ) {
-      throw new Error(
-        `The package manager in ${RushConstants.rushJsonFilename} changed while PNPM was running ` +
-          `(${original.packageManager}@${original.packageManagerToolVersion} to ` +
-          `${current.packageManager}@${current.packageManagerToolVersion}).`
+  // The in-process update uses the original tool versions and project graph, including injected
+  // dependencies from other subspaces. Snapshot both files before preflight and recheck before each save.
+  #checkApprovalInputs(): void {
+    const { rushJsonFile, commonRushConfigFolder } = this.#rushConfiguration;
+    const rushJson: Buffer = FileSystem.readFileToBuffer(rushJsonFile);
+    let subspacesJson: Buffer | undefined;
+    try {
+      subspacesJson = FileSystem.readFileToBuffer(
+        `${commonRushConfigFolder}/${RushConstants.subspacesConfigFilename}`
       );
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error as Error)) {
+        throw error;
+      }
     }
-    if (current.pnpmOptions.useWorkspaces !== original.pnpmOptions.useWorkspaces) {
+
+    if (!this.#approvalInputs) {
+      this.#approvalInputs = { rushJson, subspacesJson };
+      return;
+    }
+    if (!this.#approvalInputs.rushJson.equals(rushJson)) {
+      throw new Error(`${RushConstants.rushJsonFilename} changed while PNPM was running.`);
+    }
+    const previous: Buffer | undefined = this.#approvalInputs.subspacesJson;
+    if (previous ? !subspacesJson?.equals(previous) : subspacesJson !== undefined) {
+      throw new Error(`${RushConstants.subspacesConfigFilename} changed while PNPM was running.`);
+    }
+  }
+
+  #checkApprovalContext(current: RushConfiguration): void {
+    if (current.pnpmOptions.useWorkspaces !== this.#rushConfiguration.pnpmOptions.useWorkspaces) {
       throw new Error('The "useWorkspaces" setting changed while PNPM was running.');
     }
 
@@ -1266,6 +1286,7 @@ export class RushPnpmCommandLineParser {
     saveAsync: () => Promise<void>
   ): Promise<void> {
     try {
+      this.#checkApprovalInputs();
       const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         this.#rushConfiguration.rushJsonFile
       );
