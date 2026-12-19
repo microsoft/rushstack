@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import { FileSystem } from '@rushstack/node-core-library';
 
 import {
+  getNpmrcBooleanSetting,
   getNpmrcEnvironmentVariables,
   normalizePnpmEnvironmentVariables,
   syncNpmrc,
@@ -15,6 +16,14 @@ import {
 } from '../npmrcUtilities';
 
 describe('npmrcUtilities', () => {
+  it('reads the last active link exclusion setting from the merged .npmrc', () => {
+    const key = 'exclude-links-from-lockfile';
+    const common = `${key}=true\n; ${key}=false`;
+    expect(getNpmrcBooleanSetting(common, key)).toBe(true);
+    expect(getNpmrcBooleanSetting(`${common}\n${key}=false`, key)).toBe(false);
+    expect(getNpmrcBooleanSetting(`# ${key}=true`, key)).toBeUndefined();
+  });
+
   it('collapses retained npm aliases before merging PNPM settings', () => {
     expect(
       normalizePnpmEnvironmentVariables({

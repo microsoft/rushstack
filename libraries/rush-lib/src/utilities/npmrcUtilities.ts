@@ -745,6 +745,18 @@ export function syncNpmrc(options: ISyncNpmrcOptions): string | undefined {
   }
 }
 
+/** Read a boolean from the merged, trimmed project .npmrc produced by syncNpmrc. */
+export function getNpmrcBooleanSetting(npmrcText: string, name: string): boolean | undefined {
+  for (const line of npmrcText.split('\n').reverse()) {
+    const setting: IParsedNpmrcSetting | undefined = _tryParseNpmrcSetting(line);
+    if (setting?.name === name) {
+      const { expandedText } = _expandEnvironmentVariables(setting.value, process.env, true);
+      const value: string = expandedText.split(/[;#]/, 1)[0].trim();
+      return value === 'true' || value === '"true"' || value === "'true'";
+    }
+  }
+}
+
 export function isVariableSetInNpmrcFile(
   sourceNpmrcFolder: string,
   variableKey: string,

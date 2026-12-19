@@ -404,7 +404,8 @@ export abstract class BaseInstallManager {
 
   protected abstract prepareCommonTempAsync(
     subspace: Subspace,
-    shrinkwrapFile: BaseShrinkwrapFile | undefined
+    shrinkwrapFile: BaseShrinkwrapFile | undefined,
+    npmrcText?: string
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }>;
 
   protected abstract installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void>;
@@ -692,7 +693,7 @@ export abstract class BaseInstallManager {
     let [{ shrinkwrapIsUpToDate, shrinkwrapWarnings }, projectImpactGraphIsUpToDate = true] =
       await Promise.all([
         // Allow for package managers to do their own preparation and check that the shrinkwrap is up to date
-        this.prepareCommonTempAsync(subspace, shrinkwrapFile),
+        this.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText),
         projectImpactGraphGenerator?.validateAsync()
       ]);
     shrinkwrapIsUpToDate = shrinkwrapIsUpToDate && !this.options.recheckShrinkwrap;

@@ -993,7 +993,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     overrides: PnpmOverrides = new PnpmOverrides(
       this.overrides,
       project.rushConfiguration.packageManagerToolVersion
-    )
+    ),
+    excludeLinksFromNpmrc?: boolean
   ): Promise<boolean> {
     const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
     const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
@@ -1170,9 +1171,15 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const importerDependenciesMeta: Set<string> = new Set(Object.keys(importer.dependenciesMeta ?? {}));
 
       const shadowedDevDependencies: Set<string> = new Set();
+      const recordedExclusion: boolean | undefined = this.#shrinkwrapJson.settings?.excludeLinksFromLockfile;
+      const workspaceSetting: unknown = semver.gte(pnpmVersion, '10.6.0')
+        ? getEffectivePnpmOptions(subspace, project.rushConfiguration).pnpmOptions.pnpmWorkspaceSettings
+            ?.excludeLinksFromLockfile
+        : undefined;
+      // Workspace settings take precedence. Only a standalone comparison lacks the merged .npmrc.
       const excludeLinksFromLockfile: boolean =
-        getEffectivePnpmOptions(subspace, project.rushConfiguration).pnpmOptions.pnpmWorkspaceSettings
-          ?.excludeLinksFromLockfile === true && semver.gte(pnpmVersion, '10.6.0');
+        (workspaceSetting ??
+          (semver.lt(pnpmVersion, '11.0.0') && (excludeLinksFromNpmrc ?? recordedExclusion))) === true;
 
       for (const dependency of allDependencies) {
         const { name, version } = dependency;
@@ -1197,16 +1204,16 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           dependencyType = DependencyType.Regular;
         }
         const isPeer: boolean = dependencyType === DependencyType.Peer;
-        if (!isPeer && excludeLinksFromLockfile && (override ?? version).startsWith('link:')) {
-          if (this.#shrinkwrapJson.settings?.excludeLinksFromLockfile === false) {
-            return true;
-          }
-          if (semver.lt(pnpmVersion, '12.0.0')) {
-            // PNPM 10/11 applies precedence before filtering links. Even an omitted link shadows a dev edge.
-            shadowedDevDependencies.add(name);
-            continue;
-          }
-
+        const isLink: boolean = !isPeer && (override ?? version).startsWith('link:');
+        if (isLink && recordedExclusion !== undefined && recordedExclusion !== excludeLinksFromLockfile) {
+          return true;
+        }
+        const allowRetainedLink: boolean =
+          isLink && excludeLinksFromLockfile && semver.lt(pnpmVersion, '12.0.0');
+        if (allowRetainedLink) {
+          // PNPM 10/11 filters links after applying precedence, even if the lockfile retained the link.
+          shadowedDevDependencies.add(name);
+        } else if (isLink && excludeLinksFromLockfile) {
           // PNPM 12's frozen check filters links first, exposing any surviving dev or auto-installed peer.
           if (
             dependency.dependencyType !== DependencyType.Peer ||
@@ -1243,7 +1250,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               break;
             }
             if (!isPeer) {
-              return true;
+              break;
             }
           }
 
@@ -1255,7 +1262,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
 
         if (!specifierFromLockfile) {
-          if (!isPeer) {
+          if (!isPeer && !allowRetainedLink) {
             return true;
           }
         } else {
@@ -1272,20 +1279,35 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             specifier = specifierFromLockfile.specifier;
           }
 
-          let expected: string = Path.convertToSlashes(override ?? version);
+          if (allowRetainedLink) {
+            if (
+              !specifier?.startsWith('link:') ||
+              !normalizePnpmVersionSpecifier(specifierFromLockfile).startsWith('link:')
+            ) {
+              return true;
+            }
+            continue;
+          }
+
+          let expected: string = override ?? Path.convertToSlashes(version);
           const isBarePath: boolean =
             !!override?.startsWith('.') && semver.satisfies(pnpmVersion, '>=11.27.1 <12 || >=12.6.0');
           if (override && (isBarePath || override.startsWith('file:') || override.startsWith('link:'))) {
             const protocol: string = isBarePath ? '' : override.slice(0, 5);
             const target: string = override.slice(protocol.length);
-            // PNPM 11.27.1 started preserving home-relative overrides verbatim. PNPM 12 normalizes slashes.
-            if (/^~[\\/]/.test(target) && semver.gte(pnpmVersion, '11.27.1')) {
-              if (semver.lt(pnpmVersion, '12.0.0')) {
-                expected = override;
+            const legacyLink: boolean =
+              protocol === 'link:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
+            // PNPM 12 normalizes absolute file:/link: targets, but not bare drive-letter paths.
+            if (
+              (!legacyLink && path.win32.isAbsolute(target)) ||
+              (/^~[\\/]/.test(target) && semver.gte(pnpmVersion, '11.27.1'))
+            ) {
+              if (semver.gte(pnpmVersion, '12.0.0')) {
+                expected = Path.convertToSlashes(override);
               }
-            } else if (!path.isAbsolute(target)) {
-              // Relative overrides start at the workspace root, not at the package declaring the dependency.
-              const absoluteTarget: string = path.resolve(workspaceRoot, target);
+            } else {
+              // PNPM 8 joins even absolute link: targets to the workspace root.
+              const absoluteTarget: string = path.join(workspaceRoot, target);
               // PNPM 8 records an absolute native path for file: overrides, unlike PNPM 9+.
               expected =
                 protocol === 'file:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6

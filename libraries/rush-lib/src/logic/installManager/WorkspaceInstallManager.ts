@@ -31,6 +31,7 @@ import {
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
+import { getNpmrcBooleanSetting } from '../../utilities/npmrcUtilities';
 import { InstallHelpers, type IResolvedPnpmSettings } from './InstallHelpers';
 import type { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import type { RepoStateFile } from '../RepoStateFile';
@@ -143,7 +144,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    */
   protected override async prepareCommonTempAsync(
     subspace: Subspace,
-    shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined
+    shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined,
+    npmrcText?: string
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
     // Block use of the RUSH_TEMP_FOLDER environment variable
     if (EnvironmentConfiguration.rushTempFolderOverride !== undefined) {
@@ -287,6 +289,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // To generate the workspace file, we will add each project to the file as we loop through and
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
     const { workspaceFile, configuredOverrides, configuredPackageExtensions } = pnpmSettings;
+    const excludeLinksFromNpmrc: boolean =
+      pnpmMajor < 11 && getNpmrcBooleanSetting(npmrcText ?? '', 'exclude-links-from-lockfile') === true;
     // Overlapping selectors can change precedence even when only their declaration order changed.
     const overrides: PnpmOverrides = new PnpmOverrides(
       Object.entries(configuredOverrides),
@@ -430,7 +434,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
 
       // Now validate that the shrinkwrap file matches what is in the package.json
-      if (await shrinkwrapFile?.isWorkspaceProjectModifiedAsync(rushProject, subspace, variant, overrides)) {
+      if (
+        await shrinkwrapFile?.isWorkspaceProjectModifiedAsync(
+          rushProject,
+          subspace,
+          variant,
+          overrides,
+          excludeLinksFromNpmrc
+        )
+      ) {
         shrinkwrapWarnings.push(
           `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
         );
