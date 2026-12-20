@@ -48,6 +48,7 @@ import { FlagFile } from '../../api/FlagFile';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import { checkExternalVirtualStoreLayoutAsync } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
+import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -119,6 +120,7 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
  */
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
+  #validatedEnvironment: NodeJS.ProcessEnv | undefined;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -146,7 +148,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     subspace: Subspace,
     shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined,
     npmrcText?: string
-  ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
+  ): Promise<{
+    shrinkwrapIsUpToDate: boolean;
+    shrinkwrapWarnings: string[];
+    validateAfterHookAsync?: () => Promise<void>;
+  }> {
     // Block use of the RUSH_TEMP_FOLDER environment variable
     if (EnvironmentConfiguration.rushTempFolderOverride !== undefined) {
       throw new Error(
@@ -225,9 +231,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
     }
 
-    // If preferred versions have been updated, or if the repo-state.json is invalid,
-    // we can't be certain of the state of the shrinkwrap
+    // Check inputs that can change without changing the dependency specifiers in package.json.
     const repoState: RepoStateFile = subspace.getRepoState();
+    const catalogsHash: string | undefined = subspace.getPnpmCatalogsHash();
+    // Variants share repo-state.json, but each has its own lockfile.
+    const catalogsChanged: boolean =
+      repoState.pnpmCatalogsHash !== catalogsHash ||
+      !!shrinkwrapFile?.hasOutdatedCatalogs(getEffectivePnpmCatalogs(subspace, this.rushConfiguration));
     if (!repoState.isValid) {
       shrinkwrapWarnings.push(
         `The ${RushConstants.repoStateFilename} file is invalid. There may be a merge conflict marker in the file.`
@@ -242,36 +252,34 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         shrinkwrapIsUpToDate = false;
       }
 
-      const stopwatch: Stopwatch = Stopwatch.start();
-
-      const packageJsonInjectedDependenciesHash: string | undefined =
-        subspace.getPackageJsonInjectedDependenciesHash(variant);
-
-      stopwatch.stop();
-
-      this._terminal.writeDebugLine(
-        `Total amount of time spent to hash related package.json files in the injected installation case: ${stopwatch.toString()}`
-      );
-
-      if (packageJsonInjectedDependenciesHash) {
-        // if packageJsonInjectedDependenciesHash exists
-        // make sure it matches the value in repoState
-        if (packageJsonInjectedDependenciesHash !== repoState.packageJsonInjectedDependenciesHash) {
-          shrinkwrapWarnings.push(`Some injected dependencies' package.json might have been modified.`);
-          shrinkwrapIsUpToDate = false;
-        }
-      } else {
-        // if packageJsonInjectedDependenciesHash not exists
-        // there is a situation that the subspace previously has injected dependencies but removed
-        // so we can check if the repoState up to date
-        if (repoState.packageJsonInjectedDependenciesHash !== undefined) {
-          shrinkwrapWarnings.push(
-            `It was detected that ${repoState.filePath} contains packageJsonInjectedDependenciesHash` +
-              ' but the injected dependencies feature is not enabled. You can manually remove this field in repo-state.json.' +
-              ' Or run rush update command to update the repo-state.json file.'
-          );
-        }
+      if (catalogsChanged) {
+        shrinkwrapWarnings.push(`PNPM catalogs from ${RushConstants.pnpmConfigFilename} have been modified.`);
+        shrinkwrapIsUpToDate = false;
       }
+    }
+
+    const stopwatch: Stopwatch = Stopwatch.start();
+    const injectedHash: string | undefined = subspace.getPackageJsonInjectedDependenciesHash(variant);
+    stopwatch.stop();
+
+    this._terminal.writeDebugLine(
+      `Total amount of time spent to hash related package.json files in the injected installation case: ${stopwatch.toString()}`
+    );
+
+    const recordedInjectedHash: string | undefined = repoState._getInjectedDependenciesHash(
+      variant,
+      this.rushConfiguration.variants
+    );
+    const injectedInputsChanged: boolean = injectedHash !== recordedInjectedHash;
+    if (injectedHash && injectedInputsChanged) {
+      shrinkwrapWarnings.push(
+        `The recorded hash of injected dependencies does not match their package manifests and catalogs.`
+      );
+      shrinkwrapIsUpToDate = false;
+    } else if (!injectedHash && recordedInjectedHash !== undefined) {
+      shrinkwrapWarnings.push(
+        `The ${repoState.filePath} file still tracks injected dependencies. Run "rush update" to refresh it.`
+      );
     }
 
     // Read the pnpm options in a single place, deriving the "pnpm" field for the common package.json
@@ -588,7 +596,76 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
     }
 
+    this.#validatedEnvironment = undefined;
+    const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
+    if (
+      allowShrinkwrapUpdates &&
+      pnpmMajor >= 9 &&
+      // A full update or a missing or unreadable lockfile removes the temporary lockfiles before installing.
+      ((!shrinkwrapFile && subspace.getProjects().length > 0) ||
+        catalogsChanged ||
+        injectedInputsChanged ||
+        (!!(catalogsHash || injectedHash) && needsUpdate))
+    ) {
+      // Check before BaseInstallManager replaces the temporary lockfiles. Injected catalog ranges aren't in
+      // the consumer's lockfile, and a compatible edit may legitimately keep it byte-identical.
+      await this.#validateEffectiveLockfileSettingsAsync(subspace);
+      if (this.options.beforeInstallAsync && needsUpdate) {
+        return {
+          shrinkwrapIsUpToDate,
+          shrinkwrapWarnings,
+          validateAfterHookAsync: async () => {
+            this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(subspace);
+          }
+        };
+      }
+    }
+
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
+  }
+
+  #getPackageManagerEnvironment(subspace: Subspace): NodeJS.ProcessEnv {
+    return InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, {
+      ...this.options,
+      npmrcFolder: subspace.getSubspaceTempFolderPath()
+    });
+  }
+
+  /**
+   * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
+   * installation will use. The effective configuration is not printed, since it can contain credentials.
+   */
+  async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<NodeJS.ProcessEnv> {
+    const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+    const environment: NodeJS.ProcessEnv = this.#getPackageManagerEnvironment(subspace);
+    const { stdout, exitCode } = await Utilities.executeCommandAndCaptureOutputAsync({
+      command: this.rushConfiguration.packageManagerToolFilename,
+      args: ['config', 'list', '--json'],
+      workingDirectory,
+      environment,
+      ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration),
+      captureExitCodeAndSignal: true
+    });
+    if (exitCode !== 0) {
+      throw new Error('Unable to check lockfile settings: "pnpm config list --json" failed.');
+    }
+    let settings: Record<string, unknown>;
+    try {
+      settings = JSON.parse(stdout);
+    } catch {
+      // Do not include excerpts of the user's PNPM configuration in the error.
+      throw new Error('Unable to read the lockfile settings from "pnpm config list --json".');
+    }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+      throw new Error('Expected "pnpm config list --json" to return a configuration object.');
+    }
+    InstallHelpers.validatePnpmLockfileSettings(
+      settings,
+      this.rushConfiguration.packageManagerToolVersion,
+      workingDirectory,
+      'the effective PNPM configuration (including environment variables)'
+    );
+    return environment;
   }
 
   protected override async canSkipInstallAsync(
@@ -631,10 +708,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Example: "C:\MyRepo\common\temp\npm-local\node_modules\.bin\npm"
     const packageManagerFilename: string = this.rushConfiguration.packageManagerToolFilename;
 
-    const packageManagerEnv: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
-      this.rushConfiguration,
-      { ...this.options, npmrcFolder: subspace.getSubspaceTempFolderPath() }
-    );
+    const packageManagerEnv: NodeJS.ProcessEnv =
+      this.#validatedEnvironment ?? this.#getPackageManagerEnvironment(subspace);
     const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
       InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration);
     if (ConsoleTerminalProvider.supportsColor) {
