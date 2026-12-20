@@ -1487,13 +1487,17 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
                 expected = Path.convertToSlashes(target);
               }
             } else {
+              const isV6: boolean = this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
+              // PNPM 9+ resolves relative targets and importers from its canonical workspace root.
+              const root: string = isV6 ? workspaceRoot : getPnpmWorkspaceRoot();
               // PNPM 8 joins even absolute link: targets to the workspace root.
-              const absoluteTarget: string = path.join(workspaceRoot, target);
+              const absoluteTarget: string = path.join(root, target);
               // PNPM 8 records an absolute native path for file: overrides, unlike PNPM 9+.
               expected =
-                protocol === 'file:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6
+                protocol === 'file:' && isV6
                   ? `file:${absoluteTarget}`
-                  : protocol + path.relative(project.projectFolder, absoluteTarget).replace(/[\\/]+/g, '/');
+                  : protocol +
+                    path.relative(path.resolve(root, importerKey), absoluteTarget).replace(/[\\/]+/g, '/');
               if (portablePaths && expected === protocol) {
                 expected = `${protocol}.`;
               } else if (isBarePath && !expected.startsWith('.')) {
@@ -1510,8 +1514,17 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             if (allowRetainedLink && (!specifier?.startsWith('link:') || !resolution.startsWith('link:'))) {
               return true;
             }
-            if (
-              resolution.startsWith('link:') &&
+            if (!resolution.startsWith('link:')) {
+              // PNPM's own check accepts and installs a non-link resolution. PNPM 12 resolves the link again
+              // unless the update prefers the frozen lockfile; earlier versions keep the entry.
+              if (
+                isPnpm12 &&
+                !project.rushConfiguration.experimentsConfiguration.configuration
+                  .usePnpmPreferFrozenLockfileForRushUpdate
+              ) {
+                return true;
+              }
+            } else if (
               semver.satisfies(pnpmVersion, '>=11.28.0 <12 || >=12.15.0') &&
               !linkTargetMatches(
                 path.resolve(getPnpmWorkspaceRoot(), importerKey),
