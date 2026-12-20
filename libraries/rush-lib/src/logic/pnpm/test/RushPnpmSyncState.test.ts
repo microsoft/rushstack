@@ -2,12 +2,14 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { symlink } from 'node:fs/promises';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
 import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import {
   checkPnpm10PatchRemovalAsync,
+  discardUnpublishedPatchFilesAsync,
   type IRushPnpmRollback,
   isRushPnpmLockHeldByParent,
   markRushPnpmLockOwner,
@@ -15,7 +17,8 @@ import {
   restoreProtectedPatchFilesAsync,
   setRushPnpmLockOwner,
   wereBuildDecisionsSaved,
-  writeFileAtomicallyAsync
+  writeFileAtomicallyAsync,
+  writeFileIfAbsentAsync
 } from '../RushPnpmSyncState';
 
 const TEMP_FOLDER: string = `${__dirname}/temp/RushPnpmSyncState`;
@@ -91,7 +94,13 @@ describe('PNPM patch edit sessions', () => {
     { folder: 'a@1.0.0', name: 'a', recorded: true, refused: true, version: '1.0.1' },
     // PNPM names the folder of a GitHub-hosted dependency after the specifier, such as a range.
     { folder: 'a@1', name: 'a', recorded: true, refused: true },
-    { folder: 'a@1', name: 'a', recorded: false, refused: false }
+    { folder: 'a@1', name: 'a', recorded: false, refused: false },
+    // A specifier can also be a noncanonical version.
+    { folder: 'a@v1.0.0', name: 'a', recorded: true, refused: true },
+    { folder: 'a@1.0.0+tag', name: 'a', recorded: true, refused: true },
+    { folder: 'a@v1.0.0', name: 'a', recorded: false, refused: true },
+    // Such as a GitHub tag that differs from the version in the manifest, which PNPM commits.
+    { folder: 'a@v1.0.1', name: 'a', recorded: true, refused: true }
   ])(
     'identifies a $folder edit folder for PNPM 10 (recorded: $recorded)',
     async ({ folder, name, recorded, refused, version }) => {
@@ -196,30 +205,64 @@ describe(writeFileAtomicallyAsync.name, () => {
 });
 
 describe(isRushPnpmLockHeldByParent.name, () => {
+  const repo: string = `${TEMP_FOLDER}/repo/common/temp`;
+  const other: string = `${TEMP_FOLDER}/other/common/temp`;
+
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+    await FileSystem.ensureFolderAsync(repo);
+    await FileSystem.ensureFolderAsync(other);
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
   it('recognizes the lock of a running parent process for the same folder only', () => {
     const environment: NodeJS.ProcessEnv = {};
-    expect(isRushPnpmLockHeldByParent('/repo/common/temp', environment)).toBe(false);
-    environment._RUSH_PNPM_LOCK_OWNER = `${process.ppid}:/repo/common/temp`;
-    expect(isRushPnpmLockHeldByParent('/repo/common/temp', environment)).toBe(true);
-    expect(isRushPnpmLockHeldByParent('/other/common/temp', environment)).toBe(false);
+    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(false);
+    environment._RUSH_PNPM_LOCK_OWNER = JSON.stringify([[process.ppid, repo]]);
+    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(true);
+    expect(isRushPnpmLockHeldByParent(other, environment)).toBe(false);
     // Another operation in the same process releases the lock on its own.
-    setRushPnpmLockOwner(environment, '/repo/common/temp');
-    expect(isRushPnpmLockHeldByParent('/repo/common/temp', environment)).toBe(false);
+    environment._RUSH_PNPM_LOCK_OWNER = undefined;
+    setRushPnpmLockOwner(environment, repo);
+    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(false);
     // A process that outlived the command inherits the variable.
-    environment._RUSH_PNPM_LOCK_OWNER = '2147483646:/repo/common/temp';
-    expect(isRushPnpmLockHeldByParent('/repo/common/temp', environment)).toBe(false);
+    environment._RUSH_PNPM_LOCK_OWNER = JSON.stringify([[2147483646, repo]]);
+    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(false);
+  });
+
+  it('keeps the locks of every ancestor, including in another repository', () => {
+    // Repository A holds its lock, and a Rush command that it starts in repository B holds B's lock.
+    const environment: NodeJS.ProcessEnv = { _RUSH_PNPM_LOCK_OWNER: JSON.stringify([[process.ppid, repo]]) };
+    setRushPnpmLockOwner(environment, other);
+    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(true);
+  });
+
+  it('recognizes a folder that it reaches through a different path', async () => {
+    const link: string = `${TEMP_FOLDER}/link`;
+    await symlink(path.resolve(TEMP_FOLDER, 'repo'), link, 'junction');
+    const environment: NodeJS.ProcessEnv = {
+      _RUSH_PNPM_LOCK_OWNER: JSON.stringify([[process.ppid, `${link}/common/temp`]])
+    };
+    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(true);
   });
 });
 
 describe(markRushPnpmLockOwner.name, () => {
   it('identifies this process to the processes that it starts until it is unmarked', () => {
     const original: string | undefined = process.env._RUSH_PNPM_LOCK_OWNER;
-    process.env._RUSH_PNPM_LOCK_OWNER = 'outer';
+    const outer: string = JSON.stringify([[process.ppid, '/outer/common/temp']]);
+    process.env._RUSH_PNPM_LOCK_OWNER = outer;
     try {
       const unmark: () => void = markRushPnpmLockOwner('/repo/common/temp');
-      expect(process.env._RUSH_PNPM_LOCK_OWNER).toBe(`${process.pid}:/repo/common/temp`);
+      const owners: [number, string][] = JSON.parse(process.env._RUSH_PNPM_LOCK_OWNER);
+      expect(owners).toHaveLength(2);
+      expect(owners[0]).toEqual([process.ppid, '/outer/common/temp']);
+      expect(owners[1][0]).toBe(process.pid);
       unmark();
-      expect(process.env._RUSH_PNPM_LOCK_OWNER).toBe('outer');
+      expect(process.env._RUSH_PNPM_LOCK_OWNER).toBe(outer);
     } finally {
       if (original === undefined) {
         delete process.env._RUSH_PNPM_LOCK_OWNER;
@@ -227,5 +270,74 @@ describe(markRushPnpmLockOwner.name, () => {
         process.env._RUSH_PNPM_LOCK_OWNER = original;
       }
     }
+  });
+});
+
+describe(writeFileIfAbsentAsync.name, () => {
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  it('never replaces a file that another process creates meanwhile', async () => {
+    const file: string = `${TEMP_FOLDER}/x.patch`;
+    const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
+    // Another process creates the file after this one checked that it was missing.
+    jest.spyOn(FileSystem, 'writeFileAsync').mockImplementationOnce(async (temporary, contents) => {
+      await writeFileAsync(file, 'USER');
+      await writeFileAsync(temporary, contents);
+    });
+    try {
+      expect(await writeFileIfAbsentAsync(file, 'STALE')).toBe(false);
+    } finally {
+      jest.restoreAllMocks();
+    }
+    expect(await FileSystem.readFileAsync(file)).toBe('USER');
+    expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual(['x.patch']);
+
+    await FileSystem.deleteFileAsync(file);
+    expect(await writeFileIfAbsentAsync(file, 'RESTORED')).toBe(true);
+    expect(await FileSystem.readFileAsync(file)).toBe('RESTORED');
+  });
+});
+
+describe(discardUnpublishedPatchFilesAsync.name, () => {
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  it('discards partial and unreferenced files, but keeps referenced and rewritten ones', async () => {
+    const names: string[] = [
+      'added.patch',
+      'added.patch.0123456789abcdef.tmp',
+      // A mapping can refer to a file with any name.
+      'added.patch.fedcba9876543210.tmp',
+      'saved.patch',
+      'changed.patch'
+    ];
+    for (const name of names) {
+      await FileSystem.writeFileAsync(`${TEMP_FOLDER}/${name}`, name);
+    }
+    await discardUnpublishedPatchFilesAsync(
+      TEMP_FOLDER,
+      {
+        files: {},
+        publishingPatchFiles: ['added.patch', 'saved.patch', 'changed.patch'],
+        changedPatchFiles: ['changed.patch']
+      },
+      new Set(['saved.patch', 'added.patch.fedcba9876543210.tmp'])
+    );
+    expect((await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).sort()).toEqual([
+      'added.patch.fedcba9876543210.tmp',
+      'changed.patch',
+      'saved.patch'
+    ]);
   });
 });

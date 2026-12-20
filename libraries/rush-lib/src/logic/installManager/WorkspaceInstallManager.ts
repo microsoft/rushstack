@@ -166,6 +166,28 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
   }
 
+  // Only a locked install that will run PNPM may take over an interrupted rush-pnpm command's state.
+  get #recoversInterruptedCommand(): boolean {
+    const { checkOnly, resolutionOnly, onlyShrinkwrap, rushPnpmContext } = this.options;
+    return !checkOnly && !resolutionOnly && !onlyShrinkwrap && !rushPnpmContext;
+  }
+
+  protected override async restoreInterruptedCommandStateAsync(subspace: Subspace): Promise<void> {
+    if (!this.#recoversInterruptedCommand) return;
+    // Reading the installed layout parses PNPM's metadata, which an interrupted command may have left
+    // incomplete. Copying and checking the configured patches reads files that PNPM may have deleted, and
+    // that an interrupted publication may have left partially written.
+    const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
+    await restorePendingBuildsBeforeInstallAsync(
+      subspace,
+      pnpmOptions,
+      getEffectivePatchedDependencies(
+        pnpmOptions,
+        semver.major(this.rushConfiguration.packageManagerToolVersion)
+      )
+    );
+  }
+
   /**
    * Regenerates the common/temp/package.json and related workspace files.
    * If shrinkwrapFile is provided, this function also validates whether it contains
@@ -189,21 +211,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     const { fullUpgrade, allowShrinkwrapUpdates, variant } = this.options;
-    const { checkOnly, resolutionOnly, onlyShrinkwrap, rushPnpmContext } = this.options;
-    // Only a locked install that will run PNPM may take over an interrupted rush-pnpm command's state.
-    const recoversInterruptedCommand: boolean =
-      !checkOnly && !resolutionOnly && !onlyShrinkwrap && !rushPnpmContext;
+    const { rushPnpmContext } = this.options;
     const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
-    if (recoversInterruptedCommand) {
-      // Reading the installed layout parses PNPM's metadata, which an interrupted command may have left
-      // incomplete. Checking the lockfile also reads the configured patches, which PNPM may have deleted.
-      const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
-      await restorePendingBuildsBeforeInstallAsync(
-        subspace,
-        pnpmOptions,
-        getEffectivePatchedDependencies(pnpmOptions, pnpmMajor)
-      );
-    }
 
     let previousLayout: IInstalledLayout | undefined;
     if (
@@ -622,7 +631,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
 
-    if (recoversInterruptedCommand) {
+    if (this.#recoversInterruptedCommand) {
       await recoverPendingBuildsBeforeInstallAsync(subspace, pnpmOptions);
     } else if (!rushPnpmContext) {
       // This locked command keeps an interrupted command's state, but replaced the inputs it would restore.

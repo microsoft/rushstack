@@ -3,7 +3,7 @@
 
 import * as path from 'node:path';
 
-import { FileSystem, LockFile, Path } from '@rushstack/node-core-library';
+import { FileSystem, LockFile } from '@rushstack/node-core-library';
 import { Colorize } from '@rushstack/terminal';
 
 import { AsyncRecycler } from '../utilities/AsyncRecycler';
@@ -71,16 +71,37 @@ export class PurgeManager {
 
   /**
    * An interrupted `rush-pnpm` command keeps the only copy of what it needs to recover in the subspace's temp
-   * folder, such as a patch file that PNPM deleted before Rush saved the change.
+   * folder, such as a patch file that PNPM deleted before Rush saved the change. Subspace temp folders are the
+   * common temp folder or its subfolders. Check all of them, because the record outlives configuration changes
+   * that enable, disable, rename or remove subspaces.
    */
   public checkNoInterruptedCommands(): void {
     const commonTempFolder: string = this.#rushConfiguration.commonTempFolder;
-    for (const subspace of this.#rushConfiguration.subspaces) {
-      const file: string = path.join(subspace.getSubspaceTempFolderPath(), RUSH_PNPM_ROLLBACK_FILENAME);
-      if (Path.isUnderOrEqual(file, commonTempFolder) && FileSystem.exists(file)) {
+    const folders: string[] = [commonTempFolder];
+    try {
+      for (const item of FileSystem.readFolderItems(commonTempFolder)) {
+        if (item.isDirectory() && item.name !== RushConstants.rushRecyclerFolderName) {
+          folders.push(path.join(commonTempFolder, item.name));
+        }
+      }
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error)) throw error;
+    }
+    const getKey = (folder: string): string =>
+      process.platform === 'win32' ? path.resolve(folder).toLowerCase() : path.resolve(folder);
+    const configured: Set<string> = new Set(
+      this.#rushConfiguration.subspaces.map((subspace) => getKey(subspace.getSubspaceTempFolderPath()))
+    );
+    for (const folder of folders) {
+      const file: string = path.join(folder, RUSH_PNPM_ROLLBACK_FILENAME);
+      if (FileSystem.exists(file)) {
         throw new Error(
           `A "rush-pnpm" command was interrupted before saving its changes, and purging would delete its` +
-            ` recovery file: "${file}". Run "rush install" or "rush update" without "--purge" first.`
+            ` recovery file: "${file}". ` +
+            (configured.has(getKey(folder))
+              ? `Run "rush install" or "rush update" without "--purge" first.`
+              : `No subspace in the current configuration uses that folder. Restore the configuration that` +
+                ` the command ran with and run "rush install", or delete the file to discard what it would recover.`)
         );
       }
     }

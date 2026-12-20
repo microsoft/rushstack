@@ -100,6 +100,16 @@ describe(PurgeManager.name, () => {
       expect(fs.readFileSync(rollback, 'utf8')).toBe('{"files":{}}');
 
       fs.rmSync(rollback);
+      // For example, a subspace was removed, or subspaces were disabled, after the command was interrupted.
+      const removed: string = path.join(commonTempFolder, 'removed-subspace', 'rush-pnpm-rollback.json');
+      fs.mkdirSync(path.dirname(removed));
+      fs.writeFileSync(removed, '{"files":{}}');
+      expect(() => new PurgeManager(configuration, globalFolder).purgeNormal()).toThrow(
+        'No subspace in the current configuration uses that folder'
+      );
+      expect(fs.existsSync(removed)).toBe(true);
+
+      fs.rmSync(removed);
       const manager: PurgeManager = new PurgeManager(configuration, globalFolder);
       manager.purgeNormal();
       await manager.startDeleteAllAsync();

@@ -57,9 +57,11 @@ import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import {
   checkPnpm10PatchRemovalAsync,
+  discardUnpublishedPatchFilesAsync,
+  getPatchFileKey,
   getPnpmPatchRefreshFlag,
+  getReferencedPatchFiles,
   type IRushPnpmRollback,
-  isTemporaryFileFor,
   markPnpmPatchRefreshPendingAsync,
   markRushPnpmLockOwner,
   readProtectedPatchFilesAsync,
@@ -266,6 +268,10 @@ export class RushPnpmCommandLineParser {
   #patchWriteTimes: Record<string, [number, number, number]> | undefined;
   // The patch mappings that pnpm-config.json had before PNPM ran, to detect edits saved while it ran.
   #savedPatchedDependencies: Record<string, string> | undefined;
+  // The committed patch files before PNPM ran, to detect edits made while it ran.
+  #committedPatchFiles: Record<string, string> | undefined;
+  // The committed patch files that this command rewrote, until it saves the mappings that refer to them.
+  #unsavedPatchFiles: Record<string, string> | undefined;
   // PNPM answers some help requests that Rush cannot distinguish from a command without writing anything.
   #mayRequestHelp: boolean = false;
 
@@ -563,21 +569,25 @@ export class RushPnpmCommandLineParser {
   }
 
   // Rush publishes patch files before the mappings that refer to them, and deletes files only afterward.
-  async #discardUnpublishedPatchFilesAsync(names: readonly string[] | undefined): Promise<void> {
-    if (!names?.length) return;
+  async #discardUnpublishedPatchFilesAsync(rollback: IRushPnpmRollback): Promise<void> {
+    if (!rollback.publishingPatchFiles?.length) return;
+    await discardUnpublishedPatchFilesAsync(
+      this.#subspace.getSubspacePnpmPatchesFolderPath(),
+      rollback,
+      this.#getReferencedPatchFiles(this.#loadSavedPatchedDependencies())
+    );
+  }
+
+  /** Restores the committed files that this command rewrote, if it failed before saving the mappings. */
+  async #revertUnsavedPatchFilesAsync(): Promise<void> {
+    const unsaved: Record<string, string> | undefined = this.#unsavedPatchFiles;
+    this.#unsavedPatchFiles = undefined;
     const folder: string = this.#subspace.getSubspacePnpmPatchesFolderPath();
-    const referenced: Set<string> = this.#getReferencedPatchFiles(this.#loadSavedPatchedDependencies());
-    for (const name of names) {
-      // An interrupted write leaves its temporary file.
-      const parent: string = path.dirname(name);
-      const items: string[] = (await FileSystem.existsAsync(`${folder}/${parent}`))
-        ? await FileSystem.readFolderItemNamesAsync(`${folder}/${parent}`)
-        : [];
-      const temporaryFiles: string[] = items.filter((item) => isTemporaryFileFor(item, path.basename(name)));
-      for (const file of [...temporaryFiles.map((item) => path.join(parent, item)), name]) {
-        if (!referenced.has(_getPatchFileKey(file))) {
-          await FileSystem.deleteFileAsync(`${folder}/${file}`);
-        }
+    for (const [name, contents] of Object.entries(unsaved ?? {})) {
+      const original: string | undefined = this.#committedPatchFiles?.[name];
+      // Keep an edit made after this command wrote the file.
+      if (original !== undefined && (await _tryReadFileAsync(`${folder}/${name}`)) === contents) {
+        await writeFileAtomicallyAsync(`${folder}/${name}`, original);
       }
     }
   }
@@ -595,18 +605,11 @@ export class RushPnpmCommandLineParser {
 
   /** The committed patch files that these mappings refer to, directly or through their generated copies. */
   #getReferencedPatchFiles(patchedDependencies: Record<string, string> | undefined): Set<string> {
-    const tempFolder: string = this.#subspace.getSubspaceTempFolderPath();
-    const folders: string[] = [
-      path.join(tempFolder, RushConstants.pnpmPatchesFolderName),
-      this.#subspace.getSubspacePnpmPatchesFolderPath()
-    ];
-    const referenced: Set<string> = new Set();
-    for (const value of Object.values(patchedDependencies ?? {})) {
-      const file: string = path.resolve(tempFolder, value);
-      const folder: string | undefined = folders.find((candidate) => Path.isUnder(file, candidate));
-      if (folder) referenced.add(_getPatchFileKey(path.relative(folder, file)));
-    }
-    return referenced;
+    return getReferencedPatchFiles(
+      this.#subspace.getSubspaceTempFolderPath(),
+      this.#subspace.getSubspacePnpmPatchesFolderPath(),
+      patchedDependencies
+    );
   }
 
   async #restoreProtectedPatchFilesAsync(protectedFiles: Record<string, string> | undefined): Promise<void> {
@@ -689,7 +692,7 @@ export class RushPnpmCommandLineParser {
         return;
       }
       if (interrupted.patchFiles) {
-        await this.#discardUnpublishedPatchFilesAsync(interrupted.publishingPatchFiles);
+        await this.#discardUnpublishedPatchFilesAsync(interrupted);
         // The save may have added or removed mappings and files before the journal was retired.
         // Use the committed state for both, including a retry that changes a patch back.
         interrupted.patchFiles =
@@ -759,6 +762,8 @@ export class RushPnpmCommandLineParser {
             this.#loadLatestPnpmOptions(this.#getRequiredPnpmOptions(), folder).globalPatchedDependencies,
             folder
           ) ?? {};
+        this.#committedPatchFiles =
+          (await _readFolderFilesAsync(this.#subspace.getSubspacePnpmPatchesFolderPath())) ?? {};
         if (
           commandName === 'patch-commit' &&
           (await FileSystem.existsAsync(
@@ -798,7 +803,8 @@ export class RushPnpmCommandLineParser {
       await this.#restorePatchWriteTimesAsync();
       if (this.#rollback) {
         if (!completed) {
-          await this.#discardUnpublishedPatchFilesAsync(this.#rollback.publishingPatchFiles);
+          await this.#revertUnsavedPatchFilesAsync();
+          await this.#discardUnpublishedPatchFilesAsync(this.#rollback);
           await _restoreRollbackAsync(folder, this.#rollback);
           await this.#restoreProtectedPatchFilesAsync(this.#rollback.protectedPatchFiles);
         }
@@ -1288,6 +1294,32 @@ export class RushPnpmCommandLineParser {
         }
         const rushPnpmPatchesFolder: string = this.#subspace.getSubspacePnpmPatchesFolderPath();
         _checkPatchOverrides(pnpmOptions, pnpmMajor, subspaceTempFolder, previous, patchedDependencies);
+        // Settings on the command line, in the environment or in the workspace can change where PNPM writes
+        // patches. Rush publishes only the folder that it generates, so check where PNPM actually wrote them.
+        const generatedPatchesFolder: string = path.join(
+          subspaceTempFolder,
+          RushConstants.pnpmPatchesFolderName
+        );
+        const getGeneratedPatchFile = (file: string): string | undefined => {
+          const resolved: string = path.resolve(subspaceTempFolder, file);
+          return Path.isUnder(resolved, generatedPatchesFolder)
+            ? getPatchFileKey(path.relative(generatedPatchesFolder, resolved))
+            : undefined;
+        };
+        const generatedFiles: Set<string> = new Set(Object.keys(patchFiles ?? {}).map(getPatchFileKey));
+        const unmanaged: string[] = Object.entries(patchedDependencies ?? {}).flatMap(([name, file]) => {
+          const generatedFile: string | undefined = getGeneratedPatchFile(file);
+          return previous?.[name] === file || (generatedFile && generatedFiles.has(generatedFile))
+            ? []
+            : [`"${name}": "${file}"`];
+        });
+        if (unmanaged.length) {
+          throw new Error(
+            `PNPM saved patches outside the folder that Rush publishes (${generatedPatchesFolder}): ` +
+              `${unmanaged.join(', ')}. Remove any "patches-dir" or "patchesDir" setting from the command ` +
+              'line, the environment and the PNPM configuration, then run the command again.'
+          );
+        }
         const changes: Map<string, string | undefined> = new Map();
         for (const [name, file] of Object.entries(previous ?? {})) {
           if (patchedDependencies?.[name] === undefined && base?.[name] === file) {
@@ -1300,14 +1332,74 @@ export class RushPnpmCommandLineParser {
         const publishing: string[] = Object.keys({ ...before?.patchFiles, ...patchFiles }).filter(
           (name) => before?.patchFiles?.[name] !== patchFiles?.[name]
         );
+        // Rewriting a file changes the patch of each mapping that refers to it, even if the mapping is unchanged.
+        const publishingKeys: Set<string> = new Set(publishing.map(getPatchFileKey));
+        const affected: Map<string, string | undefined> = new Map(changes);
+        for (const [name, file] of Object.entries(patchedDependencies ?? {})) {
+          const generatedFile: string | undefined = getGeneratedPatchFile(file);
+          if (!affected.has(name) && generatedFile !== undefined && publishingKeys.has(generatedFile)) {
+            affected.set(name, file);
+          }
+        }
+        const checkConflicts = (
+          saved: Record<string, string> | undefined,
+          configFile: string | undefined,
+          editedFiles: readonly string[] = []
+        ): void => {
+          const conflicts: string[] = [...affected].flatMap(([name, file]) =>
+            saved?.[name] !== base?.[name] && saved?.[name] !== file ? [name] : []
+          );
+          if (conflicts.length) {
+            throw new Error(
+              `The patches of ${conflicts.map((name) => `"${name}"`).join(', ')} changed in ` +
+                `${configFile ?? RushConstants.pnpmConfigFilename} while "rush-pnpm" was running.` +
+                ' Run the command again.'
+            );
+          }
+          if (editedFiles.length) {
+            throw new Error(
+              `The patch files ${editedFiles.map((name) => `"${name}"`).join(', ')} changed in ` +
+                `${rushPnpmPatchesFolder} while "rush-pnpm" was running. Run the command again.`
+            );
+          }
+        };
+        // Publishing replaces committed files, so check for concurrent edits before publishing anything.
+        const editedFiles: string[] = [];
+        for (const name of this.#committedPatchFiles ? publishing : []) {
+          if (
+            (await _tryReadFileAsync(`${rushPnpmPatchesFolder}/${name}`)) !==
+            this.#committedPatchFiles?.[name]
+          ) {
+            editedFiles.push(name);
+          }
+        }
+        checkConflicts(
+          normalizePatchedDependencies(
+            this.#loadLatestPnpmOptions(this.#getRequiredPnpmOptions(), subspaceTempFolder)
+              .globalPatchedDependencies,
+            subspaceTempFolder
+          ),
+          pnpmOptions.jsonFilename,
+          editedFiles
+        );
         if (this.#rollback && publishing.length) {
-          await this.#saveRollbackAsync({ ...this.#rollback, publishingPatchFiles: publishing });
+          const changedPatchFiles: string[] = publishing.filter(
+            (name) => this.#committedPatchFiles?.[name] !== undefined && patchFiles?.[name] !== undefined
+          );
+          await this.#saveRollbackAsync({
+            ...this.#rollback,
+            publishingPatchFiles: publishing,
+            ...(changedPatchFiles.length ? { changedPatchFiles } : {})
+          });
         }
         if (before) {
           // The patches are shared by every variant, so all of their lockfiles become stale.
           await markPnpmPatchRefreshPendingAsync(subspaceTempFolder, this.#rushConfiguration.variants);
         }
         // A saved mapping must never refer to a missing patch file.
+        this.#unsavedPatchFiles = Object.fromEntries(
+          publishing.flatMap((name) => (patchFiles?.[name] === undefined ? [] : [[name, patchFiles[name]]]))
+        );
         await _writePatchFilesAsync(rushPnpmPatchesFolder, before?.patchFiles, patchFiles);
         // Other settings may have been saved meanwhile. Reload them, and save without yielding.
         const latest: PnpmOptionsConfiguration = this.#loadLatestPnpmOptions(
@@ -1318,16 +1410,7 @@ export class RushPnpmCommandLineParser {
           latest.globalPatchedDependencies,
           subspaceTempFolder
         );
-        const conflicts: string[] = [...changes].flatMap(([name, file]) =>
-          latestCurrent?.[name] !== base?.[name] && latestCurrent?.[name] !== file ? [name] : []
-        );
-        if (conflicts.length) {
-          throw new Error(
-            `The patches of ${conflicts.map((name) => `"${name}"`).join(', ')} changed in ` +
-              `${latest.jsonFilename ?? RushConstants.pnpmConfigFilename} while "rush-pnpm" was running.` +
-              ' Run the command again.'
-          );
-        }
+        checkConflicts(latestCurrent, latest.jsonFilename);
         _checkPatchOverrides(latest, pnpmMajor, subspaceTempFolder, previous, patchedDependencies);
         const updated: Record<string, string> = { ...latestCurrent };
         for (const [name, file] of changes) {
@@ -1340,6 +1423,7 @@ export class RushPnpmCommandLineParser {
         if (!Objects.areDeepEqual(latestCurrent ?? {}, updated)) {
           latest.updateGlobalPatchedDependencies(Object.keys(updated).length ? updated : undefined);
         }
+        this.#unsavedPatchFiles = undefined;
         // Another mapping may share a removed patch file.
         const saved: Record<string, string> | undefined = getEffectivePatchedDependencies(latest, pnpmMajor);
         await _deletePatchFilesAsync(
@@ -1635,7 +1719,7 @@ async function _deletePatchFilesAsync(
   referenced?: ReadonlySet<string>
 ): Promise<void> {
   for (const name of Object.keys(before)) {
-    if (!Object.prototype.hasOwnProperty.call(after, name) && !referenced?.has(_getPatchFileKey(name))) {
+    if (!Object.prototype.hasOwnProperty.call(after, name) && !referenced?.has(getPatchFileKey(name))) {
       await FileSystem.deleteFileAsync(`${folder}/${name}`);
     }
   }
@@ -1652,11 +1736,6 @@ async function _writePatchFilesAsync(
       await writeFileAtomicallyAsync(`${folder}/${name}`, contents);
     }
   }
-}
-
-function _getPatchFileKey(name: string): string {
-  const key: string = name.replace(/\\/g, '/');
-  return process.platform === 'win32' ? key.toLowerCase() : key;
 }
 
 // PNPM 10 and older also read mappings from "unsupportedPackageJsonSettings", which take precedence.

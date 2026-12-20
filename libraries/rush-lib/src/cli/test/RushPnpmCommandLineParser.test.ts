@@ -16,8 +16,22 @@ import {
   setPhasedCommandEnvironment
 } from '../../logic/operations/PhasedCommandLock';
 import type { IOperationGraph } from '../../logic/operations/IOperationGraph';
-import { type IRushPnpmRollback, wereBuildDecisionsSaved } from '../../logic/pnpm/RushPnpmSyncState';
+import {
+  type IRushPnpmRollback,
+  isRushPnpmLockHeldByParent,
+  wereBuildDecisionsSaved
+} from '../../logic/pnpm/RushPnpmSyncState';
 import { Utilities, type IExecuteCommandOptions } from '../../utilities/Utilities';
+
+// How a process that this one starts sees the lock marker, with this process as its parent.
+function isLockHeldForChild(environment: NodeJS.ProcessEnv, folder: string): boolean {
+  const owners: [number, string][] = JSON.parse(environment._RUSH_PNPM_LOCK_OWNER ?? '[]');
+  return isRushPnpmLockHeldByParent(folder, {
+    _RUSH_PNPM_LOCK_OWNER: JSON.stringify(
+      owners.map(([pid, owned]) => [pid === process.pid ? process.ppid : pid, owned])
+    )
+  });
+}
 
 async function validatePnpmArgsAsync(
   pnpmArgs: string[],
@@ -30,6 +44,9 @@ async function validatePnpmArgsAsync(
 }
 
 const SUBSPACE_TEMP_FOLDER: string = '/repo/common/temp';
+const POST_EXECUTE_TEST_FOLDER: string = path.resolve(__dirname, '../../../temp/rush-pnpm-post-execute-test');
+const POST_EXECUTE_TEMP_FOLDER: string = `${POST_EXECUTE_TEST_FOLDER}/common/temp`;
+const POST_EXECUTE_PATCHES_FOLDER: string = `${POST_EXECUTE_TEST_FOLDER}/common/config/rush/pnpm-patches`;
 
 function createPostExecuteOptions(options: {
   commandName: string;
@@ -45,9 +62,9 @@ function createPostExecuteOptions(options: {
     terminal,
     doRushUpdateAsync: options.doRushUpdateAsync,
     subspace: {
-      getSubspaceTempFolderPath: () => SUBSPACE_TEMP_FOLDER,
-      getSubspaceConfigFolderPath: () => '/repo/common/config/rush',
-      getSubspacePnpmPatchesFolderPath: () => '/repo/common/config/rush/pnpm-patches',
+      getSubspaceTempFolderPath: () => POST_EXECUTE_TEMP_FOLDER,
+      getSubspaceConfigFolderPath: () => `${POST_EXECUTE_TEST_FOLDER}/common/config/rush`,
+      getSubspacePnpmPatchesFolderPath: () => POST_EXECUTE_PATCHES_FOLDER,
       getPnpmOptions: () => ({
         globalPatchedDependencies: options.globalPatchedDependencies,
         updateGlobalPatchedDependencies: options.updateGlobalPatchedDependencies
@@ -493,7 +510,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     const folder = parserOptions.rushConfiguration.commonTempFolder;
     const execute: jest.Mock = jest.fn(async (options: IExecuteCommandOptions) => {
       // A Rush command in another process that sees this marker refuses instead of waiting for the lock.
-      expect(options.environment!._RUSH_PNPM_LOCK_OWNER).toBe(`${process.pid}:${folder}`);
+      expect(isLockHeldForChild(options.environment!, folder)).toBe(true);
       return { exitCode: 0, signal: null };
     });
     jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
@@ -1262,6 +1279,19 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
 });
 
 describe(`${RushPnpmCommandLineParser.name} patch-commit patchedDependencies sync`, () => {
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(POST_EXECUTE_TEST_FOLDER);
+    // PNPM writes the patch file that the mapping refers to.
+    await FileSystem.writeFileAsync(`${POST_EXECUTE_TEMP_FOLDER}/patches/lodash@4.17.21.patch`, 'patch\n', {
+      ensureFolderExists: true
+    });
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await FileSystem.deleteFolderAsync(POST_EXECUTE_TEST_FOLDER);
+  });
+
   it('reads patchedDependencies from pnpm-workspace.yaml for pnpm >= 11', async () => {
     const updateGlobalPatchedDependencies: jest.Mock = jest.fn();
     const doRushUpdateAsync: jest.Mock = jest.fn();
@@ -1273,26 +1303,31 @@ describe(`${RushPnpmCommandLineParser.name} patch-commit patchedDependencies syn
       doRushUpdateAsync
     });
 
-    const workspaceYaml: string =
+    await FileSystem.writeFileAsync(
+      `${POST_EXECUTE_TEMP_FOLDER}/pnpm-workspace.yaml`,
       'packages:\n' +
-      '  - ../../app\n' +
-      'patchedDependencies:\n' +
-      '  lodash@4.17.21: patches/lodash@4.17.21.patch\n';
-    const readFileAsyncSpy: jest.SpyInstance = jest
-      .spyOn(FileSystem, 'readFileAsync')
-      .mockResolvedValue(workspaceYaml);
+        '  - ../../app\n' +
+        'patchedDependencies:\n' +
+        '  lodash@4.17.21: patches/lodash@4.17.21.patch\n'
+    );
     // If the code incorrectly read package.json for pnpm 11, it would pick up this sentinel value.
-    const jsonLoadSpy: jest.SpyInstance = jest
-      .spyOn(JsonFile, 'load')
-      .mockReturnValue({ pnpm: { patchedDependencies: { 'should-not-be-used@1.0.0': 'x.patch' } } });
+    await JsonFile.saveAsync(
+      { pnpm: { patchedDependencies: { 'should-not-be-used@1.0.0': 'x.patch' } } },
+      `${POST_EXECUTE_TEMP_FOLDER}/package.json`
+    );
+    const readFileAsyncSpy: jest.SpyInstance = jest.spyOn(FileSystem, 'readFileAsync');
+    const jsonLoadSpy: jest.SpyInstance = jest.spyOn(JsonFile, 'load');
 
     await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
 
-    expect(readFileAsyncSpy).toHaveBeenCalledWith(`${SUBSPACE_TEMP_FOLDER}/pnpm-workspace.yaml`);
+    expect(readFileAsyncSpy).toHaveBeenCalledWith(`${POST_EXECUTE_TEMP_FOLDER}/pnpm-workspace.yaml`);
     expect(jsonLoadSpy).not.toHaveBeenCalled();
     expect(updateGlobalPatchedDependencies).toHaveBeenCalledWith({
       'lodash@4.17.21': 'patches/lodash@4.17.21.patch'
     });
+    expect(await FileSystem.readFileAsync(`${POST_EXECUTE_PATCHES_FOLDER}/lodash@4.17.21.patch`)).toBe(
+      'patch\n'
+    );
     expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
   });
 
@@ -1307,15 +1342,17 @@ describe(`${RushPnpmCommandLineParser.name} patch-commit patchedDependencies syn
       doRushUpdateAsync
     });
 
-    const readFileAsyncSpy: jest.SpyInstance = jest.spyOn(FileSystem, 'readFileAsync').mockResolvedValue('');
-    const jsonLoadSpy: jest.SpyInstance = jest.spyOn(JsonFile, 'load').mockReturnValue({
-      pnpm: { patchedDependencies: { 'lodash@4.17.21': 'patches/lodash@4.17.21.patch' } }
-    });
+    await JsonFile.saveAsync(
+      { pnpm: { patchedDependencies: { 'lodash@4.17.21': 'patches/lodash@4.17.21.patch' } } },
+      `${POST_EXECUTE_TEMP_FOLDER}/package.json`
+    );
+    const readFileAsyncSpy: jest.SpyInstance = jest.spyOn(FileSystem, 'readFileAsync');
+    const jsonLoadSpy: jest.SpyInstance = jest.spyOn(JsonFile, 'load');
 
     await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
 
-    expect(jsonLoadSpy).toHaveBeenCalledWith(`${SUBSPACE_TEMP_FOLDER}/package.json`);
-    expect(readFileAsyncSpy).not.toHaveBeenCalled();
+    expect(jsonLoadSpy).toHaveBeenCalledWith(`${POST_EXECUTE_TEMP_FOLDER}/package.json`);
+    expect(readFileAsyncSpy).not.toHaveBeenCalledWith(`${POST_EXECUTE_TEMP_FOLDER}/pnpm-workspace.yaml`);
     expect(updateGlobalPatchedDependencies).toHaveBeenCalledWith({
       'lodash@4.17.21': 'patches/lodash@4.17.21.patch'
     });

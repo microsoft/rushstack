@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import { AlreadyReportedError, Async, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
@@ -615,6 +617,41 @@ importers:
         expect(await FileSystem.existsAsync(journal)).toBe(false);
       }
     );
+
+    it('recovers committed patch files before copying them for a real install', async () => {
+      const { config, subspace } = await prepareVariantSwitchAsync('10.27.0');
+      const temp = subspace.getSubspaceTempFolderPath();
+      const journal = `${temp}/rush-pnpm-rollback.json`;
+      const committed = subspace.getSubspacePnpmPatchesFolderPath();
+      const shared = path.resolve(committed, 'x.patch');
+      // One mapping refers to the committed file directly, and another to its generated copy.
+      subspace.getPnpmOptions()!.updateGlobalPatchedDependencies({
+        'a@1.0.0': path.relative(temp, shared).split(path.sep).join('/'),
+        'a@1.0.1': 'patches/x.patch'
+      });
+      // PNPM deleted the shared file while removing a patch, and Rush was interrupted while publishing another.
+      await JsonFile.saveAsync(
+        {
+          files: { 'pnpm-workspace.yaml': 'packages: []' },
+          protectedPatchFiles: { [shared]: 'shared' },
+          publishingPatchFiles: ['y.patch']
+        },
+        journal
+      );
+      await FileSystem.writeFileAsync(`${committed}/y.patch.0123456789abcdef.tmp`, 'partial', {
+        ensureFolderExists: true
+      });
+      jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        expect(await FileSystem.readFolderItemNamesAsync(`${temp}/patches`)).toEqual(['x.patch']);
+        expect(await FileSystem.readFileAsync(`${temp}/patches/x.patch`)).toBe('shared');
+        throw new Error('installed');
+      });
+      await expect(createInstallManager(config, subspace, 'canary').doInstallAsync()).rejects.toThrow(
+        'installed'
+      );
+      expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual(['x.patch']);
+      expect(await FileSystem.existsAsync(journal)).toBe(false);
+    });
 
     it('keeps patch edits through a clean update and clears only a published patch refresh', async () => {
       const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');

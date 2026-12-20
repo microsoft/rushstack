@@ -74,11 +74,13 @@ export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<
   }
 }
 
-// The projects, their dependencies and the PNPM settings, including catalogs, that select and install them.
+// The package manager, the projects, their dependencies and the PNPM settings, including catalogs, that select
+// and install them.
 function _getInstallInputs(rushConfiguration: RushConfiguration): string {
   const getPnpmOptions = (options: PnpmOptionsConfiguration | undefined): unknown[] | undefined =>
     options && [options, options.globalCatalogs, options.globalPatchedDependencies];
   return JSON.stringify({
+    packageManager: [rushConfiguration.packageManager, rushConfiguration.packageManagerToolVersion],
     projects: rushConfiguration.projects.map((project) => [
       project.packageName,
       project.projectRelativeFolder,

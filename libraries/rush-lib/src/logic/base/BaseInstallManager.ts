@@ -471,6 +471,14 @@ export abstract class BaseInstallManager {
 
   protected abstract postInstallAsync(subspace: Subspace): Promise<void>;
 
+  /**
+   * Restores the state that an interrupted `rush-pnpm` command left behind, before preparation copies
+   * the committed patches and reads the installed layout.
+   */
+  protected async restoreInterruptedCommandStateAsync(subspace: Subspace): Promise<void> {
+    // Only workspace installs restore an interrupted command's state.
+  }
+
   protected async canSkipInstallAsync(
     lastModifiedDate: Date,
     subspace: Subspace,
@@ -658,6 +666,9 @@ export abstract class BaseInstallManager {
       : undefined;
 
     if (this.rushConfiguration.isPnpm) {
+      // An interrupted command can have deleted or partially published committed patches.
+      await this.restoreInterruptedCommandStateAsync(subspace);
+
       // Copy the committed patches folder if using pnpm
       const commonTempPnpmPatchesFolder: string = `${subspace.getSubspaceTempFolderPath()}/${
         RushConstants.pnpmPatchesFolderName

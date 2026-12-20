@@ -3,7 +3,8 @@
 
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { open, rename } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { constants, copyFile, link, open, rename } from 'node:fs/promises';
 
 import * as semver from 'semver';
 
@@ -33,7 +34,7 @@ export const RUSH_PNPM_ROLLBACK_FILENAME: string = 'rush-pnpm-rollback.json';
  */
 export const RUSH_PNPM_LOCK_NAME: string = 'rush-pnpm';
 
-// Identifies the rush-pnpm process that holds the lock to the processes that PNPM starts for it.
+// Identifies the Rush processes that hold the lock, in this or another repository, to the processes they start.
 const RUSH_PNPM_LOCK_OWNER: string = '_RUSH_PNPM_LOCK_OWNER';
 
 export interface IRushPnpmRollback {
@@ -46,6 +47,9 @@ export interface IRushPnpmRollback {
   // Patch files outside the generated folder that mappings referred to, by absolute path. PNPM deletes
   // the file of a patch that it removes, which Rush restores while its configuration still uses it.
   protectedPatchFiles?: Record<string, string>;
+  // Committed patch files that existed before and are being rewritten. A mapping saved concurrently
+  // may no longer refer to them, but they are never discarded.
+  changedPatchFiles?: string[];
   // Decisions being saved, to distinguish an interrupted save from an interrupted install.
   allowBuilds?: Record<string, boolean>;
   onlyBuiltDependencies?: string[];
@@ -74,6 +78,35 @@ export async function writeFileAtomicallyAsync(file: string, contents: string): 
   }
 }
 
+/**
+ * Writes the file only if it does not exist, without ever replacing one that another process creates meanwhile.
+ * Returns whether it wrote the file.
+ */
+export async function writeFileIfAbsentAsync(file: string, contents: string): Promise<boolean> {
+  await FileSystem.ensureFolderAsync(path.dirname(file));
+  const temporary: string = `${file}.${randomBytes(8).toString('hex')}.tmp`;
+  await (await open(temporary, 'wx')).close();
+  try {
+    await FileSystem.writeFileAsync(temporary, contents);
+    try {
+      // Unlike a rename, a link fails instead of replacing an existing file.
+      await link(temporary, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      // Some file systems don't support links. This copy also never replaces a file.
+      try {
+        await copyFile(temporary, file, constants.COPYFILE_EXCL);
+      } catch (copyError) {
+        if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') return false;
+        throw copyError;
+      }
+    }
+    return true;
+  } finally {
+    await FileSystem.deleteFileAsync(temporary);
+  }
+}
+
 /** Only publishes a complete record. */
 export async function saveRushPnpmRollbackAsync(folder: string, rollback: IRushPnpmRollback): Promise<void> {
   const file: string = `${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`;
@@ -81,9 +114,45 @@ export async function saveRushPnpmRollbackAsync(folder: string, rollback: IRushP
   await rename(`${file}.tmp`, file);
 }
 
-/** Lets a Rush command that PNPM starts for `rush-pnpm` recognize the lock that `rush-pnpm` holds. */
+// The same folder can be reached through different paths, such as a junction or a symbolic link.
+function _getFolderIdentity(folder: string): string {
+  let resolved: string = path.resolve(folder);
+  try {
+    resolved = realpathSync.native(resolved);
+  } catch {
+    // Compare a missing folder by its path.
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function _readRushPnpmLockOwners(environment: NodeJS.ProcessEnv): [number, string][] {
+  const value: string | undefined = environment[RUSH_PNPM_LOCK_OWNER];
+  if (!value) return [];
+  try {
+    const owners: unknown = JSON.parse(value);
+    if (Array.isArray(owners)) {
+      return owners.filter(
+        (owner: unknown): owner is [number, string] =>
+          Array.isArray(owner) && typeof owner[0] === 'number' && typeof owner[1] === 'string'
+      );
+    }
+  } catch {
+    // Not a list of owners.
+  }
+  return [];
+}
+
+/**
+ * Lets a Rush command that this process starts recognize the lock that this process holds. Each Rush process
+ * in a chain of nested commands, possibly in different repositories, adds itself to the owners it inherited.
+ */
 export function setRushPnpmLockOwner(environment: NodeJS.ProcessEnv, folder: string): void {
-  environment[RUSH_PNPM_LOCK_OWNER] = `${process.pid}:${folder}`;
+  const owners: [number, string][] = _readRushPnpmLockOwners(environment);
+  const identity: string = _getFolderIdentity(folder);
+  if (!owners.some(([pid, owned]) => pid === process.pid && owned === identity)) {
+    owners.push([process.pid, identity]);
+  }
+  environment[RUSH_PNPM_LOCK_OWNER] = JSON.stringify(owners);
 }
 
 /**
@@ -103,20 +172,22 @@ export function markRushPnpmLockOwner(folder: string): () => void {
 }
 
 /**
- * Whether a Rush process that started this process holds the `rush-pnpm` lock. That process waits for this
- * one to exit before releasing the lock, so waiting for the lock would never end.
+ * Whether a Rush process that started this process, directly or through other commands, holds the `rush-pnpm`
+ * lock. That process waits for this one to exit before releasing the lock, so waiting for the lock would never end.
  */
 export function isRushPnpmLockHeldByParent(folder: string, environment: NodeJS.ProcessEnv): boolean {
-  const match: RegExpExecArray | null = /^(\d+):(.+)$/s.exec(environment[RUSH_PNPM_LOCK_OWNER] ?? '');
-  // Within one process, such as a long-running one, another operation releases the lock independently.
-  if (!match || match[2] !== folder || Number(match[1]) === process.pid) return false;
-  try {
-    // The variable outlives the command in processes that keep running after it exits.
-    process.kill(Number(match[1]), 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
+  const identity: string = _getFolderIdentity(folder);
+  return _readRushPnpmLockOwners(environment).some(([pid, owned]) => {
+    // Within one process, such as a long-running one, another operation releases the lock independently.
+    if (pid === process.pid || _getFolderIdentity(owned) !== identity) return false;
+    try {
+      // The variable outlives the command in processes that keep running after it exits.
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+  });
 }
 
 function _getPathKey(file: string): string {
@@ -166,8 +237,63 @@ export async function restoreProtectedPatchFilesAsync(
     );
   }
   for (const [file, contents] of Object.entries(protectedFiles)) {
-    if (referenced.has(_getPathKey(file)) && !(await FileSystem.existsAsync(file))) {
-      await writeFileAtomicallyAsync(file, contents);
+    if (referenced.has(_getPathKey(file))) {
+      // A file that exists, including one created meanwhile, may contain newer edits.
+      await writeFileIfAbsentAsync(file, contents);
+    }
+  }
+}
+
+/** Identifies a patch file by its path relative to the generated or committed patches folder. */
+export function getPatchFileKey(name: string): string {
+  const key: string = name.replace(/\\/g, '/');
+  return process.platform === 'win32' ? key.toLowerCase() : key;
+}
+
+/** The committed patch files that these mappings refer to, directly or through their generated copies. */
+export function getReferencedPatchFiles(
+  tempFolder: string,
+  committedFolder: string,
+  patchedDependencies: Record<string, string> | undefined
+): Set<string> {
+  const folders: string[] = [path.join(tempFolder, RushConstants.pnpmPatchesFolderName), committedFolder];
+  const referenced: Set<string> = new Set();
+  for (const value of Object.values(patchedDependencies ?? {})) {
+    const file: string = path.resolve(tempFolder, value);
+    const folder: string | undefined = folders.find((candidate) => Path.isUnder(file, candidate));
+    if (folder) referenced.add(getPatchFileKey(path.relative(folder, file)));
+  }
+  return referenced;
+}
+
+/**
+ * Rush publishes committed patch files before the mappings that refer to them, and deletes files only afterward.
+ * Discards the partial writes of an interrupted publication, and the added or removed files that no saved mapping
+ * refers to. Rewritten files that existed before are kept.
+ */
+export async function discardUnpublishedPatchFilesAsync(
+  committedFolder: string,
+  rollback: IRushPnpmRollback,
+  referenced: ReadonlySet<string>
+): Promise<void> {
+  const changed: Set<string> = new Set(rollback.changedPatchFiles?.map(getPatchFileKey));
+  for (const name of rollback.publishingPatchFiles ?? []) {
+    const parent: string = path.dirname(name);
+    const items: string[] = (await FileSystem.existsAsync(`${committedFolder}/${parent}`))
+      ? await FileSystem.readFolderItemNamesAsync(`${committedFolder}/${parent}`)
+      : [];
+    // An interrupted write leaves its temporary file. A mapping can refer to a file with any name.
+    const temporaryFiles: string[] = items
+      .filter((item) => isTemporaryFileFor(item, path.basename(name)))
+      .map((item) => path.join(parent, item));
+    for (const file of temporaryFiles) {
+      if (!referenced.has(getPatchFileKey(file))) {
+        await FileSystem.deleteFileAsync(`${committedFolder}/${file}`);
+      }
+    }
+    const key: string = getPatchFileKey(name);
+    if (!referenced.has(key) && !changed.has(key)) {
+      await FileSystem.deleteFileAsync(`${committedFolder}/${name}`);
     }
   }
 }
@@ -234,8 +360,8 @@ async function _restorePendingBuildsAsync(
 }
 
 /**
- * A locked install reads the installed layout and the configured patches first, which an interrupted
- * command may have left unreadable or deleted.
+ * A locked install reads the installed layout and copies the committed patches first, which an interrupted
+ * command may have left unreadable, partially published or deleted.
  */
 export async function restorePendingBuildsBeforeInstallAsync(
   subspace: Subspace,
@@ -246,9 +372,15 @@ export async function restorePendingBuildsBeforeInstallAsync(
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
   if (!interrupted) return;
   await _restorePendingBuildsAsync(folder, interrupted, options);
+  const committedFolder: string = subspace.getSubspacePnpmPatchesFolderPath();
+  await discardUnpublishedPatchFilesAsync(
+    committedFolder,
+    interrupted,
+    getReferencedPatchFiles(folder, committedFolder, patchedDependencies)
+  );
   await restoreProtectedPatchFilesAsync(
     folder,
-    subspace.getSubspacePnpmPatchesFolderPath(),
+    committedFolder,
     interrupted.protectedPatchFiles,
     patchedDependencies
   );
@@ -304,11 +436,14 @@ function _getRemovedPatchKey(
 ): string | undefined {
   const separator: number = edit.indexOf('@', 1);
   if (separator < 0) return undefined;
-  const version: string = edit.slice(separator + 1);
-  if (!semver.valid(version)) return undefined;
-  if (patchKeys.includes(edit)) return removed.has(edit) ? edit : undefined;
-
+  // PNPM records canonical versions, such as 1.0.0 for v1.0.0 or 1.0.0+build.
+  const version: string | null = semver.valid(edit.slice(separator + 1));
+  if (!version) return undefined;
   const pkg: string = edit.slice(0, separator);
+  for (const exact of new Set([edit, `${pkg}@${version}`])) {
+    if (patchKeys.includes(exact)) return removed.has(exact) ? exact : undefined;
+  }
+
   let fallback: string | undefined;
   let hasMatchingRange: boolean = false;
   for (const key of patchKeys) {
@@ -371,9 +506,11 @@ export async function checkPnpm10PatchRemovalAsync(
       const folder: string = path.join(edits, name);
       let id: string = name;
       // A folder named after a version is the one that "pnpm patch" would reuse, even if its manifest
-      // changed. PNPM names other folders after the specifier, such as "demo@1" for a GitHub dependency.
+      // changed. PNPM names other folders after the specifier, such as "demo@1" or "demo@v1.0.0" for a
+      // GitHub dependency.
       const separator: number = name.indexOf('@', 1);
-      if (created.has(name) && (separator < 0 || !semver.valid(name.slice(separator + 1)))) {
+      const suffix: string | undefined = separator < 0 ? undefined : name.slice(separator + 1);
+      if (created.has(name) && (suffix === undefined || semver.valid(suffix) !== suffix)) {
         try {
           const manifest: { name?: unknown; version?: unknown } = await JsonFile.loadAsync(
             path.join(folder, FileConstants.PackageJson)
