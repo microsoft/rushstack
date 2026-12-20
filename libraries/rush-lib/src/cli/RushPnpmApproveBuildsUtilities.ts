@@ -11,6 +11,7 @@ import { RushConfiguration } from '../api/RushConfiguration';
 import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import type { Subspace } from '../api/Subspace';
 import { RushConstants } from '../logic/RushConstants';
+import { InstallHelpers } from '../logic/installManager/InstallHelpers';
 import {
   getCommonPnpmConfigFilePath,
   getEffectivePnpmOptions,
@@ -386,6 +387,16 @@ export function checkApprovalContext(current: RushConfiguration, original: IAppr
   );
 }
 
+// PNPM runs the build scripts of a package that an approval selects, even when an ignored entry selects it too
+function isIgnoredByWorkspaceSettings(
+  selector: string,
+  ignoredByWorkspaceSettings: readonly string[]
+): boolean {
+  return ignoredByWorkspaceSettings.some((entry: string) =>
+    InstallHelpers.doBuildSelectorsOverlap(selector, entry)
+  );
+}
+
 /**
  * Splits what PNPM 10 recorded with the legacy lists into what Rush can add to pnpm-config.json, and warns
  * about decisions that conflict with the settings there, which win.
@@ -404,7 +415,7 @@ export function getLegacyBuildDecisions(
         `PNPM recorded "${packageName}": true, but "globalNeverBuiltDependencies" in ${RushConstants.pnpmConfigFilename} ` +
           `denies it.  Rush kept the denial.`
       );
-    } else if (ignoredByWorkspaceSettings.includes(packageName)) {
+    } else if (isIgnoredByWorkspaceSettings(packageName, ignoredByWorkspaceSettings)) {
       terminal.writeWarningLine(
         `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
           `in ${RushConstants.pnpmConfigFilename} denies it.  Rush kept the denial.`
@@ -448,7 +459,7 @@ export function mergeAllowBuildsDecisions(
   ] as const) {
     for (const packageName of packageNames) {
       if (!Object.hasOwn(approvedAllowBuilds, packageName)) {
-        if (allowed && ignoredByWorkspaceSettings.includes(packageName)) {
+        if (allowed && isIgnoredByWorkspaceSettings(packageName, ignoredByWorkspaceSettings)) {
           terminal.writeWarningLine(
             `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
               `in ${RushConstants.pnpmConfigFilename} denies it.  Rush kept the denial.`

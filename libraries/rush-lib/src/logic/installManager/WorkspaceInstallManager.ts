@@ -734,7 +734,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             // A plugin can restore cached node_modules, even on an initially clean checkout.
             const restored: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(
               workingDirectory,
-              restoredFlag?.pnpmGlobalVirtualStore === true
+              restoredFlag
             );
             if (
               restored?.isExternal &&

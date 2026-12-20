@@ -815,6 +815,26 @@ importers:
       }
     );
 
+    it('purges hotlinks before beforeInstall when the installation has no preflight', async () => {
+      const { config, subspace } = await prepareVariantSwitchAsync('10.27.0');
+      const order: string[] = [];
+      jest.spyOn(HotlinkManager.prototype, 'hasAnyHotlinksInSubspace').mockReturnValue(true);
+      jest.spyOn(HotlinkManager.prototype, 'purgeLinksAsync').mockImplementation(async () => {
+        order.push('purge');
+        return true;
+      });
+      jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        order.push('install');
+      });
+      await createInstallManager(config, subspace, 'canary', {
+        allowShrinkwrapUpdates: false,
+        beforeInstallAsync: async () => {
+          order.push('hook');
+        }
+      }).doInstallAsync();
+      expect(order).toEqual(['purge', 'hook', 'install']);
+    });
+
     it.each(['throwing hook', 'resolution-only', 'resolution-only without cached flags'])(
       'does not restore old success flags over modules restored by a hook: %s',
       async (scenario) => {
@@ -1023,13 +1043,14 @@ importers:
       'install with cached modules restored by a hook',
       'PNPM 10 private links',
       'missing marker with PNPM 10 private links',
-      'restored PNPM 10 private links'
+      'restored PNPM 10 private links',
+      'restored PNPM 10 private links with a stale global flag'
     ])(
       'preserves the previous installation when PNPM 12 refuses an external store resize during %s',
       async (command) => {
         const { config, subspace, installedLockfile, flag } = await prepareVariantSwitchAsync();
         const temp: string = subspace.getSubspaceTempFolderPath();
-        const privateLinks = command.endsWith('private links');
+        const privateLinks = command.includes('private links');
         const missingMarker = command.startsWith('missing marker');
         const store: string = privateLinks ? `${temp}/store/links` : `${temp}/external`;
         await FileSystem.ensureFolderAsync(`${store}/old-package`);
@@ -1074,6 +1095,17 @@ importers:
             : async () => {
                 if (restoreModules) {
                   await writeManifestAsync();
+                }
+                if (command.endsWith('stale global flag')) {
+                  // A flag from another PNPM version doesn't describe the restored layout.
+                  await JsonFile.saveAsync(
+                    {
+                      packageManager: 'pnpm',
+                      packageManagerVersion: '10.26.0',
+                      pnpmGlobalVirtualStore: true
+                    },
+                    flag.path
+                  );
                 }
                 expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({
                   variant: null
@@ -1298,9 +1330,16 @@ importers:
           configQuery.mockResolvedValue(configResult({ lockfile: false }));
         }
         const beforeInstallAsync = jest.fn(async () => {
-          expect(await FileSystem.existsAsync(subspace.getTempShrinkwrapFilename())).toBe(false);
+          const wanted: string = subspace.getTempShrinkwrapFilename();
+          expect(await FileSystem.existsAsync(wanted)).toBe(false);
           expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
-          configQuery.mockResolvedValue(configResult({ lockfile: false }));
+          // A cache restore can bring back both lockfiles, but the update must still resolve from scratch.
+          await FileSystem.writeFileAsync(wanted, 'cached wanted');
+          await FileSystem.writeFileAsync(preinstall, 'cached preinstall');
+          configQuery.mockImplementation(async () => {
+            expect(await FileSystem.existsAsync(wanted)).toBe(false);
+            return configResult({ lockfile: false });
+          });
         });
 
         await expect(
@@ -1319,6 +1358,29 @@ importers:
         expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
       }
     );
+
+    it('resolves a full update from scratch after beforeInstall restores cached lockfiles', async () => {
+      const { config, subspace } = await prepareInstalledSubspaceAsync();
+      const wanted: string = subspace.getTempShrinkwrapFilename();
+      const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
+      await FileSystem.writeFileAsync(preinstall, 'previous');
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        expect(await FileSystem.existsAsync(wanted)).toBe(false);
+        expect(await FileSystem.readFileAsync(preinstall)).toBe('cached preinstall');
+        await FileSystem.writeFileAsync(wanted, installedInjectedLockfile);
+      });
+      await createInstallManager(config, subspace, 'canary', {
+        fullUpgrade: true,
+        beforeInstallAsync: async () => {
+          expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
+          await FileSystem.writeFileAsync(wanted, 'cached wanted');
+          await FileSystem.writeFileAsync(preinstall, 'cached preinstall');
+        }
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.existsAsync(`${wanted}.rush-backup`)).toBe(false);
+      expect(await FileSystem.existsAsync(`${preinstall}.rush-backup`)).toBe(false);
+    });
 
     it('rejects a beforeInstall hook disabling lockfile writes after an injected catalog edit', async () => {
       const config: RushConfiguration = await prepareFixtureRepoAsync({

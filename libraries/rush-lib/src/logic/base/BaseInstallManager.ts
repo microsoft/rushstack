@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, rename, unlink } from 'node:fs/promises';
+import { copyFile, readFile, rename, stat, unlink, utimes } from 'node:fs/promises';
 
 import * as semver from 'semver';
 import {
@@ -294,13 +294,16 @@ export abstract class BaseInstallManager {
       if (validateAsync || (cleanInstall && this.rushConfiguration.isPnpm)) {
         // Discard only our backups, including any left by an interrupted diagnostic.
         await Promise.all(
-          this.#getProvisionalFiles(subspace, commonTempInstallFlag, true).map((file) =>
+          this.#getProvisionalFiles(subspace, commonTempInstallFlag).map((file) =>
             FileSystem.deleteFileAsync(`${file}.rush-backup`)
           )
         );
       }
       await this.#publishInstallStateAsync(subspace, hasShrinkwrap);
 
+      // A preflight must accept the installation before Rush purges hotlinks. Without one, purge
+      // before the hook so that it can restore packages at the same paths.
+      await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
       if (!validateAsync && beforeInstallAsync) {
         try {
           await beforeInstallAsync(subspace);
@@ -308,7 +311,6 @@ export abstract class BaseInstallManager {
           await this.#clearFlagsAsync(commonTempInstallFlag);
         }
       }
-      await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
 
       // A failed graph write must not release the repository lock while PNPM is still running.
       const results: PromiseSettledResult<void>[] = await Promise.allSettled([
@@ -1470,22 +1472,15 @@ ${gitLfsHookHandling}
     await this.#commonTempLinkFlag.clearAsync();
   }
 
-  #getProvisionalFiles(
-    subspace: Subspace,
-    installFlag: LastInstallFlag,
-    includePreinstall: boolean
-  ): string[] {
+  #getProvisionalFiles(subspace: Subspace, installFlag: LastInstallFlag): string[] {
     // Invalidate success first. A crash or failed rollback must not let a later install skip
     // or "rush link" compute fingerprints from the diagnostic variant's lockfile.
-    const files: string[] = [
+    return [
       installFlag.path,
       this.#commonTempLinkFlag.path,
-      subspace.getTempShrinkwrapFilename()
+      subspace.getTempShrinkwrapFilename(),
+      subspace.getTempShrinkwrapPreinstallFilePath()
     ];
-    if (includePreinstall) {
-      files.push(subspace.getTempShrinkwrapPreinstallFilePath());
-    }
-    return files;
   }
 
   async #withProvisionalShrinkwrapsAsync(
@@ -1498,11 +1493,19 @@ ${gitLfsHookHandling}
     let keepChanges: boolean = false;
     let hookStarted: boolean = false;
     try {
-      for (const file of this.#getProvisionalFiles(subspace, installFlag, hasShrinkwrap)) {
-        // Renaming preserves the exact content and timestamp, even after a filtered install.
+      const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
+      for (const file of this.#getProvisionalFiles(subspace, installFlag)) {
+        // Preserve the exact content and timestamp, even after a filtered install.
         const backup: string = `${file}.rush-backup`;
         try {
-          await rename(file, backup);
+          if (!hasShrinkwrap && file === preinstall) {
+            // A full update keeps the previous preinstall lockfile, so the hook must still see it.
+            const { atime, mtime } = await stat(file);
+            await copyFile(file, backup);
+            await utimes(backup, atime, mtime);
+          } else {
+            await rename(file, backup);
+          }
           backups.set(file, backup);
         } catch (error) {
           if (!FileSystem.isNotExistError(error)) {
@@ -1517,6 +1520,10 @@ ${gitLfsHookHandling}
         hookStarted = true;
         try {
           await this.options.beforeInstallAsync(subspace);
+          if (!hasShrinkwrap) {
+            // A full update must resolve from scratch, even if the hook restored a cached lockfile.
+            await FileSystem.deleteFileAsync(subspace.getTempShrinkwrapFilename());
+          }
           // PNPM 10 records the global store setting only in Rush's install flag.
           restoredFlag = await installFlag.tryLoadStateAsync();
         } finally {

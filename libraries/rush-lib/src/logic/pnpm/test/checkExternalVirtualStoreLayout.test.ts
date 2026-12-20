@@ -5,6 +5,7 @@ import * as path from 'node:path';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
+import type { ILastInstallFlagJson } from '../../../api/LastInstallFlag';
 import {
   checkExternalVirtualStoreLayoutAsync,
   readIsolatedPnpmLayoutAsync
@@ -113,23 +114,38 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
     }
   );
 
-  it('uses the recorded installation to classify a PNPM 10 virtual store in the default global location', async () => {
-    await JsonFile.saveAsync(
-      {
-        nodeLinker: 'isolated',
-        packageManager: 'pnpm@10.27.0',
-        storeDir: '../../external',
-        virtualStoreDir: '../../external/links',
-        virtualStoreDirMaxLength: 60
-      },
-      manifest
-    );
-    expect(await readIsolatedPnpmLayoutAsync(workspace, true)).toBeUndefined();
-    expect(await readIsolatedPnpmLayoutAsync(workspace, false)).toMatchObject({
-      virtualStoreDir: path.join(store, 'links'),
-      isExternal: true
-    });
-  });
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ['a matching global', {}, true],
+    ['a matching private', { pnpmGlobalVirtualStore: false }, false],
+    ['another package manager', { packageManager: 'npm' }, false],
+    ['another PNPM version', { packageManagerVersion: '10.26.0' }, false],
+    ['a non-string version', { packageManagerVersion: 10 }, false]
+  ])(
+    'classifies a PNPM 10 virtual store in the default global location using %s install flag',
+    async (description, overrides, isGlobal) => {
+      await JsonFile.saveAsync(
+        {
+          nodeLinker: 'isolated',
+          packageManager: 'pnpm@10.27.0',
+          storeDir: '../../external',
+          virtualStoreDir: '../../external/links',
+          virtualStoreDirMaxLength: 60
+        },
+        manifest
+      );
+      const layout = await readIsolatedPnpmLayoutAsync(workspace, {
+        packageManager: 'pnpm',
+        packageManagerVersion: '10.27.0',
+        pnpmGlobalVirtualStore: true,
+        ...overrides
+      } as Partial<ILastInstallFlagJson>);
+      if (isGlobal) {
+        expect(layout).toBeUndefined();
+      } else {
+        expect(layout).toMatchObject({ virtualStoreDir: path.join(store, 'links'), isExternal: true });
+      }
+    }
+  );
 
   it('recognizes the fixed PNPM 8 limit without guessing for an unknown installation', async () => {
     const layout = { nodeLinker: 'isolated', virtualStoreDir: '../../external' };
