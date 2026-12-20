@@ -120,28 +120,32 @@ export class PnpmDirectLinks {
 
   public async capturePreviousInstallAsync(
     projects: readonly Pick<RushConfigurationProject, 'packageName' | 'projectFolder'>[]
-  ): Promise<void> {
-    const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace);
+  ): Promise<IInstalledLayout | undefined> {
+    const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
+      this.#workspace
+    ).tryLoadStateAsync();
+    // PNPM 10 doesn't record whether its storeDir/links directory is private or shared.
+    const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(
+      this.#workspace,
+      flag?.packageManagerVersion?.startsWith('10.') ? flag.pnpmGlobalVirtualStore === true : undefined
+    );
     if (!layout) {
       return;
     }
     const { virtualStoreDir: store, packageManager } = layout;
     const hasReceipt: boolean = await this.hasReceiptAsync();
     if (hasReceipt && !/^pnpm@(?:8|9|10|11)\./.test(packageManager ?? '')) {
-      return;
+      return layout;
     }
     // A filtered install on an older branch can write *all* wanted importers to lock.yaml.
     // Only claim records for projects that Rush actually installed on that branch.
-    const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
-      this.#workspace
-    ).tryLoadStateAsync();
     if (
       flag?.packageManager !== 'pnpm' ||
       `pnpm@${flag.packageManagerVersion}` !== packageManager ||
       // The global virtual store is shared with other checkouts, so its records don't describe this one.
       flag.pnpmGlobalVirtualStore
     ) {
-      return;
+      return layout;
     }
     const selected: Set<string> | undefined = flag.selectedProjectNames
       ? new Set(flag.selectedProjectNames)
@@ -169,6 +173,7 @@ export class PnpmDirectLinks {
       // Preserve the old graph even if the first install after upgrading Rush fails.
       await this.#saveAsync(importers);
     }
+    return layout;
   }
 
   public async reconcileAsync(

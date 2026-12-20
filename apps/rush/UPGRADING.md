@@ -70,9 +70,13 @@ the new field.
    virtual store** when changing PNPM layout settings such as `virtualStoreDirMaxLength`. Keep the old
    store for rollback. The content-addressable store (`storeDir` or `RUSH_PNPM_STORE_PATH`) can be
    reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
-   Rush checks for an in-place external store resize before invoking PNPM 12. Do not rely on this
-   check after removing the install metadata. PNPM 12 can report a successful frozen install and create
-   the new folders while dependencies still point at the old ones. Recreating only the subspace's
+   Rush checks for an in-place external store resize before starting the PNPM 12 install. This includes
+   layouts restored from a cache by a `beforeInstall` plugin. If Rush refuses the resize, it keeps
+   the previous temporary lockfile, installed variant and success flag. For a PNPM 10 installation,
+   Rush still checks `storeDir/links` if `last-install.flag` is missing: a private virtual store
+   can also use that path. Do not rely on this check after removing `.modules.yaml`.
+   PNPM 12 can report a successful frozen install and create the new folders while dependencies
+   still point at the old ones. Recreating only the subspace's
    `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
    links in selected projects using the previous install records, including PNPM 8's v6 lockfile.
    For an in-place upgrade, preserve `last-install.flag`, `.modules.yaml` and the old virtual
@@ -128,16 +132,28 @@ default lockfile is current. Repositories without named variants keep their exis
 To remove all of the variants, refresh the default installation first; once the last variant is removed,
 the default installation needs one more `rush update`.
 
-`rush install --check-only` no longer selects an installed variant. In repositories using subspaces and
-variants, Rush records the installed variant in each subspace's `last-install.flag`. The first install
-after upgrading replaces older flags. If an update stops partway through, the next install can tell
+Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
+Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
+plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
+packages. Local links and pnpm-sync metadata also stay unchanged. If Rush is interrupted, cannot
+restore the files, or detects that a `beforeInstall` plugin restored cached modules or install flags
+during a diagnostic or a refused install, run `rush install` before running `rush link` or building
+again. Restoring the temporary lockfiles cannot undo a plugin's changes to `node_modules` or an
+isolated external virtual store. Rush does not track changes to a shared global virtual store.
+
+Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
+The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
+resolution-only run, replaces older flags with a clean install, even if no variants are currently
+configured. This prevents reuse of a named installation after switching
+branches or removing the last variant. If an update stops partway through, the next install can tell
 which subspaces still need to switch variants.
 
 Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
 on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`. If a `beforeInstall`
-plugin changes PNPM settings, Rush rechecks them before replacing lockfiles on affected updates.
-The hook receives the requested variant as its third argument; the installed variant still reflects the
-previous installation until this check passes.
+plugin changes PNPM settings, Rush rechecks them before removing bridged packages on affected updates.
+The hook receives the requested variant as its third argument and can read its temporary lockfile
+when one was prepared. If Rush must validate settings after the hook, the installed variant stays
+unchanged until validation passes, and Rush restores the previous temporary lockfiles on refusal.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

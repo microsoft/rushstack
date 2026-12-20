@@ -45,8 +45,14 @@ import { PnpmOverrides } from '../pnpm/PnpmOverrides';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
+import { LastInstallFlag, type ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import { Stopwatch } from '../../utilities/Stopwatch';
-import { checkExternalVirtualStoreLayoutAsync } from '../pnpm/checkExternalVirtualStoreLayout';
+import {
+  checkExternalVirtualStoreLayoutAsync,
+  MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE,
+  readIsolatedPnpmLayoutAsync,
+  type IInstalledLayout
+} from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 
@@ -75,11 +81,11 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
     usePnpmSyncForInjectedDependencies
   } = options;
 
-  if (semver.lt(pnpmVersion, '10.12.1')) {
+  if (semver.lt(pnpmVersion, MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE)) {
     throw new Error(
       `Your version of PNPM (${pnpmVersion}) doesn't support the ` +
         `${EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE} environment variable. ` +
-        'Unset this environment variable or upgrade to PNPM 10.12.1 or newer.'
+        `Unset this environment variable or upgrade to PNPM ${MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE} or newer.`
     );
   }
 
@@ -151,7 +157,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   ): Promise<{
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
-    validateAfterHookAsync?: () => Promise<void>;
+    validateBeforeInstallAsync?: () => Promise<void>;
   }> {
     // Block use of the RUSH_TEMP_FOLDER environment variable
     if (EnvironmentConfiguration.rushTempFolderOverride !== undefined) {
@@ -164,6 +170,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const { fullUpgrade, allowShrinkwrapUpdates, variant } = this.options;
 
     const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
+    let previousLayout: IInstalledLayout | undefined;
     if (
       this.rushConfiguration.isPnpm &&
       pnpmMajor >= 8 &&
@@ -184,7 +191,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       ) {
         this.#directLinks = links;
         // BaseInstallManager removes the installed lockfile after preparation for `rush update --full`.
-        await links.capturePreviousInstallAsync(subspace.getProjects());
+        previousLayout = await links.capturePreviousInstallAsync(subspace.getProjects());
       }
     }
 
@@ -598,6 +605,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     this.#validatedEnvironment = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
+    let recheckLockfileSettings: boolean = false;
     if (
       allowShrinkwrapUpdates &&
       pnpmMajor >= 9 &&
@@ -610,18 +618,55 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       // Check before BaseInstallManager replaces the temporary lockfiles. Injected catalog ranges aren't in
       // the consumer's lockfile, and a compatible edit may legitimately keep it byte-identical.
       await this.#validateEffectiveLockfileSettingsAsync(subspace);
-      if (this.options.beforeInstallAsync && needsUpdate) {
-        return {
-          shrinkwrapIsUpToDate,
-          shrinkwrapWarnings,
-          validateAfterHookAsync: async () => {
-            this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(subspace);
-          }
-        };
-      }
+      recheckLockfileSettings = !!this.options.beforeInstallAsync && needsUpdate;
     }
 
-    return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
+    const checkExternalStore: boolean =
+      pnpmMajor === 12 &&
+      !!this.#directLinks &&
+      (!!previousLayout?.isExternal || !!this.options.beforeInstallAsync);
+    let validateBeforeInstallAsync: (() => Promise<void>) | undefined;
+    if (recheckLockfileSettings || checkExternalStore) {
+      validateBeforeInstallAsync = async () => {
+        const environment: NodeJS.ProcessEnv = recheckLockfileSettings
+          ? await this.#validateEffectiveLockfileSettingsAsync(subspace)
+          : this.#getPackageManagerEnvironment(subspace);
+        if (checkExternalStore) {
+          const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+          const getConfigAsync = (key: string): Promise<string> =>
+            Utilities.executeCommandAndCaptureOutputAsync({
+              command: this.rushConfiguration.packageManagerToolFilename,
+              args: ['config', 'get', '--json', key],
+              workingDirectory,
+              environment,
+              ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
+            });
+          if (previousLayout?.isExternal) {
+            await checkExternalVirtualStoreLayoutAsync(workingDirectory, getConfigAsync, previousLayout);
+          }
+          if (this.options.beforeInstallAsync) {
+            // A plugin can restore cached node_modules, even on an initially clean checkout.
+            const restoredFlag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
+              workingDirectory
+            ).tryLoadStateAsync();
+            const restored: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(
+              workingDirectory,
+              restoredFlag?.pnpmGlobalVirtualStore === true
+            );
+            if (
+              restored?.isExternal &&
+              (restored.virtualStoreDir !== previousLayout?.virtualStoreDir ||
+                restored.virtualStoreDirMaxLength !== previousLayout.virtualStoreDirMaxLength)
+            ) {
+              await checkExternalVirtualStoreLayoutAsync(workingDirectory, getConfigAsync, restored);
+            }
+          }
+        }
+        this.#validatedEnvironment = environment;
+      };
+    }
+
+    return { shrinkwrapIsUpToDate, shrinkwrapWarnings, validateBeforeInstallAsync };
   }
 
   #getPackageManagerEnvironment(subspace: Subspace): NodeJS.ProcessEnv {
@@ -717,19 +762,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     const commonNodeModulesFolder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`;
-
-    if (this.#directLinks && semver.major(this.rushConfiguration.packageManagerToolVersion) === 12) {
-      const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-      await checkExternalVirtualStoreLayoutAsync(workingDirectory, (key) =>
-        Utilities.executeCommandAndCaptureOutputAsync({
-          command: packageManagerFilename,
-          args: ['config', 'get', '--json', key],
-          workingDirectory,
-          environment: packageManagerEnv,
-          ...executionOptions
-        })
-      );
-    }
 
     // Is there an existing "node_modules" folder to consider?
     if (FileSystem.exists(commonNodeModulesFolder)) {
@@ -887,7 +919,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           installArgs.push('--filter', arg);
         }
       }
-      await runPnpmAsync(installArgs, { checkLockfile });
+      await runPnpmAsync(installArgs, { checkLockfile, recycleOnRetry: !options.resolutionOnly });
       checkLockfile?.();
     };
 

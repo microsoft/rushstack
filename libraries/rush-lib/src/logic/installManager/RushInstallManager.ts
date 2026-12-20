@@ -634,7 +634,8 @@ export class RushInstallManager extends BaseInstallManager {
       },
       this.options.maxInstallAttempts,
       () => {
-        if (this.rushConfiguration.isPnpm) {
+        // Resolution doesn't install packages, so keep the existing ones.
+        if (this.rushConfiguration.isPnpm && !this.options.resolutionOnly) {
           // eslint-disable-next-line no-console
           console.log(Colorize.yellow(`Deleting the "node_modules" folder`));
           this.installRecycler.moveFolder(commonNodeModulesFolder);

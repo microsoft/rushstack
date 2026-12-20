@@ -3,6 +3,8 @@
 
 import * as path from 'node:path';
 
+import * as semver from 'semver';
+
 import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 
 import { RushConstants } from '../RushConstants';
@@ -10,6 +12,7 @@ import { RushConstants } from '../RushConstants';
 export interface IInstalledLayout {
   virtualStoreDir: string;
   virtualStoreDirMaxLength: number;
+  isExternal: boolean;
   packageManager?: string;
 }
 
@@ -23,6 +26,7 @@ interface IPnpmWorkspaceState {
 }
 
 const PNPM_WORKSPACE_STATE_FILENAME: string = '.pnpm-workspace-state-v1.json';
+export const MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE: string = '10.12.1';
 
 /**
  * PNPM's global virtual store is shared by every checkout that uses the same content-addressable store,
@@ -32,24 +36,38 @@ const PNPM_WORKSPACE_STATE_FILENAME: string = '.pnpm-workspace-state-v1.json';
 async function usesGlobalVirtualStoreAsync(
   modulesFolder: string,
   installed: IModulesManifest,
-  virtualStoreDir: string
+  virtualStoreDir: string,
+  installedWithGlobalVirtualStore: boolean | undefined
 ): Promise<boolean> {
-  if (
-    typeof installed.storeDir === 'string' &&
-    Path.isUnder(virtualStoreDir, path.resolve(modulesFolder, installed.storeDir))
-  ) {
-    return true;
+  const version: string | null =
+    typeof installed.packageManager === 'string' && installed.packageManager.startsWith('pnpm@')
+      ? semver.valid(installed.packageManager.slice('pnpm@'.length))
+      : null;
+  if (version && semver.lt(version, MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE)) {
+    return false;
   }
   let state: IPnpmWorkspaceState | undefined;
   try {
     state = await JsonFile.loadAsync(path.join(modulesFolder, PNPM_WORKSPACE_STATE_FILENAME));
   } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return false;
+    if (!FileSystem.isNotExistError(error)) {
+      throw error;
     }
-    throw error;
   }
-  return state?.settings?.enableGlobalVirtualStore === true;
+  const enabled: unknown = state?.settings?.enableGlobalVirtualStore;
+  if (typeof enabled === 'boolean') {
+    return enabled;
+  }
+  // On PNPM 10 even a private store can be named storeDir/links. Without a successful
+  // Rush installation confirming the global setting, keep the resize check enabled.
+  if (version?.startsWith('10.') && installedWithGlobalVirtualStore !== true) {
+    return false;
+  }
+  return (
+    installedWithGlobalVirtualStore !== false &&
+    typeof installed.storeDir === 'string' &&
+    Path.isEqual(virtualStoreDir, path.resolve(modulesFolder, installed.storeDir, 'links'))
+  );
 }
 
 export async function readPnpmModulesManifestAsync(
@@ -72,9 +90,13 @@ export async function readPnpmModulesManifestAsync(
 /**
  * Reads the layout of an isolated installation with its own virtual store. Returns undefined for other
  * node linkers and for the global virtual store, whose links Rush must not interpret.
+ *
+ * @param installedWithGlobalVirtualStore - Whether Rush recorded that it enabled the global virtual store
+ * for this installation, if known. It disambiguates a virtual store in the default global location.
  */
 export async function readIsolatedPnpmLayoutAsync(
-  workspaceFolder: string
+  workspaceFolder: string,
+  installedWithGlobalVirtualStore?: boolean
 ): Promise<IInstalledLayout | undefined> {
   const modulesFolder: string = path.join(workspaceFolder, RushConstants.nodeModulesFolderName);
   const installed: IModulesManifest | undefined = await readPnpmModulesManifestAsync(modulesFolder);
@@ -82,7 +104,14 @@ export async function readIsolatedPnpmLayoutAsync(
     return;
   }
   const virtualStoreDir: string = path.resolve(modulesFolder, installed.virtualStoreDir);
-  if (await usesGlobalVirtualStoreAsync(modulesFolder, installed, virtualStoreDir)) {
+  if (
+    await usesGlobalVirtualStoreAsync(
+      modulesFolder,
+      installed,
+      virtualStoreDir,
+      installedWithGlobalVirtualStore
+    )
+  ) {
     return;
   }
   const packageManager: string | undefined =
@@ -97,6 +126,7 @@ export async function readIsolatedPnpmLayoutAsync(
   return {
     virtualStoreDir,
     virtualStoreDirMaxLength: maxLength,
+    isExternal: !Path.isUnderOrEqual(virtualStoreDir, modulesFolder),
     packageManager
   };
 }
@@ -107,17 +137,16 @@ export async function readIsolatedPnpmLayoutAsync(
  */
 export async function checkExternalVirtualStoreLayoutAsync(
   workspaceFolder: string,
-  getPnpmConfigAsync: (key: string) => Promise<string>
+  getPnpmConfigAsync: (key: string) => Promise<string>,
+  previousLayout?: IInstalledLayout
 ): Promise<void> {
-  const installed: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(workspaceFolder);
-  if (!installed) {
+  const installed: IInstalledLayout | undefined =
+    previousLayout ?? (await readIsolatedPnpmLayoutAsync(workspaceFolder));
+  if (!installed?.isExternal) {
     return;
   }
   const modulesFolder: string = path.join(workspaceFolder, RushConstants.nodeModulesFolderName);
   const oldStore: string = installed.virtualStoreDir;
-  if (Path.isUnderOrEqual(oldStore, modulesFolder)) {
-    return;
-  }
 
   // Ask PNPM for the effective settings rather than guessing workspace, user, and environment precedence.
   const configuredLength: unknown = JSON.parse(await getPnpmConfigAsync('virtualStoreDirMaxLength'));
