@@ -4,7 +4,9 @@
   // TODO: Add comments
   "phasesByName": {
     "build": {
-      "cleanFiles": [{ "includeGlobs": ["dist", "lib-commonjs", "lib-esm", "lib-es5", "temp"] }],
+      "cleanFiles": [
+        { "includeGlobs": ["dist", "lib-commonjs", "lib-esm", "lib-es5", "lib-node20", "temp"] }
+      ],
 
       "tasksByName": {
         "typescript": {
@@ -38,6 +40,11 @@
                   "outDir": "lib-es5",
                   "formatOverride": "ESNext",
                   "targetOverride": "ES5"
+                },
+                {
+                  "outDir": "lib-node20",
+                  "formatOverride": "Node20",
+                  "targetOverride": "ES2022"
                 }
               ]
             }
