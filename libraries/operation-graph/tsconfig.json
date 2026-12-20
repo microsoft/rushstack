@@ -1,8 +1,0 @@
-{
-  "extends": "./node_modules/decoupled-local-node-rig/profiles/default/tsconfig-base.json",
-
-  "compilerOptions": {
-    // TODO: Consider turning this on for all projects, or removing it here
-    "allowSyntheticDefaultImports": true
-  }
-}

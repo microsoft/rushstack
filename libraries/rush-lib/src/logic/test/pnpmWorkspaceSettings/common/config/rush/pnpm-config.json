@@ -1,8 +1,0 @@
-{
-  "useWorkspaces": true,
-  "pnpmWorkspaceSettings": {
-    "hoist": false,
-    "hoistPattern": [],
-    "nodeLinker": "isolated"
-  }
-}

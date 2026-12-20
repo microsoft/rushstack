@@ -1,5 +1,0 @@
-// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
-
-exports[`getPseudolocalizer gets distinct pseudolocalizers: bar 1`] = `"-Bar-ţēxţ-Bar-"`;
-
-exports[`getPseudolocalizer gets distinct pseudolocalizers: foo 1`] = `"-Foo-ţēxţ-Foo-"`;

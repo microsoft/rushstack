@@ -1,4 +1,0 @@
-{
-  "extends": "../config/tsconfig-consumer-base.json",
-  "files": ["trimUnusedImportsDefault.ts"]
-}

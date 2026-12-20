@@ -1,8 +1,0 @@
-{
-  "name": "h",
-  "version": "1.0.0",
-  "description": "Test package h — uses only eslint from tools catalog",
-  "devDependencies": {
-    "eslint": "catalog:tools"
-  }
-}
