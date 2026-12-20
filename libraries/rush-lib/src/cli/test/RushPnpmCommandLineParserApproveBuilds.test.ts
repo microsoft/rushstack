@@ -21,6 +21,24 @@ function loadApprovalConfiguration(folder: string, pnpmVersion: string): RushCon
   return RushConfiguration.loadFromConfigurationFile(filename);
 }
 
+// Fails the edit of the copy that Rush writes before it replaces pnpm-config.json (every edit by default)
+function failStagedSave(failedSave?: number, truncate?: boolean): void {
+  const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync;
+  let saves: number = 0;
+  jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (filename, contents, options) => {
+    if (
+      path.basename(filename).startsWith('.pnpm-config-') &&
+      (failedSave === undefined || ++saves === failedSave)
+    ) {
+      if (truncate) {
+        await fs.promises.truncate(filename);
+      }
+      throw new Error('ENOSPC: disk full');
+    }
+    return writeFileAsync(filename, contents, options);
+  });
+}
+
 describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
   const PACKAGE_ROOT: string = path.resolve(__dirname, '../../..');
   const TEST_TEMP_FOLDER: string = `${PACKAGE_ROOT}/temp/rush-pnpm-approve-builds-test`;
@@ -767,7 +785,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
     it('fails when the approval could not be saved, and names what PNPM recorded', async () => {
       const context = await setupWorkspaceAsync();
-      jest.spyOn(JsonFile, 'saveAsync').mockRejectedValue(new Error('disk full'));
+      failStagedSave();
 
       expect(await runAsync(context, 0)).toEqual({ exitCode: 1 });
       const errorOutput = errorText(context);
@@ -791,17 +809,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
             onlyBuiltDependencies: ['allowed-dep'],
             ignoredBuiltDependencies: ['blocked-dep']
           });
-          const saveAsync: typeof JsonFile.saveAsync = JsonFile.saveAsync;
-          const saveSpy = jest.spyOn(JsonFile, 'saveAsync');
-          if (failedSave !== 'approval') {
-            saveSpy.mockImplementationOnce(saveAsync);
-          }
-          saveSpy.mockImplementationOnce(async (content, filename) => {
-            if (failedSave === 'denial after truncation') {
-              await fs.promises.truncate(filename);
-            }
-            throw new Error('ENOSPC: disk full');
-          });
+          failStagedSave(failedSave === 'approval' ? 1 : 2, failedSave === 'denial after truncation');
         });
 
         expect(result.exitCode).toBe(1);

@@ -600,9 +600,15 @@ describe(PnpmOptionsConfiguration.name, () => {
       const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({
         globalOnlyBuiltDependencies: ['esbuild']
       });
+      const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync;
       const saveSpy: jest.SpyInstance = jest
-        .spyOn(JsonFile, 'saveAsync')
-        .mockRejectedValueOnce(new Error('disk full'));
+        .spyOn(FileSystem, 'writeFileAsync')
+        .mockImplementation(async (filename, contents, options) => {
+          if (path.basename(filename).startsWith('.pnpm-config-')) {
+            throw new Error('disk full');
+          }
+          return writeFileAsync(filename, contents, options);
+        });
       const remove = jest
         .spyOn(FileSystem, 'deleteFileAsync')
         .mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }));
@@ -1190,6 +1196,65 @@ describe(PnpmOptionsConfiguration.name, () => {
           expect(savedText.match(/"constructor"/g) ?? []).toHaveLength(
             Object.prototype.hasOwnProperty.call(savedMap, 'constructor') ? 1 : 0
           );
+        }
+      );
+
+      interface IConstructorCommentCase {
+        description: string;
+        allowBuilds: Record<string, boolean>;
+        keepsMapComment: boolean;
+      }
+      it.each<IConstructorCommentCase>([
+        {
+          description: 'an unrelated decision',
+          allowBuilds: { old: true, constructor: true, probe: true },
+          keepsMapComment: true
+        },
+        {
+          description: 'a "constructor" decision',
+          allowBuilds: { old: true, constructor: false, probe: true },
+          keepsMapComment: false
+        }
+      ])(
+        'keeps the comments and an unrelated "constructor" entry when it saves $description',
+        async ({ allowBuilds, keepsMapComment }: IConstructorCommentCase) => {
+          await JsonFile.saveAsync({ globalAllowBuilds: { old: false } }, PARENT_CONFIG_PATH, {
+            ensureFolderExists: true
+          });
+          await FileSystem.writeFileAsync(
+            CHILD_CONFIG_PATH,
+            [
+              '{',
+              '  // File comment',
+              '  "extends": "../base.json",',
+              '  "globalCatalogs": {',
+              '    "default": { "constructor": "^1.0.0" } // Catalog comment',
+              '  },',
+              '  "$globalAllowBuilds.inheritanceType": "merge",',
+              '  "globalAllowBuilds": {',
+              '    // Map comment',
+              '    "old": true,',
+              '    "constructor": true',
+              '  }',
+              '}',
+              ''
+            ].join('\n'),
+            { ensureFolderExists: true }
+          );
+
+          await loadChild().updateGlobalAllowBuildsAsync(allowBuilds);
+
+          expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+            extends: '../base.json',
+            globalCatalogs: { default: { constructor: '^1.0.0' } },
+            '$globalAllowBuilds.inheritanceType': 'merge',
+            globalAllowBuilds: allowBuilds
+          });
+          const savedText: string = await FileSystem.readFileAsync(CHILD_CONFIG_PATH);
+          expect(savedText).toContain('// File comment');
+          expect(savedText).toContain('// Catalog comment');
+          expect(savedText.includes('// Map comment')).toBe(keepsMapComment);
+          expect(savedText.match(/"constructor"/g) ?? []).toHaveLength(2);
         }
       );
 
