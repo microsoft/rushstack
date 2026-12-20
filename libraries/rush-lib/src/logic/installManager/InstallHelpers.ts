@@ -376,16 +376,23 @@ export class InstallHelpers {
         );
       }
       if (allowBuilds && Array.isArray(pnpmWorkspaceSettings.ignoredBuiltDependencies)) {
-        // PNPM 10 merges "allowBuilds" with "ignoredBuiltDependencies" rather than reporting the contradiction.
-        const contradictions: string[] = pnpmWorkspaceSettings.ignoredBuiltDependencies.filter(
-          (packageName: unknown): packageName is string =>
-            typeof packageName === 'string' && allowBuilds[packageName] === true
+        // PNPM 10 merges "allowBuilds" with "ignoredBuiltDependencies" rather than reporting the contradiction,
+        // and runs the build scripts that an "allowBuilds" key selects even when an ignored entry selects them too.
+        const ignoredEntries: string[] = pnpmWorkspaceSettings.ignoredBuiltDependencies.filter(
+          (entry: unknown): entry is string => typeof entry === 'string'
         );
+        const contradictions: string[] = Object.entries(allowBuilds)
+          .filter(
+            ([selector, allowed]: [string, boolean]) =>
+              allowed === true &&
+              ignoredEntries.some((entry: string) => InstallHelpers.doBuildSelectorsOverlap(selector, entry))
+          )
+          .map(([selector]: [string, boolean]) => selector);
         if (contradictions.length > 0) {
           throw new Error(
             `The "globalAllowBuilds" setting allows build scripts for ${contradictions.map((name) => `"${name}"`).join(', ')}, ` +
               `which "pnpmWorkspaceSettings.ignoredBuiltDependencies" ignores, in ${pnpmConfigLocation}. ` +
-              'Set these packages to false in "globalAllowBuilds" or remove them from "ignoredBuiltDependencies".'
+              'Set these entries to false in "globalAllowBuilds" or remove the matching packages from "ignoredBuiltDependencies".'
           );
         }
       }
@@ -450,6 +457,27 @@ export class InstallHelpers {
       configuredOverrides: getLockfileOverrides(globalOverrides, globalCatalogs, pnpmVersion),
       configuredPackageExtensions: globalPackageExtensions
     };
+  }
+
+  /**
+   * Returns whether two PNPM build selectors can select the same package, such as an "allowBuilds" key and an
+   * "ignoredBuiltDependencies" entry. A selector is a package name, optionally followed by "@" and either a
+   * "||" union of exact versions or the version part of a dependency path.
+   */
+  public static doBuildSelectorsOverlap(firstSelector: string, secondSelector: string): boolean {
+    const first: IBuildSelector = parseBuildSelector(firstSelector);
+    const second: IBuildSelector = parseBuildSelector(secondSelector);
+    if (first.name !== second.name) {
+      return false;
+    }
+    const firstVersions: string[] | undefined = first.versions;
+    const secondVersions: string[] | undefined = second.versions;
+    // A selector without a version selects every version of the package
+    return (
+      !firstVersions ||
+      !secondVersions ||
+      firstVersions.some((version: string) => secondVersions.includes(version))
+    );
   }
 
   public static validatePnpmLockfileSettings(
@@ -826,6 +854,30 @@ function warnAboutIgnoredNpmrcSettings(
         `"${toCamelCase(ignoredSettingNames[0])}".`
     );
   }
+}
+
+interface IBuildSelector {
+  name: string;
+  // Undefined when the selector has no version, so it selects every version of the package
+  versions: string[] | undefined;
+}
+
+function parseBuildSelector(selector: string): IBuildSelector {
+  // The "@" of a scope is the first character, so the version starts after the next "@"
+  const versionIndex: number = selector.indexOf('@', 1);
+  if (versionIndex < 0) {
+    return { name: selector, versions: undefined };
+  }
+  const versions: string[] = selector
+    .slice(versionIndex + 1)
+    .split('||')
+    .map((version: string) => {
+      // A dependency path can end with its peers or patch hash, such as "1.0.0(react@18.2.0)"
+      const suffixIndex: number = version.indexOf('(');
+      const trimmedVersion: string = (suffixIndex < 0 ? version : version.slice(0, suffixIndex)).trim();
+      return semver.valid(trimmedVersion) ?? trimmedVersion;
+    });
+  return { name: selector.slice(0, versionIndex), versions };
 }
 
 function toCamelCase(settingName: string): string {
