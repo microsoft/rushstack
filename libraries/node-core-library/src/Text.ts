@@ -57,7 +57,7 @@ interface IReadLinesFromIterableState {
   remaining: string;
 
   /**
-   * The "\r" or "\n" that ended the previous chunk, if any. The other half of a two-character newline
+   * The CR or LF character that ended the previous chunk, if any. The other half of a two-character newline
    * may be at the start of the next chunk.
    */
   trailingNewline: string | undefined;
