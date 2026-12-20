@@ -1515,13 +1515,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               return true;
             }
             if (!resolution.startsWith('link:')) {
-              // PNPM's own check accepts and installs a non-link resolution. PNPM 12 resolves the link again
-              // unless the update prefers the frozen lockfile; earlier versions keep the entry.
-              if (
-                isPnpm12 &&
-                !project.rushConfiguration.experimentsConfiguration.configuration
-                  .usePnpmPreferFrozenLockfileForRushUpdate
-              ) {
+              // PNPM's own frozen check accepts and installs a non-link resolution. When a plain update
+              // keeps it, "rush update --full" resolves the link again.
+              if (semver.gte(pnpmVersion, '9.0.0')) {
                 return true;
               }
             } else if (

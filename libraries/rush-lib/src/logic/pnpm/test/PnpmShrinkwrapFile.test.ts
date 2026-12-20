@@ -1007,20 +1007,19 @@ snapshots:
             }),
             { subspaceHasNoProjects: false }
           ).isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
-        const isPnpm12 = pnpmVersion.startsWith('12.');
         for (const [specifier, version, modified] of [
           [declared, 'link:../ms', false],
           ['link:../ms', 'link:../ms', true],
           [declared, 'link:../old', checksTarget],
-          [declared, '2.1.1', isPnpm12]
+          [declared, '2.1.1', true]
         ] as const) {
           await expect(isModifiedAsync(specifier, version)).resolves.toBe(modified);
         }
-        // An update that prefers the frozen lockfile keeps the resolution, because PNPM accepts it.
+        // The update preference doesn't make the registry resolution current.
         jest.replaceProperty(project.rushConfiguration.experimentsConfiguration, 'configuration', {
           usePnpmPreferFrozenLockfileForRushUpdate: true
         });
-        await expect(isModifiedAsync(declared, '2.1.1')).resolves.toBe(false);
+        await expect(isModifiedAsync(declared, '2.1.1')).resolves.toBe(true);
       }
     );
 
