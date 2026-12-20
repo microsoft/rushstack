@@ -72,7 +72,7 @@ the new field.
    reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
    Rush checks for an in-place external store resize before starting the PNPM 12 install. This includes
    layouts restored from a cache by a `beforeInstall` plugin. If Rush refuses the resize, it keeps
-   the previous temporary lockfile, installed variant and success flag. For a PNPM 10 installation,
+   the previous temporary lockfile and installed variant. For a PNPM 10 installation,
    Rush still checks `storeDir/links` if `last-install.flag` is missing: a private virtual store
    can also use that path. Do not rely on this check after removing `.modules.yaml`.
    PNPM 12 can report a successful frozen install and create the new folders while dependencies
@@ -90,7 +90,8 @@ the new field.
 4. Use `rush install --to <project>` to include workspace dependencies, or `--only <project>`
    to pass just the selected project to PNPM. When a filter excludes a linked workspace project,
    PNPM 12 (starting with 12.15) can reject a valid `workspace:` link as outdated. Rush checks
-   the frozen lockfile with all workspace manifests visible, then installs with the original
+   the frozen lockfile with all workspace manifests visible before switching variants or removing
+   existing links and packages. If the check succeeds, Rush installs with the original
    filters. Subspaces with injected dependencies instead use `--no-frozen-lockfile` with
    `--prefer-frozen-lockfile` after Rush's own validation, since PNPM can reject those dependencies
    even with all the manifests present. If PNPM changes a selected project's dependency graph,
@@ -135,11 +136,10 @@ the default installation needs one more `rush update`.
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
 Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
 plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
-packages. Local links and pnpm-sync metadata also stay unchanged. If Rush is interrupted, cannot
-restore the files, or detects that a `beforeInstall` plugin restored cached modules or install flags
-during a diagnostic or a refused install, run `rush install` before running `rush link` or building
-again. Restoring the temporary lockfiles cannot undo a plugin's changes to `node_modules` or an
-isolated external virtual store. Rush does not track changes to a shared global virtual store.
+packages. Local links and pnpm-sync metadata also stay unchanged. If a `beforeInstall` plugin ran,
+Rush cannot rule out changes to installed packages, so it invalidates both the install and link
+flags when restoring the temporary lockfiles. In this case, or if Rush was interrupted or could not
+restore the files, run `rush install` before running `rush link` or building again.
 
 `rush-pnpm` now takes the repository lock even for queries. Wait for other Rush commands to finish
 before running it. Some PNPM versions can delete packages during `dedupe --check` or run project

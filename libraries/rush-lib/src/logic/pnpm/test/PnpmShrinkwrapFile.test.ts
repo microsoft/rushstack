@@ -786,10 +786,12 @@ snapshots:
             ? '6.0'
             : '9.0';
         for (const specifier of [expected, stale]) {
+          // PNPM always records a link: resolution for a link: specifier.
+          const resolved = specifier.startsWith('link:') ? specifier : '2.1.2';
           const importer =
             lockfileVersion === '5.4'
-              ? { specifiers: { [name]: specifier }, dependencies: { [name]: '2.1.2' } }
-              : { dependencies: { [name]: { specifier, version: '2.1.2' } } };
+              ? { specifiers: { [name]: specifier }, dependencies: { [name]: resolved } }
+              : { dependencies: { [name]: { specifier, version: resolved } } };
           const lockfile = PnpmShrinkwrapFile.loadFromString(
             JSON.stringify({ lockfileVersion, overrides, importers: { '../../apps/app-a': importer } }),
             { subspaceHasNoProjects: false }
@@ -997,22 +999,27 @@ snapshots:
           version: '1.0.0',
           dependencies: { ms: declared }
         });
-        for (const [specifier, version, modified] of [
-          [declared, 'link:../ms', false],
-          ['link:../ms', 'link:../ms', true],
-          [declared, 'link:../old', checksTarget]
-        ] as const) {
-          const lockfile = PnpmShrinkwrapFile.loadFromString(
+        const isModifiedAsync = (specifier: string, version: string): Promise<boolean> =>
+          PnpmShrinkwrapFile.loadFromString(
             JSON.stringify({
               lockfileVersion: '9.0',
               importers: { '../../apps/app-a': { dependencies: { ms: { specifier, version } } } }
             }),
             { subspaceHasNoProjects: false }
-          );
-          await expect(
-            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
-          ).resolves.toBe(modified);
+          ).isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
+        for (const [specifier, version, modified] of [
+          [declared, 'link:../ms', false],
+          ['link:../ms', 'link:../ms', true],
+          [declared, 'link:../old', checksTarget],
+          [declared, '2.1.1', true]
+        ] as const) {
+          await expect(isModifiedAsync(specifier, version)).resolves.toBe(modified);
         }
+        // The update preference doesn't make the registry resolution current.
+        jest.replaceProperty(project.rushConfiguration.experimentsConfiguration, 'configuration', {
+          usePnpmPreferFrozenLockfileForRushUpdate: true
+        });
+        await expect(isModifiedAsync(declared, '2.1.1')).resolves.toBe(true);
       }
     );
 
@@ -1231,6 +1238,39 @@ snapshots:
         await expect(
           lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
         ).resolves.toBe(modified);
+      }
+    );
+
+    it.each(['9.15.9', '11.29.0', '12.8.0', '12.24.0'])(
+      'rebases a relative PNPM %s override from the physical workspace root',
+      async (pnpmVersion) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        jest.replaceProperty(project, 'projectFolder', path.join(repo, 'apps', 'app-a'));
+        const workspaceRoot = path.join(repo, 'common', 'config');
+        jest.spyOn(project.subspace, 'getSubspaceTempFolderPath').mockReturnValue(workspaceRoot);
+        jest.spyOn(realpathSync, 'native').mockReturnValue(path.join(repo, 'external', 'config'));
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          dependencies: { ms: '^2.1.0' }
+        });
+        for (const [specifier, modified] of [
+          ['link:../../external/vendor/ms', false],
+          ['link:../../common/vendor/ms', true]
+        ] as const) {
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              overrides: { ms: 'link:../vendor/ms' },
+              importers: { '../../apps/app-a': { dependencies: { ms: { specifier, version: specifier } } } }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          await expect(
+            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+          ).resolves.toBe(modified);
+        }
       }
     );
 

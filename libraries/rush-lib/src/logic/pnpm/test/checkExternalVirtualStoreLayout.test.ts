@@ -105,7 +105,8 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
         manifest
       );
       if (version === '12.24.0') {
-        await JsonFile.saveAsync({ settings: { enableGlobalVirtualStore: false } }, workspaceState);
+        // PNPM 12 omits enableGlobalVirtualStore when it is off.
+        await JsonFile.saveAsync({ settings: {} }, workspaceState);
       }
       await FileSystem.ensureFolderAsync(path.join(store, 'links', 'old-package'));
       await expect(checkAsync(120, '../external/links')).rejects.toThrow(/virtualStoreDirMaxLength/);

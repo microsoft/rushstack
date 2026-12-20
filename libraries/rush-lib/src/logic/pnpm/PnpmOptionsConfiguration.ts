@@ -119,6 +119,51 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// JsonFile updates a file with jju to keep its comments, but jju ignores the keys of the file that are named like
+// Object.prototype members, such as a package named "constructor", and then writes them again or keeps removed
+// ones. So jju does not get such keys whose values are unchanged, and an object in which such a key changes is
+// replaced as a whole (first by null), which loses only the comments inside that object.
+function getJjuValue(oldValue: unknown, newValue: unknown, placeholder: boolean): unknown {
+  if (Array.isArray(oldValue) && Array.isArray(newValue)) {
+    return newValue.map((entry: unknown, index: number) => getJjuValue(oldValue[index], entry, placeholder));
+  }
+  if (!isRecord(oldValue) || !isRecord(newValue)) {
+    return newValue;
+  }
+  for (const key of new Set([...Object.keys(oldValue), ...Object.keys(newValue)])) {
+    if (
+      key in Object.prototype &&
+      !(
+        Object.prototype.hasOwnProperty.call(oldValue, key) &&
+        Object.prototype.hasOwnProperty.call(newValue, key) &&
+        JSON.stringify(oldValue[key]) === JSON.stringify(newValue[key])
+      )
+    ) {
+      return placeholder ? null : newValue;
+    }
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(newValue)) {
+    if (!(key in Object.prototype)) {
+      result[key] = getJjuValue(oldValue[key], entry, placeholder);
+    }
+  }
+  return result;
+}
+
+function updateJsonText(previousJson: string, content: JsonObject): string {
+  const newJson: JsonObject = JSON.parse(JSON.stringify(content));
+  const withPlaceholders: unknown = getJjuValue(JsonFile.parseString(previousJson), newJson, true);
+  if (!isRecord(withPlaceholders)) {
+    return JsonFile.stringify(newJson);
+  }
+  const intermediateJson: string = JsonFile.updateString(previousJson, withPlaceholders);
+  return JsonFile.updateString(
+    intermediateJson,
+    getJjuValue(JsonFile.parseString(intermediateJson), newJson, false) as JsonObject
+  );
+}
+
 function getEffectiveSettings(config: IEffectiveSettings): IEffectiveSettings {
   return {
     globalNeverBuiltDependencies: config.globalNeverBuiltDependencies,
@@ -379,8 +424,8 @@ function getFileMapSetting(
       }
     }
     for (const key of Object.keys(merged)) {
-      if (!(key in newMap)) {
-        if (inherited && key in inherited) {
+      if (!Object.prototype.hasOwnProperty.call(newMap, key)) {
+        if (inherited && Object.prototype.hasOwnProperty.call(inherited, key)) {
           result[key] = null;
         } else {
           delete result[key];
@@ -1421,14 +1466,9 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
 
   #saveBuildSettings(updates: IBuildSettingsUpdate): void {
     if (this.jsonFilename) {
-      JsonFile.save(
-        this.#getVerifiedFileContent(JsonFile.load(this.jsonFilename), updates),
-        this.jsonFilename,
-        {
-          updateExistingFile: true,
-          ignoreUndefinedValues: true
-        }
-      );
+      const previousJson: string = FileSystem.readFile(this.jsonFilename);
+      const content: JsonObject = this.#getVerifiedFileContent(JsonFile.parseString(previousJson), updates);
+      FileSystem.writeFile(this.jsonFilename, updateJsonText(previousJson, content));
     }
 
     this.#commitBuildSettings(updates);
@@ -1446,7 +1486,8 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   async #saveBuildFileAsync(content: JsonObject): Promise<void> {
     const { target, temporary } = await this.#stageBuildFileAsync();
     try {
-      await JsonFile.saveAsync(content, temporary, { updateExistingFile: true, ignoreUndefinedValues: true });
+      const previousJson: string = await FileSystem.readFileAsync(temporary);
+      await FileSystem.writeFileAsync(temporary, updateJsonText(previousJson, content));
       await fs.promises.rename(temporary, target);
     } catch (error) {
       await deleteStagedBuildFileAsync(temporary);

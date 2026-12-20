@@ -58,6 +58,10 @@ async function usesGlobalVirtualStoreAsync(
   if (typeof enabled === 'boolean') {
     return enabled;
   }
+  // PNPM 12 omits false settings. The path alone is ambiguous for private stores.
+  if (version?.startsWith('12.') && state?.settings && enabled === undefined) {
+    return false;
+  }
   // On PNPM 10 even a private store can be named storeDir/links. Without a successful
   // Rush installation confirming the global setting, keep the resize check enabled.
   if (version?.startsWith('10.') && installedWithGlobalVirtualStore !== true) {
