@@ -1785,6 +1785,8 @@ export { ReporterPrivacyClassification }
 // @public
 export class RepoStateFile {
     readonly filePath: string;
+    // @internal
+    _getInjectedDependenciesHash(variant: string | undefined, configuredVariants: ReadonlySet<string>): string | undefined;
     get isValid(): boolean;
     static loadFromFile(jsonFilename: string): RepoStateFile;
     get packageJsonInjectedDependenciesHash(): string | undefined;

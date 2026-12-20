@@ -113,6 +113,32 @@ the new field.
    depends on that published parent, PNPM can also install dependencies of the redirected
    workspace project, even though Rush did not add it to the filter.
 
+### PNPM catalogs and installation variants
+
+After changing a catalog, run `rush update` for the default installation and `rush update --variant <name>`
+for each affected named variant. Include subspaces that inject a project using the changed catalog, even
+if their own catalog definitions did not change. The injected project's catalog references are resolved
+before PNPM writes the consumer's lockfile.
+
+If your repository uses **both installation variants and injected dependencies**, run `rush update`
+for the default installation and `rush update --variant <name>` for each named variant once after
+upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older versions stored
+the hash from whichever variant was updated last, so even a matching hash cannot confirm that the
+default lockfile is current. Repositories without named variants keep their existing injected hash.
+To remove all of the variants, refresh the default installation first; once the last variant is removed,
+the default installation needs one more `rush update`.
+
+`rush install --check-only` no longer selects an installed variant. In repositories using subspaces and
+variants, Rush records the installed variant in each subspace's `last-install.flag`. The first install
+after upgrading replaces older flags. If an update stops partway through, the next install can tell
+which subspaces still need to switch variants.
+
+Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
+on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`. If a `beforeInstall`
+plugin changes PNPM settings, Rush rechecks them before replacing lockfiles on affected updates.
+The hook receives the requested variant as its third argument; the installed variant still reflects the
+previous installation until this check passes.
+
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
 PNPM 11.5.3 stopped expanding environment variables in registry credentials and request destinations

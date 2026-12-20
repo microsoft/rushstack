@@ -2,6 +2,18 @@
   "name": "@rushstack/heft-storybook-plugin",
   "entries": [
     {
+      "version": "1.7.0",
+      "tag": "@rushstack/heft-storybook-plugin_v1.7.0",
+      "date": "Sat, 19 Dec 2026 01:19:58 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Add Storybook 10 and 11 CLI conventions with managed ESM dev-server subprocesses and support for using the current project as its own storykit, including hoisted dependencies and transitions from separate storykits. Handle subprocess startup failures without uncaught errors and terminate remaining POSIX workers before restarting a dev server."
+          }
+        ]
+      }
+    },
+    {
       "version": "1.6.17",
       "tag": "@rushstack/heft-storybook-plugin_v1.6.17",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",

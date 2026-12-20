@@ -24,6 +24,7 @@ import type { IConfigurationEnvironment } from '../base/BasePackageManagerOption
 import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
+import { getLockfileOverrides } from '../pnpm/PnpmOverrides';
 import { merge } from '../../utilities/objectUtilities';
 import {
   getNpmrcEnvironmentVariables,
@@ -77,7 +78,7 @@ export interface IResolvedPnpmSettings {
   workspaceFile: PnpmWorkspaceFile;
 
   /**
-   * The configured pnpm `globalOverrides` (defaulting to `{}`), regardless of the pnpm version.
+   * The configured pnpm `globalOverrides` with catalog values resolved as in the lockfile.
    * Used to verify that the shrinkwrap file is up to date.
    */
   configuredOverrides: Record<string, string>;
@@ -388,70 +389,12 @@ export class InstallHelpers {
           );
         }
       }
-      const { lockfile, lockfileDir, mergeGitBranchLockfilesBranchPattern } = pnpmWorkspaceSettings;
-      const lockfileOptions: object | undefined =
-        typeof lockfile === 'object' && lockfile !== null && !Array.isArray(lockfile) ? lockfile : undefined;
-      // PNPM versions interpret string booleans differently, even when quoted in the workspace YAML.
-      for (const settingName of [
-        'lockfile',
-        'packageLock',
-        'sharedWorkspaceLockfile',
-        'gitBranchLockfile',
-        'mergeGitBranchLockfiles'
-      ]) {
-        const value: unknown = pnpmWorkspaceSettings[settingName];
-        if (
-          value !== undefined &&
-          typeof value !== 'boolean' &&
-          !(settingName === 'lockfile' && lockfileOptions)
-        ) {
-          throw new Error(
-            `The "${settingName}" setting in "pnpmWorkspaceSettings" in ${pnpmConfigLocation} must be a ` +
-              `JSON boolean${settingName === 'lockfile' ? ' or a lockfile options object' : ''}.`
-          );
-        }
-      }
-      if (
-        lockfile === false ||
-        pnpmWorkspaceSettings.packageLock === false ||
-        pnpmWorkspaceSettings.sharedWorkspaceLockfile === false
-      ) {
-        throw new Error(
-          `The "pnpmWorkspaceSettings" field in ${pnpmConfigLocation} cannot disable the shared PNPM lockfile.`
-        );
-      }
-      if (
-        pnpmWorkspaceSettings.gitBranchLockfile === true ||
-        pnpmWorkspaceSettings.mergeGitBranchLockfiles === true ||
-        (mergeGitBranchLockfilesBranchPattern !== undefined &&
-          (!Array.isArray(mergeGitBranchLockfilesBranchPattern) ||
-            mergeGitBranchLockfilesBranchPattern.length > 0))
-      ) {
-        throw new Error(
-          `Rush only synchronizes ${RushConstants.pnpmV3ShrinkwrapFilename}. Remove "gitBranchLockfile", ` +
-            `"mergeGitBranchLockfiles" and "mergeGitBranchLockfilesBranchPattern" from ` +
-            `"pnpmWorkspaceSettings" in ${pnpmConfigLocation}.`
-        );
-      }
-      if (
-        lockfileOptions &&
-        'format' in lockfileOptions &&
-        lockfileOptions.format === 'v13' &&
-        semver.gte(pnpmVersion, '12.19.0')
-      ) {
-        throw new Error(
-          `Rush cannot read the PNPM v13 lockfile format. Remove "lockfile.format" from ` +
-            `"pnpmWorkspaceSettings" in ${pnpmConfigLocation} or set it to "v9".`
-        );
-      }
-      if (typeof lockfileDir === 'string') {
-        const workspaceDir: string = subspace.getSubspaceTempFolderPath();
-        if (!Path.isEqual(workspaceDir, path.resolve(workspaceDir, lockfileDir))) {
-          throw new Error(
-            `The "lockfileDir" setting in ${pnpmConfigLocation} must point to the PNPM workspace root.`
-          );
-        }
-      }
+      InstallHelpers.validatePnpmLockfileSettings(
+        pnpmWorkspaceSettings,
+        pnpmVersion,
+        subspace.getSubspaceTempFolderPath(),
+        `"pnpmWorkspaceSettings" in ${pnpmConfigLocation}`
+      );
       workspaceFile.additionalSettings = pnpmWorkspaceSettings;
     }
 
@@ -504,9 +447,81 @@ export class InstallHelpers {
       workspaceFile,
       // The configured overrides/packageExtensions are needed to verify the shrinkwrap is up to
       // date, regardless of the pnpm version.
-      configuredOverrides: globalOverrides,
+      configuredOverrides: getLockfileOverrides(globalOverrides, globalCatalogs, pnpmVersion),
       configuredPackageExtensions: globalPackageExtensions
     };
+  }
+
+  public static validatePnpmLockfileSettings(
+    settings: Record<string, unknown>,
+    pnpmVersion: string,
+    workspaceDir: string,
+    source: string
+  ): void {
+    const pnpmMajor: number = semver.major(pnpmVersion);
+    if (pnpmMajor <= 10) {
+      // Older versions report npmrc keys in kebab-case, unlike pnpm-workspace.yaml.
+      settings = Object.fromEntries(
+        Object.entries(settings).map(([key, value]) => [toCamelCase(key), value])
+      );
+    }
+    const { lockfile, lockfileDir, mergeGitBranchLockfilesBranchPattern } = settings;
+    const lockfileOptions: object | undefined =
+      typeof lockfile === 'object' && lockfile !== null && !Array.isArray(lockfile) ? lockfile : undefined;
+    // PNPM 10 can disable writes using either internal option. PNPM 11 still honors saveLockfile.
+    const requiredSettings: string[] = ['lockfile', 'packageLock', 'sharedWorkspaceLockfile'];
+    if (pnpmMajor <= 11) {
+      requiredSettings.push('saveLockfile');
+    }
+    if (pnpmMajor <= 10) {
+      requiredSettings.push('useLockfile');
+    }
+    // PNPM versions interpret string booleans differently, even when quoted in the workspace YAML.
+    for (const settingName of [...requiredSettings, 'gitBranchLockfile', 'mergeGitBranchLockfiles']) {
+      const value: unknown = settings[settingName];
+      if (
+        value !== undefined &&
+        typeof value !== 'boolean' &&
+        !(settingName === 'lockfile' && lockfileOptions)
+      ) {
+        throw new Error(
+          `The "${settingName}" setting in ${source} must be a ` +
+            `JSON boolean${settingName === 'lockfile' ? ' or a lockfile options object' : ''}.`
+        );
+      }
+    }
+    const disabled: string | undefined = requiredSettings.find((name) => settings[name] === false);
+    if (disabled) {
+      throw new Error(`The "${disabled}" setting in ${source} cannot disable the shared PNPM lockfile.`);
+    }
+    if (
+      settings.gitBranchLockfile === true ||
+      settings.mergeGitBranchLockfiles === true ||
+      (mergeGitBranchLockfilesBranchPattern !== undefined &&
+        (!Array.isArray(mergeGitBranchLockfilesBranchPattern) ||
+          mergeGitBranchLockfilesBranchPattern.length > 0))
+    ) {
+      throw new Error(
+        `Rush only synchronizes ${RushConstants.pnpmV3ShrinkwrapFilename}. Remove "gitBranchLockfile", ` +
+          `"mergeGitBranchLockfiles" and "mergeGitBranchLockfilesBranchPattern" from ${source}.`
+      );
+    }
+    if (
+      lockfileOptions &&
+      'format' in lockfileOptions &&
+      lockfileOptions.format === 'v13' &&
+      semver.gte(pnpmVersion, '12.19.0')
+    ) {
+      throw new Error(
+        `Rush cannot read the PNPM v13 lockfile format. Remove "lockfile.format" from ${source} or set it to "v9".`
+      );
+    }
+    if (
+      typeof lockfileDir === 'string' &&
+      !Path.isEqual(workspaceDir, path.resolve(workspaceDir, lockfileDir))
+    ) {
+      throw new Error(`The "lockfileDir" setting in ${source} must point to the PNPM workspace root.`);
+    }
   }
 
   /**
@@ -565,6 +580,7 @@ export class InstallHelpers {
     options: {
       debug?: boolean;
       npmrcFolder?: string;
+      suppressOutput?: boolean;
     } = {}
   ): NodeJS.ProcessEnv {
     let configurationEnvironment: IConfigurationEnvironment | undefined = undefined;
@@ -831,6 +847,7 @@ function _mergeEnvironmentVariables(
   environmentVariables?: IConfigurationEnvironment,
   options: {
     debug?: boolean;
+    suppressOutput?: boolean;
   } = {}
 ): NodeJS.ProcessEnv {
   const packageManagerEnv: NodeJS.ProcessEnv = { ...baseEnv };
@@ -842,6 +859,8 @@ function _mergeEnvironmentVariables(
   );
 
   if (environmentVariables) {
+    // eslint-disable-next-line no-console
+    const log: ((message: string) => void) | undefined = options.suppressOutput ? undefined : console.log;
     // eslint-disable-next-line guard-for-in
     for (const envVar in environmentVariables) {
       let setEnvironmentVariable: boolean = true;
@@ -851,42 +870,30 @@ function _mergeEnvironmentVariables(
         envVar,
         environmentVariables[envVar].value
       );
-      // eslint-disable-next-line no-console
-      console.log(`\nProcessing definition for environment variable: ${envVar}`);
+      log?.(`\nProcessing definition for environment variable: ${envVar}`);
 
       if (existingName !== undefined) {
         setEnvironmentVariable = false;
-        // eslint-disable-next-line no-console
-        console.log(`Environment variable already defined:`);
-        // eslint-disable-next-line no-console
-        console.log(`  Name: ${envVar}`);
-        // eslint-disable-next-line no-console
-        console.log(
-          `  Existing value: ${formatEnvironmentValue(existingName, packageManagerEnv[existingName])}`
-        );
-        // eslint-disable-next-line no-console
-        console.log(`  Value set in ${RushConstants.rushJsonFilename}: ${configuredValue}`);
+        log?.(`Environment variable already defined:`);
+        log?.(`  Name: ${envVar}`);
+        log?.(`  Existing value: ${formatEnvironmentValue(existingName, packageManagerEnv[existingName])}`);
+        log?.(`  Value set in ${RushConstants.rushJsonFilename}: ${configuredValue}`);
 
         if (environmentVariables[envVar].override) {
           setEnvironmentVariable = true;
-          // eslint-disable-next-line no-console
-          console.log(
+          log?.(
             `Overriding the environment variable with the value set in ${RushConstants.rushJsonFilename}.`
           );
         } else {
-          // eslint-disable-next-line no-console
-          console.log(Colorize.yellow(`WARNING: Not overriding the value of the environment variable.`));
+          log?.(Colorize.yellow(`WARNING: Not overriding the value of the environment variable.`));
         }
       }
 
       if (setEnvironmentVariable) {
         if (options.debug) {
-          // eslint-disable-next-line no-console
-          console.log(`Setting environment variable for package manager.`);
-          // eslint-disable-next-line no-console
-          console.log(`  Name: ${envVar}`);
-          // eslint-disable-next-line no-console
-          console.log(`  Value: ${configuredValue}`);
+          log?.(`Setting environment variable for package manager.`);
+          log?.(`  Name: ${envVar}`);
+          log?.(`  Value: ${configuredValue}`);
         }
         if (existingName !== undefined && existingName !== envVar) {
           delete packageManagerEnv[existingName];
