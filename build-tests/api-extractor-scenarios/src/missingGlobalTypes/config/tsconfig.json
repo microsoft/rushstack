@@ -1,0 +1,9 @@
+{
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    // Without "jest" here, the global "jest" namespace from @types/jest is not loaded
+    "types": [],
+    // Otherwise the compiler also reports the missing names as warnings
+    "skipLibCheck": true
+  }
+}

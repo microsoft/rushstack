@@ -16,6 +16,7 @@ import { ExportAnalyzer } from './ExportAnalyzer';
 import type { AstEntity } from './AstEntity';
 import { AstNamespaceImport } from './AstNamespaceImport';
 import type { MessageRouter } from '../collector/MessageRouter';
+import { ExtractorMessageId } from '../api/ExtractorMessageId';
 import { TypeScriptInternals, type IGlobalVariableAnalyzer } from './TypeScriptInternals';
 import { SyntaxHelpers } from './SyntaxHelpers';
 import { SourceFileLocationFormatter } from './SourceFileLocationFormatter';
@@ -69,6 +70,7 @@ export class AstSymbolTable {
   readonly #packageMetadataManager: PackageMetadataManager;
   readonly #exportAnalyzer: ExportAnalyzer;
   readonly #alreadyWarnedGlobalNames: Set<string>;
+  readonly #alreadyWarnedUnresolvedNames: Set<string>;
 
   /**
    * A mapping from ts.Symbol --> AstSymbol
@@ -110,6 +112,7 @@ export class AstSymbolTable {
     });
 
     this.#alreadyWarnedGlobalNames = new Set<string>();
+    this.#alreadyWarnedUnresolvedNames = new Set<string>();
   }
 
   /**
@@ -414,6 +417,19 @@ export class AstSymbolTable {
                           SourceFileLocationFormatter.formatDeclaration(identifierNode)
                       );
                     }
+                  }
+                } else if (TypeScriptInternals.isUnresolvedSymbol(symbol)) {
+                  // The compiler could not find a declaration for this name, for example because a package
+                  // with global typings (such as @types/node) is not part of the compilation.
+                  if (!this.#alreadyWarnedUnresolvedNames.has(identifierNode.text)) {
+                    this.#alreadyWarnedUnresolvedNames.add(identifierNode.text);
+                    this.#messageRouter.addAnalyzerIssue(
+                      ExtractorMessageId.UnresolvedName,
+                      `The name "${identifierNode.text}" cannot be found. If it is declared by a package` +
+                        ` such as "@types/node", add that package to the "types" compiler option used by` +
+                        ` API Extractor.`,
+                      governingAstDeclaration
+                    );
                   }
                 } else {
                   // If you encounter this, please report a bug with a repro.  We're interested to know

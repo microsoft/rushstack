@@ -1,0 +1,5 @@
+{
+  "compiler": {
+    "tsconfigFilePath": "<projectFolder>/src/missingGlobalTypes/config/tsconfig.json"
+  }
+}

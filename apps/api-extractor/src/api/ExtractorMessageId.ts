@@ -123,6 +123,12 @@ export enum ExtractorMessageId {
   UnresolvedImportPath = 'ae-unresolved-import-path',
 
   /**
+   * "The name ___ cannot be found. If it is declared by a package such as `@types/node`, add that package
+   * to the `types` compiler option used by API Extractor."
+   */
+  UnresolvedName = 'ae-unresolved-name',
+
+  /**
    * "Incorrect file type; API Extractor expects to analyze compiler outputs with the .d.ts file extension.
    * Troubleshooting tips: `https://api-extractor.com/link/dts-error`"
    */
@@ -148,5 +154,6 @@ export const allExtractorMessageIds: Set<string> = new Set<string>([
   'ae-setter-with-docs',
   'ae-missing-getter',
   'ae-unresolved-import-path',
+  'ae-unresolved-name',
   'ae-wrong-input-file-type'
 ]);
