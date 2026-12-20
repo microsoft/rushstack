@@ -1,0 +1,4 @@
+{
+  "minimumReleaseAgeMinutes": 1440,
+  "minimumReleaseAgeExclude": ["webpack", "@myorg/*"]
+}

@@ -1,0 +1,71 @@
+{
+  "name": "@rushstack/webpack5-module-minifier-plugin",
+  "version": "5.9.6",
+  "description": "This plugin splits minification of webpack compilations into smaller units.",
+  "main": "./lib-commonjs/index.js",
+  "module": "./lib-esm/index.js",
+  "types": "./dist/webpack5-module-minifier-plugin.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/webpack5-module-minifier-plugin.d.ts",
+      "node": "./lib-commonjs/index.js",
+      "import": "./lib-esm/index.js",
+      "require": "./lib-commonjs/index.js"
+    },
+    "./lib/*": {
+      "types": "./lib-dts/*.d.ts",
+      "node": "./lib-commonjs/*.js",
+      "import": "./lib-esm/*.js",
+      "require": "./lib-commonjs/*.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "lib/*": [
+        "lib-dts/*"
+      ]
+    }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/microsoft/rushstack.git",
+    "directory": "webpack/webpack5-module-minifier-plugin"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "build": "heft build --clean",
+    "_phase:build": "heft run --only build -- --clean",
+    "_phase:pack": "rush-pnpm pack",
+    "_phase:test": "heft run --only test -- --clean"
+  },
+  "peerDependencies": {
+    "@rushstack/module-minifier": "*",
+    "webpack": "^5.68.0",
+    "@types/node": "*"
+  },
+  "dependencies": {
+    "@rushstack/worker-pool": "workspace:*",
+    "@types/tapable": "1.0.6",
+    "@types/estree": "1.0.8",
+    "tapable": "2.2.1"
+  },
+  "devDependencies": {
+    "@rushstack/heft": "workspace:*",
+    "@rushstack/module-minifier": "workspace:*",
+    "@types/node": "20.17.19",
+    "eslint": "~9.37.0",
+    "local-node-rig": "workspace:*",
+    "memfs": "4.12.0",
+    "webpack": "~5.113.0"
+  },
+  "sideEffects": false,
+  "peerDependenciesMeta": {
+    "@types/node": {
+      "optional": true
+    }
+  }
+}

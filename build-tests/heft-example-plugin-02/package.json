@@ -1,0 +1,31 @@
+{
+  "name": "heft-example-plugin-02",
+  "description": "This is an example heft plugin that taps the hooks exposed from heft-example-plugin-01",
+  "version": "1.0.0",
+  "private": true,
+  "main": "./lib-commonjs/index.js",
+  "types": "./lib-commonjs/index.d.ts",
+  "scripts": {
+    "build": "heft build --clean",
+    "start": "heft build-watch",
+    "_phase:build": "heft run --only build -- --clean"
+  },
+  "peerDependencies": {
+    "heft-example-plugin-01": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "heft-example-plugin-01": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@rushstack/heft": "workspace:*",
+    "@rushstack/heft-lint-plugin": "workspace:*",
+    "@rushstack/heft-typescript-plugin": "workspace:*",
+    "@types/node": "20.17.19",
+    "eslint": "~9.37.0",
+    "heft-example-plugin-01": "workspace:*",
+    "local-eslint-config": "workspace:*",
+    "typescript": "~5.8.2"
+  }
+}

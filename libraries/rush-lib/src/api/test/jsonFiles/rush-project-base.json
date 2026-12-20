@@ -1,0 +1,13 @@
+{
+  "operationSettings": [
+    {
+      "operationName": "_phase:a",
+      "outputFolderNames": ["a-a"],
+      "allowDaemonWarmWorker": true
+    },
+    {
+      "operationName": "_phase:b",
+      "outputFolderNames": ["b-a"]
+    }
+  ]
+}

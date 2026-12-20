@@ -1,0 +1,33 @@
+{
+  "name": "@rushstack/lockfile-explorer-web",
+  "description": "Rush Lockfile Explorer: helper project for building the React web application component",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "heft test --clean",
+    "start": "heft start",
+    "test": "heft test",
+    "_phase:build": "heft run --only build -- --clean",
+    "_phase:test": "heft run --only test -- --clean"
+  },
+  "dependencies": {
+    "@reduxjs/toolkit": "~2.11.2",
+    "@rushstack/rush-themed-ui": "workspace:*",
+    "prism-react-renderer": "~2.4.1",
+    "react-dom": "~19.2.3",
+    "react-redux": "~9.2.0",
+    "react": "~19.2.3",
+    "redux": "~5.0.1",
+    "tslib": "~2.8.1"
+  },
+  "devDependencies": {
+    "@rushstack/heft": "workspace:*",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "eslint": "~9.37.0",
+    "local-web-rig": "workspace:*",
+    "typescript": "5.8.2"
+  },
+  "sideEffects": false
+}

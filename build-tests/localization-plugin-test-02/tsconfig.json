@@ -1,0 +1,8 @@
+{
+  "extends": "./node_modules/local-node-rig/profiles/default/tsconfig-base.json",
+  "compilerOptions": {
+    "target": "ES2019",
+    "moduleResolution": "node",
+    "rootDirs": ["src", "temp/loc-json-ts"]
+  }
+}

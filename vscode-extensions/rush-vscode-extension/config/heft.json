@@ -1,0 +1,35 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/heft/v0/heft.schema.json",
+
+  "extends": "@rushstack/heft-vscode-extension-rig/profiles/default/config/heft.json",
+
+  "aliasesByName": {
+    "start": {
+      "actionName": "build-watch",
+      "defaultParameters": ["--serve"]
+    }
+  },
+
+  "phasesByName": {
+    "build": {
+      "cleanFiles": [{ "includeGlobs": ["webview"] }],
+      "tasksByName": {
+        "copy-webview": {
+          "taskPlugin": {
+            "pluginName": "copy-files-plugin",
+            "pluginPackage": "@rushstack/heft",
+            "options": {
+              "copyOperations": [
+                {
+                  "sourcePath": "node_modules/@rushstack/rush-vscode-command-webview/dist",
+                  "destinationFolders": ["webview/rush-command-webview"],
+                  "includeGlobs": ["*.{html,js,txt}"]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

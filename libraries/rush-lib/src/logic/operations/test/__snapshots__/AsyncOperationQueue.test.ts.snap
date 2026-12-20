@@ -1,0 +1,11 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`AsyncOperationQueue detects cycles 1`] = `
+"A cyclic dependency was encountered:
+  a
+  -> c
+  -> d
+  -> b
+  -> a
+Consider using the decoupledLocalDependencies option in rush.json."
+`;

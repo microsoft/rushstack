@@ -1,0 +1,135 @@
+{
+	"version": "0.2.0",
+	"configurations": [
+		{
+			"name": "Rush Debug",
+			"type": "node",
+			"request": "launch",
+			"program": "${workspaceRoot}/apps/rush/lib-commonjs/start-dev.js",
+			"stopOnEntry": true,
+			"args": [
+				"start"
+			],
+			"cwd": "${workspaceRoot}",
+			"runtimeExecutable": null,
+			"runtimeArgs": [
+				"--nolazy",
+				"--inspect-brk"
+			],
+      "skipFiles": ["<node_internals>/**"],
+      // Don't scan the file system on startup
+      "outFiles": [],
+      // Evaluate source maps for all workspace-local files
+      "resolveSourceMapLocations": ["${workspaceFolder}/**", "!**/node_modules/**"],
+			"env": {
+				"NODE_ENV": "development"
+			},
+			"sourceMaps": true,
+			"console": "integratedTerminal",
+			"internalConsoleOptions": "neverOpen"
+		},
+		{
+			"type": "node",
+			"request": "launch",
+			"name": "Debug Selected Test File (Heft)",
+			"cwd": "${fileDirname}",
+			"runtimeArgs": [
+				"--nolazy",
+				"--inspect-brk",
+				"${workspaceFolder}/apps/heft/lib-commonjs/start.js",
+				"--debug",
+				"test",
+				"--test-path-pattern",
+        "${fileBasenameNoExtension}"
+			],
+			"skipFiles": ["<node_internals>/**"],
+			"outFiles": [],
+			"sourceMaps": true,
+			"console": "integratedTerminal",
+			"internalConsoleOptions": "neverOpen"
+		},
+		{
+			"type": "node",
+			"request": "launch",
+			"name": "Debug Build in Selected Project (Heft)",
+			"cwd": "${fileDirname}",
+			"runtimeArgs": [
+				"--nolazy",
+				"--inspect-brk",
+				"${workspaceFolder}/apps/heft/lib-commonjs/start.js",
+				"--debug",
+				"build"
+			],
+			"skipFiles": ["<node_internals>/**"],
+			"outFiles": [],
+			"sourceMaps": true,
+			"console": "integratedTerminal",
+			"internalConsoleOptions": "neverOpen"
+		},
+		{
+			"type": "node",
+			"request": "launch",
+			"name": "Debug Clean Build in Selected Project (Heft)",
+			"cwd": "${fileDirname}",
+			"runtimeArgs": [
+				"--nolazy",
+				"--inspect-brk",
+				"${workspaceFolder}/apps/heft/lib-commonjs/start.js",
+				"--debug",
+				"build",
+				"--clean"
+			],
+			"skipFiles": ["<node_internals>/**"],
+			"outFiles": [],
+			"sourceMaps": true,
+			"console": "integratedTerminal",
+			"internalConsoleOptions": "neverOpen"
+		},
+		{
+			"name": "Attach",
+			"type": "node",
+			"request": "attach",
+			"port": 9229,
+			"outFiles": [],
+		},
+		{
+			"name": "Launch Rush Extension",
+			"type": "extensionHost",
+			"request": "launch",
+			"cwd": "${workspaceFolder}/vscode-extensions/rush-vscode-extension",
+			"args": [
+				"--extensionDevelopmentPath=${workspaceFolder}/vscode-extensions/rush-vscode-extension/dist/vsix/unpacked"
+			],
+			"outFiles": [
+				"${workspaceFolder}/vscode-extensions/rush-vscode-extension/**"
+			]
+			// "preLaunchTask": "npm: build:watch - vscode-extensions/rush-vscode-extension"
+		},
+		{
+			"name": "Launch Debug Certificate Manager VS Code Extension",
+			"type": "extensionHost",
+			"request": "launch",
+			"cwd": "${workspaceFolder}/vscode-extensions/debug-certificate-manager-vscode-extension/dist/vsix/unpacked",
+			"args": [
+				"--extensionDevelopmentPath=${workspaceFolder}/vscode-extensions/debug-certificate-manager-vscode-extension/dist/vsix/unpacked"
+			],
+			"sourceMaps": true,
+			"outFiles": [
+				"${workspaceFolder}/vscode-extensions/debug-certificate-manager-vscode-extension/**"
+			]
+		},
+		{
+			"name": "Launch Playwright Local Browser Server VS Code Extension",
+			"type": "extensionHost",
+			"request": "launch",
+			"cwd": "${workspaceFolder}/vscode-extensions/playwright-local-browser-server-vscode-extension/dist/vsix/unpacked",
+			"args": [
+				"--extensionDevelopmentPath=${workspaceFolder}/vscode-extensions/playwright-local-browser-server-vscode-extension/dist/vsix/unpacked"
+			],
+			"sourceMaps": true,
+			"outFiles": [
+        "${workspaceFolder}/vscode-extensions/playwright-local-browser-server-vscode-extension/**/*.js"
+			]
+		}
+	]
+}

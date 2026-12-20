@@ -1,0 +1,53 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/heft/v0/heft.schema.json",
+
+  "extends": "local-node-rig/profiles/default/config/heft.json",
+
+  // TODO: Add comments
+  "phasesByName": {
+    "build": {
+      "cleanFiles": [
+        {
+          "includeGlobs": [
+            // TODO: Remove eventually. This file used to be created, but isn't anymore.
+            // However, it may still exist on some local clones.
+            "ambientTypes.d.ts"
+          ]
+        }
+      ],
+
+      "tasksByName": {
+        "copy-ambient-types": {
+          "taskPlugin": {
+            "pluginPackage": "@rushstack/heft",
+            "pluginName": "copy-files-plugin",
+            "options": {
+              "copyOperations": [
+                {
+                  "sourcePath": "./src",
+                  "includeGlobs": ["ambientTypes.d.ts"],
+                  "destinationFolders": ["dist"]
+                }
+              ]
+            }
+          }
+        },
+        "copy-test-assets": {
+          "taskPlugin": {
+            "pluginPackage": "@rushstack/heft",
+            "pluginName": "copy-files-plugin",
+            "options": {
+              "copyOperations": [
+                {
+                  "sourcePath": "./src/test/scenarios/",
+                  "includeGlobs": ["**/*"],
+                  "destinationFolders": ["lib-commonjs/test/scenarios"]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

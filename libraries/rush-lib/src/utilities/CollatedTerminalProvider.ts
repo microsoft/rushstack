@@ -1,0 +1,73 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+import type { CollatedTerminal } from '@rushstack/stream-collator';
+import { type ITerminalProvider, TerminalProviderSeverity, TerminalChunkKind } from '@rushstack/terminal';
+
+export interface ICollatedTerminalProviderOptions {
+  debugEnabled: boolean;
+}
+
+export class CollatedTerminalProvider implements ITerminalProvider {
+  readonly #collatedTerminal: CollatedTerminal;
+  #hasErrors: boolean = false;
+  #hasWarnings: boolean = false;
+  #debugEnabled: boolean = false;
+
+  public readonly supportsColor: boolean = true;
+  public readonly eolCharacter: string = '\n';
+
+  public get hasErrors(): boolean {
+    return this.#hasErrors;
+  }
+
+  public get hasWarnings(): boolean {
+    return this.#hasWarnings;
+  }
+
+  public constructor(
+    collatedTerminal: CollatedTerminal,
+    options?: Partial<ICollatedTerminalProviderOptions>
+  ) {
+    this.#collatedTerminal = collatedTerminal;
+    this.#debugEnabled = !!options?.debugEnabled;
+  }
+
+  public write(data: string, severity: TerminalProviderSeverity): void {
+    switch (severity) {
+      case TerminalProviderSeverity.log:
+      case TerminalProviderSeverity.verbose: {
+        // Unlike the basic ConsoleTerminalProvider, verbose messages are always passed
+        // to stdout -- by convention the user-controlled build script output is sent
+        // to verbose, and will be routed to a variety of other providers in the ProjectBuilder.
+        this.#collatedTerminal.writeChunk({ text: data, kind: TerminalChunkKind.Stdout });
+        break;
+      }
+
+      case TerminalProviderSeverity.debug: {
+        // Similar to the basic ConsoleTerminalProvider, debug messages are discarded
+        // unless they are explicitly enabled.
+        if (this.#debugEnabled) {
+          this.#collatedTerminal.writeChunk({ text: data, kind: TerminalChunkKind.Stdout });
+        }
+        break;
+      }
+
+      case TerminalProviderSeverity.error: {
+        this.#collatedTerminal.writeChunk({ text: data, kind: TerminalChunkKind.Stderr });
+        this.#hasErrors = true;
+        break;
+      }
+
+      case TerminalProviderSeverity.warning: {
+        this.#collatedTerminal.writeChunk({ text: data, kind: TerminalChunkKind.Stderr });
+        this.#hasWarnings = true;
+        break;
+      }
+
+      default: {
+        throw new Error(`Unexpected severity: ${severity}`);
+      }
+    }
+  }
+}

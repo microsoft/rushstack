@@ -1,0 +1,41 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/heft/v0/heft-plugin.schema.json",
+
+  "taskPlugins": [
+    {
+      "pluginName": "storybook-plugin",
+      "entryPoint": "./lib-commonjs/StorybookPlugin",
+      "optionsSchema": "./lib-commonjs/schemas/storybook.schema.json",
+
+      "parameterScope": "storybook",
+      "parameters": [
+        {
+          "longName": "--storybook",
+          "description": "(EXPERIMENTAL) Used by the \"@rushstack/heft-storybook-plugin\" package to launch Storybook.",
+          "parameterKind": "flag"
+        },
+        {
+          "longName": "--storybook-test",
+          "description": "Executes a stripped down build-storybook for testing purposes.",
+          "parameterKind": "flag"
+        },
+        {
+          "longName": "--docs",
+          "description": "Execute storybook in docs mode.",
+          "parameterKind": "flag"
+        },
+        {
+          "longName": "--no-open",
+          "description": "Prevent Storybook from automatically opening a browser window in serve mode. Storybook 11 already does not open a browser by default.",
+          "parameterKind": "flag"
+        },
+        {
+          "longName": "--port",
+          "description": "Pass --port to the storybook CLI to bind the dev server to a specific port in serve mode.",
+          "parameterKind": "string",
+          "argumentName": "PORT"
+        }
+      ]
+    }
+  ]
+}

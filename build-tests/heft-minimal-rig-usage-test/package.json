@@ -1,0 +1,19 @@
+{
+  "name": "heft-minimal-rig-usage-test",
+  "description": "A test project for Heft that resolves its compiler from the 'heft-minimal-rig-test' package",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "heft build --clean",
+    "_phase:build": "heft run --only build -- --clean",
+    "_phase:test": "heft run --only test -- --clean"
+  },
+  "devDependencies": {
+    "@rushstack/heft": "workspace:*",
+    "@rushstack/heft-jest-plugin": "workspace:*",
+    "@types/jest": "30.0.0",
+    "@types/node": "20.17.19",
+    "heft-minimal-rig-test": "workspace:*"
+  }
+}
