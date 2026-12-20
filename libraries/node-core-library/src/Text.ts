@@ -55,6 +55,12 @@ export interface IReadLinesFromIterableOptions {
 
 interface IReadLinesFromIterableState {
   remaining: string;
+
+  /**
+   * The "\r" or "\n" that ended the previous chunk, if any. The other half of a two-character newline
+   * may be at the start of the next chunk.
+   */
+  trailingNewline: string | undefined;
 }
 
 const NEWLINE_REGEX: RegExp = /\r\n|\n\r|\r|\n/g;
@@ -73,7 +79,19 @@ function* readLinesFromChunk(
   if (!chunk) {
     return;
   }
-  const remaining: string = state.remaining + (typeof chunk === 'string' ? chunk : chunk.toString(encoding));
+  let text: string = typeof chunk === 'string' ? chunk : chunk.toString(encoding);
+  if (!text) {
+    return;
+  }
+  if (
+    (state.trailingNewline === '\r' && text[0] === '\n') ||
+    (state.trailingNewline === '\n' && text[0] === '\r')
+  ) {
+    // This is the second half of a newline whose line was already returned
+    text = text.substring(1);
+  }
+  state.trailingNewline = undefined;
+  const remaining: string = state.remaining + text;
   let startIndex: number = 0;
   const matches: IterableIterator<RegExpMatchArray> = remaining.matchAll(NEWLINE_REGEX);
   for (const match of matches) {
@@ -82,6 +100,9 @@ function* readLinesFromChunk(
       yield remaining.substring(startIndex, endIndex);
     }
     startIndex = endIndex + match[0].length;
+    if (match[0].length === 1 && startIndex === remaining.length) {
+      state.trailingNewline = match[0];
+    }
   }
   state.remaining = remaining.substring(startIndex);
 }
@@ -246,7 +267,7 @@ export class Text {
     options: IReadLinesFromIterableOptions = {}
   ): AsyncGenerator<string> {
     const { encoding = Encoding.Utf8, ignoreEmptyLines = false } = options;
-    const state: IReadLinesFromIterableState = { remaining: '' };
+    const state: IReadLinesFromIterableState = { remaining: '', trailingNewline: undefined };
     for await (const chunk of iterable) {
       yield* readLinesFromChunk(chunk, encoding, ignoreEmptyLines, state);
     }
@@ -269,7 +290,7 @@ export class Text {
     options: IReadLinesFromIterableOptions = {}
   ): Generator<string> {
     const { encoding = Encoding.Utf8, ignoreEmptyLines = false } = options;
-    const state: IReadLinesFromIterableState = { remaining: '' };
+    const state: IReadLinesFromIterableState = { remaining: '', trailingNewline: undefined };
     for (const chunk of iterable) {
       yield* readLinesFromChunk(chunk, encoding, ignoreEmptyLines, state);
     }

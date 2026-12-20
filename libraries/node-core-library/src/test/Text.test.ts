@@ -137,4 +137,37 @@ describe(Text.name, () => {
       expect(Text.splitByNewLines('a\r\nb\nc')).toEqual(['a', 'b', 'c']);
     });
   });
+
+  describe(Text.readLinesFromIterable.name, () => {
+    it('reads lines from chunks', () => {
+      expect(Array.from(Text.readLinesFromIterable(['a\nb', 'c\n', 'd']))).toEqual(['a', 'bc', 'd']);
+      expect(Array.from(Text.readLinesFromIterable(['a\r\nb\r\n']))).toEqual(['a', 'b']);
+    });
+
+    it('does not split a "\\r\\n" newline that spans two chunks', () => {
+      expect(Array.from(Text.readLinesFromIterable(['a\r', '\nb']))).toEqual(['a', 'b']);
+      expect(Array.from(Text.readLinesFromIterable(['a\n', '\rb']))).toEqual(['a', 'b']);
+      expect(Array.from(Text.readLinesFromIterable(['a\r', '\n']))).toEqual(['a']);
+      expect(Array.from(Text.readLinesFromIterable(['a\r', '\nb'], { ignoreEmptyLines: true }))).toEqual([
+        'a',
+        'b'
+      ]);
+    });
+
+    it('returns a line as soon as its newline arrives', () => {
+      const lines: Iterator<string> = Text.readLinesFromIterable(
+        (function* (): Iterable<string> {
+          yield 'a\n';
+          throw new Error('The next chunk was read too early');
+        })()
+      )[Symbol.iterator]();
+      expect(lines.next().value).toEqual('a');
+    });
+
+    it('keeps blank lines and a trailing newline at the end of the input', () => {
+      expect(Array.from(Text.readLinesFromIterable(['a\r', '\r', 'b']))).toEqual(['a', '', 'b']);
+      expect(Array.from(Text.readLinesFromIterable(['a\n']))).toEqual(['a']);
+      expect(Array.from(Text.readLinesFromIterable(['a\n\n']))).toEqual(['a', '']);
+    });
+  });
 });
