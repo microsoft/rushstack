@@ -4,7 +4,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { type BigIntStats, existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { readFile, rename, unlink } from 'node:fs/promises';
 
 import * as semver from 'semver';
@@ -46,7 +46,6 @@ import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { RushConstants } from '../RushConstants';
 import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import { Utilities } from '../../utilities/Utilities';
-import { getFileStamp, MISSING_FILE_STAMP } from '../../utilities/FileContentStamp';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import * as PolicyValidator from '../policy/PolicyValidator';
 import type { WebClient as WebClientType, IWebClientResponse } from '../../utilities/WebClient';
@@ -58,7 +57,6 @@ import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import type { PnpmResolutionMode } from '../pnpm/PnpmOptionsConfiguration';
 import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfiguration';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
-import { readIsolatedPnpmLayoutAsync, type IInstalledLayout } from '../pnpm/checkExternalVirtualStoreLayout';
 import type { Subspace } from '../../api/Subspace';
 import { ProjectImpactGraphGenerator } from '../ProjectImpactGraphGenerator';
 import { FlagFile } from '../../api/FlagFile';
@@ -74,6 +72,8 @@ const pnpmCacheDirParameter: string = '--config.cacheDir';
 const pnpmStateDirParameter: string = '--config.stateDir';
 
 const gitLfsHooks: ReadonlySet<string> = new Set(['post-checkout', 'post-commit', 'post-merge', 'pre-push']);
+
+export type InstallValidator = (restoredFlag: Partial<ILastInstallFlagJson> | undefined) => Promise<void>;
 
 /**
  * PNPM 12 writes the same lockfile for the same dependency graph, and it leaves an up-to-date lockfile
@@ -271,32 +271,27 @@ export abstract class BaseInstallManager {
       }
 
       const { beforeInstallAsync } = this.options;
-      const provisional: boolean = !!resolutionOnly || !!(validateBeforeInstallAsync && beforeInstallAsync);
-      if (provisional) {
+      const validateAsync: InstallValidator | undefined = resolutionOnly
+        ? () => this.installAsync(false, subspace)
+        : validateBeforeInstallAsync;
+      if (validateAsync) {
         // The hook and PNPM must see the requested lockfiles, but only a real installation
         // that passes validation may keep them.
         await this.#withProvisionalShrinkwrapsAsync(
           subspace,
           hasShrinkwrap,
           commonTempInstallFlag,
-          async () => {
-            if (resolutionOnly) {
-              await this.installAsync(false, subspace);
-            } else {
-              await validateBeforeInstallAsync?.();
-            }
-          }
+          validateAsync
         );
         if (resolutionOnly) {
           return;
         }
       } else {
-        await validateBeforeInstallAsync?.();
         // A failed sync must not leave a success flag for an incomplete installation.
         await this.#clearFlagsAsync(commonTempInstallFlag);
         this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
       }
-      if (provisional || (cleanInstall && this.rushConfiguration.isPnpm)) {
+      if (validateAsync || (cleanInstall && this.rushConfiguration.isPnpm)) {
         // Discard only our backups, including any left by an interrupted diagnostic.
         await Promise.all(
           this.#getProvisionalFiles(subspace, commonTempInstallFlag, true).map((file) =>
@@ -306,7 +301,7 @@ export abstract class BaseInstallManager {
       }
       await this.#publishInstallStateAsync(subspace, hasShrinkwrap);
 
-      if (!provisional && beforeInstallAsync) {
+      if (!validateAsync && beforeInstallAsync) {
         try {
           await beforeInstallAsync(subspace);
         } finally {
@@ -465,7 +460,7 @@ export abstract class BaseInstallManager {
   ): Promise<{
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
-    validateBeforeInstallAsync?: () => Promise<void>;
+    validateBeforeInstallAsync?: InstallValidator;
   }>;
 
   protected abstract installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void>;
@@ -520,7 +515,7 @@ export abstract class BaseInstallManager {
     npmrcHash: string | undefined;
     projectImpactGraphIsUpToDate: boolean;
     variantIsUpToDate: boolean;
-    validateBeforeInstallAsync?: () => Promise<void>;
+    validateBeforeInstallAsync?: InstallValidator;
     hasShrinkwrap: boolean;
   }> {
     const terminal: ITerminal = this._terminal;
@@ -1482,39 +1477,15 @@ ${gitLfsHookHandling}
     return files;
   }
 
-  #getInstalledModulesStamp(subspace: Subspace, externalStore: string | undefined): string {
-    // A cache restore can replace entire directories while preserving their old timestamps.
-    const modules: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`;
-    const paths: string[] = [
-      modules,
-      `${modules}/${RushConstants.pnpmModulesFilename}`,
-      `${modules}/${RushConstants.pnpmVirtualStoreFolderName}/lock.yaml`
-    ];
-    if (externalStore) {
-      paths.push(externalStore, `${externalStore}/lock.yaml`);
-    }
-    for (const project of subspace.getProjects()) {
-      paths.push(`${project.projectFolder}/${RushConstants.nodeModulesFolderName}`);
-    }
-    return paths
-      .map((file) => {
-        const stats: BigIntStats | undefined = statSync(file, { bigint: true, throwIfNoEntry: false });
-        return stats ? getFileStamp(stats) : MISSING_FILE_STAMP;
-      })
-      .join('|');
-  }
-
   async #withProvisionalShrinkwrapsAsync(
     subspace: Subspace,
     hasShrinkwrap: boolean,
     installFlag: LastInstallFlag,
-    actionAsync: () => Promise<void>
+    validateAsync: InstallValidator
   ): Promise<void> {
     const backups: Map<string, string | undefined> = new Map();
     let keepChanges: boolean = false;
-    let restoreFlags: boolean = true;
-    let previousModulesStamp: string | undefined;
-    let externalStore: string | undefined;
+    let hookStarted: boolean = false;
     try {
       for (const file of this.#getProvisionalFiles(subspace, installFlag, hasShrinkwrap)) {
         // Renaming preserves the exact content and timestamp, even after a filtered install.
@@ -1530,35 +1501,18 @@ ${gitLfsHookHandling}
         }
       }
       this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
+      let restoredFlag: Partial<ILastInstallFlagJson> | undefined;
       if (this.options.beforeInstallAsync) {
-        if (backups.get(installFlag.path) || backups.get(this.#commonTempLinkFlag.path)) {
-          if (this.rushConfiguration.isPnpm) {
-            // The flag records whether Rush enabled the global virtual store, which PNPM 10 doesn't record.
-            const flagBackup: string | undefined = backups.get(installFlag.path);
-            const previousInstall: Partial<ILastInstallFlagJson> | undefined = flagBackup
-              ? await JsonFile.loadAsync(flagBackup).catch(() => undefined)
-              : undefined;
-            const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(
-              subspace.getSubspaceTempFolderPath(),
-              previousInstall?.pnpmGlobalVirtualStore === true
-            );
-            if (layout?.isExternal) {
-              externalStore = layout.virtualStoreDir;
-            }
-          }
-          previousModulesStamp = this.#getInstalledModulesStamp(subspace, externalStore);
-        }
-        restoreFlags = false;
+        hookStarted = true;
         try {
           await this.options.beforeInstallAsync(subspace);
+          // PNPM 10 records the global store setting only in Rush's install flag.
+          restoredFlag = await installFlag.tryLoadStateAsync();
         } finally {
-          const restoredFlags: boolean =
-            existsSync(installFlag.path) || existsSync(this.#commonTempLinkFlag.path);
           await this.#clearFlagsAsync(installFlag);
-          restoreFlags = !restoredFlags;
         }
       }
-      await actionAsync();
+      await validateAsync(restoredFlag);
       keepChanges = !this.options.resolutionOnly;
     } finally {
       if (!keepChanges) {
@@ -1568,16 +1522,10 @@ ${gitLfsHookHandling}
             await FileSystem.deleteFileAsync(file);
             continue;
           }
-          if (file === installFlag.path || file === this.#commonTempLinkFlag.path) {
-            // Rolling back lockfiles cannot undo a plugin's changes to the installed packages.
-            if (restoreFlags && previousModulesStamp !== undefined) {
-              restoreFlags = previousModulesStamp === this.#getInstalledModulesStamp(subspace, externalStore);
-              previousModulesStamp = undefined;
-            }
-            if (!restoreFlags) {
-              await FileSystem.deleteFileAsync(backup);
-              continue;
-            }
+          // A hook can edit a nested package without changing any parent directory's timestamp.
+          if (hookStarted && (file === installFlag.path || file === this.#commonTempLinkFlag.path)) {
+            await FileSystem.deleteFileAsync(backup);
+            continue;
           }
           await rename(backup, file);
         }

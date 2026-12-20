@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Preserve the installed variant, temporary lockfiles and local links during `rush install --resolution-only` and when Rush refuses a PNPM install during validation. Invalidate success flags if a `beforeInstall` plugin replaces installed packages. The first real install in each subspace after upgrading replaces older flags with a clean install.",
+      "comment": "Preserve the installed variant, temporary lockfiles and local links during `rush install --resolution-only` and when Rush refuses a PNPM install during validation. Invalidate success flags on rollback if a `beforeInstall` plugin ran. The first real install in each subspace after upgrading replaces older flags with a clean install.",
       "type": "patch"
     }
   ],
