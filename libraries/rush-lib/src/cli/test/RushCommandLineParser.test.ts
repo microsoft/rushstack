@@ -37,6 +37,7 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import { Autoinstaller } from '../../logic/Autoinstaller';
 import type { IOperationGraphRequestResult } from '../../logic/operations/IOperationGraph';
 import { OperationStatus } from '../../logic/operations/OperationStatus';
+import { RUSH_PNPM_LOCK_NAME } from '../../logic/pnpm/RushPnpmSyncState';
 import type { IRepositoryLockWait } from '../../logic/RepositoryLockWait';
 import type { ITelemetryData } from '../../logic/Telemetry';
 import type { RushCommandLineParser as RushCommandLineParserType } from '../RushCommandLineParser';
@@ -156,6 +157,45 @@ describe('RushCommandLineParser', () => {
     });
 
     describe('in basic repo', () => {
+      it.each(['install', 'update', 'purge'])(
+        'refuses %s before changing the workspace during an automatic install',
+        async (command) => {
+          const reporterSink = new CapturingReporterSink();
+          const { parser, spawnMock } = await getCommandLineParserInstanceAsync(
+            'catalogSyncTestRepo',
+            command,
+            {
+              eventSink: reporterSink,
+              sessionId: 'parser-install-conflict',
+              operationStreamEnabled: true
+            }
+          );
+          const folder = parser.rushConfiguration.commonTempFolder;
+          const lock = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
+          const originalExitCode = process.exitCode;
+          const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+          try {
+            await parser.executeAsync();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(reporterSink.inputs).toContainEqual(
+              expect.objectContaining({
+                type: 'messageEmitted',
+                payload: expect.objectContaining({
+                  severity: 'error',
+                  text: expect.stringContaining('Another Rush command is installing dependencies')
+                })
+              })
+            );
+            expect(spawnMock).not.toHaveBeenCalled();
+            expect(FileSystem.exists(`${folder}/last-link.flag`)).toBe(true);
+          } finally {
+            exitSpy.mockRestore();
+            process.exitCode = originalExitCode;
+            lock.release();
+          }
+        }
+      );
+
       describe("'build' action", () => {
         if (IS_WINDOWS) {
           it.each([

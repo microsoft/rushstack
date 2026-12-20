@@ -11,7 +11,6 @@ import {
   FileSystem,
   JsonFile,
   type JsonObject,
-  LockFile,
   Objects,
   Path
 } from '@rushstack/node-core-library';
@@ -65,18 +64,17 @@ import {
   getReferencedPatchFiles,
   type IRushPnpmRollback,
   markPnpmPatchRefreshPendingAsync,
-  markRushPnpmLockOwner,
   readPatchFilesAsync,
   readProtectedPatchFilesAsync,
   readRushPnpmRollbackAsync,
   restoreProtectedPatchFilesAsync,
   restoreRushPnpmRollbackAsync,
-  RUSH_PNPM_LOCK_NAME,
   RUSH_PNPM_ROLLBACK_FILENAME,
   saveRushPnpmRollbackAsync,
   setRushPnpmLockOwner,
   tryReadFileAsync,
   wereBuildDecisionsSaved,
+  withRushPnpmLockAsync,
   writeFileAtomicallyAsync,
   writePatchFilesAsync
 } from '../logic/pnpm/RushPnpmSyncState';
@@ -548,21 +546,8 @@ export class RushPnpmCommandLineParser {
         throw new Error('Another Rush command is already running in this repository.');
       }
       try {
-        // Commands that run alongside others still regenerate PNPM's inputs during automatic installs.
-        const installLock: LockFile | undefined = LockFile.tryAcquire(
-          this.#rushConfiguration.commonTempFolder,
-          RUSH_PNPM_LOCK_NAME
-        );
-        if (!installLock) {
-          throw new Error(
-            'Another Rush command is installing dependencies in this repository. Wait for it to finish.'
-          );
-        }
-        try {
+        await withRushPnpmLockAsync(this.#rushConfiguration.commonTempFolder, async () => {
           this.#holdsInstallLock = true;
-          // A Rush command that PNPM, the follow-up install or its lifecycle scripts start must not wait for
-          // this one to finish.
-          const unmarkLockOwner: () => void = markRushPnpmLockOwner(this.#rushConfiguration.commonTempFolder);
           try {
             if (this.#commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(this.#commandName)) {
               // Refuse before PNPM mutates the workspace if Rush cannot save its decisions. For "approve-builds", the
@@ -572,12 +557,9 @@ export class RushPnpmCommandLineParser {
             }
             await this.#executeAndSyncAsync();
           } finally {
-            unmarkLockOwner();
+            this.#holdsInstallLock = false;
           }
-        } finally {
-          this.#holdsInstallLock = false;
-          installLock.release();
-        }
+        });
       } finally {
         // The daemon uses a leftover lock file to invalidate its incremental builds. Preserve
         // that signal from earlier native commands as well as from this command and its update.
@@ -734,6 +716,8 @@ export class RushPnpmCommandLineParser {
       }
       if (interrupted.patchFiles) {
         await this.#discardUnpublishedPatchFilesAsync(interrupted);
+        // A direct mapping and a generated copy may share the same deleted committed patch.
+        await this.#restoreProtectedPatchFilesAsync(interrupted.protectedPatchFiles);
         // The save may have added or removed mappings and files before the journal was retired.
         // Use the committed state for both, including a retry that changes a patch back.
         interrupted.patchFiles =
@@ -755,7 +739,6 @@ export class RushPnpmCommandLineParser {
       }
     }
     await restoreRushPnpmRollbackAsync(folder, interrupted);
-    await this.#restoreProtectedPatchFilesAsync(interrupted.protectedPatchFiles);
     await FileSystem.deleteFileAsync(rollbackFile);
     this.#terminal.writeWarningLine(
       'Rush discarded the unsaved PNPM changes of an interrupted "rush-pnpm" command. Run it again if needed.'

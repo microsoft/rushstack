@@ -10,7 +10,7 @@ import { AsyncRecycler } from '../utilities/AsyncRecycler';
 import type { RushConfiguration } from '../api/RushConfiguration';
 import { RushConstants } from './RushConstants';
 import type { RushGlobalFolder } from '../api/RushGlobalFolder';
-import { RUSH_PNPM_ROLLBACK_FILENAME } from './pnpm/RushPnpmSyncState';
+import { RUSH_PNPM_LOCK_NAME, RUSH_PNPM_ROLLBACK_FILENAME } from './pnpm/RushPnpmSyncState';
 
 /**
  * This class implements the logic for "rush purge"
@@ -59,13 +59,12 @@ export class PurgeManager {
     // eslint-disable-next-line no-console
     console.log('Purging ' + this.#rushConfiguration.commonTempFolder);
 
-    const lockFileNames: string[] = LockFile.getLockFilePaths(
-      this.#rushConfiguration.commonTempFolder,
-      'rush'
-    ).map((filePath) => path.basename(filePath));
-    this.commonTempFolderRecycler.moveAllItemsInFolder(this.#rushConfiguration.commonTempFolder, [
-      ...this.#getMembersToExclude(this.#rushConfiguration.commonTempFolder, true),
-      ...lockFileNames
+    const { commonTempFolder } = this.#rushConfiguration;
+    this.commonTempFolderRecycler.moveAllItemsInFolder(commonTempFolder, [
+      ...this.#getMembersToExclude(commonTempFolder, true),
+      ...['rush', RUSH_PNPM_LOCK_NAME].flatMap((name) =>
+        LockFile.getLockFilePaths(commonTempFolder, name).map((filePath) => path.basename(filePath))
+      )
     ]);
   }
 

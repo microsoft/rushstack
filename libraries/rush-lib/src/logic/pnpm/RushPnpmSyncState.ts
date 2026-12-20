@@ -8,7 +8,15 @@ import { constants, copyFile, link, open, rename } from 'node:fs/promises';
 
 import * as semver from 'semver';
 
-import { FileConstants, FileSystem, type FolderItem, JsonFile, Path } from '@rushstack/node-core-library';
+import {
+  FileConstants,
+  FileSystem,
+  type FolderItem,
+  JsonFile,
+  LockFile,
+  Path
+} from '@rushstack/node-core-library';
+import type { ITerminal } from '@rushstack/terminal';
 
 import { FlagFile } from '../../api/FlagFile';
 import type { Subspace } from '../../api/Subspace';
@@ -29,8 +37,8 @@ export const PNPM_PATCH_EDITS_FOLDER_NAME: string = '.pnpm_patches';
 export const RUSH_PNPM_ROLLBACK_FILENAME: string = 'rush-pnpm-rollback.json';
 
 /**
- * `rush-pnpm` holds this lock, in the common temp folder, in addition to the repository lock. Automatic
- * installs of commands that run without the repository lock take it while they regenerate PNPM's inputs.
+ * `rush-pnpm`, installs and purges share this lock in the common temp folder, including automatic installs
+ * of commands that can run without the repository lock.
  */
 export const RUSH_PNPM_LOCK_NAME: string = 'rush-pnpm';
 
@@ -188,6 +196,40 @@ export function isRushPnpmLockHeldByParent(folder: string, environment: NodeJS.P
       return (error as NodeJS.ErrnoException).code === 'EPERM';
     }
   });
+}
+
+/** Only an automatic install without the repository lock may wait for the install lock. */
+export async function withRushPnpmLockAsync(
+  folder: string,
+  action: () => Promise<void>,
+  waitTerminal?: ITerminal
+): Promise<void> {
+  let lock: LockFile | undefined = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME);
+  if (!lock) {
+    if (!waitTerminal) {
+      throw new Error(
+        'Another Rush command is installing dependencies in this repository. Wait for it to finish.'
+      );
+    }
+    if (isRushPnpmLockHeldByParent(folder, process.env)) {
+      throw new Error(
+        'This command cannot install dependencies while the Rush command that started it is running' +
+          ' "rush-pnpm" or installing dependencies. Run it after that command finishes.'
+      );
+    }
+    waitTerminal.writeLine('Waiting for another Rush command to finish installing dependencies...');
+    lock = await LockFile.acquireAsync(folder, RUSH_PNPM_LOCK_NAME);
+  }
+  try {
+    const unmarkLockOwner: () => void = markRushPnpmLockOwner(folder);
+    try {
+      await action();
+    } finally {
+      unmarkLockOwner();
+    }
+  } finally {
+    lock.release();
+  }
 }
 
 function _getPathKey(file: string): string {

@@ -148,12 +148,12 @@ skip locking. A phased command that already holds the lock can still run `rush-p
 parallel across projects while that command is active, including from persistent workers that
 are reused between runs. Rush keeps the lock through any follow-up update and reports a failure
 if that update fails even if PNPM succeeded. Automatic installs of commands that run alongside other
-Rush commands (`safeForSimultaneousRushProcesses`) wait for a running `rush-pnpm` command. If that
-command saved settings such as catalogs or build approvals, or if the package manager version changed,
-the waiting command stops to avoid installing with stale settings. Run it again. `rush-pnpm` stops
-while such an install is running. A Rush command that `rush-pnpm` or such an install starts, for example
-through `rush-pnpm exec` or a lifecycle script of the follow-up install, cannot install dependencies
-until that command finishes, so it fails instead of waiting; run it separately. This also applies
+Rush commands (`safeForSimultaneousRushProcesses`) wait for `rush-pnpm`, other installs and purges.
+If the package manager version or settings such as catalogs or build approvals changed, the waiting
+command stops to avoid installing with stale settings. Run it again. `rush-pnpm`, `rush install`,
+`rush update` and `rush purge` stop while such an automatic install is running. A Rush command that
+`rush-pnpm` or an install starts, for example through `rush-pnpm exec` or a lifecycle script, cannot
+install dependencies until that command finishes, so it fails instead of waiting; run it separately. This also applies
 through Rush commands in other repositories, and to a folder reached through another path, such as a
 junction or symbolic link.
 

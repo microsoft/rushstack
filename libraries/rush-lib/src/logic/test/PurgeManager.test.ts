@@ -11,13 +11,15 @@ import { Rush } from '../../api/Rush';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { PurgeManager } from '../PurgeManager';
+import { RUSH_PNPM_LOCK_NAME } from '../pnpm/RushPnpmSyncState';
 
 describe(PurgeManager.name, () => {
-  it('purges temporary files without deleting the active native repository mutex', async () => {
+  it('purges temporary files without deleting the repository or install mutex', async () => {
     const folder: string = fs.realpathSync.native(fs.mkdtempSync(path.join(__dirname, 'rush-purge-lock-')));
     const commonTempFolder: string = path.join(folder, 'common/temp');
     const originalTemp: string | undefined = process.env.RUSH_TEMP_FOLDER;
     let lock: LockFile | undefined;
+    let installLock: LockFile | undefined;
     try {
       fs.mkdirSync(commonTempFolder, { recursive: true });
       process.env.RUSH_TEMP_FOLDER = commonTempFolder;
@@ -42,24 +44,31 @@ describe(PurgeManager.name, () => {
       lock = LockFile.tryAcquire(commonTempFolder, 'rush');
       expect(lock).toBeDefined();
       if (!lock) throw new Error('The purge fixture could not acquire its native lock.');
+      installLock = LockFile.tryAcquire(commonTempFolder, RUSH_PNPM_LOCK_NAME);
+      if (!installLock) throw new Error('The purge fixture could not acquire its install lock.');
       const manager: PurgeManager = new PurgeManager(configuration, globalFolder);
 
       manager.purgeNormal();
       await manager.startDeleteAllAsync();
 
       expect(fs.existsSync(obsoleteFile)).toBe(false);
-      const lockPaths: ReadonlyArray<string> = LockFile.getLockFilePaths(commonTempFolder, 'rush');
+      const lockPaths = ['rush', RUSH_PNPM_LOCK_NAME].flatMap((name) =>
+        LockFile.getLockFilePaths(commonTempFolder, name)
+      );
       for (const lockPath of lockPaths) {
         expect(fs.existsSync(lockPath)).toBe(true);
       }
       expect(lock.isReleased).toBe(false);
       expect(LockFile.tryAcquire(commonTempFolder, 'rush')).toBeUndefined();
+      expect(LockFile.tryAcquire(commonTempFolder, RUSH_PNPM_LOCK_NAME)).toBeUndefined();
+      installLock.release();
       lock.release();
       for (const lockPath of lockPaths) {
         expect(fs.existsSync(lockPath)).toBe(false);
       }
     } finally {
       try {
+        if (installLock && !installLock.isReleased) installLock.release();
         if (lock && !lock.isReleased) lock.release();
       } finally {
         if (originalTemp === undefined) delete process.env.RUSH_TEMP_FOLDER;

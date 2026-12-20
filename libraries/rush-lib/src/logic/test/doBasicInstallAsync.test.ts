@@ -113,16 +113,20 @@ describe(doBasicInstallAsync.name, () => {
     await expect(install(true)).rejects.toThrow('The Rush configuration changed after this command started');
     expect(doInstallAsync).toHaveBeenCalledTimes(1);
 
-    // Commands holding the repository lock already exclude rush-pnpm.
-    doInstallAsync.mockImplementationOnce(async () => {
-      LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!.release();
-    });
+    // Holding the repository lock does not by itself exclude a simultaneous automatic install.
+    const automatic = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
+    try {
+      await expect(install(false)).rejects.toThrow('installing dependencies');
+      expect(doInstallAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      automatic.release();
+    }
     await install(false);
     expect(doInstallAsync).toHaveBeenCalledTimes(2);
     expect(getInstallManagerAsync.mock.calls[1][0]).toBe(loaded);
   });
 
-  it('identifies the lock that it holds to the processes that the install starts', async () => {
+  it.each([true, false])('marks the lock for children (unlocked: %s)', async (isUnlocked) => {
     await FileSystem.ensureEmptyFolderAsync(folder);
     jest.spyOn(VersionMismatchFinder, 'ensureConsistentVersions').mockImplementation(() => undefined);
     jest.spyOn(SetupChecks, 'validate').mockImplementation(() => undefined);
@@ -147,7 +151,7 @@ describe(doBasicInstallAsync.name, () => {
       rushConfiguration: configuration,
       rushGlobalFolder: { path: folder } as RushGlobalFolder,
       isDebug: false,
-      isUnlocked: true,
+      isUnlocked,
       terminal: new Terminal(new StringBufferTerminalProvider()),
       variant: undefined,
       subspace: configuration.subspaces[0]
