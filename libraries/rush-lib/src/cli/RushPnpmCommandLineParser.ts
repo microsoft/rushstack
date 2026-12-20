@@ -1100,6 +1100,11 @@ export class RushPnpmCommandLineParser {
       return;
     }
     const configFilename: string = RushConstants.pnpmConfigFilename;
+    // PNPM runs the build scripts of a package that an approval selects, even when an ignored entry selects it too
+    const isIgnoredByWorkspaceSettings: (selector: string) => boolean = (selector: string) =>
+      ignoredByWorkspaceSettings.some((entry: string) =>
+        InstallHelpers.doBuildSelectorsOverlap(selector, entry)
+      );
 
     if (!settings.includes('globalAllowBuilds')) {
       // PNPM 10.x with the legacy lists records its answers in onlyBuiltDependencies and ignoredBuiltDependencies
@@ -1113,7 +1118,7 @@ export class RushPnpmCommandLineParser {
             `PNPM recorded "${packageName}": true, but "globalNeverBuiltDependencies" in ${configFilename} ` +
               `denies it.  Rush kept the denial.`
           );
-        } else if (ignoredByWorkspaceSettings.includes(packageName)) {
+        } else if (isIgnoredByWorkspaceSettings(packageName)) {
           this.#terminal.writeWarningLine(
             `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
               `in ${configFilename} denies it.  Rush kept the denial.`
@@ -1201,7 +1206,7 @@ export class RushPnpmCommandLineParser {
     ] as const) {
       for (const packageName of packageNames) {
         if (!Object.prototype.hasOwnProperty.call(approvedAllowBuilds, packageName)) {
-          if (allowed && ignoredByWorkspaceSettings.includes(packageName)) {
+          if (allowed && isIgnoredByWorkspaceSettings(packageName)) {
             this.#terminal.writeWarningLine(
               `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
                 `in ${configFilename} denies it.  Rush kept the denial.`

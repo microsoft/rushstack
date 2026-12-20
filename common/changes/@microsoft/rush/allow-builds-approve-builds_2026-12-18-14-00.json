@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Support the \"globalAllowBuilds\" setting in pnpm-config.json with PNPM 10.26 and newer, which read \"allowBuilds\" from pnpm-workspace.yaml. Existing \"globalOnlyBuiltDependencies\" and \"globalNeverBuiltDependencies\" configurations keep working with PNPM 10 and are still mapped to \"allowBuilds\" for PNPM 11 and newer. Specifying either of them together with \"globalAllowBuilds\" is now an error, as is allowing a package that \"pnpmWorkspaceSettings.ignoredBuiltDependencies\" ignores, because PNPM 10 does not report these conflicts consistently. \"globalAllowBuilds\" also requires \"useWorkspaces\", because PNPM reads it from pnpm-workspace.yaml.",
+      "comment": "Support the \"globalAllowBuilds\" setting in pnpm-config.json with PNPM 10.26 and newer, which read \"allowBuilds\" from pnpm-workspace.yaml. Existing \"globalOnlyBuiltDependencies\" and \"globalNeverBuiltDependencies\" configurations keep working with PNPM 10 and are still mapped to \"allowBuilds\" for PNPM 11 and newer. Specifying either of them together with \"globalAllowBuilds\" is now an error, as is allowing a package that \"pnpmWorkspaceSettings.ignoredBuiltDependencies\" ignores, by name, version or dependency path, because PNPM 10 does not report these conflicts consistently. \"globalAllowBuilds\" also requires \"useWorkspaces\", because PNPM reads it from pnpm-workspace.yaml.",
       "type": "minor"
     },
     {

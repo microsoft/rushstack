@@ -923,6 +923,37 @@ describe(InstallHelpers.name, () => {
       ).toThrow(/allows build scripts for "esbuild".*ignoredBuiltDependencies/);
     });
 
+    it.each([
+      ['a version union', 'nx@21.6.4 || 21.6.5', 'nx'],
+      ['a scoped package version', '@nx/nx-win32-x64-msvc@21.6.4', '@nx/nx-win32-x64-msvc'],
+      ['a dependency path', 'rush-probe-build@file:../../probe.tgz', 'rush-probe-build'],
+      ['a name whose version is ignored', 'nx', 'nx@21.6.5']
+    ])(
+      'rejects allowing a package by %s that ignoredBuiltDependencies ignores',
+      (description: string, allowedKey: string, ignoredEntry: string) => {
+        // PNPM 10 builds a package that a selector allows, even when ignoredBuiltDependencies lists it
+        expect(() =>
+          resolveWithBuildSettings('10.27.0', {
+            globalAllowBuilds: { [allowedKey]: true },
+            pnpmWorkspaceSettings: { ignoredBuiltDependencies: [ignoredEntry] }
+          })
+        ).toThrow(`allows build scripts for "${allowedKey}"`);
+      }
+    );
+
+    it('accepts allowing a version that ignoredBuiltDependencies does not ignore', () => {
+      const globalAllowBuilds: Record<string, boolean> = {
+        'nx@21.6.4': true,
+        '@nx/nx-win32-x64-msvc@21.6.4 || 21.6.6': true
+      };
+      const { resolved } = resolveWithBuildSettings('10.27.0', {
+        globalAllowBuilds,
+        pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['nx@21.6.5', '@nx/nx-win32-x64-msvc@21.6.5'] }
+      });
+
+      expect(resolved.workspaceFile.allowBuilds).toEqual(globalAllowBuilds);
+    });
+
     it('accepts ignoredBuiltDependencies that agrees with globalAllowBuilds for PNPM 10.26 and newer', () => {
       const { resolved } = resolveWithBuildSettings('10.27.0', {
         globalAllowBuilds: { esbuild: true, fsevents: false },
