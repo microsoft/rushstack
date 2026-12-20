@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import { realpathSync } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { type DependencySpecifier, DependencySpecifierType } from '../../DependencySpecifier';
 import { PnpmShrinkwrapFile, parsePnpm9DependencyKey, parsePnpmDependencyKey } from '../PnpmShrinkwrapFile';
@@ -1264,6 +1265,49 @@ snapshots:
               lockfileVersion: '9.0',
               overrides: { ms: 'link:../vendor/ms' },
               importers: { '../../apps/app-a': { dependencies: { ms: { specifier, version: specifier } } } }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          await expect(
+            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+          ).resolves.toBe(modified);
+        }
+      }
+    );
+
+    it.each(['11.29.0', '12.24.0'])(
+      'expands a PNPM %s "~/" link target with the home directory from pnpm-config.json',
+      async (pnpmVersion) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        const projectFolder = path.join(repo, 'apps', 'app-a');
+        jest.replaceProperty(project, 'projectFolder', projectFolder);
+        jest
+          .spyOn(project.subspace, 'getSubspaceTempFolderPath')
+          .mockReturnValue(path.join(repo, 'common', 'config'));
+        const pnpmHome = path.join(repo, 'pnpm-home');
+        jest.replaceProperty(project.rushConfiguration.pnpmOptions, 'environmentVariables', {
+          [isWindows ? 'UserProfile' : 'HOME']: { value: pnpmHome, override: true }
+        });
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          dependencies: { ms: '^2.1.0' }
+        });
+        for (const [home, modified] of [
+          [pnpmHome, false],
+          [os.homedir(), true]
+        ] as const) {
+          const target = path.relative(projectFolder, path.join(home, 'vendor', 'ms')).replace(/\\/g, '/');
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              overrides: { ms: 'link:~/vendor/ms' },
+              importers: {
+                '../../apps/app-a': {
+                  dependencies: { ms: { specifier: 'link:~/vendor/ms', version: `link:${target}` } }
+                }
+              }
             }),
             { subspaceHasNoProjects: false }
           );
