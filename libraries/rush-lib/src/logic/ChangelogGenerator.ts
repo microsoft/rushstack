@@ -80,12 +80,8 @@ export class ChangelogGenerator {
         }
 
         const changelog: IChangelog = _getChangelog(project.packageName, project.projectFolder);
-        const isLockstepped: boolean = !!project.versionPolicy && project.versionPolicy.isLockstepped;
 
-        FileSystem.writeFile(
-          path.join(project.projectFolder, CHANGELOG_MD),
-          _translateToMarkdown(changelog, rushConfiguration, isLockstepped)
-        );
+        FileSystem.writeFile(markdownPath, _translateToMarkdown(changelog, rushConfiguration));
       }
     });
   }
@@ -162,7 +158,7 @@ export class ChangelogGenerator {
 
         FileSystem.writeFile(
           path.join(projectFolder, CHANGELOG_MD),
-          _translateToMarkdown(changelog, rushConfiguration, isLockstepped)
+          _translateToMarkdown(changelog, rushConfiguration)
         );
       }
       return changelog;
@@ -201,11 +197,7 @@ function _getChangelog(packageName: string, projectFolder: string): IChangelog {
 /**
  * Translates the given changelog json object into a markdown string.
  */
-function _translateToMarkdown(
-  changelog: IChangelog,
-  rushConfiguration: RushConfiguration,
-  isLockstepped: boolean = false
-): string {
+function _translateToMarkdown(changelog: IChangelog, rushConfiguration: RushConfiguration): string {
   let markdown: string = [
     `# Change Log - ${changelog.name}`,
     '',
@@ -231,10 +223,7 @@ function _translateToMarkdown(
 
     comments += _getChangeComments('Patches', entry.comments.patch);
 
-    if (isLockstepped) {
-      // In lockstepped projects, all changes are of type ChangeType.none.
-      comments += _getChangeComments('Updates', entry.comments.none);
-    }
+    comments += _getChangeComments('Updates', entry.comments.none);
 
     if (rushConfiguration.hotfixChangeEnabled) {
       comments += _getChangeComments('Hotfixes', entry.comments.hotfix);
