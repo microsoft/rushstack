@@ -103,6 +103,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// JsonFile updates a file in place with jju to keep its comments, but jju looks keys up through the prototype
+// chain: it keeps a removed key that is named like an Object.prototype member, such as a package named
+// "constructor", and writes a changed one twice. A file with such a key is written anew, without its comments.
+function canUpdateInPlace(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return value.every(canUpdateInPlace);
+  }
+  return (
+    !isRecord(value) ||
+    Object.entries(value).every(([key, entry]) => !(key in Object.prototype) && canUpdateInPlace(entry))
+  );
+}
+
 function getEffectiveSettings(config: IEffectiveSettings): IEffectiveSettings {
   return {
     globalNeverBuiltDependencies: config.globalNeverBuiltDependencies,
@@ -363,8 +376,8 @@ function getFileMapSetting(
       }
     }
     for (const key of Object.keys(merged)) {
-      if (!(key in newMap)) {
-        if (inherited && key in inherited) {
+      if (!Object.prototype.hasOwnProperty.call(newMap, key)) {
+        if (inherited && Object.prototype.hasOwnProperty.call(inherited, key)) {
           result[key] = null;
         } else {
           delete result[key];
@@ -1415,14 +1428,11 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
 
   #saveBuildSettings(updates: IBuildSettingsUpdate): void {
     if (this.jsonFilename) {
-      JsonFile.save(
-        this.#getVerifiedFileContent(JsonFile.load(this.jsonFilename), updates),
-        this.jsonFilename,
-        {
-          updateExistingFile: true,
-          ignoreUndefinedValues: true
-        }
-      );
+      const fileJson: JsonObject = JsonFile.load(this.jsonFilename);
+      JsonFile.save(this.#getVerifiedFileContent(fileJson, updates), this.jsonFilename, {
+        updateExistingFile: canUpdateInPlace(fileJson),
+        ignoreUndefinedValues: true
+      });
     }
 
     this.#commitBuildSettings(updates);
@@ -1440,7 +1450,8 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   async #saveBuildFileAsync(content: JsonObject): Promise<void> {
     const { target, temporary } = await this.#stageBuildFileAsync();
     try {
-      await JsonFile.saveAsync(content, temporary, { updateExistingFile: true, ignoreUndefinedValues: true });
+      const updateExistingFile: boolean = canUpdateInPlace(await JsonFile.loadAsync(temporary));
+      await JsonFile.saveAsync(content, temporary, { updateExistingFile, ignoreUndefinedValues: true });
       await fs.promises.rename(temporary, target);
     } catch (error) {
       await deleteStagedBuildFileAsync(temporary);

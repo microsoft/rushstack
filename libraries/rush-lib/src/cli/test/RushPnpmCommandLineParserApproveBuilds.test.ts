@@ -227,6 +227,24 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toEqual(originalConfig);
     });
 
+    it.each([true, false])(
+      'records a new decision (%s) for a package named like an inherited JavaScript property',
+      async (allowed: boolean) => {
+        const { parserOptions, allowBuildsSeenByUpdate, terminalProvider } = await setupAsync({
+          pnpmVersion: '12.24.0',
+          pnpmConfig: { useWorkspaces: true, globalAllowBuilds: { esbuild: true } },
+          workspaceAllowBuilds: { esbuild: true, constructor: allowed }
+        });
+
+        await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+
+        const expected: Record<string, boolean> = { esbuild: true, constructor: allowed };
+        expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual(expected);
+        expect(allowBuildsSeenByUpdate).toEqual([expected]);
+        expect(terminalProvider.getWarningOutput()).not.toContain('Rush kept');
+      }
+    );
+
     it('does not record the placeholders that PNPM writes for the packages that it has not asked about', async () => {
       const { parserOptions, allowBuildsSeenByUpdate } = await setupAsync({
         pnpmVersion: '11.29.0',

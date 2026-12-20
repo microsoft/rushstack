@@ -1150,6 +1150,49 @@ describe(PnpmOptionsConfiguration.name, () => {
         expect(TestUtilities.stripAnnotations(loadChild().globalAllowBuilds)).toEqual({ old: true });
       });
 
+      interface IConstructorRemovalCase {
+        description: string;
+        parentMap: Record<string, boolean>;
+        childMap: Record<string, boolean>;
+        savedMap: Record<string, boolean | null>;
+      }
+      it.each<IConstructorRemovalCase>([
+        {
+          description: 'only the file defines',
+          parentMap: { old: false },
+          childMap: { old: true, constructor: true },
+          savedMap: { old: true }
+        },
+        {
+          description: 'the parent defines',
+          parentMap: { old: false, constructor: true },
+          childMap: { old: true, constructor: false },
+          savedMap: { old: true, constructor: null }
+        }
+      ])(
+        'removes a "constructor" entry that $description from an explicitly merged map',
+        async ({ parentMap, childMap, savedMap }: IConstructorRemovalCase) => {
+          const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
+            { globalAllowBuilds: parentMap },
+            { '$globalAllowBuilds.inheritanceType': 'merge', globalAllowBuilds: childMap }
+          );
+
+          await pnpmConfiguration.updateGlobalAllowBuildsAsync({ old: true });
+
+          expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+            extends: '../base.json',
+            '$globalAllowBuilds.inheritanceType': 'merge',
+            globalAllowBuilds: savedMap
+          });
+          expect(TestUtilities.stripAnnotations(loadChild().globalAllowBuilds)).toEqual({ old: true });
+          // The saved text must not keep the old key or repeat it
+          const savedText: string = await FileSystem.readFileAsync(CHILD_CONFIG_PATH);
+          expect(savedText.match(/"constructor"/g) ?? []).toHaveLength(
+            Object.prototype.hasOwnProperty.call(savedMap, 'constructor') ? 1 : 0
+          );
+        }
+      );
+
       it('refuses to migrate a legacy list when the file that it extends has a value that is not a list', async () => {
         const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
           { globalOnlyBuiltDependencies: 'old' },
