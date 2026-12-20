@@ -152,7 +152,8 @@ if that update fails even if PNPM succeeded. Automatic installs of commands that
 Rush commands (`safeForSimultaneousRushProcesses`) wait for `rush-pnpm`, other installs and purges.
 If the package manager version or settings such as catalogs or build approvals changed, the waiting
 command stops to avoid installing with stale settings. Run it again. `rush-pnpm`, `rush install`,
-`rush update` and `rush purge` stop while such an automatic install is running. A Rush command that
+`rush update`, `rush add`, `rush remove`, `rush upgrade-interactive` and `rush purge` stop while such an
+automatic install is running. A Rush command that
 `rush-pnpm` or an install starts, for example through `rush-pnpm exec` or a lifecycle script, cannot
 install dependencies until that command finishes, so it fails instead of waiting; run it separately. This also applies
 through Rush commands in other repositories, and to a folder reached through another path, such as a

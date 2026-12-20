@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Coordinate `rush-pnpm` with automatic installs, recover interrupted patch, catalog and build approval changes, and prevent purges from deleting pending recovery data. Preserve patch edits and check patch hashes against each selected PNPM 9+ lockfile.",
+      "comment": "Coordinate `rush-pnpm`, `rush add`, `rush remove` and `rush upgrade-interactive` with automatic installs, recover interrupted patch, catalog and build approval changes, and prevent purges from deleting pending recovery data. Preserve patch edits and check patch hashes against each selected PNPM 9+ lockfile.",
       "type": "patch"
     }
   ],
