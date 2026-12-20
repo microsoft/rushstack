@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/heft-typescript-plugin",
-      "comment": "Support TypeScript 5.9 without reporting it as newer than the tested compiler range.",
+      "comment": "Add support for TypeScript 5.9.",
       "type": "patch"
     }
   ],
