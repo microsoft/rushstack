@@ -1370,14 +1370,12 @@ export class RushPnpmCommandLineParser {
         }
 
         const pnpmMajor: number = parseInt(this.#rushConfiguration.packageManagerToolVersion, 10);
+        const wasRemoved = (key: string): boolean =>
+          !patchedDependencies || !Object.hasOwn(patchedDependencies, key);
         if (this.#pnpm10PatchRemovalTargets) {
           // PNPM can prompt for targets or interpret help flags as selectors. Check the actual removal.
           const keys: string[] = Object.keys(previous ?? {});
-          await checkPnpm10PatchRemovalAsync(
-            subspaceTempFolder,
-            keys,
-            new Set(keys.filter((key) => patchedDependencies?.[key] === undefined))
-          );
+          await checkPnpm10PatchRemovalAsync(subspaceTempFolder, keys, new Set(keys.filter(wasRemoved)));
         }
         const rushPnpmPatchesFolder: string = this.#subspace.getSubspacePnpmPatchesFolderPath();
         _checkPatchOverrides(pnpmOptions, pnpmMajor, subspaceTempFolder, previous, patchedDependencies);
@@ -1409,7 +1407,7 @@ export class RushPnpmCommandLineParser {
         }
         const changes: Map<string, string | undefined> = new Map();
         for (const [name, file] of Object.entries(previous ?? {})) {
-          if (patchedDependencies?.[name] === undefined && base?.[name] === file) {
+          if (wasRemoved(name) && base?.[name] === file) {
             changes.set(name, undefined);
           }
         }

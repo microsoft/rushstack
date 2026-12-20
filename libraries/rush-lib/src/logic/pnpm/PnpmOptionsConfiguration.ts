@@ -1203,12 +1203,14 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    */
   public updateGlobalPatchedDependencies(patchedDependencies: Record<string, string> | undefined): void {
     patchedDependencies = normalizePatchedDependencies(patchedDependencies, this.#commonTempFolder);
+    const filename: string = this.#getJsonFilenameOrThrow();
+    const previousJson: string = FileSystem.readFile(filename);
+    FileSystem.writeFile(
+      filename,
+      updateJsonText(previousJson, { ...this.#json, globalPatchedDependencies: patchedDependencies })
+    );
     this.#globalPatchedDependencies = patchedDependencies;
     this.#json.globalPatchedDependencies = patchedDependencies;
-    JsonFile.save(this.#json, this.#getJsonFilenameOrThrow(), {
-      updateExistingFile: true,
-      ignoreUndefinedValues: true
-    });
   }
 
   /**

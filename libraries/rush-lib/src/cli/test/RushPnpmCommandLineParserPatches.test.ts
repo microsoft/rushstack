@@ -87,6 +87,7 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     { key: 'a@^1', edit: 'a@1.0.0', otherEdit: 'a@2.0.0' },
     { key: 'a@*', edit: 'a@1.0.0-beta.1', otherEdit: 'a@1.0.0.bak' },
     { key: 'a', edit: 'a@1.0.0', otherEdit: 'a@1.0.0.bak' },
+    { key: 'constructor', edit: 'constructor@1.0.0', otherEdit: 'other@1.0.0', interactive: true },
     { key: '@scope/a', edit: '@scope/a@1.0.0', otherEdit: '@scope/another@1.0.0' },
     { key: '@scope/a@~1.2', edit: '@scope/a@1.2.1', otherEdit: '@scope/a@1.3.0', interactive: true },
     { key: '@scope/a@1.0.0', edit: '@scope/a@1.0.0', otherEdit: '@scope/a@2.0.0', interactive: true }
@@ -102,7 +103,9 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       const folder = path.join(edits, edit);
       const other = path.join(edits, otherEdit);
       const args = interactive ? [] : ['b@2.0.0', key];
-      const mappings = { [key]: 'patches/a.patch', 'b@2.0.0': 'patches/b.patch' };
+      const otherMapping = { 'b@2.0.0': 'patches/b.patch' };
+      const mappings = { [key]: 'patches/a.patch', ...otherMapping };
+      const retained = interactive ? otherMapping : undefined;
       await JsonFile.saveAsync(
         { ...(await JsonFile.loadAsync(pnpmConfigFilename)), globalPatchedDependencies: mappings },
         pnpmConfigFilename
@@ -115,7 +118,7 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       const state = { [folder]: { patchedPkg: key, applyToAll: key === '@scope/a' } };
       await JsonFile.saveAsync(state, `${edits}/state.json`);
       const execute: jest.Mock = jest.fn(async () => {
-        await JsonFile.saveAsync({ pnpm: {} }, generated);
+        await JsonFile.saveAsync({ pnpm: retained ? { patchedDependencies: retained } : {} }, generated);
         await FileSystem.deleteFileAsync(`${temp}/patches/a.patch`);
         return { exitCode: 0, signal: null };
       });
@@ -154,7 +157,7 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
         expect(process.exitCode).toBe(0);
         expect(execute).toHaveBeenCalledTimes(1);
         expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
-        expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalPatchedDependencies).toBeUndefined();
+        expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalPatchedDependencies).toEqual(retained);
         expect(await FileSystem.existsAsync(committed)).toBe(false);
         expect(await FileSystem.readFileAsync(`${temp}/saved-edit/index.js`)).toBe('unsaved');
         expect(await FileSystem.readFileAsync(`${other}/index.js`)).toBe('other edit');
