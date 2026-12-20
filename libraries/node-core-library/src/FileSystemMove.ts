@@ -86,17 +86,17 @@ export function retryFolderDeletion(action: () => void): void {
 }
 
 export async function retryFolderDeletionAsync(action: () => Promise<void>): Promise<void> {
-  for (let retryCount: number = 0; ; retryCount++) {
-    try {
-      return await action();
-    } catch (error) {
-      if (!_shouldRetryFolderDeletion(error, retryCount)) {
-        throw error;
+  await Async.runWithRetriesAsync({
+    action: (retryCount) => {
+      if (retryCount === 0) {
+        return action();
       }
 
-      await Async.sleepAsync((retryCount + 1) * 100);
-    }
-  }
+      return Async.sleepAsync(retryCount * 100).then(action);
+    },
+    maxRetries: 3,
+    shouldRetry: _shouldRetryFolderDeletion
+  });
 }
 
 function _moveAcrossDeviceSync(sourcePath: string, destinationPath: string, overwrite: boolean): void {

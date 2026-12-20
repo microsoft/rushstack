@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/node-core-library",
-      "comment": "Replace the FileSystem dependency on fs-extra with node:fs operations and local move utilities.",
+      "comment": "Remove the dependency on `fs-extra`.",
       "type": "patch"
     }
   ],

@@ -65,6 +65,12 @@ export interface IRunWithRetriesOptions<TResult> {
    * The delay in milliseconds between retries.
    */
   retryDelayMs?: number;
+
+  /**
+   * Determines whether the action should be retried after an error.
+   * @internal
+   */
+  shouldRetry?: (error: unknown, retryCount: number) => boolean;
 }
 
 /**
@@ -280,16 +286,20 @@ export class Async {
   public static async runWithRetriesAsync<TResult>({
     action,
     maxRetries,
-    retryDelayMs = 0
+    retryDelayMs = 0,
+    shouldRetry
   }: IRunWithRetriesOptions<TResult>): Promise<TResult> {
     let retryCount: number = 0;
     while (true) {
       try {
         return await action(retryCount);
       } catch (e) {
-        if (++retryCount > maxRetries) {
+        if (retryCount >= maxRetries || (shouldRetry && !shouldRetry(e, retryCount))) {
           throw e;
-        } else if (retryDelayMs > 0) {
+        }
+
+        retryCount++;
+        if (retryDelayMs > 0) {
           await Async.sleepAsync(retryDelayMs);
         }
       }
