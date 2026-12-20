@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/trace-import",
+      "comment": "Upgrade the TypeScript dependency to ~5.9.3.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/trace-import"
+}
