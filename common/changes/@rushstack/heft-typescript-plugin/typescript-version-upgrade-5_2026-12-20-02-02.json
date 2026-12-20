@@ -2,8 +2,8 @@
   "changes": [
     {
       "packageName": "@rushstack/heft-typescript-plugin",
-      "comment": "Upgrade the development TypeScript compiler to ~5.9.3.",
-      "type": "none"
+      "comment": "Support TypeScript 5.9 without reporting it as newer than the tested compiler range.",
+      "type": "patch"
     }
   ],
   "packageName": "@rushstack/heft-typescript-plugin"

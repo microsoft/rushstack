@@ -304,7 +304,7 @@ importers:
         specifier: workspace:*
         version: link:../../rigs/local-web-rig
       typescript:
-        specifier: 5.9.3
+        specifier: ~5.9.3
         version: 5.9.3
 
   ../../../apps/playwright-browser-tunnel:

@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/heft-lint-plugin",
-      "comment": "Upgrade the development TypeScript compiler to ~5.9.3.",
+      "comment": "",
       "type": "none"
     }
   ],
