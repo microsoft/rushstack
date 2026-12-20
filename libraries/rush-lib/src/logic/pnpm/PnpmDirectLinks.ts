@@ -125,10 +125,7 @@ export class PnpmDirectLinks {
       this.#workspace
     ).tryLoadStateAsync();
     // PNPM 10 doesn't record whether its storeDir/links directory is private or shared.
-    const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(
-      this.#workspace,
-      flag?.packageManagerVersion?.startsWith('10.') ? flag.pnpmGlobalVirtualStore === true : undefined
-    );
+    const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace, flag);
     if (!layout) {
       return;
     }

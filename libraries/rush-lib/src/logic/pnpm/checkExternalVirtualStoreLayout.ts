@@ -7,6 +7,7 @@ import * as semver from 'semver';
 
 import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 
+import type { ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import { RushConstants } from '../RushConstants';
 
 export interface IInstalledLayout {
@@ -37,7 +38,7 @@ async function usesGlobalVirtualStoreAsync(
   modulesFolder: string,
   installed: IModulesManifest,
   virtualStoreDir: string,
-  installedWithGlobalVirtualStore: boolean | undefined
+  installFlag: Partial<ILastInstallFlagJson> | undefined
 ): Promise<boolean> {
   const version: string | null =
     typeof installed.packageManager === 'string' && installed.packageManager.startsWith('pnpm@')
@@ -62,13 +63,20 @@ async function usesGlobalVirtualStoreAsync(
   if (version?.startsWith('12.') && state?.settings && enabled === undefined) {
     return false;
   }
-  // On PNPM 10 even a private store can be named storeDir/links. Without a successful
-  // Rush installation confirming the global setting, keep the resize check enabled.
-  if (version?.startsWith('10.') && installedWithGlobalVirtualStore !== true) {
-    return false;
+  // On PNPM 10 even a private store can be named storeDir/links. Without a successful Rush
+  // installation by the same PNPM version confirming the global setting, keep the resize check enabled.
+  if (version?.startsWith('10.')) {
+    const flagVersion: unknown = installFlag?.packageManagerVersion;
+    if (
+      installFlag?.packageManager !== 'pnpm' ||
+      typeof flagVersion !== 'string' ||
+      installed.packageManager !== `pnpm@${flagVersion}` ||
+      installFlag.pnpmGlobalVirtualStore !== true
+    ) {
+      return false;
+    }
   }
   return (
-    installedWithGlobalVirtualStore !== false &&
     typeof installed.storeDir === 'string' &&
     Path.isEqual(virtualStoreDir, path.resolve(modulesFolder, installed.storeDir, 'links'))
   );
@@ -95,12 +103,12 @@ export async function readPnpmModulesManifestAsync(
  * Reads the layout of an isolated installation with its own virtual store. Returns undefined for other
  * node linkers and for the global virtual store, whose links Rush must not interpret.
  *
- * @param installedWithGlobalVirtualStore - Whether Rush recorded that it enabled the global virtual store
- * for this installation, if known. It disambiguates a virtual store in the default global location.
+ * @param installFlag - Rush's last-install flag for this installation, if known. When it matches the
+ * installed PNPM 10 version, it disambiguates a virtual store in the default global location.
  */
 export async function readIsolatedPnpmLayoutAsync(
   workspaceFolder: string,
-  installedWithGlobalVirtualStore?: boolean
+  installFlag?: Partial<ILastInstallFlagJson>
 ): Promise<IInstalledLayout | undefined> {
   const modulesFolder: string = path.join(workspaceFolder, RushConstants.nodeModulesFolderName);
   const installed: IModulesManifest | undefined = await readPnpmModulesManifestAsync(modulesFolder);
@@ -108,14 +116,7 @@ export async function readIsolatedPnpmLayoutAsync(
     return;
   }
   const virtualStoreDir: string = path.resolve(modulesFolder, installed.virtualStoreDir);
-  if (
-    await usesGlobalVirtualStoreAsync(
-      modulesFolder,
-      installed,
-      virtualStoreDir,
-      installedWithGlobalVirtualStore
-    )
-  ) {
+  if (await usesGlobalVirtualStoreAsync(modulesFolder, installed, virtualStoreDir, installFlag)) {
     return;
   }
   const packageManager: string | undefined =

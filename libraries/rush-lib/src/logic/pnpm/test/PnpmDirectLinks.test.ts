@@ -379,6 +379,31 @@ describe(PnpmDirectLinks.name, () => {
     expect(isLinked('other')).toBe(true);
   });
 
+  it.each(['10.26.0', 10])(
+    'keeps a PNPM 10 store at the default global location private with a flag for version %p',
+    async (packageManagerVersion) => {
+      const cas: string = path.join(root, 'cas');
+      JsonFile.save(
+        {
+          packageManager: 'pnpm@10.27.0',
+          nodeLinker: 'isolated',
+          storeDir: cas,
+          virtualStoreDir: path.join(cas, 'links'),
+          virtualStoreDirMaxLength: 60
+        },
+        manifest
+      );
+      await new LastInstallFlag(workspace, {
+        packageManager: 'pnpm',
+        packageManagerVersion: packageManagerVersion as string,
+        pnpmGlobalVirtualStore: true
+      }).createAsync();
+      await expect(
+        new PnpmDirectLinks(workspace).capturePreviousInstallAsync(projects)
+      ).resolves.toMatchObject({ virtualStoreDir: path.join(cas, 'links'), isExternal: true });
+    }
+  );
+
   it('does not prune links while the installation uses the global virtual store', async () => {
     link('lib');
     const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
