@@ -34,6 +34,7 @@ import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { IShrinkwrapFilePolicyValidatorOptions } from '../policy/ShrinkwrapFilePolicy';
 import { PNPM_SHRINKWRAP_YAML_FORMAT } from './PnpmYamlCommon';
 import { RushConstants } from '../RushConstants';
+import { InstallHelpers } from '../installManager/InstallHelpers';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
 import { DependencyType, type PackageJsonDependency, PackageJsonEditor } from '../../api/PackageJsonEditor';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
@@ -334,15 +335,29 @@ function getPnpmRealPath(folder: string, pnpmVersion: string): string {
   return physical;
 }
 
+function getPnpmHomeFolder(rushConfiguration: RushConfiguration): string {
+  // PNPM resolves "~/" against the home directory in the environment Rush passes to it.
+  const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
+    suppressOutput: true
+  });
+  const isWindows: boolean = process.platform === 'win32';
+  const homeVariable: string = isWindows ? 'USERPROFILE' : 'HOME';
+  const name: string | undefined = Object.keys(environment).find(
+    (key) => (isWindows ? key.toUpperCase() : key) === homeVariable
+  );
+  return (name && environment[name]) || os.homedir();
+}
+
 function linkTargetMatches(
   projectFolder: string,
+  homeFolder: string,
   specifier: string,
   resolution: string,
   isPnpm12: boolean
 ): boolean {
   const resolveTarget = (target: string): string => {
     const resolved: string = target.startsWith('~/')
-      ? path.resolve(os.homedir(), target.slice(2))
+      ? path.resolve(homeFolder, target.slice(2))
       : path.resolve(projectFolder, target);
     // PNPM 12 ignores drive-letter case, not folder case.
     return isPnpm12 && process.platform === 'win32'
@@ -1524,6 +1539,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               semver.satisfies(pnpmVersion, '>=11.28.0 <12 || >=12.15.0') &&
               !linkTargetMatches(
                 path.resolve(getPnpmWorkspaceRoot(), importerKey),
+                getPnpmHomeFolder(project.rushConfiguration),
                 expected,
                 resolution,
                 isPnpm12
