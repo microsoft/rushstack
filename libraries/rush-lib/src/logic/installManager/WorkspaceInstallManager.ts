@@ -601,11 +601,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (
       allowShrinkwrapUpdates &&
       pnpmMajor >= 9 &&
-      // A full update or a missing or unreadable lockfile removes the temporary lockfiles before installing.
-      ((!shrinkwrapFile && subspace.getProjects().length > 0) ||
-        catalogsChanged ||
+      (catalogsChanged ||
         injectedInputsChanged ||
-        (!!(catalogsHash || injectedHash) && needsUpdate))
+        // Every stale update needs PNPM to rewrite the lockfile. Otherwise, the temporary copy of the
+        // committed lockfile passes the missing-output check and Rush keeps the stale lockfile.
+        (needsUpdate && (subspace.getProjects().length > 0 || !!(catalogsHash || injectedHash))))
     ) {
       // Check before BaseInstallManager replaces the temporary lockfiles. Injected catalog ranges aren't in
       // the consumer's lockfile, and a compatible edit may legitimately keep it byte-identical.
