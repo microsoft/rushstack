@@ -68,7 +68,7 @@ export interface IRunWithRetriesOptions<TResult> {
 
   /**
    * Determines whether the action should be retried after an error.
-   * @internal
+   * @beta
    */
   shouldRetry?: (error: unknown, retryCount: number) => boolean;
 }

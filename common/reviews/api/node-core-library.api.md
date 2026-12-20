@@ -669,7 +669,7 @@ export interface IRunWithRetriesOptions<TResult> {
     action: (retryCount: number) => Promise<TResult> | TResult;
     maxRetries: number;
     retryDelayMs?: number;
-    // @internal
+    // @beta
     shouldRetry?: (error: unknown, retryCount: number) => boolean;
 }
 
