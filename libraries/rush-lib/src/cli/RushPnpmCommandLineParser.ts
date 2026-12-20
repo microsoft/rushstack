@@ -1200,7 +1200,7 @@ export class RushPnpmCommandLineParser {
       [decisions.denied, false]
     ] as const) {
       for (const packageName of packageNames) {
-        if (approvedAllowBuilds[packageName] === undefined) {
+        if (!Object.prototype.hasOwnProperty.call(approvedAllowBuilds, packageName)) {
           if (allowed && ignoredByWorkspaceSettings.includes(packageName)) {
             this.#terminal.writeWarningLine(
               `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +

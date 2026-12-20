@@ -1114,27 +1114,37 @@ importers:
       );
     });
 
+    async function prepareRepoWithoutCatalogsAsync(pnpmVersion: string): Promise<RushConfiguration> {
+      const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion });
+      const subspace: Subspace = config.defaultSubspace;
+      const { packageJsonEditor } = config.getProjectByName('a')!;
+      packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
+      await packageJsonEditor.saveIfModifiedAsync();
+      await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync(undefined);
+      subspace.getRepoState().refreshState(config, subspace);
+      return config;
+    }
+
     it.each([
       { pnpmVersion: '9.15.9', full: true },
       { pnpmVersion: '10.27.0', full: false },
       { pnpmVersion: '11.29.0', full: true },
       { pnpmVersion: '12.24.0', full: true }
     ])(
-      'preflights PNPM $pnpmVersion updates without a lockfile and without catalogs (full=$full)',
+      'preflights stale PNPM $pnpmVersion updates without catalogs or injected dependencies (full=$full)',
       async ({ pnpmVersion, full }) => {
-        const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion });
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
         const subspace: Subspace = config.defaultSubspace;
-        const { packageJsonEditor } = config.getProjectByName('a')!;
-        packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
-        await packageJsonEditor.saveIfModifiedAsync();
-        await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync(undefined);
-        subspace.getRepoState().refreshState(config, subspace);
         await expect(
           createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.3.1'))
         ).resolves.toEqual({ shrinkwrapIsUpToDate: true, shrinkwrapWarnings: [] });
         expect(configQuery).not.toHaveBeenCalled();
 
         configQuery.mockResolvedValue(configResult({ lockfile: false }));
+        // An ordinary dependency edit with an existing lockfile
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+        ).rejects.toThrow('cannot disable the shared PNPM lockfile');
         await expect(
           createInstallManager(config, subspace, undefined, {
             fullUpgrade: full
@@ -1142,6 +1152,26 @@ importers:
         ).rejects.toThrow('cannot disable the shared PNPM lockfile');
       }
     );
+
+    it('rejects a beforeInstall hook disabling lockfile writes after an ordinary dependency edit', async () => {
+      const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('12.24.0');
+      const subspace: Subspace = config.defaultSubspace;
+      const staleLockfile: string = getShrinkwrapText('18.2.0');
+      await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), staleLockfile);
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      const beforeInstallAsync = jest.fn(async () => {
+        configQuery.mockResolvedValue(configResult({ lockfile: false }));
+      });
+
+      await expect(
+        createInstallManager(config, subspace, undefined, { beforeInstallAsync }).doInstallAsync()
+      ).rejects.toThrow('cannot disable the shared PNPM lockfile');
+
+      expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
+      expect(install).not.toHaveBeenCalled();
+      expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(staleLockfile);
+    });
 
     it.each([
       { change: 'changed', before: '^18.0.0', after: '^19.0.0' },
