@@ -722,12 +722,13 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
   );
 
   it.each([
-    { saved: true, retryApproval: true },
-    { saved: false, retryApproval: true },
-    { saved: false, retryApproval: false }
+    { name: 'a', saved: true, retryApproval: true },
+    { name: 'a', saved: false, retryApproval: true },
+    { name: 'a', saved: false, retryApproval: false },
+    { name: 'constructor', saved: false, retryApproval: true }
   ])(
-    'only restores interrupted decisions that were not persisted (saved: $saved, approve on retry: $retryApproval)',
-    async ({ saved, retryApproval }) => {
+    'only restores interrupted decisions for $name that were not persisted (saved: $saved, approve on retry: $retryApproval)',
+    async ({ name, saved, retryApproval }) => {
       await setPnpmVersionAsync('11.29.0');
       const pnpmConfigFilename = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
       const config = { useWorkspaces: true };
@@ -738,7 +739,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
       const journal = `${temp}/rush-pnpm-rollback.json`;
       const workspace = `${temp}/pnpm-workspace.yaml`;
       await JsonFile.saveAsync({ allowBuilds: { old: true } }, workspace);
-      await JsonFile.saveAsync({ ignoredBuilds: ['a'] }, pending, { ensureFolderExists: true });
+      await JsonFile.saveAsync({ ignoredBuilds: [name] }, pending, { ensureFolderExists: true });
       const originalExitCode = process.exitCode;
       const foundPending: boolean[] = [];
       const execute: jest.Mock = jest.fn(async () => {
@@ -746,7 +747,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
         foundPending.push(hasPending);
         if (hasPending) {
           const approved = retryApproval && execute.mock.calls.length > 1;
-          await JsonFile.saveAsync({ allowBuilds: { old: true, a: approved } }, workspace);
+          await JsonFile.saveAsync({ allowBuilds: { old: true, [name]: approved } }, workspace);
           await JsonFile.saveAsync({ ignoredBuilds: [] }, pending);
         }
         return { exitCode: 0, signal: null };
@@ -767,24 +768,26 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
         expect(await FileSystem.existsAsync(journal)).toBe(false);
       });
       try {
-        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, ['!a']);
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [
+          `!${name}`
+        ]);
         expect(process.exitCode).toBe(0);
-        expect(JsonFile.parseString(atSave).allowBuilds).toEqual({ a: false });
+        expect(JsonFile.parseString(atSave).allowBuilds).toEqual({ [name]: false });
         // Replay a process stop immediately before or after the pnpm-config.json write.
         await FileSystem.writeFileAsync(journal, atSave);
         // Removing an unrelated approval must not make a saved denial pending again.
         if (saved) {
-          await JsonFile.saveAsync({ ...config, globalAllowBuilds: { a: false } }, pnpmConfigFilename);
+          await JsonFile.saveAsync({ ...config, globalAllowBuilds: { [name]: false } }, pnpmConfigFilename);
         }
         const retry = createParserForCommand(TEST_TEMP_FOLDER, 'approve-builds');
         await RushPnpmCommandLineParser._runForTestingAsync(retry.parserOptions, [
-          retryApproval ? '--all' : '!a'
+          retryApproval ? '--all' : `!${name}`
         ]);
         expect(process.exitCode).toBe(0);
         expect(foundPending).toEqual([true, !saved]);
         expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalAllowBuilds).toEqual({
           ...(!saved && { old: true }),
-          a: !saved && retryApproval
+          [name]: !saved && retryApproval
         });
         expect(await FileSystem.existsAsync(journal)).toBe(false);
       } finally {

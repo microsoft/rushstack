@@ -1743,7 +1743,9 @@ export class RushPnpmCommandLineParser {
       await this.#saveRollbackAsync({
         ...this.#rollback,
         allowBuilds: Object.fromEntries(
-          Object.entries(approvedAllowBuilds).filter(([name]) => currentAllowBuilds?.[name] === undefined)
+          Object.entries(approvedAllowBuilds).filter(
+            ([name]) => !currentAllowBuilds || !Object.hasOwn(currentAllowBuilds, name)
+          )
         )
       });
     }

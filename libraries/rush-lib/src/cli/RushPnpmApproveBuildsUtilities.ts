@@ -447,7 +447,7 @@ export function mergeAllowBuildsDecisions(
     [decisions.denied, false]
   ] as const) {
     for (const packageName of packageNames) {
-      if (approvedAllowBuilds[packageName] === undefined) {
+      if (!Object.hasOwn(approvedAllowBuilds, packageName)) {
         if (allowed && ignoredByWorkspaceSettings.includes(packageName)) {
           terminal.writeWarningLine(
             `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
