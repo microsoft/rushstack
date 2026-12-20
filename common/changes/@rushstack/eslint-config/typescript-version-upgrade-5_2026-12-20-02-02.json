@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/eslint-config",
+      "comment": "Upgrade the development TypeScript compiler to ~5.9.3.",
+      "type": "none"
+    }
+  ],
+  "packageName": "@rushstack/eslint-config"
+}
