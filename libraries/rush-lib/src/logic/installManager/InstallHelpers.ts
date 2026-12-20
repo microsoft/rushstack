@@ -23,7 +23,7 @@ import { type IExecuteCommandOptions, Utilities } from '../../utilities/Utilitie
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
 import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
-import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
+import { getEffectiveAllowBuilds, getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import { getLockfileOverrides } from '../pnpm/PnpmOverrides';
 import { merge } from '../../utilities/objectUtilities';
 import {
@@ -34,6 +34,7 @@ import {
 } from '../../utilities/npmrcUtilities';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
+import { clearPhasedCommandEnvironment } from '../operations/PhasedCommandLock';
 
 export interface ICommonPackageJsonPnpmSection {
   overrides?: typeof PnpmOptionsConfiguration.prototype.globalOverrides;
@@ -309,21 +310,8 @@ export class InstallHelpers {
       } else {
         allowBuilds = globalAllowBuilds;
       }
-    } else if (isPnpm11 && (globalOnlyBuiltDependencies || globalNeverBuiltDependencies)) {
-      // Backward compatibility: convert globalOnlyBuiltDependencies/globalNeverBuiltDependencies
-      // to allowBuilds format for pnpm 11+
-      allowBuilds = {};
-      if (globalOnlyBuiltDependencies) {
-        for (const pkg of globalOnlyBuiltDependencies) {
-          allowBuilds[pkg] = true;
-        }
-      }
-
-      if (globalNeverBuiltDependencies) {
-        for (const pkg of globalNeverBuiltDependencies) {
-          allowBuilds[pkg] = false;
-        }
-      }
+    } else if (isPnpm11) {
+      allowBuilds = getEffectiveAllowBuilds(pnpmOptions);
     }
 
     // pnpm does not read these fields from package.json, only from pnpm-workspace.yaml or .npmrc.
@@ -433,7 +421,8 @@ export class InstallHelpers {
         packageExtensions: globalPackageExtensions,
         peerDependencyRules: globalPeerDependencyRules,
         allowedDeprecatedVersions: globalAllowedDeprecatedVersions,
-        patchedDependencies: globalPatchedDependencies,
+        // The manifest merge must not change the subspace's configured patch paths.
+        patchedDependencies: globalPatchedDependencies && { ...globalPatchedDependencies },
         ignoredOptionalDependencies: globalIgnoredOptionalDependencies,
         trustPolicy,
         trustPolicyExclude,
@@ -619,6 +608,7 @@ export class InstallHelpers {
       );
     }
 
+    clearPhasedCommandEnvironment(packageManagerEnvironment);
     return packageManagerEnvironment;
   }
 

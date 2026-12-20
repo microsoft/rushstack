@@ -21,6 +21,22 @@ const BUILD_POLICY_GUIDANCE: string =
   'For PNPM 10.x, use "globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them. ' +
   'For PNPM 10.26 and newer (required for PNPM 11 and newer), use "globalAllowBuilds".';
 
+/** PNPM may remove relative path segments or make paths absolute when rewriting unchanged patches. */
+export function normalizePatchedDependencies(
+  patchedDependencies: Record<string, string> | undefined,
+  commonTempFolder: string
+): Record<string, string> | undefined {
+  if (!patchedDependencies) return undefined;
+  const normalized: Record<string, string> = {};
+  for (const [dependency, patchPath] of Object.entries(patchedDependencies)) {
+    const absolutePath: string = path.resolve(commonTempFolder, patchPath);
+    normalized[dependency] = Path.isUnder(absolutePath, commonTempFolder)
+      ? Path.convertToSlashes(path.relative(commonTempFolder, absolutePath))
+      : patchPath;
+  }
+  return normalized;
+}
+
 /**
  * The `pnpm-workspace.yaml` settings that Rush generates or passes to PNPM on the command line,
  * mapped to guidance about the pnpm-config.json setting to use instead.
@@ -1141,17 +1157,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * of the local checkout does not leak into pnpm-config.json.
    */
   public updateGlobalPatchedDependencies(patchedDependencies: Record<string, string> | undefined): void {
-    if (patchedDependencies) {
-      const normalized: Record<string, string> = {};
-      for (const [dependency, patchPath] of Object.entries(patchedDependencies)) {
-        normalized[dependency] =
-          path.isAbsolute(patchPath) && Path.isUnder(patchPath, this.#commonTempFolder)
-            ? Path.convertToSlashes(path.relative(this.#commonTempFolder, patchPath))
-            : patchPath;
-      }
-      patchedDependencies = normalized;
-    }
-
+    patchedDependencies = normalizePatchedDependencies(patchedDependencies, this.#commonTempFolder);
     this.#globalPatchedDependencies = patchedDependencies;
     this.#json.globalPatchedDependencies = patchedDependencies;
     JsonFile.save(this.#json, this.#getJsonFilenameOrThrow(), {

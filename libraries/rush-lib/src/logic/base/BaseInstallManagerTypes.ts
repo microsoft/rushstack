@@ -23,6 +23,9 @@ export interface IInstallManagerOptions {
    */
   checkOnly: boolean;
 
+  /** Only a new, locked install may consume a previous rush-pnpm command's recovery file. */
+  rushPnpmContext?: 'follow-up' | 'unlocked';
+
   /**
    * Whether to only run resolutions. Only supported for PNPM.
    */

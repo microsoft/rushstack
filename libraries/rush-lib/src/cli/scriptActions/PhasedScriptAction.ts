@@ -45,6 +45,10 @@ import type { IOperationGraphOptions, IOperationGraphTelemetry } from '../../log
 import { OperationGraph } from '../../logic/operations/OperationGraph';
 import type { IPhasedCommandTelemetryFields } from '../../logic/operations/PhasedCommandTelemetry';
 import { RushConstants } from '../../logic/RushConstants';
+import {
+  beginPhasedExecutionAsync,
+  setPhasedCommandEnvironment
+} from '../../logic/operations/PhasedCommandLock';
 import { EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { BuildCacheConfiguration } from '../../api/BuildCacheConfiguration';
@@ -742,12 +746,15 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         );
         await doBasicInstallAsync({
           terminal: this.#terminal,
+          // Engine preparation holds the repository lock, as other commands that aren't run alongside others do.
+          isUnlocked: !onEngine && !!this.command.safeForSimultaneousRushProcesses,
           rushConfiguration: this.rushConfiguration,
           rushGlobalFolder: this.rushGlobalFolder,
           isDebug: this.parser.isDebug,
           variant,
-          beforeInstallAsync: (subspace: Subspace) =>
-            this.rushSession.hooks.beforeInstall.promise(this, subspace, variant),
+          beforeInstallAsync: this.rushSession.hooks.beforeInstall.isUsed()
+            ? (subspace: Subspace) => this.rushSession.hooks.beforeInstall.promise(this, subspace, variant)
+            : undefined,
           afterInstallAsync: (subspace: Subspace) =>
             this.rushSession.hooks.afterInstall.promise(this, subspace, variant),
           // Eventually we may want to allow a subspace to be selected here
@@ -860,6 +867,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     const generateFullGraph: boolean = !!onEngine || (isWatch && this.#includeAllProjectsInWatchGraph);
     let transferredEngine: boolean = false;
     let ownedGraph: OperationGraph | undefined;
+    let endPhasedExecution: (() => void) | undefined;
     let stopOnClosedOutput: (() => void) | undefined;
 
     try {
@@ -1128,6 +1136,16 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
 
       const graph: OperationGraph = new OperationGraph(operations, graphOptions);
       ownedGraph = graph;
+      if (this.rushConfiguration.isPnpm && !this.command.safeForSimultaneousRushProcesses) {
+        const folder: string = this.rushConfiguration.commonTempFolder;
+        if (!onEngine) {
+          endPhasedExecution = await beginPhasedExecutionAsync(graph, folder);
+        }
+        graph.hooks.createEnvironmentForOperation.tap('PhasedScriptAction', (environment) => {
+          setPhasedCommandEnvironment(graph, folder, environment);
+          return environment;
+        });
+      }
       if (onEngine) {
         // BaseRushAction prepends the repository bin directory by mutating PATH. Engine hosts
         // instead supply that same prefix only to operation environments, before plugin transforms.
@@ -1267,6 +1285,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     } finally {
       // A reader that exits after the command's operations have settled cancels nothing; the exit code still says so.
       stopOnClosedOutput?.();
+      endPhasedExecution?.();
       if (onEngine && !transferredEngine && ownedGraph) {
         await disposeEngineGraphAsync(ownedGraph, cobuildConfiguration);
       } else if (cobuildConfiguration && !transferredEngine) {

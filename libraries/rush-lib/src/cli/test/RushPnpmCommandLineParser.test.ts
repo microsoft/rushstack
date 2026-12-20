@@ -3,21 +3,46 @@
 
 import * as path from 'node:path';
 
-import { FileSystem, JsonFile } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 import { InstallHelpers } from '../../logic/installManager/InstallHelpers';
+import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
+import {
+  beginPhasedExecutionAsync,
+  setPhasedCommandEnvironment
+} from '../../logic/operations/PhasedCommandLock';
+import type { IOperationGraph } from '../../logic/operations/IOperationGraph';
+import { isRushPnpmLockHeldByParent } from '../../logic/pnpm/RushPnpmSyncState';
 import { Utilities, type IExecuteCommandOptions } from '../../utilities/Utilities';
 
-async function validatePnpmArgsAsync(pnpmArgs: string[]): Promise<string[]> {
-  await RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(pnpmArgs);
+// How a process that this one starts sees the lock marker, with this process as its parent.
+function isLockHeldForChild(environment: NodeJS.ProcessEnv, folder: string): boolean {
+  const owners: [number, string][] = JSON.parse(environment._RUSH_PNPM_LOCK_OWNER ?? '[]');
+  return isRushPnpmLockHeldByParent(folder, {
+    _RUSH_PNPM_LOCK_OWNER: JSON.stringify(
+      owners.map(([pid, owned]) => [pid === process.pid ? process.ppid : pid, owned])
+    )
+  });
+}
+
+async function validatePnpmArgsAsync(
+  pnpmArgs: string[],
+  provider: StringBufferTerminalProvider = new StringBufferTerminalProvider()
+): Promise<string[]> {
+  await RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(pnpmArgs, {
+    terminal: new Terminal(provider)
+  });
   return pnpmArgs;
 }
 
 const SUBSPACE_TEMP_FOLDER: string = '/repo/common/temp';
+const POST_EXECUTE_TEST_FOLDER: string = path.resolve(__dirname, '../../../temp/rush-pnpm-post-execute-test');
+const POST_EXECUTE_TEMP_FOLDER: string = `${POST_EXECUTE_TEST_FOLDER}/common/temp`;
+const POST_EXECUTE_PATCHES_FOLDER: string = `${POST_EXECUTE_TEST_FOLDER}/common/config/rush/pnpm-patches`;
 
 function createPostExecuteOptions(options: {
   commandName: string;
@@ -33,9 +58,9 @@ function createPostExecuteOptions(options: {
     terminal,
     doRushUpdateAsync: options.doRushUpdateAsync,
     subspace: {
-      getSubspaceTempFolderPath: () => SUBSPACE_TEMP_FOLDER,
-      getSubspaceConfigFolderPath: () => '/repo/common/config/rush',
-      getSubspacePnpmPatchesFolderPath: () => '/repo/common/config/rush/pnpm-patches',
+      getSubspaceTempFolderPath: () => POST_EXECUTE_TEMP_FOLDER,
+      getSubspaceConfigFolderPath: () => `${POST_EXECUTE_TEST_FOLDER}/common/config/rush`,
+      getSubspacePnpmPatchesFolderPath: () => POST_EXECUTE_PATCHES_FOLDER,
       getPnpmOptions: () => ({
         globalPatchedDependencies: options.globalPatchedDependencies,
         updateGlobalPatchedDependencies: options.updateGlobalPatchedDependencies
@@ -74,6 +99,38 @@ describe(RushPnpmCommandLineParser.name, () => {
   it('does not force recursive mode for global outdated checks', async () => {
     await expect(validatePnpmArgsAsync(['outdated', '--global'])).resolves.toEqual(['outdated', '--global']);
   });
+
+  it.each([
+    'pm --unknown approve-builds',
+    'recursive --unknown value up',
+    'm --unknown patch-commit',
+    'pm --unknown -- patch-remove',
+    'pm --dir -C . approve-builds --all',
+    'pm --loglevel=-- approve-builds esbuild --help',
+    'recursive --dir=-C . update'
+  ])('refuses to guess the command to synchronize in %s', async (command) => {
+    await expect(validatePnpmArgsAsync(command.split(' '))).rejects.toThrow('put the command first');
+  });
+
+  it.each([
+    'recursive --filter update list',
+    'pm help update',
+    'pm up --filter update',
+    'pm -w list --filter update',
+    'pm --help patch-remove',
+    'recursive --help update'
+  ])('forwards %s without interpreting option values or command arguments as verbs', async (command) => {
+    const provider = new StringBufferTerminalProvider();
+    await expect(validatePnpmArgsAsync(command.split(' '), provider)).resolves.toEqual(command.split(' '));
+    if (command.startsWith('pm up ')) {
+      expect(provider.getWarningOutput()).toContain('The "pnpm up" command makes changes');
+    }
+  });
+
+  it('does not mistake script arguments for commands that need synchronization', async () => {
+    const args = ['run', 'task', '--', 'up', '--version'];
+    await expect(validatePnpmArgsAsync([...args])).resolves.toEqual(args);
+  });
 });
 
 describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => {
@@ -90,6 +147,21 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     process.exitCode = originalExitCode;
     jest.restoreAllMocks();
   });
+
+  it.each(['9.15.9', '10.27.0', '11.29.0', '12.24.0'])(
+    'strips nested pack metadata from the PNPM %s follow-up install',
+    (version) => {
+      const configuration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/catalogSyncTestRepo/rush.json`
+      );
+      jest.replaceProperty(configuration, 'packageManagerToolVersion', version);
+      process.env._RUSH_PHASED_COMMAND_LOCK_FOLDER = 'folder';
+      process.env._RUSH_PHASED_COMMAND_LOCK_ID = 'id';
+      const environment = InstallHelpers.getPackageManagerEnvironment(configuration);
+      expect(environment._RUSH_PHASED_COMMAND_LOCK_FOLDER).toBeUndefined();
+      expect(environment._RUSH_PHASED_COMMAND_LOCK_ID).toBeUndefined();
+    }
+  );
 
   async function executeAsync(
     pnpmVersion: string,
@@ -281,6 +353,11 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
   const TEST_TEMP_FOLDER: string = `${PACKAGE_ROOT}/temp/rush-pnpm-catalog-sync-test`;
   const FIXTURE_FOLDER: string = `${__dirname}/catalogSyncTestRepo`;
 
+  async function setPnpmVersionAsync(pnpmVersion: string): Promise<void> {
+    const rushJson = `${TEST_TEMP_FOLDER}/rush.json`;
+    await JsonFile.saveAsync({ ...(await JsonFile.loadAsync(rushJson)), pnpmVersion }, rushJson);
+  }
+
   function createParserForCommand(
     repoFolder: string,
     commandName: string
@@ -316,6 +393,505 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
 
   afterEach(async () => {
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
+  });
+
+  it.each([
+    {
+      kind: 'commands',
+      commands: [
+        'patch-remove',
+        'remove',
+        'rm',
+        'link',
+        'ln',
+        'unlink',
+        'prune',
+        'dedupe',
+        'dedupe --check --no-check',
+        'store prune',
+        'with current remove semver',
+        'rt set node 22',
+        'runtime set node 22',
+        'config set --location=project lockfile false',
+        'config set --location=project lockfile false -- --help',
+        'config delete --location=project catalogs',
+        'audit --config.fix=update',
+        'audit -i',
+        'audit --fix',
+        'recursive --filter pkg remove semver',
+        'm --unknown list',
+        'unknown-command',
+        'build --help',
+        'pm list',
+        'peers check',
+        'info',
+        'view',
+        'pack',
+        'remove --help'
+      ],
+      exitCode: 1
+    },
+    {
+      kind: 'queries',
+      commands: [
+        'list',
+        'why',
+        'store path',
+        'store status',
+        'config get lockfile',
+        'config list',
+        'config --json get registry',
+        'store --silent path',
+        'audit',
+        'audit --audit-level=high',
+        'recursive --filter pkg list',
+        'm --filter=pkg why semver',
+        'multi -F pkg ls',
+        'dedupe --check',
+        'with current pm list'
+      ],
+      exitCode: 1
+    },
+    {
+      kind: 'bare help and version requests',
+      commands: ['--version', '-v', '--help'],
+      exitCode: 0
+    }
+  ])('handles concurrent $kind under the repository lock', async ({ commands, exitCode }) => {
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-remove');
+    const folder: string = parserOptions.rushConfiguration.commonTempFolder;
+    const originalExitCode: typeof process.exitCode = process.exitCode;
+    const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+    const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const held: LockFile = LockFile.tryAcquire(folder, 'rush')!;
+    try {
+      for (const command of commands) {
+        const [commandName, ...args] = command.split(' ');
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, commandName }, args);
+        expect({ command, exitCode: process.exitCode }).toEqual({ command, exitCode });
+        if (exitCode) {
+          expect(error).toHaveBeenLastCalledWith(
+            expect.stringContaining('Another Rush command is already running')
+          );
+        }
+      }
+      expect(execute).toHaveBeenCalledTimes(exitCode ? 0 : commands.length);
+    } finally {
+      held.release();
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it('lets only pack reuse the lock held by a phased command in the same repository', async () => {
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'pack');
+    const folder = parserOptions.rushConfiguration.commonTempFolder;
+    const originalExitCode = process.exitCode;
+    const execute = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const held = LockFile.tryAcquire(folder, 'rush')!;
+    const graph: IOperationGraph = Object.create(null);
+    try {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        INIT_CWD: folder,
+        _RUSH_PHASED_COMMAND_LOCK_FOLDER: folder
+      };
+      jest.replaceProperty(process, 'env', env);
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions);
+      expect(process.exitCode).toBe(1);
+      const endExecution = await beginPhasedExecutionAsync(graph, folder);
+      try {
+        setPhasedCommandEnvironment(graph, folder, env);
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['--pack-destination', 'dist']);
+        expect(process.exitCode).toBe(0);
+        expect(execute.mock.calls[0][0].environment._RUSH_PHASED_COMMAND_LOCK_FOLDER).toBeUndefined();
+        expect(execute.mock.calls[0][0].environment._RUSH_PHASED_COMMAND_LOCK_ID).toBeUndefined();
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, commandName: 'remove' });
+        expect(process.exitCode).toBe(1);
+        env._RUSH_PHASED_COMMAND_LOCK_FOLDER = `${folder}-other`;
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions);
+        expect(process.exitCode).toBe(1);
+      } finally {
+        endExecution();
+      }
+      env._RUSH_PHASED_COMMAND_LOCK_FOLDER = folder;
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions);
+      expect(process.exitCode).toBe(1);
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      held.release();
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it('refuses while another Rush command is installing dependencies', async () => {
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'approve-builds');
+    const folder = parserOptions.rushConfiguration.commonTempFolder;
+    const execute = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+    const held = LockFile.tryAcquire(folder, 'rush-pnpm')!;
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['--all']);
+      expect(process.exitCode).toBe(1);
+      expect(execute).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('installing dependencies'));
+      // The repository lock is released too.
+      LockFile.tryAcquire(folder, 'rush')!.release();
+    } finally {
+      held.release();
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it('identifies the lock that it holds to Rush commands that PNPM starts', async () => {
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'exec');
+    const folder = parserOptions.rushConfiguration.commonTempFolder;
+    const execute: jest.Mock = jest.fn(async (options: IExecuteCommandOptions) => {
+      // A Rush command in another process that sees this marker refuses instead of waiting for the lock.
+      expect(isLockHeldForChild(options.environment!, folder)).toBe(true);
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['rush', 'verify']);
+      expect(process.exitCode).toBe(0);
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it.each(['native command', 'config save', 'follow-up install'])(
+    'retries a catalog upgrade after a failed %s without overwriting unrelated edits',
+    async (failure) => {
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'up');
+      const workspace = `${parserOptions.rushConfiguration.commonTempFolder}/pnpm-workspace.yaml`;
+      const before = 'catalog: { react: ^18.0.0, react-dom: ^17.0.0 }\n';
+      await FileSystem.writeFileAsync(workspace, before);
+      const originalExitCode = process.exitCode;
+      const doRushUpdateAsync = jest.fn().mockResolvedValue(undefined);
+      if (failure === 'follow-up install') {
+        doRushUpdateAsync.mockRejectedValueOnce(new Error('install failed'));
+      }
+      if (failure === 'config save') {
+        jest
+          .spyOn(PnpmOptionsConfiguration.prototype, 'updateGlobalCatalogsAsync')
+          .mockRejectedValueOnce(new Error('EBUSY'));
+      }
+      let attempts = 0;
+      const execute: jest.Mock = jest.fn(async () => {
+        await FileSystem.writeFileAsync(workspace, before.replace('^18.0.0', '^19.0.0'));
+        return { exitCode: ++attempts === 1 && failure === 'native command' ? 1 : 0, signal: null };
+      });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      try {
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync });
+        expect(process.exitCode).toBe(1);
+        expect(await FileSystem.readFileAsync(workspace)).toBe(before);
+        const retry = createParserForCommand(TEST_TEMP_FOLDER, 'up');
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...retry.parserOptions, doRushUpdateAsync });
+        expect(process.exitCode).toBe(0);
+        expect(doRushUpdateAsync).toHaveBeenCalledTimes(failure === 'follow-up install' ? 2 : 1);
+        expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalCatalogs.default).toEqual({
+          react: '^19.0.0',
+          'react-dom': '^18.0.0'
+        });
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it.each(['approve-builds --all', 'patch-commit edit'])(
+    'restores generated state after %s fails to sync so that a retry completes it',
+    async (command) => {
+      const [commandName, ...operands] = command.split(' ');
+      await setPnpmVersionAsync('11.29.0');
+      const rushJson = `${TEST_TEMP_FOLDER}/rush.json`;
+      await JsonFile.saveAsync(
+        { ...(await JsonFile.loadAsync(rushJson)), variants: [{ variantName: 'canary', description: 'c' }] },
+        rushJson
+      );
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, commandName);
+      const temp = parserOptions.rushConfiguration.commonTempFolder;
+      const edits = `${temp}/node_modules/.pnpm_patches`;
+      const args = operands.map((arg) => (arg === 'edit' ? `${edits}/a` : arg));
+      const [workspace, modules, patch] = [
+        'pnpm-workspace.yaml',
+        'node_modules/.modules.yaml',
+        'patches/a.patch'
+      ];
+      const generated = {
+        [workspace]: 'patchedDependencies: { a@1.0.0: patches/a.patch, b: ./patches/b.patch }\n',
+        [patch]: 'old',
+        'patches/b.patch': 'previous b'
+      };
+      for (const [file, contents] of Object.entries({
+        ...generated,
+        [modules]: 'ignoredBuilds: [a@1.0.0]'
+      })) {
+        await FileSystem.writeFileAsync(`${temp}/${file}`, contents, { ensureFolderExists: true });
+      }
+      const config = await JsonFile.loadAsync(pnpmConfigFilename);
+      await JsonFile.saveAsync(
+        { ...config, globalPatchedDependencies: { 'a@1.0.0': 'patches/a.patch', b: 'patches/manual.patch' } },
+        pnpmConfigFilename
+      );
+      const committed = `${TEST_TEMP_FOLDER}/common/pnpm-patches`;
+      await FileSystem.writeFileAsync(`${committed}/b.patch`, 'manual edit', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(`${edits}/state.json`, '{}', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(`${edits}/a/index.js`, 'edited', { ensureFolderExists: true });
+      // Like PNPM, approve only what is pending, and edit an existing patch in place.
+      const execute: jest.Mock = jest.fn(async () => {
+        if (commandName === 'patch-commit') {
+          await FileSystem.readFileAsync(`${edits}/state.json`);
+          await FileSystem.readFileAsync(`${edits}/a/index.js`);
+          await FileSystem.writeFileAsync(`${temp}/${patch}`, 'new');
+          await FileSystem.writeFileAsync(
+            `${temp}/${workspace}`,
+            generated[workspace].replace('./patches/b.patch', `${temp.replace(/\\/g, '/')}/patches/b.patch`)
+          );
+        } else if ((await FileSystem.readFileAsync(`${temp}/${modules}`)).includes('a@1.0.0')) {
+          await FileSystem.writeFileAsync(
+            `${temp}/${workspace}`,
+            `${generated[workspace]}allowBuilds: { a@1.0.0: true }\n`
+          );
+          await FileSystem.writeFileAsync(`${temp}/${modules}`, '{}');
+        }
+        return { exitCode: 0, signal: null };
+      });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const doRushUpdateAsync = jest.fn().mockResolvedValue(undefined);
+      if (commandName === 'patch-commit') {
+        doRushUpdateAsync.mockRejectedValueOnce(new Error('install failed'));
+      } else {
+        jest
+          .spyOn(PnpmOptionsConfiguration.prototype, 'updateGlobalAllowBuildsAsync')
+          .mockRejectedValueOnce(new Error('EBUSY'));
+      }
+      const originalExitCode = process.exitCode;
+      try {
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, args);
+        expect(process.exitCode).toBe(1);
+        if (commandName === 'patch-commit') {
+          // Both variants use the same patches.
+          for (const marker of ['.pnpm-patch-refresh.flag', '.pnpm-patch-refresh-canary.flag']) {
+            expect(await FileSystem.existsAsync(`${temp}/${marker}`)).toBe(true);
+          }
+        }
+        if (commandName === 'patch-commit') {
+          // Persistence succeeded. A retry must see the saved patch even if installation failed.
+          expect(await FileSystem.readFileAsync(`${temp}/${patch}`)).toBe('new');
+        } else {
+          for (const [file, contents] of Object.entries(generated)) {
+            expect(await FileSystem.readFileAsync(`${temp}/${file}`)).toBe(contents);
+          }
+        }
+        expect(await FileSystem.existsAsync(`${temp}/rush-pnpm-rollback.json`)).toBe(false);
+        const retry = createParserForCommand(TEST_TEMP_FOLDER, commandName);
+        await RushPnpmCommandLineParser._runForTestingAsync(
+          { ...retry.parserOptions, doRushUpdateAsync },
+          args
+        );
+        expect(process.exitCode).toBe(0);
+        const saved = await JsonFile.loadAsync(pnpmConfigFilename);
+        if (commandName === 'patch-commit') {
+          expect(doRushUpdateAsync).toHaveBeenCalledTimes(2);
+          expect(await FileSystem.readFileAsync(`${committed}/a.patch`)).toBe('new');
+          expect(await FileSystem.readFileAsync(`${committed}/b.patch`)).toBe('manual edit');
+          expect(saved.globalPatchedDependencies.b).toBe('patches/manual.patch');
+        } else {
+          expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+          expect(saved.globalAllowBuilds).toEqual({ 'a@1.0.0': true });
+        }
+        expect(saved.globalCatalogs).toEqual(config.globalCatalogs);
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it.each([
+    { saved: true, retryApproval: true },
+    { saved: false, retryApproval: true },
+    { saved: false, retryApproval: false }
+  ])(
+    'only restores interrupted decisions that were not persisted (saved: $saved, approve on retry: $retryApproval)',
+    async ({ saved, retryApproval }) => {
+      await setPnpmVersionAsync('11.29.0');
+      const pnpmConfigFilename = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+      const config = { useWorkspaces: true };
+      await JsonFile.saveAsync({ ...config, globalAllowBuilds: { old: true } }, pnpmConfigFilename);
+      const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'approve-builds');
+      const temp = parserOptions.rushConfiguration.commonTempFolder;
+      const pending = `${temp}/node_modules/.modules.yaml`;
+      const journal = `${temp}/rush-pnpm-rollback.json`;
+      const workspace = `${temp}/pnpm-workspace.yaml`;
+      await JsonFile.saveAsync({ allowBuilds: { old: true } }, workspace);
+      await JsonFile.saveAsync({ ignoredBuilds: ['a'] }, pending, { ensureFolderExists: true });
+      const originalExitCode = process.exitCode;
+      const foundPending: boolean[] = [];
+      const execute: jest.Mock = jest.fn(async () => {
+        const hasPending = (await JsonFile.loadAsync(pending)).ignoredBuilds.length > 0;
+        foundPending.push(hasPending);
+        if (hasPending) {
+          const approved = retryApproval && execute.mock.calls.length > 1;
+          await JsonFile.saveAsync({ allowBuilds: { old: true, a: approved } }, workspace);
+          await JsonFile.saveAsync({ ignoredBuilds: [] }, pending);
+        }
+        return { exitCode: 0, signal: null };
+      });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const save = PnpmOptionsConfiguration.prototype.updateGlobalAllowBuildsAsync;
+      let atSave: string = '';
+      jest
+        .spyOn(PnpmOptionsConfiguration.prototype, 'updateGlobalAllowBuildsAsync')
+        .mockImplementationOnce(async function (
+          this: PnpmOptionsConfiguration,
+          decisions: Record<string, boolean> | undefined
+        ) {
+          atSave = await FileSystem.readFileAsync(journal);
+          if (saved) await save.call(this, decisions);
+        });
+      const doRushUpdateAsync = jest.fn(async () => {
+        expect(await FileSystem.existsAsync(journal)).toBe(false);
+      });
+      try {
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, ['!a']);
+        expect(process.exitCode).toBe(0);
+        expect(JsonFile.parseString(atSave).allowBuilds).toEqual({ a: false });
+        // Replay a process stop immediately before or after the pnpm-config.json write.
+        await FileSystem.writeFileAsync(journal, atSave);
+        // Removing an unrelated approval must not make a saved denial pending again.
+        if (saved) {
+          await JsonFile.saveAsync({ ...config, globalAllowBuilds: { a: false } }, pnpmConfigFilename);
+        }
+        const retry = createParserForCommand(TEST_TEMP_FOLDER, 'approve-builds');
+        await RushPnpmCommandLineParser._runForTestingAsync(retry.parserOptions, [
+          retryApproval ? '--all' : '!a'
+        ]);
+        expect(process.exitCode).toBe(0);
+        expect(foundPending).toEqual([true, !saved]);
+        expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalAllowBuilds).toEqual({
+          ...(!saved && { old: true }),
+          a: !saved && retryApproval
+        });
+        expect(await FileSystem.existsAsync(journal)).toBe(false);
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it.each([
+    'approve-builds -sh',
+    'approve-builds --help=1',
+    'approve-builds -sv',
+    'patch-remove --help=1',
+    'approve-builds --all'
+  ])('does not sync stale generated settings when %s leaves them unchanged', async (command) => {
+    const [commandName, ...args] = command.split(' ');
+    await setPnpmVersionAsync('11.29.0');
+    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, commandName);
+    const original = await FileSystem.readFileAsync(pnpmConfigFilename);
+    await FileSystem.writeFileAsync(
+      `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`,
+      'allowBuilds: { old: true }\npatchedDependencies: { pkg: patches/old.patch }\n'
+    );
+    const doRushUpdateAsync = jest.fn();
+    const originalExitCode = process.exitCode;
+    const execute = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, args);
+      expect(process.exitCode).toBe(0);
+      expect(doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(await FileSystem.readFileAsync(pnpmConfigFilename)).toBe(original);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it.each(['-H', '--usage', '--version', '-v', '-h', '--help', '-?', '--help=true', '-hv', '--latest'])(
+    'preserves catalog edits when upgrade %s leaves the generated workspace unchanged',
+    async (arg) => {
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'upgrade');
+      const original = await FileSystem.readFileAsync(pnpmConfigFilename);
+      const folder = parserOptions.rushConfiguration.commonTempFolder;
+      await FileSystem.writeFileAsync(`${folder}/pnpm-workspace.yaml`, 'catalog: { react: ^17.0.0 }');
+      const doRushUpdateAsync = jest.fn();
+      const execute = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const originalExitCode = process.exitCode;
+      try {
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [arg]);
+        expect(process.exitCode).toBe(0);
+        expect(execute).toHaveBeenCalledWith(expect.objectContaining({ args: ['upgrade', arg] }));
+        expect(doRushUpdateAsync).not.toHaveBeenCalled();
+        expect(await FileSystem.readFileAsync(pnpmConfigFilename)).toBe(original);
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it.each([
+    ['up', 'succeeds'],
+    ['upgrade', 'succeeds'],
+    ['pm --no-color update --latest', 'succeeds'],
+    ['recursive --stream up --latest', 'succeeds'],
+    ['recursive -w true update', 'succeeds'],
+    ['with -w true current update', 'succeeds'],
+    ['update -- --help', 'succeeds'],
+    ['with current update', 'succeeds'],
+    ['recursive -F pkg up', 'fails with a missing lockfile']
+  ])('holds the lock through catalog sync for %s when the Rush update %s', async (command, outcome) => {
+    const [commandName, ...args] = command.split(' ');
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, commandName);
+    const folder: string = parserOptions.rushConfiguration.commonTempFolder;
+    Object.defineProperty(parserOptions.rushConfiguration, 'packageManagerToolVersion', { value: '11.29.0' });
+    const originalExitCode: typeof process.exitCode = process.exitCode;
+    const release = jest.spyOn(LockFile.prototype, 'release');
+    const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+    const execute: jest.Mock = jest.fn(async () => {
+      await FileSystem.writeFileAsync(`${folder}/pnpm-workspace.yaml`, 'catalog: { react: ^19.0.0 }');
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const missingLockfile: string = 'PNPM did not generate the shared workspace lockfile';
+    const doRushUpdateAsync = jest.fn(async () => {
+      expect(LockFile.tryAcquire(folder, 'rush')).toBeUndefined();
+      if (outcome !== 'succeeds') {
+        throw new Error(missingLockfile);
+      }
+    });
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, args);
+      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ args: command.split(' ') }));
+      expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+      expect(process.exitCode).toBe(outcome === 'succeeds' ? 0 : 1);
+      if (outcome !== 'succeeds') {
+        expect(error).toHaveBeenCalledWith(expect.stringContaining(missingLockfile));
+      }
+      // A subsequent daemon lease must invalidate its previous build results in both cases.
+      expect(release).toHaveBeenCalledWith(false);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
   });
 
   it('writes updated catalog versions from pnpm-workspace.yaml back to pnpm-config.json', async () => {
@@ -414,6 +990,63 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
   });
 
+  it.each([
+    'patch-commit',
+    'patch-remove',
+    'approve-builds',
+    'pm patch-commit',
+    'pm patch-remove',
+    'pm approve-builds',
+    'pm --silent approve-builds',
+    'pm --no-color approve-builds',
+    'pm --color=never -- approve-builds',
+    'pm --config.color=false -- patch-remove',
+    'approve-builds --loglevel -v',
+    'approve-builds --loglevel=-- esbuild --help',
+    'pm approve-builds --loglevel=--- esbuild --help',
+    'approve-builds --reporter=---- esbuild --help',
+    'pm approve-builds --loglevel --- esbuild --help',
+    'approve-builds --reporter --loglevel=--- esbuild --help',
+    'approve-builds esbuild --reporter=--loglevel --help',
+    'pm --reporter append-only patch-remove',
+    'with current pm approve-builds',
+    'with --silent current approve-builds --all',
+    'pm -w true approve-builds --all',
+    'pm --workspace-root false patch-remove',
+    'pm --loglevel -- approve-builds esbuild --help',
+    'pm -- approve-builds esbuild --help'
+  ])('rejects %s before invoking PNPM when the subspace only inherits its configuration', async (command) => {
+    const [commandName, ...args] = command.split(' ');
+    const rushConfiguration = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
+    Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: '11.29.0' });
+    const subspace = rushConfiguration.getSubspace('other-subspace');
+    const provider = new StringBufferTerminalProvider();
+    const originalExitCode = process.exitCode;
+    const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(
+        {
+          commandName,
+          rushConfiguration,
+          subspace,
+          terminal: new Terminal(provider),
+          doRushUpdateAsync: jest.fn()
+        },
+        args
+      );
+      expect(process.exitCode).toBe(1);
+      expect(provider.getErrorOutput()).toContain(
+        `rush-pnpm ${command.match(/approve-builds|patch-(?:commit|remove)/)![0]}`
+      );
+      expect(provider.getErrorOutput()).toContain('pnpm-config.json');
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
   it('writes to the common pnpm-config.json and warns about the other subspaces that use it', async () => {
     const ownPnpmConfigContent: string = await FileSystem.readFileAsync(OWN_PNPM_CONFIG_FILENAME);
 
@@ -434,7 +1067,15 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
       tools: { typescript: '~5.3.0' }
     };
     expect(await loadGlobalCatalogsAsync(COMMON_PNPM_CONFIG_FILENAME)).toEqual(expectedCatalogs);
-    expect(rushConfiguration.pnpmOptions.globalCatalogs).toEqual(expectedCatalogs);
+    // The follow-up "rush update" reloads the saved configuration.
+    expect(
+      JSON.parse(
+        JSON.stringify(
+          RushConfiguration.loadFromConfigurationFile(rushConfiguration.rushJsonFile).pnpmOptions
+            .globalCatalogs
+        )
+      )
+    ).toEqual(expectedCatalogs);
     expect(await FileSystem.readFileAsync(OWN_PNPM_CONFIG_FILENAME)).toEqual(ownPnpmConfigContent);
     expect(warningOutput).toContain('rush update --subspace other-subspace');
     expect(warningOutput).not.toContain('own-config-subspace');
@@ -453,6 +1094,44 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
       default: { react: '^18.0.0', foo: '~2.1.0' },
       tools: { typescript: '~5.3.0' }
     });
+  });
+
+  it('applies only native catalog edits on top of the current shared configuration', async () => {
+    const rushConfiguration = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
+    const subspace = rushConfiguration.getSubspace('other-subspace');
+    const filename = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+    const original = 'catalogs: { default: { react: ^17.0.0, foo: ~2.0.0 }, tools: { typescript: ~5.2.0 } }';
+    await FileSystem.writeFileAsync(filename, original, { ensureFolderExists: true });
+    const originalExitCode = process.exitCode;
+    const execute: jest.Mock = jest.fn(async () => {
+      await FileSystem.writeFileAsync(filename, original.replace('~2.0.0', '~2.1.0'));
+      // Someone else edits the configuration while PNPM is running.
+      const config = await JsonFile.loadAsync(COMMON_PNPM_CONFIG_FILENAME);
+      config.globalCatalogs.tools = { typescript: '~5.8.0', eslint: '^9.0.0' };
+      await JsonFile.saveAsync(config, COMMON_PNPM_CONFIG_FILENAME);
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(
+        {
+          commandName: 'up',
+          doRushUpdateAsync: jest.fn(),
+          rushConfiguration,
+          subspace,
+          terminal: new Terminal(new StringBufferTerminalProvider())
+        },
+        ['foo']
+      );
+      expect(process.exitCode).toBe(0);
+      expect(await loadGlobalCatalogsAsync(COMMON_PNPM_CONFIG_FILENAME)).toEqual({
+        default: { react: '^18.0.0', foo: '~2.1.0' },
+        tools: { typescript: '~5.8.0', eslint: '^9.0.0' }
+      });
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
   });
 
   it("writes to the subspace's own pnpm-config.json and reads PNPM's top-level default catalog", async () => {
@@ -474,8 +1153,17 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
 });
 
 describe(`${RushPnpmCommandLineParser.name} patch-commit patchedDependencies sync`, () => {
-  afterEach(() => {
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(POST_EXECUTE_TEST_FOLDER);
+    // PNPM writes the patch file that the mapping refers to.
+    await FileSystem.writeFileAsync(`${POST_EXECUTE_TEMP_FOLDER}/patches/lodash@4.17.21.patch`, 'patch\n', {
+      ensureFolderExists: true
+    });
+  });
+
+  afterEach(async () => {
     jest.restoreAllMocks();
+    await FileSystem.deleteFolderAsync(POST_EXECUTE_TEST_FOLDER);
   });
 
   it('reads patchedDependencies from pnpm-workspace.yaml for pnpm >= 11', async () => {
@@ -489,26 +1177,31 @@ describe(`${RushPnpmCommandLineParser.name} patch-commit patchedDependencies syn
       doRushUpdateAsync
     });
 
-    const workspaceYaml: string =
+    await FileSystem.writeFileAsync(
+      `${POST_EXECUTE_TEMP_FOLDER}/pnpm-workspace.yaml`,
       'packages:\n' +
-      '  - ../../app\n' +
-      'patchedDependencies:\n' +
-      '  lodash@4.17.21: patches/lodash@4.17.21.patch\n';
-    const readFileAsyncSpy: jest.SpyInstance = jest
-      .spyOn(FileSystem, 'readFileAsync')
-      .mockResolvedValue(workspaceYaml);
+        '  - ../../app\n' +
+        'patchedDependencies:\n' +
+        '  lodash@4.17.21: patches/lodash@4.17.21.patch\n'
+    );
     // If the code incorrectly read package.json for pnpm 11, it would pick up this sentinel value.
-    const jsonLoadSpy: jest.SpyInstance = jest
-      .spyOn(JsonFile, 'load')
-      .mockReturnValue({ pnpm: { patchedDependencies: { 'should-not-be-used@1.0.0': 'x.patch' } } });
+    await JsonFile.saveAsync(
+      { pnpm: { patchedDependencies: { 'should-not-be-used@1.0.0': 'x.patch' } } },
+      `${POST_EXECUTE_TEMP_FOLDER}/package.json`
+    );
+    const readFileAsyncSpy: jest.SpyInstance = jest.spyOn(FileSystem, 'readFileAsync');
+    const jsonLoadSpy: jest.SpyInstance = jest.spyOn(JsonFile, 'load');
 
     await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
 
-    expect(readFileAsyncSpy).toHaveBeenCalledWith(`${SUBSPACE_TEMP_FOLDER}/pnpm-workspace.yaml`);
+    expect(readFileAsyncSpy).toHaveBeenCalledWith(`${POST_EXECUTE_TEMP_FOLDER}/pnpm-workspace.yaml`);
     expect(jsonLoadSpy).not.toHaveBeenCalled();
     expect(updateGlobalPatchedDependencies).toHaveBeenCalledWith({
       'lodash@4.17.21': 'patches/lodash@4.17.21.patch'
     });
+    expect(await FileSystem.readFileAsync(`${POST_EXECUTE_PATCHES_FOLDER}/lodash@4.17.21.patch`)).toBe(
+      'patch\n'
+    );
     expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
   });
 
@@ -523,15 +1216,17 @@ describe(`${RushPnpmCommandLineParser.name} patch-commit patchedDependencies syn
       doRushUpdateAsync
     });
 
-    const readFileAsyncSpy: jest.SpyInstance = jest.spyOn(FileSystem, 'readFileAsync').mockResolvedValue('');
-    const jsonLoadSpy: jest.SpyInstance = jest.spyOn(JsonFile, 'load').mockReturnValue({
-      pnpm: { patchedDependencies: { 'lodash@4.17.21': 'patches/lodash@4.17.21.patch' } }
-    });
+    await JsonFile.saveAsync(
+      { pnpm: { patchedDependencies: { 'lodash@4.17.21': 'patches/lodash@4.17.21.patch' } } },
+      `${POST_EXECUTE_TEMP_FOLDER}/package.json`
+    );
+    const readFileAsyncSpy: jest.SpyInstance = jest.spyOn(FileSystem, 'readFileAsync');
+    const jsonLoadSpy: jest.SpyInstance = jest.spyOn(JsonFile, 'load');
 
     await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
 
-    expect(jsonLoadSpy).toHaveBeenCalledWith(`${SUBSPACE_TEMP_FOLDER}/package.json`);
-    expect(readFileAsyncSpy).not.toHaveBeenCalled();
+    expect(jsonLoadSpy).toHaveBeenCalledWith(`${POST_EXECUTE_TEMP_FOLDER}/package.json`);
+    expect(readFileAsyncSpy).not.toHaveBeenCalledWith(`${POST_EXECUTE_TEMP_FOLDER}/pnpm-workspace.yaml`);
     expect(updateGlobalPatchedDependencies).toHaveBeenCalledWith({
       'lodash@4.17.21': 'patches/lodash@4.17.21.patch'
     });

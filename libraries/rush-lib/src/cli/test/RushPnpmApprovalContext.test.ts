@@ -406,9 +406,14 @@ describe('rush-pnpm approve-builds repository inputs', () => {
   it('checks again between the two PNPM 10 saves and reports only the outstanding denial', async () => {
     const rename = fs.promises.rename;
     const { owner, error, doRushUpdateAsync } = await approveAsync(() => {
-      jest.spyOn(fs.promises, 'rename').mockImplementationOnce(async (from, to) => {
+      let changed: boolean = false;
+      jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
         await rename(from, to);
-        fs.appendFileSync(rushFile, '\n');
+        // The rollback journal records the intent before the first save
+        if (!changed && !String(to).includes('rush-pnpm-rollback.json')) {
+          changed = true;
+          fs.appendFileSync(rushFile, '\n');
+        }
       });
     }, true);
     expect(process.exitCode).toBe(1);
