@@ -2,6 +2,27 @@
   "name": "@rushstack/webpack5-localization-plugin",
   "entries": [
     {
+      "version": "0.16.37",
+      "tag": "@rushstack/webpack5-localization-plugin_v0.16.37",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/localization-utilities\" to `0.16.14`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.12`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.3`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.16.36",
       "tag": "@rushstack/webpack5-localization-plugin_v0.16.36",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",

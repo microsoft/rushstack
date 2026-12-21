@@ -1,6 +1,11 @@
 # Change Log - @rushstack/stream-collator
 
-This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+
+## 4.2.36
+Mon, 21 Dec 2026 01:01:45 GMT
+
+_Version update only_
 
 ## 4.2.35
 Tue, 15 Dec 2026 06:04:48 GMT
