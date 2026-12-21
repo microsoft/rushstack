@@ -4002,9 +4002,6 @@ importers:
       ajv-formats:
         specifier: ~3.0.1
         version: 3.0.1(ajv@8.20.0)
-      fs-extra:
-        specifier: ~11.3.0
-        version: 11.3.4
       import-lazy:
         specifier: ~4.0.0
         version: 4.0.0
@@ -4024,9 +4021,6 @@ importers:
       '@rushstack/problem-matcher':
         specifier: workspace:*
         version: link:../problem-matcher
-      '@types/fs-extra':
-        specifier: 7.0.0
-        version: 7.0.0
       '@types/jju':
         specifier: 1.4.1
         version: 1.4.1
@@ -11133,9 +11127,6 @@ packages:
 
   '@types/express@4.17.25':
     resolution: {integrity: sha512-dVd04UKsfpINUnK0yBoYHDF3xu7xVH4BuDotC/xGuycx4CgbP48X/KF/586bcObxT0HENHXEU8Nqtu6NR+eKhw==}
-
-  '@types/fs-extra@7.0.0':
-    resolution: {integrity: sha512-ndoMMbGyuToTy4qB6Lex/inR98nPiNHacsgMPvy+zqMLgSxbt8VtWpDArpGp69h1fEDQHn1KB+9DWD++wgbwYA==}
 
   '@types/glob@7.1.1':
     resolution: {integrity: sha512-1Bh06cbWJUHMC97acuD6UMG29nMt0Aqz1vF3guLfG+kHHJhy3AyohZFFxYk2f7Q1SQIrNwvncxAE0N/9s70F2w==}
@@ -28658,10 +28649,6 @@ snapshots:
       '@types/express-serve-static-core': 4.19.8
       '@types/qs': 6.15.0
       '@types/serve-static': 1.15.10
-
-  '@types/fs-extra@7.0.0':
-    dependencies:
-      '@types/node': 22.9.3
 
   '@types/glob@7.1.1':
     dependencies:

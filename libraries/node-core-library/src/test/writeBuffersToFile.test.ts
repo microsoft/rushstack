@@ -4,22 +4,20 @@
 const openHandle: jest.Mock<{}> = jest.fn();
 
 const closeSync: jest.Mock<{}> = jest.fn();
-const ensureDir: jest.Mock<{}> = jest.fn();
-const ensureDirSync: jest.Mock<{}> = jest.fn();
 const openSync: jest.Mock<{}> = jest.fn();
 const writevSync: jest.Mock<{}> = jest.fn();
 
-jest.mock('fs-extra', () => {
+jest.mock('node:fs', () => {
   return {
+    ...jest.requireActual('node:fs'),
     closeSync,
-    ensureDir,
-    ensureDirSync,
     openSync,
     writevSync
   };
 });
 jest.mock('node:fs/promises', () => {
   return {
+    ...jest.requireActual('node:fs/promises'),
     open: openHandle
   };
 });
