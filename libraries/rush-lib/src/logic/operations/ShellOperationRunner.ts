@@ -212,7 +212,7 @@ export class ShellOperationRunner implements IOperationRunner {
     rushProject: RushConfigurationProject,
     kind: ICommandExecution['kind'],
     commandToRun: string,
-    lifecycleEvent?: string
+    lifecycleEvent: string | undefined
   ): Promise<OperationStatus> {
     let hasWarningOrError: boolean = false;
 

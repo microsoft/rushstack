@@ -840,6 +840,13 @@ function _createEnvironmentForRushCommand(options: ICreateEnvironmentForRushComm
       continue;
     }
 
+    // If Rush itself was invoked inside a lifecycle script, these describe that parent script and its package.json,
+    // not the command that Rush is running, and tools such as wireit combine them. A command that is a package.json
+    // script gets `npm_lifecycle_event` set explicitly below; others see no value rather than a misleading one.
+    if (/^npm_(lifecycle|package)_/i.test(normalizedKey)) {
+      continue;
+    }
+
     // RUSH_DAEMON* variables only route a client to the daemon and configure the daemon host. Project
     // tooling never reads them, and a Rush release that predates the daemon rejects them as unknown
     // RUSH_* variables, which breaks tools that start their own copy of Rush.

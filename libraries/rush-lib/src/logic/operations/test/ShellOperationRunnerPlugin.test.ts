@@ -365,13 +365,26 @@ describe(ShellOperationRunnerPlugin.name, () => {
   });
 
   it.each([
-    [false, ['node build.js', 'node build.js'], ['_phase:build', '_phase:build']],
-    [true, ['node build.js', 'node build.js --incremental'], ['_phase:build', '_phase:build:incremental']]
+    [false, undefined, ['node build.js', 'node build.js'], ['_phase:build', '_phase:build']],
+    [
+      true,
+      undefined,
+      ['node build.js', 'node build.js --incremental'],
+      ['_phase:build', '_phase:build:incremental']
+    ],
+    // A shellCommand is not a package.json script, so there is no event to report
+    [true, 'node custom.js', ['node custom.js', 'node custom.js'], [undefined, undefined]]
   ])(
-    'runs the :incremental script for a repeated operation only in watch mode (isWatch: %s)',
-    async (isWatch: boolean, expectedCommands: string[], expectedLifecycleEvents: string[]) => {
+    'runs the :incremental script for a repeated operation only in watch mode (isWatch: %s, shellCommand: %s)',
+    async (
+      isWatch: boolean,
+      shellCommand: string | undefined,
+      expectedCommands: string[],
+      expectedLifecycleEvents: (string | undefined)[]
+    ) => {
       const phase: IPhase = {
         name: '_phase:build',
+        shellCommand,
         isSynthetic: false,
         missingScriptBehavior: 'error',
         allowWarningsOnSuccess: false,
