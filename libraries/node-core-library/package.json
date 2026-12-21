@@ -43,7 +43,6 @@
     "_phase:test": "heft run --only test -- --clean"
   },
   "dependencies": {
-    "fs-extra": "~11.3.0",
     "import-lazy": "~4.0.0",
     "jju": "~1.4.0",
     "resolve": "~1.22.1",
@@ -55,7 +54,6 @@
   "devDependencies": {
     "@rushstack/heft": "1.3.4",
     "@rushstack/problem-matcher": "workspace:*",
-    "@types/fs-extra": "7.0.0",
     "@types/jju": "1.4.1",
     "@types/resolve": "1.20.2",
     "@types/semver": "7.7.1",
