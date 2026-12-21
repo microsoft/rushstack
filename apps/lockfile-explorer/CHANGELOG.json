@@ -2,6 +2,27 @@
   "name": "@rushstack/lockfile-explorer",
   "entries": [
     {
+      "version": "2.2.37",
+      "tag": "@rushstack/lockfile-explorer_v2.2.37",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.12`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.22`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.3`"
+          }
+        ]
+      }
+    },
+    {
       "version": "2.2.36",
       "tag": "@rushstack/lockfile-explorer_v2.2.36",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",
