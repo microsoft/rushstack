@@ -2,6 +2,21 @@
   "name": "@rushstack/ts-command-line",
   "entries": [
     {
+      "version": "5.3.22",
+      "tag": "@rushstack/ts-command-line_v5.3.22",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.12`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "5.3.21",
       "tag": "@rushstack/ts-command-line_v5.3.21",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",

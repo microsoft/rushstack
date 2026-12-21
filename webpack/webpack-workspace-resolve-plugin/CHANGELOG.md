@@ -1,6 +1,11 @@
 # Change Log - @rushstack/webpack-workspace-resolve-plugin
 
-This log was last generated on Fri, 18 Dec 2026 12:01:13 GMT and should not be manually modified.
+This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+
+## 0.7.1
+Mon, 21 Dec 2026 01:01:45 GMT
+
+_Version update only_
 
 ## 0.7.0
 Fri, 18 Dec 2026 12:01:13 GMT
