@@ -16,7 +16,7 @@
 
 /******/ (() => { // webpackBootstrap
 /******/ 	"use strict";
-var __webpack_exports__ = {};
+let __webpack_exports__ = {};
 /*!***************************************************************!*\
   !*** ./lib-intermediate-esm/scripts/install-run-rush-pnpm.js ***!
   \***************************************************************/
