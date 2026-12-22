@@ -68,8 +68,8 @@ export class RushMigrateProjectTool extends BaseTool {
     targetProjectPath
   }: {
     projectName: string;
-    targetProjectPath: string;
-    targetSubspaceName: string;
+    targetProjectPath?: string;
+    targetSubspaceName?: string;
   }): Promise<CallToolResult> {
     const rushConfiguration: RushConfiguration = await getRushConfiguration();
     const project: RushConfigurationProject | undefined = rushConfiguration.getProjectByName(projectName);
@@ -84,8 +84,12 @@ export class RushMigrateProjectTool extends BaseTool {
     const rootPath: string = this.#rushWorkspacePath;
     const sourceProjectSubspaceName: string = project.subspace.subspaceName;
     const sourceProjectPath: string = project.projectFolder;
-    const destinationPath: string = path.resolve(rootPath, targetProjectPath);
-    const subspacehasOnlyOneProject: boolean = project.subspace.getProjects().length === 1;
+    const destinationPath: string = targetProjectPath
+      ? path.resolve(rootPath, targetProjectPath)
+      : sourceProjectPath;
+    const destinationSubspaceName: string = targetSubspaceName || sourceProjectSubspaceName;
+    const subspaceChanged: boolean = destinationSubspaceName !== sourceProjectSubspaceName;
+    const subspacehasOnlyOneProject: boolean = subspaceChanged && project.subspace.getProjects().length === 1;
 
     // 1. Remove source subspace folder
     if (subspacehasOnlyOneProject) {
@@ -94,41 +98,49 @@ export class RushMigrateProjectTool extends BaseTool {
     }
 
     // 2. Move project to target subspace
-    await FileSystem.moveAsync({
-      sourcePath: sourceProjectPath,
-      destinationPath
-    });
+    if (destinationPath !== sourceProjectPath) {
+      await FileSystem.moveAsync({
+        sourcePath: sourceProjectPath,
+        destinationPath
+      });
+    }
 
     // 3. Update rush configuration
     await this.#modifyAndSaveRushConfigurationAsync(rushConfiguration, (projects) => {
       const projectIndex: number = projects.findIndex(({ packageName }) => packageName === projectName);
       projects[projectIndex] = {
         ...projects[projectIndex],
-        subspaceName: targetSubspaceName,
+        ...(subspaceChanged ? { subspaceName: destinationSubspaceName } : {}),
         projectFolder: path.relative(rootPath, destinationPath)
       };
       return projects;
     });
 
     // 4. Update `subspaces.json`
-    await this.#modifyAndSaveSubspaceJsonFileAsync(rushConfiguration, (subspaceNames) => {
-      if (subspacehasOnlyOneProject) {
-        subspaceNames.splice(subspaceNames.indexOf(sourceProjectSubspaceName), 1);
-      }
-      if (!subspaceNames.includes(targetSubspaceName)) {
-        subspaceNames.push(targetSubspaceName);
-      }
-      return subspaceNames;
-    });
+    if (subspaceChanged) {
+      await this.#modifyAndSaveSubspaceJsonFileAsync(rushConfiguration, (subspaceNames) => {
+        if (subspacehasOnlyOneProject) {
+          subspaceNames.splice(subspaceNames.indexOf(sourceProjectSubspaceName), 1);
+        }
+        if (!subspaceNames.includes(destinationSubspaceName)) {
+          subspaceNames.push(destinationSubspaceName);
+        }
+        return subspaceNames;
+      });
+    }
+
+    const updateCommand: string = rushConfiguration.subspacesFeatureEnabled
+      ? `rush update --subspace ${destinationSubspaceName}`
+      : 'rush update';
 
     return {
       content: [
         {
           type: 'text',
           text:
-            `Project "${projectName}" migrated to subspace "${targetSubspaceName}" successfully. ` +
-            `You can ask whether the user wants to run "rush update --subspace ${targetSubspaceName}" to update the project. ` +
-            `If the user says "yes", you can run "rush update --subspace ${targetSubspaceName}" directly for them.`
+            `Project "${projectName}" migrated to subspace "${destinationSubspaceName}" successfully. ` +
+            `You can ask whether the user wants to run "${updateCommand}" to update the project. ` +
+            `If the user says "yes", you can run "${updateCommand}" directly for them.`
         }
       ]
     };
