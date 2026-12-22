@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { FileSystem } from '@rushstack/node-core-library';
+
 import type { IChangelog } from '../../api/Changelog';
 import { ChangeType } from '../../api/ChangeManagement';
 import { RushConfiguration } from '../../api/RushConfiguration';
@@ -265,6 +267,33 @@ describe(ChangelogGenerator.updateIndividualChangelog.name, () => {
     actualResult.entries[0].date = undefined;
 
     expect(actualResult).toEqual(expectedResult);
+  });
+
+  it('includes none comments alongside patches in Markdown for an individually versioned project', () => {
+    const projectFolder: string = `${__dirname}/temp/${ChangelogGenerator.name}`;
+    FileSystem.ensureEmptyFolder(projectFolder);
+    try {
+      ChangelogGenerator.updateIndividualChangelog(
+        {
+          packageName: 'a',
+          newVersion: '1.0.1',
+          changeType: ChangeType.patch,
+          changes: [
+            { packageName: 'a', changeType: ChangeType.none, comment: 'Update documentation' },
+            { packageName: 'a', changeType: ChangeType.patch, comment: 'Fix a bug' }
+          ]
+        },
+        projectFolder,
+        true,
+        rushConfiguration
+      );
+
+      const markdown: string = FileSystem.readFile(`${projectFolder}/CHANGELOG.md`);
+      expect(markdown).toContain('### Patches\n\n- Fix a bug');
+      expect(markdown).toContain('### Updates\n\n- Update documentation');
+    } finally {
+      FileSystem.deleteFolder(projectFolder);
+    }
   });
 
   it('skip empty comment', () => {

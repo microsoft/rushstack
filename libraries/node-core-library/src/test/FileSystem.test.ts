@@ -4,14 +4,76 @@
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
-import fsx from 'fs-extra';
 
 import { Async } from '../Async';
-import { FileSystem } from '../FileSystem';
+import {
+  AlreadyExistsBehavior,
+  FileSystem,
+  type IFileSystemCopyFileOptions,
+  type IFileSystemCopyFilesOptions,
+  type IFileSystemMoveOptions
+} from '../FileSystem';
 import { PosixModeBits } from '../PosixModeBits';
 
 // Use a deterministic path inside the project's output folder for temp files
 const testTempFolder: string = `${__dirname}/temp`;
+
+const copyFileOperations: ReadonlyArray<{
+  operationName: string;
+  runAsync: (options: IFileSystemCopyFileOptions) => Promise<void>;
+}> = [
+  {
+    operationName: FileSystem.copyFile.name,
+    runAsync: async (options) => {
+      FileSystem.copyFile(options);
+    }
+  },
+  {
+    operationName: FileSystem.copyFileAsync.name,
+    runAsync: async (options) => {
+      await FileSystem.copyFileAsync(options);
+    }
+  }
+];
+
+const copyFilesOperations: ReadonlyArray<{
+  operationName: string;
+  runAsync: (options: IFileSystemCopyFilesOptions) => Promise<void>;
+}> = [
+  {
+    operationName: FileSystem.copyFiles.name,
+    runAsync: async (options) => {
+      FileSystem.copyFiles(options);
+    }
+  },
+  {
+    operationName: FileSystem.copyFilesAsync.name,
+    runAsync: async (options) => {
+      await FileSystem.copyFilesAsync(options);
+    }
+  }
+];
+
+const moveOperations: ReadonlyArray<{
+  operationName: string;
+  isAsync: boolean;
+  runAsync: (options: IFileSystemMoveOptions) => Promise<void>;
+}> = [
+  {
+    operationName: FileSystem.move.name,
+    isAsync: false,
+    runAsync: async (options) => {
+      FileSystem.move(options);
+    }
+  },
+  {
+    operationName: FileSystem.moveAsync.name,
+    isAsync: true,
+    runAsync: async (options) => {
+      await FileSystem.moveAsync(options);
+    }
+  }
+];
 
 function createDeletionError(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`${code}: deletion failed`), {
@@ -65,6 +127,233 @@ describe(FileSystem.name, () => {
       } catch (error) {
         expect(FileSystem.isErrnoException(error)).toBe(true);
       }
+    });
+  });
+
+  describe.each(copyFileOperations)('$operationName', ({ operationName, runAsync }) => {
+    const tempDir: string = `${testTempFolder}/${operationName}`;
+
+    beforeEach(() => {
+      FileSystem.ensureFolder(tempDir);
+    });
+
+    afterEach(() => {
+      FileSystem.deleteFolder(tempDir);
+    });
+
+    test('copies a file and creates missing destination folders', async () => {
+      const sourcePath: string = `${tempDir}/source.txt`;
+      const destinationPath: string = `${tempDir}/nested/destination.txt`;
+      FileSystem.writeFile(sourcePath, 'contents');
+
+      await expect(runAsync({ sourcePath, destinationPath })).resolves.toBeUndefined();
+
+      expect(FileSystem.readFile(destinationPath)).toBe('contents');
+    });
+
+    test('overwrites an existing destination by default', async () => {
+      const sourcePath: string = `${tempDir}/source.txt`;
+      const destinationPath: string = `${tempDir}/destination.txt`;
+      FileSystem.writeFile(sourcePath, 'new');
+      FileSystem.writeFile(destinationPath, 'old');
+
+      await expect(runAsync({ sourcePath, destinationPath })).resolves.toBeUndefined();
+
+      expect(FileSystem.readFile(destinationPath)).toBe('new');
+    });
+
+    test('ignores an existing destination when requested', async () => {
+      const sourcePath: string = `${tempDir}/source.txt`;
+      const destinationPath: string = `${tempDir}/destination.txt`;
+      FileSystem.writeFile(sourcePath, 'new');
+      FileSystem.writeFile(destinationPath, 'old');
+
+      await expect(
+        runAsync({
+          sourcePath,
+          destinationPath,
+          alreadyExistsBehavior: AlreadyExistsBehavior.Ignore
+        })
+      ).resolves.toBeUndefined();
+
+      expect(FileSystem.readFile(destinationPath)).toBe('old');
+    });
+
+    test('reports an existing destination when requested', async () => {
+      const sourcePath: string = `${tempDir}/source.txt`;
+      const destinationPath: string = `${tempDir}/destination.txt`;
+      FileSystem.writeFile(sourcePath, 'new');
+      FileSystem.writeFile(destinationPath, 'old');
+
+      await expect(
+        runAsync({
+          sourcePath,
+          destinationPath,
+          alreadyExistsBehavior: AlreadyExistsBehavior.Error
+        })
+      ).rejects.toThrow();
+
+      expect(FileSystem.readFile(destinationPath)).toBe('old');
+    });
+
+    test('rejects a folder source', async () => {
+      const sourcePath: string = `${tempDir}/source`;
+      FileSystem.ensureFolder(sourcePath);
+
+      await expect(runAsync({ sourcePath, destinationPath: `${tempDir}/destination` })).rejects.toThrow(
+        /expects a file object/
+      );
+    });
+  });
+
+  describe.each(copyFilesOperations)('$operationName', ({ operationName, runAsync }) => {
+    const tempDir: string = `${testTempFolder}/${operationName}`;
+
+    beforeEach(() => {
+      FileSystem.ensureFolder(tempDir);
+    });
+
+    afterEach(() => {
+      FileSystem.deleteFolder(tempDir);
+    });
+
+    test('recursively copies filtered files and preserves timestamps', async () => {
+      const sourcePath: string = `${tempDir}/source`;
+      const destinationPath: string = `${tempDir}/destination`;
+      const includedPath: string = `${sourcePath}/included.txt`;
+      const sourceTime: Date = new Date('2020-01-02T03:04:05.000Z');
+      FileSystem.ensureFolder(`${sourcePath}/excluded`);
+      FileSystem.writeFile(includedPath, 'included');
+      FileSystem.writeFile(`${sourcePath}/excluded/ignored.txt`, 'ignored');
+      fs.utimesSync(includedPath, sourceTime, sourceTime);
+
+      await expect(
+        runAsync({
+          sourcePath,
+          destinationPath,
+          preserveTimestamps: true,
+          filter: (itemPath) => path.basename(itemPath) !== 'excluded'
+        })
+      ).resolves.toBeUndefined();
+
+      expect(FileSystem.readFile(`${destinationPath}/included.txt`)).toBe('included');
+      expect(FileSystem.exists(`${destinationPath}/excluded`)).toBe(false);
+      expect(
+        Math.abs(
+          FileSystem.getStatistics(`${destinationPath}/included.txt`).mtime.getTime() - sourceTime.getTime()
+        )
+      ).toBeLessThan(1000);
+    });
+  });
+
+  test('copyFilesAsync supports an asynchronous filter', async () => {
+    const tempDir: string = `${testTempFolder}/copyFilesAsyncFilter`;
+    const sourcePath: string = `${tempDir}/source`;
+    const destinationPath: string = `${tempDir}/destination`;
+    FileSystem.writeFile(`${sourcePath}/include.txt`, 'include', { ensureFolderExists: true });
+    FileSystem.writeFile(`${sourcePath}/exclude.txt`, 'exclude');
+    const filterAsync: (itemPath: string) => Promise<boolean> = async (itemPath) => {
+      return path.basename(itemPath) !== 'exclude.txt';
+    };
+
+    try {
+      await expect(
+        FileSystem.copyFilesAsync({
+          sourcePath,
+          destinationPath,
+          filter: filterAsync
+        })
+      ).resolves.toBeUndefined();
+
+      expect(FileSystem.exists(`${destinationPath}/include.txt`)).toBe(true);
+      expect(FileSystem.exists(`${destinationPath}/exclude.txt`)).toBe(false);
+    } finally {
+      FileSystem.deleteFolder(tempDir);
+    }
+  });
+
+  describe.each(moveOperations)('$operationName', ({ operationName, isAsync, runAsync }) => {
+    const tempDir: string = `${testTempFolder}/${operationName}`;
+
+    beforeEach(() => {
+      FileSystem.ensureFolder(tempDir);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      FileSystem.deleteFolder(tempDir);
+    });
+
+    test('moves a file and creates missing destination folders', async () => {
+      const sourcePath: string = `${tempDir}/source.txt`;
+      const destinationPath: string = `${tempDir}/nested/destination.txt`;
+      FileSystem.writeFile(sourcePath, 'contents');
+
+      await expect(runAsync({ sourcePath, destinationPath })).resolves.toBeUndefined();
+
+      expect(FileSystem.exists(sourcePath)).toBe(false);
+      expect(FileSystem.readFile(destinationPath)).toBe('contents');
+    });
+
+    test('overwrites an existing destination by default', async () => {
+      const sourcePath: string = `${tempDir}/source.txt`;
+      const destinationPath: string = `${tempDir}/destination.txt`;
+      FileSystem.writeFile(sourcePath, 'new');
+      FileSystem.writeFile(destinationPath, 'old');
+
+      await expect(runAsync({ sourcePath, destinationPath })).resolves.toBeUndefined();
+
+      expect(FileSystem.readFile(destinationPath)).toBe('new');
+    });
+
+    test('does not overwrite an existing destination when requested', async () => {
+      const sourcePath: string = `${tempDir}/source.txt`;
+      const destinationPath: string = `${tempDir}/destination.txt`;
+      FileSystem.writeFile(sourcePath, 'new');
+      FileSystem.writeFile(destinationPath, 'old');
+
+      await expect(runAsync({ sourcePath, destinationPath, overwrite: false })).rejects.toThrow(
+        /dest already exists/
+      );
+
+      expect(FileSystem.readFile(sourcePath)).toBe('new');
+      expect(FileSystem.readFile(destinationPath)).toBe('old');
+    });
+
+    test('rejects moving to the same path', async () => {
+      const sourcePath: string = `${tempDir}/source.txt`;
+      FileSystem.writeFile(sourcePath, 'contents');
+
+      await expect(runAsync({ sourcePath, destinationPath: sourcePath })).rejects.toThrow(
+        /must not be the same/
+      );
+
+      expect(FileSystem.readFile(sourcePath)).toBe('contents');
+    });
+
+    test('falls back to copying and deleting for cross-device moves', async () => {
+      const sourcePath: string = `${tempDir}/source`;
+      const destinationPath: string = `${tempDir}/destination`;
+      FileSystem.writeFile(`${sourcePath}/child.txt`, 'contents', { ensureFolderExists: true });
+      const error: NodeJS.ErrnoException = Object.assign(new Error('cross-device rename'), {
+        code: 'EXDEV',
+        errno: -1,
+        syscall: 'rename',
+        path: sourcePath,
+        dest: destinationPath
+      });
+      if (isAsync) {
+        jest.spyOn(fsPromises, 'rename').mockRejectedValueOnce(error);
+      } else {
+        jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+          throw error;
+        });
+      }
+
+      await expect(runAsync({ sourcePath, destinationPath })).resolves.toBeUndefined();
+
+      expect(FileSystem.exists(sourcePath)).toBe(false);
+      expect(FileSystem.readFile(`${destinationPath}/child.txt`)).toBe('contents');
     });
   });
 
@@ -193,7 +482,7 @@ describe(FileSystem.name, () => {
       const permError: NodeJS.ErrnoException = Object.assign(new Error('EACCES: permission denied'), {
         code: 'EACCES'
       });
-      const spy: jest.SpyInstance = jest.spyOn(fsx, 'readdirSync').mockImplementationOnce(() => {
+      const spy: jest.SpyInstance = jest.spyOn(fs, 'readdirSync').mockImplementationOnce(() => {
         throw permError;
       });
 
@@ -255,7 +544,7 @@ describe(FileSystem.name, () => {
       const permError: NodeJS.ErrnoException = Object.assign(new Error('EACCES: permission denied'), {
         code: 'EACCES'
       });
-      const spy: jest.SpyInstance = jest.spyOn(fsx, 'readdir').mockRejectedValueOnce(permError);
+      const spy: jest.SpyInstance = jest.spyOn(fsPromises, 'readdir').mockRejectedValueOnce(permError);
 
       try {
         await expect(FileSystem.ensureEmptyFolderAsync(tempDir)).rejects.toThrow(/EACCES/);
@@ -319,7 +608,7 @@ describe(FileSystem.name, () => {
       jest.spyOn(Async, 'sleepAsync').mockImplementation(async (delay) => {
         sleeps.push(delay);
       });
-      readSpy = isAsync ? jest.spyOn(fsx, 'readdir') : jest.spyOn(fsx, 'readdirSync');
+      readSpy = isAsync ? jest.spyOn(fsPromises, 'readdir') : jest.spyOn(fs, 'readdirSync');
       readSpy.mockImplementation(() => (isAsync ? Promise.resolve(['child']) : ['child']));
       rmSpy = isAsync ? jest.spyOn(fsPromises, 'rm') : jest.spyOn(fs, 'rmSync');
       rmSpy.mockImplementation(() => (isAsync ? Promise.resolve() : undefined));
@@ -414,7 +703,8 @@ describe(FileSystem.name, () => {
     const [started, signalStarted] = Async.getSignal();
     const [firstDelete, , rejectFirst] = Async.getSignal();
     const [otherDeletes, resolveOthers] = Async.getSignal();
-    jest.spyOn(fsx, 'readdir').mockImplementation(async () => Array.from({ length: 20 }, (v, i) => `c${i}`));
+    const readSpy: jest.SpyInstance = jest.spyOn(fsPromises, 'readdir');
+    readSpy.mockImplementation(async () => Array.from({ length: 20 }, (v, i) => `c${i}`));
     let startedDeletes: number = 0;
     const rmSpy: jest.SpyInstance = jest.spyOn(fsPromises, 'rm').mockImplementation(() => {
       if (++startedDeletes === 10) {

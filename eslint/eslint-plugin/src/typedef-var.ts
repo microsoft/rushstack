@@ -50,11 +50,16 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
           return;
         }
 
+        let { init } = node;
+        while (init?.type === AST_NODE_TYPES.TSSatisfiesExpression) {
+          init = init.expression;
+        }
+
         if (
-          node.init?.type === AST_NODE_TYPES.TSAsExpression &&
-          node.init.typeAnnotation.type === AST_NODE_TYPES.TSTypeReference &&
-          node.init.typeAnnotation.typeName.type === AST_NODE_TYPES.Identifier &&
-          node.init.typeAnnotation.typeName.name === 'const'
+          init?.type === AST_NODE_TYPES.TSAsExpression &&
+          init.typeAnnotation.type === AST_NODE_TYPES.TSTypeReference &&
+          init.typeAnnotation.typeName.type === AST_NODE_TYPES.Identifier &&
+          init.typeAnnotation.typeName.name === 'const'
         ) {
           // An `as const` type declaration was provided
           return;

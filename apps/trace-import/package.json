@@ -1,6 +1,6 @@
 {
   "name": "@rushstack/trace-import",
-  "version": "0.7.35",
+  "version": "0.7.36",
   "description": "CLI tool for understanding how require() and \"import\" statements get resolved",
   "repository": {
     "type": "git",
@@ -27,7 +27,7 @@
     "@rushstack/ts-command-line": "workspace:*",
     "resolve": "~1.22.1",
     "semver": "~7.7.4",
-    "typescript": "~5.8.2"
+    "typescript": "~5.9.3"
   },
   "devDependencies": {
     "@rushstack/heft": "workspace:*",

@@ -1,6 +1,6 @@
 {
   "name": "@rushstack/zipsync",
-  "version": "0.3.35",
+  "version": "0.3.36",
   "description": "CLI tool for creating and extracting ZIP archives with intelligent filesystem synchronization",
   "repository": {
     "type": "git",
@@ -24,7 +24,7 @@
   "dependencies": {
     "@rushstack/terminal": "workspace:*",
     "@rushstack/ts-command-line": "workspace:*",
-    "typescript": "~5.8.2",
+    "typescript": "~5.9.3",
     "@rushstack/lookup-by-path": "workspace:*"
   },
   "devDependencies": {

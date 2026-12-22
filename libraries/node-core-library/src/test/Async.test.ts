@@ -711,6 +711,30 @@ describe(Async.name, () => {
       expect(sleepSpy).toHaveBeenLastCalledWith(5);
     });
 
+    it('Uses shouldRetry to control retries and reports the retry count', async () => {
+      const error: Error = new Error('error');
+      const shouldRetry: jest.MockedFunction<(error: unknown, retryCount: number) => boolean> = jest
+        .fn()
+        .mockReturnValueOnce(true)
+        .mockReturnValueOnce(false);
+
+      let attemptCount: number = 0;
+      await expect(
+        Async.runWithRetriesAsync({
+          action: () => {
+            attemptCount++;
+            throw error;
+          },
+          maxRetries: 3,
+          shouldRetry
+        })
+      ).rejects.toBe(error);
+
+      expect(attemptCount).toBe(2);
+      expect(shouldRetry).toHaveBeenNthCalledWith(1, error, 0);
+      expect(shouldRetry).toHaveBeenNthCalledWith(2, error, 1);
+    });
+
     describe('allowOversubscription=false operations', () => {
       it.each([
         {

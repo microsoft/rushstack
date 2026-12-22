@@ -2,6 +2,21 @@
   "name": "@rushstack/heft-config-file",
   "entries": [
     {
+      "version": "0.20.22",
+      "tag": "@rushstack/heft-config-file_v0.20.22",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.12`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.20.21",
       "tag": "@rushstack/heft-config-file_v0.20.21",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",

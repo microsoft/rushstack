@@ -2,6 +2,30 @@
   "name": "@rushstack/heft-webpack4-plugin",
   "entries": [
     {
+      "version": "1.2.37",
+      "tag": "@rushstack/heft-webpack4-plugin_v1.2.37",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/debug-certificate-manager\" to `1.7.37`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.12`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `^1.4.2` to `1.4.3`"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.2.36",
       "tag": "@rushstack/heft-webpack4-plugin_v1.2.36",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",
