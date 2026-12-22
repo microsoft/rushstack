@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { rename } from 'node:fs/promises';
 
 import { FileSystem, JsonFile, JsonSchema, Path } from '@rushstack/node-core-library';
 
@@ -127,5 +128,6 @@ export async function saveTypingsGeneratorStateAsync(
   const serialized: ISerializedState = { version: 1, inputs: Object.fromEntries(serializedInputs) };
   const temporaryPath: string = `${stateFilePath}.tmp`;
   await JsonFile.saveAsync(serialized, temporaryPath, { ensureFolderExists: true });
-  await FileSystem.moveAsync({ sourcePath: temporaryPath, destinationPath: stateFilePath });
+  // FileSystem.moveAsync removes the destination first; rename must preserve the old state on failure.
+  await rename(temporaryPath, stateFilePath);
 }

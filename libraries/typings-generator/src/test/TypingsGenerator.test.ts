@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { promises as fs } from 'node:fs';
 
 import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
@@ -163,6 +164,33 @@ describe(TypingsGenerator.name, () => {
     expect(calls.sort()).toEqual([INPUT, OTHER, RENAMED].map((input) => `${input}.sized`).sort());
     await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/${INPUT}.d.ts`)).resolves.toBe(false);
     await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/${INPUT}.sized.d.ts`)).resolves.toBe(true);
+  });
+
+  it('passes slash-normalized inputs to mapping callbacks during enumeration and emission', async () => {
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      getTypingsRelativePath: (input) => `flat/${input.split('/').pop()}.d.ts`,
+      getAdditionalOutputFiles: () => []
+    });
+    const expected: string[] = generator.getOutputFilePaths(INPUT);
+    expect(generator.getOutputFilePaths(INPUT.replace(/\//g, '\\'))).toEqual(expected);
+    await generator.generateTypingsAsync([INPUT]);
+    for (const file of expected) {
+      await expect(FileSystem.existsAsync(file)).resolves.toBe(true);
+    }
+  });
+
+  it('preserves the previous ownership file when atomic replacement fails', async () => {
+    const generator: TypingsGenerator<false> = createGenerator();
+    await generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+    const files: string[] = [statePath(), ...generator.getOutputFilePaths(INPUT)];
+    const before: unknown[] = await snapshotAsync(files);
+    calls = [];
+    jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('Atomic replacement failed'));
+    await expect(
+      generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() })
+    ).rejects.toThrow('Atomic replacement failed');
+    await expect(snapshotAsync(files)).resolves.toEqual(before);
+    expect(calls).toEqual([]);
   });
 
   it('removes previously emitted maps when the parser stops providing mappings', async () => {

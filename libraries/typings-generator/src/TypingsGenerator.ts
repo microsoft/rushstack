@@ -759,7 +759,7 @@ export class TypingsGenerator<TFileContents = string> {
   *#getTypingsFilePaths(relativePath: string): Iterable<string> {
     const { generatedTsFolder, secondaryGeneratedTsFolders, getTypingsRelativePath } = this._options;
     const dtsFilename: string = getTypingsRelativePath
-      ? normalizeInputFilePath(getTypingsRelativePath(relativePath))
+      ? normalizeInputFilePath(getTypingsRelativePath(Path.convertToSlashes(relativePath)))
       : `${relativePath}.d.ts`;
     if (getTypingsRelativePath && !dtsFilename.endsWith('.d.ts')) {
       throw new Error(`Mapped typings path "${dtsFilename}" must end in ".d.ts"`);
