@@ -72,6 +72,7 @@ export interface ITypingsGeneratorBaseOptions {
     generateDeclarationMaps?: boolean;
     // (undocumented)
     generatedTsFolder: string;
+    getTypingsRelativePath?: (relativePath: string) => string;
     // (undocumented)
     globsToIgnore?: string[];
     // (undocumented)
@@ -104,6 +105,13 @@ export interface ITypingsGeneratorOptionsWithoutReadFile<TTypingsResult = string
     parseAndGenerateTypings: (fileContents: TFileContents, filePath: string, relativePath: string) => TTypingsResult | Promise<TTypingsResult>;
 }
 
+// @public
+export interface ITypingsGeneratorReconcileOptions {
+    changedFilePaths?: readonly string[];
+    inputFilePaths: readonly string[];
+    stateFilePath: string;
+}
+
 // @public (undocumented)
 export type ReadFile<TFileContents = string> = (filePath: string, relativePath: string) => Promise<TFileContents> | TFileContents;
 
@@ -121,12 +129,12 @@ export class TypingsGenerator<TFileContents = string> {
     constructor(options: TFileContents extends string ? ITypingsGeneratorOptions<string | IGeneratedTypings | undefined, TFileContents> : never);
     constructor(options: ITypingsGeneratorOptionsWithCustomReadFile<string | IGeneratedTypings | undefined, TFileContents>);
     generateTypingsAsync(relativeFilePaths?: string[]): Promise<void>;
-    // (undocumented)
     getOutputFilePaths(relativePath: string): string[];
     readonly ignoredFileGlobs: readonly string[];
     readonly inputFileGlob: string;
     // (undocumented)
     protected readonly _options: ITypingsGeneratorOptionsWithCustomReadFile<string | IGeneratedTypings | undefined, TFileContents>;
+    reconcileTypingsAsync(options: ITypingsGeneratorReconcileOptions): Promise<void>;
     registerDependency(consumer: string, rawDependency: string): void;
     // (undocumented)
     runWatcherAsync(): Promise<void>;

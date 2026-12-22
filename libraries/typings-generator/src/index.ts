@@ -15,6 +15,7 @@ export {
   type ReadFile,
   type IGeneratedTypings,
   type ITypingsGeneratorBaseOptions,
+  type ITypingsGeneratorReconcileOptions,
   type ITypingsGeneratorOptionsWithoutReadFile,
   type ITypingsGeneratorOptions,
   type ITypingsGeneratorOptionsWithCustomReadFile,
