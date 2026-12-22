@@ -343,7 +343,7 @@ export class Async {
     });
 
     try {
-      return Promise.race([promise, timeoutPromise]);
+      return await Promise.race([promise, timeoutPromise]);
     } finally {
       if (timeoutHandle) {
         clearTimeout(timeoutHandle);
