@@ -1,6 +1,11 @@
 # Change Log - @rushstack/heft-static-asset-typings-plugin
 
-This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+
+## 0.1.33
+Mon, 21 Dec 2026 01:01:45 GMT
+
+_Version update only_
 
 ## 0.1.32
 Tue, 15 Dec 2026 06:04:48 GMT

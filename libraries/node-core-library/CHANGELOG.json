@@ -2,6 +2,18 @@
   "name": "@rushstack/node-core-library",
   "entries": [
     {
+      "version": "5.26.0",
+      "tag": "@rushstack/node-core-library_v5.26.0",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "minor": [
+          {
+            "comment": "Remove the dependency on `fs-extra`."
+          }
+        ]
+      }
+    },
+    {
       "version": "5.25.5",
       "tag": "@rushstack/node-core-library_v5.25.5",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",

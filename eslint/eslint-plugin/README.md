@@ -591,11 +591,14 @@ However, we prioritize code reading and maintenance over code authorship. That i
 
 Therefore, the `@rushstack/typedef-var` rule enforces type annotations for all variable declarations outside of local function or class method scopes. This includes the module's top-level scope and any block scopes that do not belong to a function or method.
 
-To balance this strictness with code authoring convenience, the rule deliberately relaxes the type annotation requirement for the following local variable declarations:
+To balance this strictness with code authoring convenience, the rule deliberately relaxes the type annotation requirement for the following variable declarations:
 
 - Variable declarations within a function body.
 - Variable declarations within a class method.
 - Variables declared via object or array destructuring assignments.
+- Variables initialized using an `as const` assertion, with or without a `satisfies` check.
+
+A `satisfies` check without `as const` does not exempt a declaration from the type annotation requirement.
 
 #### Examples
 
@@ -618,6 +621,12 @@ var x = 123; // error
 ```
 
 The following patterns are NOT considered problems:
+
+```ts
+// Const assertions are exempt, including when followed by a satisfies check
+const x = 1 as const;
+const settings = { enabled: true } as const satisfies { enabled: boolean };
+```
 
 ```ts
 // Local variables inside function expressions are exempt

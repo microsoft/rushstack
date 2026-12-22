@@ -1,6 +1,13 @@
 # Change Log - @rushstack/heft-isolated-typescript-transpile-plugin
 
-This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+
+## 1.2.36
+Mon, 21 Dec 2026 01:01:45 GMT
+
+### Patches
+
+- Support the Node20 module kind introduced in TypeScript 5.9.
 
 ## 1.2.35
 Tue, 15 Dec 2026 06:04:48 GMT

@@ -2,6 +2,24 @@
   "name": "@rushstack/hashed-folder-copy-plugin",
   "entries": [
     {
+      "version": "1.3.37",
+      "tag": "@rushstack/hashed-folder-copy-plugin_v1.3.37",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/webpack-plugin-utilities\" to `0.7.17`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.3`"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.3.36",
       "tag": "@rushstack/hashed-folder-copy-plugin_v1.3.36",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",
