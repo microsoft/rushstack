@@ -1,21 +1,25 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import type { ChildProcess } from 'node:child_process';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 import type { AsyncSeriesHook } from 'tapable';
 
 import type { CommandLineParameter } from '@rushstack/ts-command-line';
 import {
+  Executable,
   FileSystem,
   type IPackageJson,
-  AlreadyReportedError,
+  type IProcessInfo,
+  AlreadyReportedError
 } from '@rushstack/node-core-library';
 import { Colorize } from '@rushstack/terminal';
 
 import type { IGlobalCommand } from '../../pluginFramework/RushLifeCycle';
 import { BaseScriptAction, type IBaseScriptActionOptions } from './BaseScriptAction';
-import { Utilities } from '../../utilities/Utilities';
+import { type ILifecycleCommandOptions, Utilities } from '../../utilities/Utilities';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import { Autoinstaller } from '../../logic/Autoinstaller';
 import { RushConstants } from '../../logic/RushConstants';
@@ -228,7 +232,7 @@ export class GlobalScriptAction extends BaseScriptAction<IGlobalCommandConfig> {
 
     const stopwatch: Stopwatch = Stopwatch.start();
 
-    const exitCode: number = Utilities.executeLifecycleCommand(shellCommand, {
+    const exitCode: number = await executeGlobalCommandAsync(shellCommand, {
       rushConfiguration: this.rushConfiguration,
       workingDirectory: this.rushConfiguration.rushJsonFolder,
       initCwd: this.rushConfiguration.commonTempFolder,
@@ -291,5 +295,59 @@ export class GlobalScriptAction extends BaseScriptAction<IGlobalCommandConfig> {
       );
     }
     throw new Error(`The "shellCommand" value contains extra token characters ("<" or ">"): ${shellCommand}`);
+  }
+}
+
+async function executeGlobalCommandAsync(command: string, options: ILifecycleCommandOptions): Promise<number> {
+  if (process.platform === 'win32') {
+    return Utilities.executeLifecycleCommand(command, options);
+  }
+
+  const child: ChildProcess = Utilities.executeLifecycleCommandAsync(command, options);
+
+  // Keep the foreground process group intact for interactive commands and Ctrl+C.
+  // A supervisor can send SIGTERM to Rush alone, leaving the shell and its children running.
+  function onTerminate(): void {
+    if (!child.pid) {
+      return;
+    }
+
+    let shell: IProcessInfo | undefined;
+    try {
+      shell = Executable.getProcessInfoById().get(child.pid);
+    } catch {
+      // Minimal container images may not include ps. Still notify the direct child.
+    }
+    if (shell?.parentProcessInfo?.processId === process.pid) {
+      const pending: IProcessInfo[] = shell.childProcessInfos.slice();
+      for (const descendant of pending) {
+        pending.push(...descendant.childProcessInfos);
+        try {
+          process.kill(descendant.processId, 'SIGTERM');
+        } catch (error) {
+          // The process may have already exited or changed ownership.
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+            // eslint-disable-next-line no-console
+            console.warn(error);
+          }
+        }
+      }
+    }
+    child.kill('SIGTERM');
+  }
+
+  process.once('SIGTERM', onTerminate);
+  child.once('exit', () => process.off('SIGTERM', onTerminate));
+  try {
+    const { exitCode } = await Executable.waitForExitAsync(child);
+    if (child.killed && child.signalCode === 'SIGTERM') {
+      return 128 + os.constants.signals.SIGTERM;
+    }
+    if (exitCode === null) {
+      throw new Error(Utilities.describeLifecycleCommandSignal(child.signalCode ?? undefined));
+    }
+    return exitCode;
+  } finally {
+    process.off('SIGTERM', onTerminate);
   }
 }

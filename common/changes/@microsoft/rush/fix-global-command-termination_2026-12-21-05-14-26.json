@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Forward SIGTERM to global commands on POSIX so they can clean up when Rush stops.",
+      "type": "none",
+      "packageName": "@microsoft/rush"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "180643822+AnuragTummapudi@users.noreply.github.com"
+}
