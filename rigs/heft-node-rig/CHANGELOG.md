@@ -1,6 +1,13 @@
 # Change Log - @rushstack/heft-node-rig
 
-This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+
+## 2.11.60
+Mon, 21 Dec 2026 01:01:45 GMT
+
+### Patches
+
+- Upgrade TypeScript to ~5.9.3, the latest TypeScript 5 release.
 
 ## 2.11.59
 Tue, 15 Dec 2026 06:04:48 GMT

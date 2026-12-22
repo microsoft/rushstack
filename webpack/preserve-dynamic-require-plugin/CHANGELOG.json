@@ -2,6 +2,18 @@
   "name": "@rushstack/webpack-preserve-dynamic-require-plugin",
   "entries": [
     {
+      "version": "0.12.37",
+      "tag": "@rushstack/webpack-preserve-dynamic-require-plugin_v0.12.37",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.3`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.12.36",
       "tag": "@rushstack/webpack-preserve-dynamic-require-plugin_v0.12.36",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",

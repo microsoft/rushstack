@@ -2,6 +2,18 @@
   "name": "@microsoft/api-extractor-model",
   "entries": [
     {
+      "version": "7.33.20",
+      "tag": "@microsoft/api-extractor-model_v7.33.20",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "7.33.19",
       "tag": "@microsoft/api-extractor-model_v7.33.19",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",

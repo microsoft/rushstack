@@ -194,17 +194,13 @@ describe(afterInstallAsync.name, () => {
       await writeModulesAsync(120);
       const packageRoot: string = await createPackageAsync(key, 120, `${workspace}/node_modules/.pnpm`);
       expect((await installAsync()).contexts).toHaveLength(2);
-      const fsExtra: { stat: typeof FileSystem.getStatisticsAsync } = jest.requireActual(
-        require.resolve('fs-extra', {
-          paths: [path.dirname(require.resolve('@rushstack/node-core-library'))]
-        })
-      );
-      const realStat = fsExtra.stat.bind(fsExtra);
-      jest.spyOn(fsExtra, 'stat').mockImplementation(async (filePath) => {
+      const realGetStatisticsAsync: typeof FileSystem.getStatisticsAsync = FileSystem.getStatisticsAsync;
+      jest.spyOn(FileSystem, 'getStatisticsAsync').mockImplementation(async (filePath) => {
         if (filePath === packageRoot) {
           throw Object.assign(new Error('package stat failure'), { code });
         }
-        return realStat(filePath);
+
+        return realGetStatisticsAsync(filePath);
       });
       await expect(installAsync()).rejects.toThrow('package stat failure');
     }
@@ -448,12 +444,20 @@ describe(afterInstallAsync.name, () => {
       const packageRoot: string = await createPackageAsync(key, 120, `${workspace}/node_modules/.pnpm`);
       const outerRoot: string = `${packageRoot}/outer`;
       const innerRoot: string = `${outerRoot}/inner`;
-      await FileSystem.writeFileAsync(`${outerRoot}/package.json`, outerNamed ? '{"name":"outer-name"}' : '{}', {
-        ensureFolderExists: true
-      });
-      await FileSystem.writeFileAsync(`${innerRoot}/package.json`, innerNamed ? '{"name":"inner-name"}' : '{}', {
-        ensureFolderExists: true
-      });
+      await FileSystem.writeFileAsync(
+        `${outerRoot}/package.json`,
+        outerNamed ? '{"name":"outer-name"}' : '{}',
+        {
+          ensureFolderExists: true
+        }
+      );
+      await FileSystem.writeFileAsync(
+        `${innerRoot}/package.json`,
+        innerNamed ? '{"name":"inner-name"}' : '{}',
+        {
+          ensureFolderExists: true
+        }
+      );
       await FileSystem.writeFileAsync(`${innerRoot}/nested/package.json`, '{"type":"module"}', {
         ensureFolderExists: true
       });
