@@ -2,6 +2,36 @@
   "name": "@rushstack/heft-storybook-plugin",
   "entries": [
     {
+      "version": "1.7.1",
+      "tag": "@rushstack/heft-storybook-plugin_v1.7.1",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.0`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.12`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-webpack4-plugin\" to `1.2.37`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-webpack5-plugin\" to `1.4.6`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-rspack-plugin\" to `0.3.37`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `^1.4.2` to `1.4.3`"
+          }
+        ]
+      }
+    },
+    {
       "version": "1.7.0",
       "tag": "@rushstack/heft-storybook-plugin_v1.7.0",
       "date": "Sat, 19 Dec 2026 01:19:58 GMT",

@@ -2,6 +2,18 @@
   "name": "@rushstack/rush-pnpm-kit-v8",
   "entries": [
     {
+      "version": "0.2.37",
+      "tag": "@rushstack/rush-pnpm-kit-v8_v0.2.37",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.3`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.36",
       "tag": "@rushstack/rush-pnpm-kit-v8_v0.2.36",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",

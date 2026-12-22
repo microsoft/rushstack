@@ -1,6 +1,6 @@
 {
   "name": "@rushstack/heft-node-rig",
-  "version": "2.11.59",
+  "version": "2.11.60",
   "description": "A rig package for Node.js projects that build using Heft",
   "license": "MIT",
   "scripts": {
@@ -14,7 +14,7 @@
     "directory": "rigs/heft-node-rig"
   },
   "peerDependencies": {
-    "@rushstack/heft": "^1.4.2"
+    "@rushstack/heft": "^1.4.3"
   },
   "dependencies": {
     "@microsoft/api-extractor": "workspace:*",
@@ -26,7 +26,7 @@
     "@types/jest": "30.0.0",
     "eslint": "~9.37.0",
     "jest-environment-node": "~30.3.0",
-    "typescript": "~5.8.2"
+    "typescript": "~5.9.3"
   },
   "devDependencies": {
     "@rushstack/heft": "workspace:*"

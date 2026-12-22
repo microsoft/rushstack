@@ -2,6 +2,41 @@
   "name": "@rushstack/heft-node-rig",
   "entries": [
     {
+      "version": "2.11.60",
+      "tag": "@rushstack/heft-node-rig_v2.11.60",
+      "date": "Mon, 21 Dec 2026 01:01:45 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Upgrade TypeScript to ~5.9.3, the latest TypeScript 5 release."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor\" to `7.61.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-api-extractor-plugin\" to `1.3.36`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-jest-plugin\" to `2.0.26`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-lint-plugin\" to `1.4.6`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft-typescript-plugin\" to `1.3.31`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.3`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" from `^1.4.2` to `1.4.3`"
+          }
+        ]
+      }
+    },
+    {
       "version": "2.11.59",
       "tag": "@rushstack/heft-node-rig_v2.11.59",
       "date": "Tue, 15 Dec 2026 06:04:48 GMT",
