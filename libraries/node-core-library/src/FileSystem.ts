@@ -5,11 +5,17 @@ import * as nodeJsPath from 'node:path';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 
-import * as fsx from 'fs-extra';
-
 import { Text, type NewlineKind, Encoding } from './Text';
 import { PosixModeBits } from './PosixModeBits';
 import { Async } from './Async';
+import {
+  FS_RM_DEFAULT_OPTIONS,
+  isTransientFolderDeletionError,
+  moveFileSystemObject,
+  moveFileSystemObjectAsync,
+  retryFolderDeletion,
+  retryFolderDeletionAsync
+} from './FileSystemMove';
 
 /**
  * An alias for the Node.js `fs.Stats` object.
@@ -378,14 +384,6 @@ const DELETE_FILE_DEFAULT_OPTIONS: Partial<IFileSystemDeleteFileOptions> = {
   throwIfNotExists: false
 };
 
-const FS_RM_DEFAULT_OPTIONS: Partial<fs.RmOptions> = {
-  recursive: true,
-  force: true,
-  // Disable native retries and waits so the whole operation shares one retry budget.
-  maxRetries: 0,
-  retryDelay: 0
-};
-
 /**
  * The FileSystem API provides a complete set of recommended operations for interacting with the file system.
  *
@@ -420,7 +418,7 @@ export class FileSystem {
    */
   public static exists(path: string): boolean {
     return _wrapException(() => {
-      return fsx.existsSync(path);
+      return fs.existsSync(path);
     });
   }
 
@@ -430,7 +428,7 @@ export class FileSystem {
   public static async existsAsync(path: string): Promise<boolean> {
     return await _wrapExceptionAsync(() => {
       return new Promise<boolean>((resolve: (result: boolean) => void) => {
-        fsx.exists(path, resolve);
+        fs.access(path, (error) => resolve(error === null));
       });
     });
   }
@@ -443,7 +441,7 @@ export class FileSystem {
    */
   public static getStatistics(path: string): FileSystemStats {
     return _wrapException(() => {
-      return fsx.statSync(path);
+      return fs.statSync(path);
     });
   }
 
@@ -452,7 +450,7 @@ export class FileSystem {
    */
   public static async getStatisticsAsync(path: string): Promise<FileSystemStats> {
     return await _wrapExceptionAsync(() => {
-      return fsx.stat(path);
+      return fsPromises.stat(path);
     });
   }
 
@@ -465,7 +463,7 @@ export class FileSystem {
    */
   public static updateTimes(path: string, times: IFileSystemUpdateTimeParameters): void {
     return _wrapException(() => {
-      fsx.utimesSync(path, times.accessedTime, times.modifiedTime);
+      fs.utimesSync(path, times.accessedTime, times.modifiedTime);
     });
   }
 
@@ -474,9 +472,7 @@ export class FileSystem {
    */
   public static async updateTimesAsync(path: string, times: IFileSystemUpdateTimeParameters): Promise<void> {
     await _wrapExceptionAsync(() => {
-      // This cast is needed because the fs-extra typings require both parameters
-      // to have the same type (number or Date), whereas Node.js does not require that.
-      return fsx.utimes(path, times.accessedTime as number, times.modifiedTime as number);
+      return fsPromises.utimes(path, times.accessedTime, times.modifiedTime);
     });
   }
 
@@ -497,7 +493,7 @@ export class FileSystem {
    */
   public static async changePosixModeBitsAsync(path: string, mode: PosixModeBits): Promise<void> {
     await _wrapExceptionAsync(() => {
-      return fsx.chmod(path, mode);
+      return fsPromises.chmod(path, mode);
     });
   }
 
@@ -553,7 +549,7 @@ export class FileSystem {
 
   /**
    * Moves a file. The folder must exist, unless the `ensureFolderExists` option is provided.
-   * Behind the scenes it uses `fs-extra.moveSync()`
+   * Uses a rename followed by a copy and removal when the source and destination are on different devices.
    */
   public static move(options: IFileSystemMoveOptions): void {
     _wrapException(() => {
@@ -562,21 +558,7 @@ export class FileSystem {
         ...options
       };
 
-      try {
-        fsx.moveSync(options.sourcePath, options.destinationPath, { overwrite: options.overwrite });
-      } catch (error) {
-        if (options.ensureFolderExists) {
-          if (!FileSystem.isNotExistError(error as Error)) {
-            throw error;
-          }
-
-          const folderPath: string = nodeJsPath.dirname(options.destinationPath);
-          FileSystem.ensureFolder(folderPath);
-          fsx.moveSync(options.sourcePath, options.destinationPath, { overwrite: options.overwrite });
-        } else {
-          throw error;
-        }
-      }
+      moveFileSystemObject(options);
     });
   }
 
@@ -590,21 +572,7 @@ export class FileSystem {
         ...options
       };
 
-      try {
-        await fsx.move(options.sourcePath, options.destinationPath, { overwrite: options.overwrite });
-      } catch (error) {
-        if (options.ensureFolderExists) {
-          if (!FileSystem.isNotExistError(error as Error)) {
-            throw error;
-          }
-
-          const folderPath: string = nodeJsPath.dirname(options.destinationPath);
-          await FileSystem.ensureFolderAsync(nodeJsPath.dirname(folderPath));
-          await fsx.move(options.sourcePath, options.destinationPath, { overwrite: options.overwrite });
-        } else {
-          throw error;
-        }
-      }
+      await moveFileSystemObjectAsync(options);
     });
   }
 
@@ -614,14 +582,14 @@ export class FileSystem {
 
   /**
    * Recursively creates a folder at a given path.
-   * Behind the scenes is uses `fs-extra.ensureDirSync()`.
+   * Behind the scenes it uses `fs.mkdirSync()`.
    * @remarks
    * Throws an exception if anything in the folderPath is not a folder.
    * @param folderPath - The absolute or relative path of the folder which should be created.
    */
   public static ensureFolder(folderPath: string): void {
     _wrapException(() => {
-      fsx.ensureDirSync(folderPath);
+      fs.mkdirSync(folderPath, { recursive: true });
     });
   }
 
@@ -630,7 +598,7 @@ export class FileSystem {
    */
   public static async ensureFolderAsync(folderPath: string): Promise<void> {
     await _wrapExceptionAsync(() => {
-      return fsx.ensureDir(folderPath);
+      return fsPromises.mkdir(folderPath, { recursive: true });
     });
   }
 
@@ -647,7 +615,7 @@ export class FileSystem {
         ...options
       };
 
-      const fileNames: string[] = fsx.readdirSync(folderPath);
+      const fileNames: string[] = fs.readdirSync(folderPath);
       if (options.absolutePaths) {
         return fileNames.map((fileName) => nodeJsPath.resolve(folderPath, fileName));
       } else {
@@ -669,7 +637,7 @@ export class FileSystem {
         ...options
       };
 
-      const fileNames: string[] = await fsx.readdir(folderPath);
+      const fileNames: string[] = await fsPromises.readdir(folderPath);
       if (options.absolutePaths) {
         return fileNames.map((fileName) => nodeJsPath.resolve(folderPath, fileName));
       } else {
@@ -692,7 +660,7 @@ export class FileSystem {
         ...options
       };
 
-      const folderEntries: FolderItem[] = fsx.readdirSync(folderPath, { withFileTypes: true });
+      const folderEntries: FolderItem[] = fs.readdirSync(folderPath, { withFileTypes: true });
       if (options.absolutePaths) {
         return folderEntries.map((folderEntry) => {
           folderEntry.name = nodeJsPath.resolve(folderPath, folderEntry.name);
@@ -741,7 +709,7 @@ export class FileSystem {
    */
   public static deleteFolder(folderPath: string): void {
     _wrapException(() => {
-      _retryFolderDeletion(() => {
+      retryFolderDeletion(() => {
         fs.rmSync(folderPath, FS_RM_DEFAULT_OPTIONS);
       });
     });
@@ -756,7 +724,7 @@ export class FileSystem {
    */
   public static async deleteFolderAsync(folderPath: string): Promise<void> {
     await _wrapExceptionAsync(() => {
-      return _retryFolderDeletionAsync(() => fsPromises.rm(folderPath, FS_RM_DEFAULT_OPTIONS));
+      return retryFolderDeletionAsync(() => fsPromises.rm(folderPath, FS_RM_DEFAULT_OPTIONS));
     });
   }
 
@@ -775,16 +743,16 @@ export class FileSystem {
    */
   public static ensureEmptyFolder(folderPath: string): void {
     _wrapException(() => {
-      _retryFolderDeletion(() => {
+      retryFolderDeletion(() => {
         let names: string[];
         try {
-          names = fsx.readdirSync(folderPath);
+          names = fs.readdirSync(folderPath);
         } catch (error) {
           if (!FileSystem.isFileDoesNotExistError(error as Error)) {
             throw error;
           }
 
-          fsx.ensureDirSync(folderPath);
+          fs.mkdirSync(folderPath, { recursive: true });
           return;
         }
 
@@ -808,16 +776,16 @@ export class FileSystem {
    */
   public static async ensureEmptyFolderAsync(folderPath: string): Promise<void> {
     await _wrapExceptionAsync(async () => {
-      await _retryFolderDeletionAsync(async () => {
+      await retryFolderDeletionAsync(async () => {
         let names: string[];
         try {
-          names = await fsx.readdir(folderPath);
+          names = await fsPromises.readdir(folderPath);
         } catch (error) {
           if (!FileSystem.isFileDoesNotExistError(error as Error)) {
             throw error;
           }
 
-          await fsx.ensureDir(folderPath);
+          await fsPromises.mkdir(folderPath, { recursive: true });
           return;
         }
 
@@ -836,7 +804,7 @@ export class FileSystem {
               // Fulfilled callbacks let the parallel loop drain every started removal before we throw.
               if (
                 !hasError ||
-                (_isTransientFolderDeletionError(deletionError) && !_isTransientFolderDeletionError(error))
+                (isTransientFolderDeletionError(deletionError) && !isTransientFolderDeletionError(error))
               ) {
                 deletionError = error;
               }
@@ -884,7 +852,7 @@ export class FileSystem {
       }
 
       try {
-        fsx.writeFileSync(filePath, contents, { encoding: options.encoding });
+        fs.writeFileSync(filePath, contents, { encoding: options.encoding });
       } catch (error) {
         if (options.ensureFolderExists) {
           if (!FileSystem.isNotExistError(error as Error)) {
@@ -893,7 +861,7 @@ export class FileSystem {
 
           const folderPath: string = nodeJsPath.dirname(filePath);
           FileSystem.ensureFolder(folderPath);
-          fsx.writeFileSync(filePath, contents, { encoding: options.encoding });
+          fs.writeFileSync(filePath, contents, { encoding: options.encoding });
         } else {
           throw error;
         }
@@ -927,7 +895,7 @@ export class FileSystem {
 
       let fd: number | undefined;
       try {
-        fd = fsx.openSync(filePath, 'w');
+        fd = fs.openSync(filePath, 'w');
       } catch (error) {
         if (!options?.ensureFolderExists || !FileSystem.isNotExistError(error as Error)) {
           throw error;
@@ -935,14 +903,14 @@ export class FileSystem {
 
         const folderPath: string = nodeJsPath.dirname(filePath);
         FileSystem.ensureFolder(folderPath);
-        fd = fsx.openSync(filePath, 'w');
+        fd = fs.openSync(filePath, 'w');
       }
 
       try {
         // In practice this loop will have exactly 1 iteration, but the spec allows
         // for a writev call to write fewer bytes than requested
         while (toCopy.length) {
-          let bytesWritten: number = fsx.writevSync(fd, toCopy);
+          let bytesWritten: number = fs.writevSync(fd, toCopy);
           let buffersWritten: number = 0;
           while (buffersWritten < toCopy.length) {
             const bytesInCurrentBuffer: number = toCopy[buffersWritten].byteLength;
@@ -966,7 +934,7 @@ export class FileSystem {
           }
         }
       } finally {
-        fsx.closeSync(fd);
+        fs.closeSync(fd);
       }
     });
   }
@@ -990,7 +958,7 @@ export class FileSystem {
       }
 
       try {
-        await fsx.writeFile(filePath, contents, { encoding: options.encoding });
+        await fsPromises.writeFile(filePath, contents, { encoding: options.encoding });
       } catch (error) {
         if (options.ensureFolderExists) {
           if (!FileSystem.isNotExistError(error as Error)) {
@@ -999,7 +967,7 @@ export class FileSystem {
 
           const folderPath: string = nodeJsPath.dirname(filePath);
           await FileSystem.ensureFolderAsync(folderPath);
-          await fsx.writeFile(filePath, contents, { encoding: options.encoding });
+          await fsPromises.writeFile(filePath, contents, { encoding: options.encoding });
         } else {
           throw error;
         }
@@ -1092,7 +1060,7 @@ export class FileSystem {
       }
 
       try {
-        fsx.appendFileSync(filePath, contents, { encoding: options.encoding });
+        fs.appendFileSync(filePath, contents, { encoding: options.encoding });
       } catch (error) {
         if (options.ensureFolderExists) {
           if (!FileSystem.isNotExistError(error as Error)) {
@@ -1101,7 +1069,7 @@ export class FileSystem {
 
           const folderPath: string = nodeJsPath.dirname(filePath);
           FileSystem.ensureFolder(folderPath);
-          fsx.appendFileSync(filePath, contents, { encoding: options.encoding });
+          fs.appendFileSync(filePath, contents, { encoding: options.encoding });
         } else {
           throw error;
         }
@@ -1128,7 +1096,7 @@ export class FileSystem {
       }
 
       try {
-        await fsx.appendFile(filePath, contents, { encoding: options.encoding });
+        await fsPromises.appendFile(filePath, contents, { encoding: options.encoding });
       } catch (error) {
         if (options.ensureFolderExists) {
           if (!FileSystem.isNotExistError(error as Error)) {
@@ -1137,7 +1105,7 @@ export class FileSystem {
 
           const folderPath: string = nodeJsPath.dirname(filePath);
           await FileSystem.ensureFolderAsync(folderPath);
-          await fsx.appendFile(filePath, contents, { encoding: options.encoding });
+          await fsPromises.appendFile(filePath, contents, { encoding: options.encoding });
         } else {
           throw error;
         }
@@ -1193,7 +1161,7 @@ export class FileSystem {
    */
   public static readFileToBuffer(filePath: string): Buffer {
     return _wrapException(() => {
-      return fsx.readFileSync(filePath);
+      return fs.readFileSync(filePath);
     });
   }
 
@@ -1202,7 +1170,7 @@ export class FileSystem {
    */
   public static async readFileToBufferAsync(filePath: string): Promise<Buffer> {
     return await _wrapExceptionAsync(() => {
-      return fsx.readFile(filePath);
+      return fsPromises.readFile(filePath);
     });
   }
 
@@ -1214,7 +1182,7 @@ export class FileSystem {
    * The `copyFile()` API cannot be used to copy folders.  It copies at most one file.
    * Use {@link FileSystem.copyFiles} if you need to recursively copy a tree of folders.
    *
-   * The implementation is based on `copySync()` from the `fs-extra` package.
+   * Behind the scenes it uses `fs.cpSync()`.
    */
   public static copyFile(options: IFileSystemCopyFileOptions): void {
     options = {
@@ -1229,9 +1197,11 @@ export class FileSystem {
     }
 
     _wrapException(() => {
-      fsx.copySync(options.sourcePath, options.destinationPath, {
+      fs.cpSync(options.sourcePath, options.destinationPath, {
+        recursive: false,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite
+        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        verbatimSymlinks: true
       });
     });
   }
@@ -1252,9 +1222,11 @@ export class FileSystem {
     }
 
     await _wrapExceptionAsync(() => {
-      return fsx.copy(options.sourcePath, options.destinationPath, {
+      return fsPromises.cp(options.sourcePath, options.destinationPath, {
+        recursive: false,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite
+        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        verbatimSymlinks: true
       });
     });
   }
@@ -1267,7 +1239,7 @@ export class FileSystem {
    * If you only intend to copy a single file, it is recommended to use {@link FileSystem.copyFile}
    * instead to more clearly communicate the intended operation.
    *
-   * The implementation is based on `copySync()` from the `fs-extra` package.
+   * Behind the scenes it uses `fs.cpSync()`.
    */
   public static copyFiles(options: IFileSystemCopyFilesOptions): void {
     options = {
@@ -1276,12 +1248,14 @@ export class FileSystem {
     };
 
     _wrapException(() => {
-      fsx.copySync(options.sourcePath, options.destinationPath, {
+      fs.cpSync(options.sourcePath, options.destinationPath, {
+        recursive: true,
         dereference: !!options.dereferenceSymlinks,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
         preserveTimestamps: !!options.preserveTimestamps,
-        filter: options.filter
+        filter: options.filter,
+        verbatimSymlinks: true
       });
     });
   }
@@ -1296,12 +1270,14 @@ export class FileSystem {
     };
 
     await _wrapExceptionAsync(async () => {
-      await fsx.copy(options.sourcePath, options.destinationPath, {
+      await fsPromises.cp(options.sourcePath, options.destinationPath, {
+        recursive: true,
         dereference: !!options.dereferenceSymlinks,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
         preserveTimestamps: !!options.preserveTimestamps,
-        filter: options.filter
+        filter: options.filter,
+        verbatimSymlinks: true
       });
     });
   }
@@ -1320,7 +1296,7 @@ export class FileSystem {
       };
 
       try {
-        fsx.unlinkSync(filePath);
+        fs.unlinkSync(filePath);
       } catch (error) {
         if (options.throwIfNotExists || !FileSystem.isNotExistError(error as Error)) {
           throw error;
@@ -1343,7 +1319,7 @@ export class FileSystem {
       };
 
       try {
-        await fsx.unlink(filePath);
+        await fsPromises.unlink(filePath);
       } catch (error) {
         if (options.throwIfNotExists || !FileSystem.isNotExistError(error as Error)) {
           throw error;
@@ -1418,7 +1394,7 @@ export class FileSystem {
    */
   public static getLinkStatistics(path: string): FileSystemStats {
     return _wrapException(() => {
-      return fsx.lstatSync(path);
+      return fs.lstatSync(path);
     });
   }
 
@@ -1427,7 +1403,7 @@ export class FileSystem {
    */
   public static async getLinkStatisticsAsync(path: string): Promise<FileSystemStats> {
     return await _wrapExceptionAsync(() => {
-      return fsx.lstat(path);
+      return fsPromises.lstat(path);
     });
   }
 
@@ -1444,7 +1420,7 @@ export class FileSystem {
    */
   public static readLink(path: string): string {
     return _wrapException(() => {
-      return fsx.readlinkSync(path);
+      return fs.readlinkSync(path);
     });
   }
 
@@ -1453,7 +1429,7 @@ export class FileSystem {
    */
   public static async readLinkAsync(path: string): Promise<string> {
     return await _wrapExceptionAsync(() => {
-      return fsx.readlink(path);
+      return fsPromises.readlink(path);
     });
   }
 
@@ -1478,7 +1454,7 @@ export class FileSystem {
     _wrapException(() => {
       return _handleLink(() => {
         // For directories, we use a Windows "junction".  On POSIX operating systems, this produces a regular symlink.
-        return fsx.symlinkSync(options.linkTargetPath, options.newLinkPath, 'junction');
+        return fs.symlinkSync(options.linkTargetPath, options.newLinkPath, 'junction');
       }, options);
     });
   }
@@ -1490,7 +1466,7 @@ export class FileSystem {
     await _wrapExceptionAsync(() => {
       return _handleLinkAsync(() => {
         // For directories, we use a Windows "junction".  On POSIX operating systems, this produces a regular symlink.
-        return fsx.symlink(options.linkTargetPath, options.newLinkPath, 'junction');
+        return fsPromises.symlink(options.linkTargetPath, options.newLinkPath, 'junction');
       }, options);
     });
   }
@@ -1511,7 +1487,7 @@ export class FileSystem {
   public static createSymbolicLinkFile(options: IFileSystemCreateLinkOptions): void {
     _wrapException(() => {
       return _handleLink(() => {
-        return fsx.symlinkSync(options.linkTargetPath, options.newLinkPath, 'file');
+        return fs.symlinkSync(options.linkTargetPath, options.newLinkPath, 'file');
       }, options);
     });
   }
@@ -1522,7 +1498,7 @@ export class FileSystem {
   public static async createSymbolicLinkFileAsync(options: IFileSystemCreateLinkOptions): Promise<void> {
     await _wrapExceptionAsync(() => {
       return _handleLinkAsync(() => {
-        return fsx.symlink(options.linkTargetPath, options.newLinkPath, 'file');
+        return fsPromises.symlink(options.linkTargetPath, options.newLinkPath, 'file');
       }, options);
     });
   }
@@ -1543,7 +1519,7 @@ export class FileSystem {
   public static createSymbolicLinkFolder(options: IFileSystemCreateLinkOptions): void {
     _wrapException(() => {
       return _handleLink(() => {
-        return fsx.symlinkSync(options.linkTargetPath, options.newLinkPath, 'dir');
+        return fs.symlinkSync(options.linkTargetPath, options.newLinkPath, 'dir');
       }, options);
     });
   }
@@ -1554,7 +1530,7 @@ export class FileSystem {
   public static async createSymbolicLinkFolderAsync(options: IFileSystemCreateLinkOptions): Promise<void> {
     await _wrapExceptionAsync(() => {
       return _handleLinkAsync(() => {
-        return fsx.symlink(options.linkTargetPath, options.newLinkPath, 'dir');
+        return fsPromises.symlink(options.linkTargetPath, options.newLinkPath, 'dir');
       }, options);
     });
   }
@@ -1579,7 +1555,7 @@ export class FileSystem {
     _wrapException(() => {
       return _handleLink(
         () => {
-          return fsx.linkSync(options.linkTargetPath, options.newLinkPath);
+          return fs.linkSync(options.linkTargetPath, options.newLinkPath);
         },
         { ...options, linkTargetMustExist: true }
       );
@@ -1593,7 +1569,7 @@ export class FileSystem {
     await _wrapExceptionAsync(() => {
       return _handleLinkAsync(
         () => {
-          return fsx.link(options.linkTargetPath, options.newLinkPath);
+          return fsPromises.link(options.linkTargetPath, options.newLinkPath);
         },
         { ...options, linkTargetMustExist: true }
       );
@@ -1607,7 +1583,7 @@ export class FileSystem {
    */
   public static getRealPath(linkPath: string): string {
     return _wrapException(() => {
-      return fsx.realpathSync(linkPath);
+      return fs.realpathSync(linkPath);
     });
   }
 
@@ -1616,7 +1592,15 @@ export class FileSystem {
    */
   public static async getRealPathAsync(linkPath: string): Promise<string> {
     return await _wrapExceptionAsync(() => {
-      return fsx.realpath(linkPath);
+      return new Promise<string>((resolve, reject) => {
+        fs.realpath(linkPath, (error, resolvedPath) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve(resolvedPath);
+          }
+        });
+      });
     });
   }
 
@@ -1698,7 +1682,7 @@ function _handleLinkExistError(
     case AlreadyExistsBehavior.Ignore:
       break;
     case AlreadyExistsBehavior.Overwrite:
-      // fsx.linkSync does not allow overwriting so we must manually delete. If it's
+      // fs.linkSync does not allow overwriting so we must manually delete. If it's
       // a folder, it will throw an error.
       FileSystem.deleteFile(options.newLinkPath);
       linkFn();
@@ -1753,7 +1737,7 @@ async function _handleLinkExistErrorAsync(
     case AlreadyExistsBehavior.Ignore:
       break;
     case AlreadyExistsBehavior.Overwrite:
-      // fsx.linkSync does not allow overwriting so we must manually delete. If it's
+      // fs.linkSync does not allow overwriting so we must manually delete. If it's
       // a folder, it will throw an error.
       await FileSystem.deleteFileAsync(options.newLinkPath);
       await linkFn();
@@ -1798,50 +1782,6 @@ async function _handleLinkAsync(
       } else {
         throw error;
       }
-    }
-  }
-}
-
-function _isTransientFolderDeletionError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('code' in error)) {
-    return false;
-  }
-
-  const { code } = error;
-  return code === 'EBUSY' || code === 'ENOTEMPTY' || code === 'EPERM';
-}
-
-function _shouldRetryFolderDeletion(error: unknown, retryCount: number): boolean {
-  // Retry transient deletion failures on Windows, where open file handles can
-  // temporarily prevent files and folders from being removed. Extend this
-  // policy to other platforms if the problem is reported there.
-  return process.platform === 'win32' && retryCount < 3 && _isTransientFolderDeletionError(error);
-}
-
-function _retryFolderDeletion(action: () => void): void {
-  for (let retryCount: number = 0; ; retryCount++) {
-    try {
-      return action();
-    } catch (error) {
-      if (!_shouldRetryFolderDeletion(error, retryCount)) {
-        throw error;
-      }
-
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, (retryCount + 1) * 100);
-    }
-  }
-}
-
-async function _retryFolderDeletionAsync(action: () => Promise<void>): Promise<void> {
-  for (let retryCount: number = 0; ; retryCount++) {
-    try {
-      return await action();
-    } catch (error) {
-      if (!_shouldRetryFolderDeletion(error, retryCount)) {
-        throw error;
-      }
-
-      await Async.sleepAsync((retryCount + 1) * 100);
     }
   }
 }

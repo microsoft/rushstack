@@ -1,6 +1,13 @@
 # Change Log - @rushstack/trace-import
 
-This log was last generated on Tue, 15 Dec 2026 06:04:48 GMT and should not be manually modified.
+This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+
+## 0.7.36
+Mon, 21 Dec 2026 01:01:45 GMT
+
+### Patches
+
+- Upgrade the TypeScript dependency to ~5.9.3.
 
 ## 0.7.35
 Tue, 15 Dec 2026 06:04:48 GMT
