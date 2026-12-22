@@ -95,6 +95,14 @@ function expectSpawnToMatchRegexp(spawnCall: SpawnMockCall, expectedRegexp: RegE
   }
 }
 
+function useRealSpawnOnce(spawnMock: IParserTestInstance['spawnMock']): void {
+  // The argument fixtures must run to write their JSON files. Windows still uses the real spawnSync.
+  if (!IS_WINDOWS) {
+    const childProcess: typeof import('node:child_process') = jest.requireActual('node:child_process');
+    spawnMock.mockImplementationOnce(childProcess.spawn);
+  }
+}
+
 async function expectInitializationFailureAsync(repoName: string, expectedMessage: string): Promise<void> {
   const originalExitCode: string | number | undefined = process.exitCode;
   const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
@@ -531,10 +539,11 @@ describe('RushCommandLineParser', () => {
 
       describe("'custom-output' action", () => {
         it('preserves custom parameters that overlap reporter controls', async () => {
-          const { parser, repoPath } = await getCommandLineParserInstanceAsync(
+          const { parser, repoPath, spawnMock } = await getCommandLineParserInstanceAsync(
             'basicAndRunBuildActionRepo',
             'custom-output'
           );
+          useRealSpawnOnce(spawnMock);
           process.argv.push(
             '--reporter',
             'junit',
@@ -561,10 +570,11 @@ describe('RushCommandLineParser', () => {
 
       describe("'custom-short-name' action", () => {
         it('accepts a custom parameter by its long name when its short name is also the global -d', async () => {
-          const { parser, repoPath } = await getCommandLineParserInstanceAsync(
+          const { parser, repoPath, spawnMock } = await getCommandLineParserInstanceAsync(
             'basicAndRunBuildActionRepo',
             'custom-short-name'
           );
+          useRealSpawnOnce(spawnMock);
           process.argv.push('--stale-after-days', '3');
 
           await expect(parser.executeAsync()).resolves.toEqual(true);
@@ -668,10 +678,11 @@ describe('RushCommandLineParser', () => {
 
       describe("'custom-reporter-flag' action", () => {
         it('preserves a value-less custom reporter flag', async () => {
-          const { parser, repoPath } = await getCommandLineParserInstanceAsync(
+          const { parser, repoPath, spawnMock } = await getCommandLineParserInstanceAsync(
             'basicAndRunRebuildActionRepo',
             'custom-reporter-flag'
           );
+          useRealSpawnOnce(spawnMock);
           process.argv.push('--reporter');
 
           await expect(parser.executeAsync()).resolves.toEqual(true);
