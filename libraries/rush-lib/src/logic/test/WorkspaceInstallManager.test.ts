@@ -677,26 +677,28 @@ importers:
         'a@1.0.1': 'patches/x.patch'
       });
       // PNPM deleted the shared file while removing a patch, and Rush was interrupted while publishing another.
+      // An older Rush recorded the publication of z.patch without its contents, which changed since.
       await JsonFile.saveAsync(
         {
           files: { 'pnpm-workspace.yaml': 'packages: []' },
           protectedPatchFiles: { [shared]: 'shared' },
-          publishingPatchFiles: ['y.patch']
+          publishingPatchFiles: ['y.patch', 'z.patch']
         },
         journal
       );
       await FileSystem.writeFileAsync(`${committed}/y.patch.0123456789abcdef.tmp`, 'partial', {
         ensureFolderExists: true
       });
+      await FileSystem.writeFileAsync(`${committed}/z.patch`, 'edited');
       jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        expect(await FileSystem.readFolderItemNamesAsync(`${temp}/patches`)).toEqual(['x.patch']);
+        expect(await FileSystem.readFolderItemNamesAsync(`${temp}/patches`)).toEqual(['x.patch', 'z.patch']);
         expect(await FileSystem.readFileAsync(`${temp}/patches/x.patch`)).toBe('shared');
         throw new Error('installed');
       });
       await expect(createInstallManager(config, subspace, 'canary').doInstallAsync()).rejects.toThrow(
         'installed'
       );
-      expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual(['x.patch']);
+      expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual(['x.patch', 'z.patch']);
       expect(await FileSystem.existsAsync(journal)).toBe(false);
     });
 

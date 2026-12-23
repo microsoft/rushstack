@@ -2,9 +2,9 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { constants, copyFile, link, open, rename } from 'node:fs/promises';
+import { link, open, rename } from 'node:fs/promises';
 
 import * as semver from 'semver';
 
@@ -52,6 +52,8 @@ export interface IRushPnpmRollback {
   patchFiles?: Record<string, string>;
   // Committed patch files being added, changed or removed. Those no mapping refers to are discarded.
   publishingPatchFiles?: string[];
+  // The hashes of the contents that Rush publishes or removes. Only a file that still has them is discarded.
+  publishingPatchFileHashes?: Record<string, string>;
   // Patch files outside the generated folder that mappings referred to, by absolute path. PNPM deletes
   // the file of a patch that it removes, which Rush restores while its configuration still uses it.
   protectedPatchFiles?: Record<string, string>;
@@ -101,13 +103,11 @@ export async function writeFileIfAbsentAsync(file: string, contents: string): Pr
       await link(temporary, file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-      // Some file systems don't support links. This copy also never replaces a file.
-      try {
-        await copyFile(temporary, file, constants.COPYFILE_EXCL);
-      } catch (copyError) {
-        if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') return false;
-        throw copyError;
-      }
+      // An interrupted copy would leave an incomplete file, which a retry then keeps as an edit.
+      throw new Error(
+        `Cannot restore "${file}": ${(error as Error).message}.` +
+          '  Restore the file, for example from Git, then run the command again.'
+      );
     }
     return true;
   } finally {
@@ -308,16 +308,21 @@ export function getReferencedPatchFiles(
   return referenced;
 }
 
+export function getPatchFileHash(contents: string): string {
+  return createHash('sha256').update(contents).digest('hex');
+}
+
 /**
  * Rush publishes committed patch files before the mappings that refer to them, and deletes files only afterward.
  * Discards the partial writes of an interrupted publication, and the added or removed files that no saved mapping
- * refers to. Rewritten files that existed before are kept.
+ * refers to. Rewritten files that existed before are kept, as are files edited since. Returns the edited files.
  */
 export async function discardUnpublishedPatchFilesAsync(
   committedFolder: string,
   rollback: IRushPnpmRollback,
   referenced: ReadonlySet<string>
-): Promise<void> {
+): Promise<string[]> {
+  const kept: string[] = [];
   const changed: Set<string> = new Set(rollback.changedPatchFiles?.map(getPatchFileKey));
   for (const name of rollback.publishingPatchFiles ?? []) {
     const parent: string = path.dirname(name);
@@ -335,8 +340,28 @@ export async function discardUnpublishedPatchFilesAsync(
     }
     const key: string = getPatchFileKey(name);
     if (!referenced.has(key) && !changed.has(key)) {
-      await FileSystem.deleteFileAsync(`${committedFolder}/${name}`);
+      const file: string = `${committedFolder}/${name}`;
+      const contents: string | undefined = await tryReadFileAsync(file);
+      if (contents === undefined) continue;
+      // A file without the contents that Rush recorded was edited after the interruption.
+      const hash: string | undefined = rollback.publishingPatchFileHashes?.[name];
+      if (hash !== undefined && getPatchFileHash(contents) === hash) {
+        await FileSystem.deleteFileAsync(file);
+      } else {
+        kept.push(name);
+      }
     }
+  }
+  return kept;
+}
+
+/** Reports the unpublished patch files that were edited after the interruption, which Rush kept. */
+export function reportKeptPatchFiles(terminal: ITerminal, committedFolder: string, kept: string[]): void {
+  if (kept.length) {
+    terminal.writeWarningLine(
+      `Rush kept ${kept.map((name) => `"${name}"`).join(', ')} in ${committedFolder}, which changed after an ` +
+        'interrupted "rush-pnpm" command. No patch mapping refers to them. Delete them if they are not needed.'
+    );
   }
 }
 
@@ -358,6 +383,10 @@ export async function restoreRushPnpmRollbackAsync(
     const current: Record<string, string> | undefined = await readPatchFilesAsync(patches);
     await deletePatchFilesAsync(patches, current, rollback.patchFiles);
     await writePatchFilesAsync(patches, current, rollback.patchFiles);
+    // Rush generates only files, but PNPM can write patches to a subfolder, which an install cannot copy over.
+    for (const item of current ? await FileSystem.readFolderItemsAsync(patches) : []) {
+      if (item.isDirectory()) await FileSystem.deleteFolderAsync(`${patches}/${item.name}`);
+    }
   }
 }
 
@@ -484,18 +513,20 @@ async function _restorePendingBuildsAsync(
 export async function restorePendingBuildsBeforeInstallAsync(
   subspace: Subspace,
   options: PnpmOptionsConfiguration,
-  patchedDependencies: Record<string, string> | undefined
+  patchedDependencies: Record<string, string> | undefined,
+  terminal: ITerminal
 ): Promise<void> {
   const folder: string = subspace.getSubspaceTempFolderPath();
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
   if (!interrupted) return;
   await _restorePendingBuildsAsync(folder, interrupted, options);
   const committedFolder: string = subspace.getSubspacePnpmPatchesFolderPath();
-  await discardUnpublishedPatchFilesAsync(
+  const kept: string[] = await discardUnpublishedPatchFilesAsync(
     committedFolder,
     interrupted,
     getReferencedPatchFiles(folder, committedFolder, patchedDependencies)
   );
+  reportKeptPatchFiles(terminal, committedFolder, kept);
   await restoreProtectedPatchFilesAsync(
     folder,
     committedFolder,
@@ -518,32 +549,50 @@ export async function recoverPendingBuildsBeforeInstallAsync(
 }
 
 /**
- * Rush regenerated these inputs from the current configuration, which replaces PNPM's unsaved changes.
- * An interrupted command must not later restore the older inputs over newer settings.
+ * Rush regenerates these inputs from the current configuration, which replaces PNPM's unsaved changes. Records them
+ * for an interrupted command first, which must never restore its older inputs over the newer settings.
+ *
+ * @param generateAsync - Writes the inputs to the paths that it receives for their names.
  */
-export async function updateInterruptedInputsAsync(subspace: Subspace): Promise<void> {
-  const folder: string = subspace.getSubspaceTempFolderPath();
+export async function publishRegeneratedInputsAsync(
+  folder: string,
+  generateAsync: (getFilePath: (name: string) => string) => Promise<void>
+): Promise<void> {
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
-  if (!interrupted) return;
-  let changed: boolean = false;
-  for (const name of [RushConstants.pnpmWorkspaceFileName, FileConstants.PackageJson]) {
-    if (!(name in interrupted.files) && !interrupted.absentFiles?.includes(name)) continue;
-    let contents: string;
-    try {
-      contents = await FileSystem.readFileAsync(`${folder}/${name}`);
-    } catch (error) {
-      if (FileSystem.isNotExistError(error)) continue;
-      throw error;
-    }
-    if (interrupted.files[name] !== contents) {
-      interrupted.files[name] = contents;
-      if (interrupted.absentFiles) {
-        interrupted.absentFiles = interrupted.absentFiles.filter((file) => file !== name);
+  const names: string[] = [RushConstants.pnpmWorkspaceFileName, FileConstants.PackageJson].filter(
+    (name) => interrupted && (name in interrupted.files || interrupted.absentFiles?.includes(name))
+  );
+  const suffix: string = `.${randomBytes(8).toString('hex')}.tmp`;
+  const getStagedFile = (name: string): string => `${folder}/${name}${names.includes(name) ? suffix : ''}`;
+  try {
+    await generateAsync(getStagedFile);
+    if (!interrupted || !names.length) return;
+    let changed: boolean = false;
+    const staged: Map<string, string> = new Map();
+    for (const name of names) {
+      const contents: string | undefined = await tryReadFileAsync(getStagedFile(name));
+      if (contents === undefined) continue;
+      staged.set(name, contents);
+      if (interrupted.files[name] !== contents) {
+        interrupted.files[name] = contents;
+        if (interrupted.absentFiles) {
+          interrupted.absentFiles = interrupted.absentFiles.filter((file) => file !== name);
+        }
+        changed = true;
       }
-      changed = true;
+    }
+    if (changed) await saveRushPnpmRollbackAsync(folder, interrupted);
+    for (const [name, contents] of staged) {
+      // Don't update the timestamp of an unchanged file, since "rush install" considers it.
+      if ((await tryReadFileAsync(`${folder}/${name}`)) !== contents) {
+        await rename(getStagedFile(name), `${folder}/${name}`);
+      }
+    }
+  } finally {
+    for (const name of names) {
+      await FileSystem.deleteFileAsync(getStagedFile(name));
     }
   }
-  if (changed) await saveRushPnpmRollbackAsync(folder, interrupted);
 }
 
 // PNPM selects the exact key first, then a matching range, then the package-wide patch.

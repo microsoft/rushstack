@@ -57,10 +57,10 @@ import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import {
   getPnpmPatchRefreshFlag,
   PNPM_PATCH_EDITS_FOLDER_NAME,
+  publishRegeneratedInputsAsync,
   recoverPendingBuildsBeforeInstallAsync,
   restorePendingBuildsBeforeInstallAsync,
-  RUSH_PNPM_ROLLBACK_FILENAME,
-  updateInterruptedInputsAsync
+  RUSH_PNPM_ROLLBACK_FILENAME
 } from '../pnpm/RushPnpmSyncState';
 import { getEffectivePatchedDependencies, getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 
@@ -192,7 +192,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       getEffectivePatchedDependencies(
         pnpmOptions,
         semver.major(this.rushConfiguration.packageManagerToolVersion)
-      )
+      ),
+      this._terminal
     );
   }
 
@@ -608,9 +609,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       shrinkwrapIsUpToDate = false;
     }
 
-    // Write the common package.json using the "pnpm" field derived above.
-    await InstallHelpers.generateCommonPackageJsonAsync(subspace, undefined, pnpmSettings);
-
     if (EnvironmentConfiguration.enablePnpmGlobalVirtualStore) {
       const globalVirtualStoreWarning: string | undefined = validateGlobalVirtualStoreOptionsAndGetWarning({
         pnpmVersion: this.rushConfiguration.packageManagerToolVersion,
@@ -627,10 +625,27 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       workspaceFile.enableGlobalVirtualStore = true;
     }
 
-    // The pnpm-workspace.yaml settings were already populated by resolvePnpmSettings, and the
-    // workspace packages were added in the loop above. Save the generated workspace file. Don't
-    // update the file timestamp unless the content has changed, since "rush install" considers it.
-    await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
+    // Write the common package.json using the "pnpm" field derived above.
+    const writeInputsAsync = async (getFilePath: (name: string) => string): Promise<void> => {
+      await InstallHelpers.generateCommonPackageJsonAsync(
+        subspace,
+        undefined,
+        pnpmSettings,
+        getFilePath(FileConstants.PackageJson)
+      );
+      // The pnpm-workspace.yaml settings were already populated by resolvePnpmSettings, and the
+      // workspace packages were added in the loop above. Save the generated workspace file. Don't
+      // update the file timestamp unless the content has changed, since "rush install" considers it.
+      await pnpmSettings.workspaceFile.saveAsync(getFilePath(RushConstants.pnpmWorkspaceFileName), {
+        onlyIfChanged: true
+      });
+    };
+    if (rushPnpmContext) {
+      // A rush-pnpm command owns its own record, and an unlocked install refuses to run with one.
+      await writeInputsAsync((name) => `${subspace.getSubspaceTempFolderPath()}/${name}`);
+    } else {
+      await publishRegeneratedInputsAsync(subspace.getSubspaceTempFolderPath(), writeInputsAsync);
+    }
 
     if (shrinkwrapFile) {
       const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
@@ -671,9 +686,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     if (this.#recoversInterruptedCommand) {
       await recoverPendingBuildsBeforeInstallAsync(subspace, pnpmOptions);
-    } else if (!rushPnpmContext) {
-      // This locked command keeps an interrupted command's state, but replaced the inputs it would restore.
-      await updateInterruptedInputsAsync(subspace);
     }
 
     this.#validatedEnvironment = undefined;

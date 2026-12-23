@@ -25,6 +25,8 @@ export interface IRunInstallOptions {
   isUnlocked: boolean;
   terminal: ITerminal;
   variant: string | undefined;
+  /** The variant is the one that was installed when the command started, rather than one that it requested. */
+  usesInstalledVariant?: boolean;
   subspace: Subspace;
 }
 
@@ -90,6 +92,12 @@ async function _doBasicInstallAsync(options: IRunInstallOptions): Promise<void> 
       throw new Error(
         'The Rush configuration changed after this command started, for example because "rush-pnpm"' +
           ' saved new settings. Run the command again.'
+      );
+    }
+    // Installing the variant that this command read would undo another install of a different one.
+    if (options.usesInstalledVariant && (await current.getCurrentlyInstalledVariantAsync()) !== variant) {
+      throw new Error(
+        'Another Rush command installed a different variant after this command started. Run the command again.'
       );
     }
   }

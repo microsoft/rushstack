@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { symlink } from 'node:fs/promises';
 
@@ -10,9 +11,11 @@ import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../PnpmOptionsC
 import {
   checkPnpm10PatchRemovalAsync,
   discardUnpublishedPatchFilesAsync,
+  getPatchFileHash,
   type IRushPnpmRollback,
   isRushPnpmLockHeldByParent,
   markRushPnpmLockOwner,
+  publishRegeneratedInputsAsync,
   readProtectedPatchFilesAsync,
   restoreProtectedPatchFilesAsync,
   setRushPnpmLockOwner,
@@ -204,6 +207,58 @@ describe(writeFileAtomicallyAsync.name, () => {
   });
 });
 
+describe(publishRegeneratedInputsAsync.name, () => {
+  const journal: string = `${TEMP_FOLDER}/rush-pnpm-rollback.json`;
+  const workspace: string = `${TEMP_FOLDER}/pnpm-workspace.yaml`;
+
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+    // PNPM's unsaved changes, which recovery replaces with the recorded inputs.
+    await FileSystem.writeFileAsync(workspace, 'unsaved');
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  const generateAsync = async (getFilePath: (name: string) => string): Promise<void> => {
+    await FileSystem.writeFileAsync(getFilePath('pnpm-workspace.yaml'), 'regenerated');
+    await FileSystem.writeFileAsync(getFilePath('package.json'), '{}');
+  };
+
+  it('records the regenerated inputs of an interrupted command before publishing them', async () => {
+    const record: IRushPnpmRollback = { files: { 'pnpm-workspace.yaml': 'recorded' } };
+    await JsonFile.saveAsync(record, journal);
+    const saveAsync = JsonFile.saveAsync.bind(JsonFile);
+    jest.spyOn(JsonFile, 'saveAsync').mockImplementation(async (object, file, options) => {
+      if (file.endsWith('.json.tmp')) throw new Error('ENOSPC');
+      return saveAsync(object, file, options);
+    });
+    try {
+      await expect(publishRegeneratedInputsAsync(TEMP_FOLDER, generateAsync)).rejects.toThrow('ENOSPC');
+    } finally {
+      jest.restoreAllMocks();
+    }
+    // Recovery would restore the recorded inputs over newer ones that were published before the record.
+    expect(await FileSystem.readFileAsync(workspace)).toBe('unsaved');
+    expect(await JsonFile.loadAsync(journal)).toEqual(record);
+    expect((await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).sort()).toEqual([
+      'package.json',
+      'pnpm-workspace.yaml',
+      'rush-pnpm-rollback.json'
+    ]);
+
+    await publishRegeneratedInputsAsync(TEMP_FOLDER, generateAsync);
+    expect(await FileSystem.readFileAsync(workspace)).toBe('regenerated');
+    expect((await JsonFile.loadAsync(journal)).files).toEqual({ 'pnpm-workspace.yaml': 'regenerated' });
+    expect((await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).sort()).toEqual([
+      'package.json',
+      'pnpm-workspace.yaml',
+      'rush-pnpm-rollback.json'
+    ]);
+  });
+});
+
 describe(isRushPnpmLockHeldByParent.name, () => {
   const repo: string = `${TEMP_FOLDER}/repo/common/temp`;
   const other: string = `${TEMP_FOLDER}/other/common/temp`;
@@ -302,6 +357,21 @@ describe(writeFileIfAbsentAsync.name, () => {
     expect(await writeFileIfAbsentAsync(file, 'RESTORED')).toBe(true);
     expect(await FileSystem.readFileAsync(file)).toBe('RESTORED');
   });
+
+  it('fails without hard links instead of copying a file that an interruption could leave incomplete', async () => {
+    const file: string = `${TEMP_FOLDER}/x.patch`;
+    jest
+      .spyOn(fs.promises, 'link')
+      .mockRejectedValueOnce(Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }));
+    try {
+      await expect(writeFileIfAbsentAsync(file, 'RESTORED')).rejects.toThrow(
+        `Cannot restore "${file}": EPERM: operation not permitted.  Restore the file`
+      );
+    } finally {
+      jest.restoreAllMocks();
+    }
+    expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual([]);
+  });
 });
 
 describe(discardUnpublishedPatchFilesAsync.name, () => {
@@ -320,24 +390,42 @@ describe(discardUnpublishedPatchFilesAsync.name, () => {
       // A mapping can refer to a file with any name.
       'added.patch.fedcba9876543210.tmp',
       'saved.patch',
-      'changed.patch'
+      'changed.patch',
+      'edited.patch',
+      'unrecorded.patch'
     ];
     for (const name of names) {
       await FileSystem.writeFileAsync(`${TEMP_FOLDER}/${name}`, name);
     }
-    await discardUnpublishedPatchFilesAsync(
+    // An editor changed one file after the interruption. Another has no record of its published contents.
+    await FileSystem.writeFileAsync(`${TEMP_FOLDER}/edited.patch`, 'USER');
+    const kept: string[] = await discardUnpublishedPatchFilesAsync(
       TEMP_FOLDER,
       {
         files: {},
-        publishingPatchFiles: ['added.patch', 'saved.patch', 'changed.patch'],
+        publishingPatchFiles: [
+          'added.patch',
+          'saved.patch',
+          'changed.patch',
+          'edited.patch',
+          'unrecorded.patch'
+        ],
+        publishingPatchFileHashes: {
+          'added.patch': getPatchFileHash('added.patch'),
+          'edited.patch': getPatchFileHash('edited.patch')
+        },
         changedPatchFiles: ['changed.patch']
       },
       new Set(['saved.patch', 'added.patch.fedcba9876543210.tmp'])
     );
+    expect(kept).toEqual(['edited.patch', 'unrecorded.patch']);
     expect((await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).sort()).toEqual([
       'added.patch.fedcba9876543210.tmp',
       'changed.patch',
-      'saved.patch'
+      'edited.patch',
+      'saved.patch',
+      'unrecorded.patch'
     ]);
+    expect(await FileSystem.readFileAsync(`${TEMP_FOLDER}/edited.patch`)).toBe('USER');
   });
 });

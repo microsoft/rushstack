@@ -126,6 +126,40 @@ describe(doBasicInstallAsync.name, () => {
     expect(getInstallManagerAsync.mock.calls[1][0]).toBe(loaded);
   });
 
+  it('refuses an installed variant that another command replaced while it waited', async () => {
+    await FileSystem.ensureEmptyFolderAsync(folder);
+    jest.spyOn(VersionMismatchFinder, 'ensureConsistentVersions').mockImplementation(() => undefined);
+    jest.spyOn(SetupChecks, 'validate').mockImplementation(() => undefined);
+    jest.spyOn(PurgeManager.prototype, 'startDeleteAllAsync').mockResolvedValue(undefined);
+    const doInstallAsync: jest.Mock = jest.fn();
+    jest
+      .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
+      .mockResolvedValue({ doInstallAsync } as unknown as BaseInstallManager);
+    const loaded: RushConfiguration = createConfiguration('1.0.0');
+    // For example, "rush install --variant canary" finished while this command waited for the lock.
+    jest.spyOn(RushConfiguration, 'loadFromConfigurationFile').mockReturnValue({
+      ...createConfiguration('1.0.0'),
+      getCurrentlyInstalledVariantAsync: async () => 'canary'
+    } as unknown as RushConfiguration);
+    const install = (usesInstalledVariant: boolean, variant: string | undefined): Promise<void> =>
+      doBasicInstallAsync({
+        rushConfiguration: loaded,
+        rushGlobalFolder: { path: folder } as RushGlobalFolder,
+        isDebug: false,
+        isUnlocked: true,
+        terminal: new Terminal(new StringBufferTerminalProvider()),
+        variant,
+        usesInstalledVariant,
+        subspace: loaded.subspaces[0]
+      });
+    await expect(install(true, undefined)).rejects.toThrow('installed a different variant');
+    expect(doInstallAsync).not.toHaveBeenCalled();
+    // A variant that the command requested, or the same installed one, is installed.
+    await install(false, undefined);
+    await install(true, 'canary');
+    expect(doInstallAsync).toHaveBeenCalledTimes(2);
+  });
+
   it.each([true, false])('marks the lock for children (unlocked: %s)', async (isUnlocked) => {
     await FileSystem.ensureEmptyFolderAsync(folder);
     jest.spyOn(VersionMismatchFinder, 'ensureConsistentVersions').mockImplementation(() => undefined);

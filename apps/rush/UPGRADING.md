@@ -150,8 +150,8 @@ parallel across projects while that command is active, including from persistent
 are reused between runs. Rush keeps the lock through any follow-up update and reports a failure
 if that update fails even if PNPM succeeded. Automatic installs of commands that run alongside other
 Rush commands (`safeForSimultaneousRushProcesses`) wait for `rush-pnpm`, other installs and purges.
-If the package manager version or settings such as catalogs or build approvals changed, the waiting
-command stops to avoid installing with stale settings. Run it again. `rush-pnpm`, `rush install`,
+If the package manager version or settings such as catalogs or build approvals changed, or another command
+installed a different variant, the waiting command stops to avoid installing with stale settings. Run it again. `rush-pnpm`, `rush install`,
 `rush update`, `rush add`, `rush remove`, `rush upgrade-interactive` and `rush purge` stop while such an
 automatic install is running. A Rush command that
 `rush-pnpm` or an install starts, for example through `rush-pnpm exec` or a lifecycle script, cannot
@@ -174,7 +174,9 @@ Rush restores the generated inputs, including pending approvals. If the process 
 Rush saves the result, the next locked `rush-pnpm` command restores them using the saved patch files
 and mappings. A regular `rush install` or `rush update` also handles the interruption before it copies
 the committed patches and runs PNPM: it discards partially published patch files, restores deleted ones,
-and lets the next approval use the new installation's pending builds. `rush install --check-only`
+and lets the next approval use the new installation's pending builds. Rush keeps and reports an unpublished
+patch file that changed after the interruption, or that an older Rush version did not record, instead of
+deleting it. `rush install --check-only`
 leaves recovery pending, but the retry uses the inputs it regenerated, so it keeps settings changed in
 the meantime, such as a denied build. If an automatic install without the repository lock encounters a pending
 command, let that command finish and run `rush install` before retrying. If Rush cannot read
@@ -194,14 +196,15 @@ that refer to them and deletes removed files only afterward, so a failed or inte
 leaves a mapping without its file. Rush writes each patch file completely or not at all, and keeps a
 file that another mapping still uses, including mappings that refer to a committed file directly. If
 PNPM deletes such a file while Rush then refuses the change or the command fails, Rush restores it.
-Rush only restores missing files, and keeps patch files edited in the meantime.
+Rush only restores missing files, and keeps patch files edited in the meantime. Restoring a file requires
+hard links; on a file system without them, Rush stops and asks you to restore the file, for example from Git.
 Rush saves the mappings on top of `pnpm-config.json` as it is when the patch files are written. If
 another edit changed the mapping of the same patch, or the committed patch file that Rush would replace,
 while PNPM was running, Rush stops without changing either; run the command again. This also applies
 when a commit only changes a patch's contents. `rush-pnpm patch-commit` does not support `--patches-dir`,
 because Rush saves patches in the subspace's `pnpm-patches` folder. Rush also checks where PNPM saved each
 new or changed patch, and stops if a setting from the environment, a configuration file or
-`pnpmWorkspaceSettings` made PNPM save it elsewhere; remove the setting and run the command again. If PNPM
+`pnpmWorkspaceSettings` made PNPM save it elsewhere or in a subfolder; remove the setting and run the command again. If PNPM
 rewrites a patch file that a mapping refers to directly, Rush refreshes the lockfile. On PNPM 10 and older, Rush does not edit
 `unsupportedPackageJsonSettings`. It stops `patch-commit` and `patch-remove` if a mapping there would
 override the change; change the mapping there and run `rush update` instead.

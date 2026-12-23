@@ -38,6 +38,31 @@ export function normalizePatchedDependencies(
 }
 
 /**
+ * PNPM can rewrite an unchanged mapping as an absolute path, also outside the common temp folder.
+ * Keeps the previous path of each mapping that still refers to the same file.
+ */
+export function keepUnchangedPatchPaths(
+  patchedDependencies: Record<string, string> | undefined,
+  previous: Record<string, string> | undefined,
+  commonTempFolder: string
+): Record<string, string> | undefined {
+  if (!patchedDependencies || !previous) return patchedDependencies;
+  const result: Record<string, string> = { ...patchedDependencies };
+  for (const [dependency, patchPath] of Object.entries(patchedDependencies)) {
+    const previousPath: string | undefined = Object.hasOwn(previous, dependency)
+      ? previous[dependency]
+      : undefined;
+    if (
+      previousPath !== undefined &&
+      path.resolve(commonTempFolder, previousPath) === path.resolve(commonTempFolder, patchPath)
+    ) {
+      result[dependency] = previousPath;
+    }
+  }
+  return result;
+}
+
+/**
  * The `pnpm-workspace.yaml` settings that Rush generates or passes to PNPM on the command line,
  * mapped to guidance about the pnpm-config.json setting to use instead.
  */
@@ -1203,14 +1228,33 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    */
   public updateGlobalPatchedDependencies(patchedDependencies: Record<string, string> | undefined): void {
     patchedDependencies = normalizePatchedDependencies(patchedDependencies, this.#commonTempFolder);
-    const filename: string = this.#getJsonFilenameOrThrow();
-    const previousJson: string = FileSystem.readFile(filename);
-    FileSystem.writeFile(
-      filename,
+    this.#saveFileSync((previousJson) =>
       updateJsonText(previousJson, { ...this.#json, globalPatchedDependencies: patchedDependencies })
     );
     this.#globalPatchedDependencies = patchedDependencies;
     this.#json.globalPatchedDependencies = patchedDependencies;
+  }
+
+  // Like the build settings, edit a copy so that a failed or interrupted write cannot truncate the configuration.
+  #saveFileSync(update: (previousJson: string) => string): void {
+    const filename: string = this.#getJsonFilenameOrThrow();
+    let target: string;
+    let temporary: string;
+    try {
+      target = fs.realpathSync(filename);
+      fs.closeSync(fs.openSync(target, 'r+'));
+      temporary = path.join(path.dirname(target), `.pnpm-config-${randomUUID()}.tmp`);
+      fs.copyFileSync(target, temporary, fs.constants.COPYFILE_EXCL);
+    } catch (e) {
+      throw new Error(`Cannot save ${filename} because it cannot be written: ${(e as Error).message}`);
+    }
+    try {
+      FileSystem.writeFile(temporary, update(FileSystem.readFile(temporary)));
+      fs.renameSync(temporary, target);
+    } catch (error) {
+      FileSystem.deleteFile(temporary);
+      throw error;
+    }
   }
 
   /**

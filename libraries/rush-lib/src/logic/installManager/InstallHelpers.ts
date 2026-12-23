@@ -95,7 +95,9 @@ export class InstallHelpers {
   public static async generateCommonPackageJsonAsync(
     subspace: Subspace,
     dependenciesMap: Map<string, string> = new Map<string, string>(),
-    resolvedPnpmSettings: IResolvedPnpmSettings | undefined
+    resolvedPnpmSettings: IResolvedPnpmSettings | undefined,
+    // Example: "C:\MyRepo\common\temp\package.json"
+    commonPackageJsonFilename: string = `${subspace.getSubspaceTempFolderPath()}/${FileConstants.PackageJson}`
   ): Promise<void> {
     const { packageJsonPnpmSection, additionalPackageJsonProperties } = resolvedPnpmSettings ?? {};
 
@@ -117,9 +119,6 @@ export class InstallHelpers {
     if (additionalPackageJsonProperties) {
       merge(commonPackageJson, additionalPackageJsonProperties);
     }
-
-    // Example: "C:\MyRepo\common\temp\package.json"
-    const commonPackageJsonFilename: string = `${subspace.getSubspaceTempFolderPath()}/${FileConstants.PackageJson}`;
 
     // Don't update the file timestamp unless the content has changed, since "rush install"
     // will consider this timestamp

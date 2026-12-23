@@ -41,6 +41,7 @@ import { getNpmrcEnvironmentVariables, normalizePnpmEnvironmentVariables } from 
 import { InstallHelpers } from '../logic/installManager/InstallHelpers';
 import type { Subspace } from '../api/Subspace';
 import {
+  keepUnchangedPatchPaths,
   normalizePatchedDependencies,
   type PnpmBuildSetting,
   PnpmOptionsConfiguration
@@ -59,6 +60,7 @@ import {
   checkPnpm10PatchRemovalAsync,
   deletePatchFilesAsync,
   discardUnpublishedPatchFilesAsync,
+  getPatchFileHash,
   getPatchFileKey,
   getPnpmPatchRefreshFlag,
   getReferencedPatchFiles,
@@ -67,6 +69,7 @@ import {
   readPatchFilesAsync,
   readProtectedPatchFilesAsync,
   readRushPnpmRollbackAsync,
+  reportKeptPatchFiles,
   restoreProtectedPatchFilesAsync,
   restoreRushPnpmRollbackAsync,
   RUSH_PNPM_ROLLBACK_FILENAME,
@@ -594,11 +597,13 @@ export class RushPnpmCommandLineParser {
   // Rush publishes patch files before the mappings that refer to them, and deletes files only afterward.
   async #discardUnpublishedPatchFilesAsync(rollback: IRushPnpmRollback): Promise<void> {
     if (!rollback.publishingPatchFiles?.length) return;
-    await discardUnpublishedPatchFilesAsync(
-      this.#subspace.getSubspacePnpmPatchesFolderPath(),
+    const folder: string = this.#subspace.getSubspacePnpmPatchesFolderPath();
+    const kept: string[] = await discardUnpublishedPatchFilesAsync(
+      folder,
       rollback,
       this.#getReferencedPatchFiles(this.#loadSavedPatchedDependencies())
     );
+    reportKeptPatchFiles(this.#terminal, folder, kept);
   }
 
   /** Restores the committed files that this command rewrote, if it failed before saving the mappings. */
@@ -1331,7 +1336,7 @@ export class RushPnpmCommandLineParser {
     switch (commandName) {
       case 'patch-remove':
       case 'patch-commit': {
-        const { patchedDependencies, patchFiles } = await this.#readPatchSettingsAsync();
+        const { patchedDependencies: written, patchFiles } = await this.#readPatchSettingsAsync();
         const pnpmOptions: PnpmOptionsConfiguration = this.#loadLatestPnpmOptions(
           this.#getRequiredPnpmOptions(),
           subspaceTempFolder
@@ -1343,6 +1348,11 @@ export class RushPnpmCommandLineParser {
         // Edits saved while PNPM ran must not be mistaken for the starting point of its changes.
         const base: Record<string, string> | undefined = this.#savedPatchedDependencies ?? current;
         const previous: Record<string, string> | undefined = before ? before.patchedDependencies : current;
+        const patchedDependencies: Record<string, string> | undefined = keepUnchangedPatchPaths(
+          written,
+          previous,
+          subspaceTempFolder
+        );
         const variant: string | undefined = process.env[EnvironmentVariableNames.RUSH_VARIANT];
         if (
           before &&
@@ -1387,8 +1397,10 @@ export class RushPnpmCommandLineParser {
         );
         const getGeneratedPatchFile = (file: string): string | undefined => {
           const resolved: string = path.resolve(subspaceTempFolder, file);
-          return Path.isUnder(resolved, generatedPatchesFolder)
-            ? getPatchFileKey(path.relative(generatedPatchesFolder, resolved))
+          const name: string = path.relative(generatedPatchesFolder, resolved);
+          // An install copies only the files directly in the folder.
+          return Path.isUnder(resolved, generatedPatchesFolder) && !name.includes(path.sep)
+            ? getPatchFileKey(name)
             : undefined;
         };
         const generatedFiles: Set<string> = new Set(Object.keys(patchFiles ?? {}).map(getPatchFileKey));
@@ -1398,11 +1410,14 @@ export class RushPnpmCommandLineParser {
             ? []
             : [`"${name}": "${file}"`];
         });
+        for (const [name, contents] of Object.entries(patchFiles ?? {})) {
+          if (name.includes('/') && before?.patchFiles?.[name] !== contents) unmanaged.push(`"${name}"`);
+        }
         if (unmanaged.length) {
           throw new Error(
-            `PNPM saved patches outside the folder that Rush publishes (${generatedPatchesFolder}): ` +
-              `${unmanaged.join(', ')}. Remove any "patches-dir" or "patchesDir" setting from the command ` +
-              'line, the environment and the PNPM configuration, then run the command again.'
+            `PNPM saved patches outside the folder that Rush publishes, or in a subfolder of it ` +
+              `(${generatedPatchesFolder}): ${unmanaged.join(', ')}. Remove any "patches-dir" or "patchesDir" ` +
+              'setting from the command line, the environment and the PNPM configuration, then run the command again.'
           );
         }
         const changes: Map<string, string | undefined> = new Map();
@@ -1470,9 +1485,16 @@ export class RushPnpmCommandLineParser {
           const changedPatchFiles: string[] = publishing.filter(
             (name) => this.#committedPatchFiles?.[name] !== undefined && patchFiles?.[name] !== undefined
           );
+          // Recovery deletes an unpublished file only if it still has these contents.
+          const publishingPatchFileHashes: Record<string, string> = {};
+          for (const name of publishing) {
+            const contents: string | undefined = patchFiles?.[name] ?? this.#committedPatchFiles?.[name];
+            if (contents !== undefined) publishingPatchFileHashes[name] = getPatchFileHash(contents);
+          }
           await this.#saveRollbackAsync({
             ...this.#rollback,
             publishingPatchFiles: publishing,
+            publishingPatchFileHashes,
             ...(changedPatchFiles.length ? { changedPatchFiles } : {})
           });
         }

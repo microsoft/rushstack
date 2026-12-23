@@ -300,6 +300,38 @@ describe(PnpmOptionsConfiguration.name, () => {
     it('passes through undefined', () => {
       expect(update(undefined)).toBeUndefined();
     });
+
+    it('keeps the previous file if writing the new one fails', () => {
+      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-patched-deps-failure-test.json`;
+      JsonFile.save({ globalPatchedDependencies: { a: 'patches/a.patch' } }, testConfigPath, {
+        ensureFolderExists: true
+      });
+      const original: string = FileSystem.readFile(testConfigPath);
+      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        testConfigPath,
+        fakeCommonTempFolder
+      );
+      const writeFile = FileSystem.writeFile.bind(FileSystem);
+      jest.spyOn(FileSystem, 'writeFile').mockImplementationOnce((file, contents) => {
+        // Fail after a partial write.
+        writeFile(file, String(contents).slice(0, 5));
+        throw new Error('ENOSPC');
+      });
+      try {
+        expect(() => pnpmConfiguration.updateGlobalPatchedDependencies({ b: 'patches/b.patch' })).toThrow(
+          'ENOSPC'
+        );
+      } finally {
+        jest.restoreAllMocks();
+      }
+      expect(FileSystem.readFile(testConfigPath)).toBe(original);
+      expect(Object.entries(pnpmConfiguration.globalPatchedDependencies!)).toEqual([
+        ['a', 'patches/a.patch']
+      ]);
+      expect(
+        FileSystem.readFolderItemNames(TEST_TEMP_FOLDER).filter((name) => name.endsWith('.tmp'))
+      ).toEqual([]);
+    });
   });
 
   describe('updateGlobalCatalogs', () => {

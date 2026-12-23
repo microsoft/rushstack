@@ -752,6 +752,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           rushGlobalFolder: this.rushGlobalFolder,
           isDebug: this.parser.isDebug,
           variant,
+          usesInstalledVariant: this.#variantParameter?.value === undefined,
           beforeInstallAsync: this.rushSession.hooks.beforeInstall.isUsed()
             ? (subspace: Subspace) => this.rushSession.hooks.beforeInstall.promise(this, subspace, variant)
             : undefined,

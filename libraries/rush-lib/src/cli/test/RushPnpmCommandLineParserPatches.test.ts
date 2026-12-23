@@ -9,7 +9,11 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
-import { isRushPnpmLockHeldByParent, isTemporaryFileFor } from '../../logic/pnpm/RushPnpmSyncState';
+import {
+  getPatchFileHash,
+  isRushPnpmLockHeldByParent,
+  isTemporaryFileFor
+} from '../../logic/pnpm/RushPnpmSyncState';
 import { Utilities } from '../../utilities/Utilities';
 
 // How a process that this one starts sees the lock marker, with this process as its parent.
@@ -479,7 +483,7 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     }
   });
 
-  it.each(['alt/a.patch', '../pnpm-patches/a.patch'])(
+  it.each(['alt/a.patch', '../pnpm-patches/a.patch', 'patches/nested/a.patch'])(
     'refuses a new patch that PNPM saved to %s instead of the folder that Rush publishes',
     async (file) => {
       await setPnpmVersionAsync('11.29.0');
@@ -510,6 +514,9 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
         expect(await JsonFile.loadAsync(pnpmConfigFilename)).toEqual(config);
         expect(await FileSystem.readFileAsync(workspace)).toBe(original);
         expect(doRushUpdateAsync).not.toHaveBeenCalled();
+        // An install copies only the files directly in these folders.
+        expect(await FileSystem.existsAsync(`${TEST_TEMP_FOLDER}/common/pnpm-patches/nested`)).toBe(false);
+        expect(await FileSystem.existsAsync(`${temp}/patches/nested`)).toBe(false);
       } finally {
         jest.restoreAllMocks();
         process.exitCode = originalExitCode;
@@ -651,6 +658,54 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     }
   });
 
+  it('keeps a direct mapping that PNPM rewrote as an absolute path while committing another patch', async () => {
+    await setPnpmVersionAsync('11.29.0');
+    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-commit');
+    const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+    const direct = path.resolve(TEST_TEMP_FOLDER, 'common/pnpm-patches/a.patch');
+    const workspace = `${temp}/pnpm-workspace.yaml`;
+    await JsonFile.saveAsync(
+      {
+        ...(await JsonFile.loadAsync(pnpmConfigFilename)),
+        globalPatchedDependencies: { 'a@1.0.0': '../pnpm-patches/a.patch' }
+      },
+      pnpmConfigFilename
+    );
+    const original = await FileSystem.readFileAsync(workspace);
+    await FileSystem.writeFileAsync(
+      workspace,
+      `${original}\npatchedDependencies: { a@1.0.0: ../pnpm-patches/a.patch }\n`
+    );
+    await FileSystem.writeFileAsync(direct, 'A', { ensureFolderExists: true });
+    const execute: jest.Mock = jest.fn(async () => {
+      await FileSystem.writeFileAsync(`${temp}/patches/b.patch`, 'B', { ensureFolderExists: true });
+      // PNPM rewrites the existing mappings with absolute paths.
+      const mappings = { 'a@1.0.0': direct, 'b@1.0.0': 'patches/b.patch' };
+      await FileSystem.writeFileAsync(
+        workspace,
+        `${original}\npatchedDependencies: ${JSON.stringify(mappings)}\n`
+      );
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const doRushUpdateAsync = jest.fn();
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, ['edit']);
+      expect(process.exitCode).toBe(0);
+      expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalPatchedDependencies).toEqual({
+        'a@1.0.0': '../pnpm-patches/a.patch',
+        'b@1.0.0': 'patches/b.patch'
+      });
+      expect(await FileSystem.readFileAsync(`${TEST_TEMP_FOLDER}/common/pnpm-patches/b.patch`)).toBe('B');
+      expect(await FileSystem.readFileAsync(direct)).toBe('A');
+      expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
   it.each([
     ['9.15.9', ['a@1.0.0']],
     ['10.27.0', ['a@1.0.0', '--loglevel=warn']]
@@ -738,10 +793,13 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     { stage: 'new file after its mapping', before: undefined, mapped: true, kept: true },
     { stage: 'new file after its direct mapping', before: undefined, mapped: true, kept: true, direct: true },
     { stage: 'removal after its mapping', before: 'old', mapped: false, kept: false },
-    { stage: 'removal before its mapping', before: 'old', mapped: true, kept: true }
+    { stage: 'removal before its mapping', before: 'old', mapped: true, kept: true },
+    // Recovery keeps a file that an editor changed after the interruption, or whose contents it cannot verify.
+    { stage: 'new file edited later', before: undefined, mapped: false, kept: true, edit: 'USER' },
+    { stage: 'new file without a record', before: undefined, mapped: false, kept: true, unrecorded: true }
   ])(
     'recovers a patch commit interrupted while publishing a $stage',
-    async ({ before, mapped, kept, direct }) => {
+    async ({ before, mapped, kept, direct, edit, unrecorded }) => {
       await setPnpmVersionAsync('11.29.0');
       const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'list');
       const temp = parserOptions.subspace.getSubspaceTempFolderPath();
@@ -752,11 +810,14 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
         {
           files: { 'pnpm-workspace.yaml': 'packages: [demo]\n' },
           patchFiles: before ? { 'a.patch': before } : {},
-          publishingPatchFiles: ['a.patch']
+          publishingPatchFiles: ['a.patch'],
+          ...(unrecorded
+            ? {}
+            : { publishingPatchFileHashes: { 'a.patch': getPatchFileHash(before ?? 'new') } })
         },
         `${temp}/rush-pnpm-rollback.json`
       );
-      await FileSystem.writeFileAsync(committed, before ?? 'new', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(committed, edit ?? before ?? 'new', { ensureFolderExists: true });
       // An interrupted atomic write leaves its temporary file.
       await FileSystem.writeFileAsync(`${committed}.0123456789abcdef.tmp`, 'ne');
       // PNPM accepts any patch file name, including one that ends with ".tmp".
@@ -769,12 +830,16 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       }
       const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
       jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const warning = jest.spyOn(parserOptions.terminal, 'writeWarningLine');
       const originalExitCode = process.exitCode;
       try {
         await RushPnpmCommandLineParser._runForTestingAsync(parserOptions);
         expect(process.exitCode).toBe(0);
         // A saved mapping never refers to a missing file, and no file is left without its mapping.
         expect(await FileSystem.existsAsync(committed)).toBe(kept);
+        if (edit) expect(await FileSystem.readFileAsync(committed)).toBe(edit);
+        const reported: boolean = warning.mock.calls.some(([line]) => String(line).includes('"a.patch"'));
+        expect(reported).toBe(kept && !mapped);
         const yaml = await import('js-yaml');
         const workspace = yaml.load(await FileSystem.readFileAsync(`${temp}/pnpm-workspace.yaml`)) as {
           patchedDependencies?: unknown;
