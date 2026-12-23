@@ -25,6 +25,18 @@ ruleTester.run('typedef-var', typedefVar, {
     {
       code: '{ const x = 123; }',
       errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'const x = 1 satisfies number;',
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'const x = { value: 1 } satisfies { value: number };',
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'const x = 1 as number satisfies number;',
+      errors: [{ messageId: 'expected-typedef-named' }]
     }
   ],
   valid: [
@@ -42,6 +54,21 @@ ruleTester.run('typedef-var', typedefVar, {
     },
     {
       code: 'const x = 1 as const;'
+    },
+    {
+      code: 'const x = 1 as const satisfies number;'
+    },
+    {
+      code: 'const x = { value: 1 } as const satisfies { value: number };'
+    },
+    {
+      code: 'const x = [1, 2] as const satisfies readonly number[];'
+    },
+    {
+      code: 'const x = (1 as const) satisfies number;'
+    },
+    {
+      code: 'const x = 1 as const satisfies number satisfies number | string;'
     },
     {
       code: 'const x: 1 = 1;'

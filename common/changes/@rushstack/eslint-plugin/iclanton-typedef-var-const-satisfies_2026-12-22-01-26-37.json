@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Allow `as const satisfies ...` initializers without an explicit variable type annotation in the `@rushstack/typedef-var` rule.",
+      "type": "patch",
+      "packageName": "@rushstack/eslint-plugin"
+    }
+  ],
+  "packageName": "@rushstack/eslint-plugin"
+}
