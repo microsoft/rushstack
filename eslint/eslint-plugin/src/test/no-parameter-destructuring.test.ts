@@ -13,7 +13,23 @@ ruleTester.run('no-parameter-destructuring', noParameterDestructuringRule, {
     'function f(input: IOptions) { const { value } = input; return value; }',
     'function f(values: string[]) { let [first] = values; first = "updated"; return first; }',
     'const { value } = input; const [first] = values;',
-    'items.map((item) => { const { value } = item; return value; });'
+    'items.map((item) => { const { value } = item; return value; });',
+    {
+      code: 'promise.then(({ a }) => a);',
+      options: [{ allowExpressionBodyArrowFunctions: true }]
+    },
+    {
+      code: 'promise.then(async ({ a, b }) => await c(a, b));',
+      options: [{ allowExpressionBodyArrowFunctions: true }]
+    },
+    {
+      code: 'items.map(([first] = []) => first);',
+      options: [{ allowExpressionBodyArrowFunctions: true }]
+    },
+    {
+      code: 'const f = (...[first]) => first;',
+      options: [{ allowExpressionBodyArrowFunctions: true }]
+    }
   ],
   invalid: [
     {
@@ -26,6 +42,26 @@ ruleTester.run('no-parameter-destructuring', noParameterDestructuringRule, {
     },
     {
       code: 'items.map(({ value }) => value);',
+      errors: [{ messageId: 'parameter-destructuring' }]
+    },
+    {
+      code: 'items.map(({ value }) => value);',
+      options: [{ allowExpressionBodyArrowFunctions: false }],
+      errors: [{ messageId: 'parameter-destructuring' }]
+    },
+    {
+      code: 'promise.then(({ a }) => { return a; }); promise.then(async ({ a, b }) => { return await c(a, b); });',
+      options: [{ allowExpressionBodyArrowFunctions: true }],
+      errors: [{ messageId: 'parameter-destructuring' }, { messageId: 'parameter-destructuring' }]
+    },
+    {
+      code: 'function f({ value }) {} const g = function ({ value }) {};',
+      options: [{ allowExpressionBodyArrowFunctions: true }],
+      errors: [{ messageId: 'parameter-destructuring' }, { messageId: 'parameter-destructuring' }]
+    },
+    {
+      code: 'items.map((item) => (({ value }) => { return value; }));',
+      options: [{ allowExpressionBodyArrowFunctions: true }],
       errors: [{ messageId: 'parameter-destructuring' }]
     },
     {

@@ -718,12 +718,35 @@ function read(options: IOptions): string {
 This syntax-only rule applies to declarations, function expressions, arrows, callbacks, methods,
 constructors, and TypeScript function signatures. Defaults, rest parameters, and parameters beyond
 the first are included. Nested patterns produce one diagnostic for the outer parameter pattern.
-Local destructuring declarations are not restricted. There are no React-specific checks or callback
-exceptions.
+Local destructuring declarations are not restricted. There are no React-specific checks.
 
-The rule has no options or automatic fixes: moving destructuring and default expressions can change
-evaluation behavior. It is exported by the plugin but does not change existing RushStack profile
-defaults; consumers enable it explicitly.
+#### Options
+
+`allowExpressionBodyArrowFunctions` (default `false`) permits destructuring in expression-bodied
+arrow functions, including async arrows, without requiring a block just to declare the bindings:
+
+```js
+{
+  '@rushstack/no-parameter-destructuring': ['warn', {
+    allowExpressionBodyArrowFunctions: true
+  }]
+}
+```
+
+```ts
+// Allowed with the option enabled
+promise.then(({ a }) => a);
+promise.then(async ({ a, b }) => await c(a, b));
+
+// Still reported, even with the option enabled
+promise.then(({ a }) => {
+  return a;
+});
+```
+
+Other functions and block-bodied arrows remain restricted. There are no automatic fixes: moving
+destructuring and default expressions can change evaluation behavior. The rule is exported by the
+plugin but does not change existing RushStack profile defaults; consumers enable it explicitly.
 
 ## Links
 
