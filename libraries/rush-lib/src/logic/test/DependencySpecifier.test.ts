@@ -138,6 +138,23 @@ DependencySpecifier {
 }
 `);
     });
+
+    it('correctly parses a "workspace:alias@^" version', () => {
+      const specifier = new DependencySpecifier('dep', 'workspace:@example/ui-core@^');
+      expect(specifier).toMatchInlineSnapshot(`
+DependencySpecifier {
+  "aliasTarget": DependencySpecifier {
+    "aliasTarget": undefined,
+    "packageName": "@example/ui-core",
+    "specifierType": "Range",
+    "versionSpecifier": "^",
+  },
+  "packageName": "dep",
+  "specifierType": "Workspace",
+  "versionSpecifier": "@example/ui-core@^",
+}
+`);
+    });
   });
 
   describe('Catalog protocol', () => {

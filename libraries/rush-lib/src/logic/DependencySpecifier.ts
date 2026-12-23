@@ -13,6 +13,11 @@ import { InternalError } from '@rushstack/node-core-library';
  */
 const WORKSPACE_PREFIX_REGEX: RegExp = /^workspace:((?<alias>[^._/][^@]*)@)?(?<version>.*)$/;
 
+// pnpm supports "workspace:^" and "workspace:~" as shorthand for the current project's version
+// with the corresponding semver range operator. These strings are not complete npm semver ranges
+// by themselves, so workspace alias targets using them cannot be validated by npm-package-arg.
+const WORKSPACE_VERSION_SHORTHANDS: ReadonlySet<string> = new Set(['^', '~']);
+
 /**
  * match catalog protocol in dependencies value declaration in `package.json`
  * example:
@@ -157,9 +162,19 @@ export class DependencySpecifier {
    */
   public readonly aliasTarget: DependencySpecifier | undefined;
 
-  public constructor(packageName: string, versionSpecifier: string) {
+  public constructor(
+    packageName: string,
+    versionSpecifier: string,
+    options?: { isWorkspaceVersionShorthand?: boolean }
+  ) {
     this.packageName = packageName;
     this.versionSpecifier = versionSpecifier;
+
+    if (options?.isWorkspaceVersionShorthand) {
+      this.specifierType = DependencySpecifierType.Range;
+      this.aliasTarget = undefined;
+      return;
+    }
 
     // Catalog protocol is a feature from PNPM for centralized version management
     const catalogSpecResult: CatalogSpec | undefined = CatalogSpec.tryParse(versionSpecifier);
@@ -179,10 +194,7 @@ export class DependencySpecifier {
 
       if (workspaceSpecResult.alias) {
         // "workspace:some-package@^1.2.3" should be resolved as alias
-        this.aliasTarget = DependencySpecifier.parseWithCache(
-          workspaceSpecResult.alias,
-          workspaceSpecResult.version
-        );
+        this.aliasTarget = parseWorkspaceAliasTarget(workspaceSpecResult.alias, workspaceSpecResult.version);
       } else {
         this.aliasTarget = undefined;
       }
@@ -252,4 +264,18 @@ export class DependencySpecifier {
         throw new InternalError(`Unexpected npm-package-arg result type "${specifierType}"`);
     }
   }
+}
+
+function parseWorkspaceAliasTarget(alias: string, version: string): DependencySpecifier {
+  if (!WORKSPACE_VERSION_SHORTHANDS.has(version)) {
+    return DependencySpecifier.parseWithCache(alias, version);
+  }
+
+  const cacheKey: string = `${alias}\0${version}`;
+  let result: DependencySpecifier | undefined = dependencySpecifierParseCache.get(cacheKey);
+  if (!result) {
+    result = new DependencySpecifier(alias, version, { isWorkspaceVersionShorthand: true });
+    dependencySpecifierParseCache.set(cacheKey, result);
+  }
+  return result;
 }
