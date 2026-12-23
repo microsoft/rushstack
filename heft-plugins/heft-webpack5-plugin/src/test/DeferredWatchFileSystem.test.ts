@@ -341,6 +341,26 @@ describe(DeferredWatchFileSystem.name, () => {
     }
   );
 
+  it('passes the changes that were not flushed to a compilation that flush() did not start', async () => {
+    const changedFile: string = createFile('a.js');
+    const removedFile: string = createFile('b.js');
+    await watchAndWaitForScanAsync([changedFile, removedFile]);
+
+    fs.writeFileSync(changedFile, 'changed');
+    await waitForAsync(() => onChange.mock.calls.length === 1);
+    fs.unlinkSync(removedFile);
+    await waitForAsync(() => watchFileSystem.watcher!.aggregatedRemovals.has(removedFile));
+
+    // `Watching._go()` does this after `compiler.watching.invalidate()`.
+    watcher!.pause!();
+    const { changes, removals } = watcher!.getInfo!();
+
+    expect(changes).toEqual(new Set([changedFile]));
+    expect(removals).toEqual(new Set([removedFile]));
+    expect(purge).toHaveBeenCalledWith(changedFile);
+    expect(purge).toHaveBeenCalledWith(removedFile);
+  });
+
   it('includes a change that a scan in progress finds', async () => {
     const subfolder: string = path.join(folder, 'sub');
     fs.mkdirSync(subfolder);
