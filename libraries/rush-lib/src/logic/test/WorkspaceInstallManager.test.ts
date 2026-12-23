@@ -568,6 +568,50 @@ importers:
       }
     );
 
+    it('purges only the bridged packages that survived a preflight cache restore', async () => {
+      const { config, subspace, flag } = await prepareVariantSwitchAsync();
+      flag.mergeFromObject({ variant: 'canary', pnpmLockfileTrackingVersion: '1' });
+      await flag.createAsync();
+      const store: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm`;
+      const replaced: string = `${store}/lib@1.0.0/node_modules/lib`;
+      const unchanged: string = `${store}/lib@1.0.1/node_modules/lib`;
+      const source: string = `${tempFolderPath}/lib`;
+      await FileSystem.ensureFolderAsync(`${source}/node_modules`);
+      await FileSystem.ensureFolderAsync(replaced);
+      await FileSystem.ensureFolderAsync(unchanged);
+      await JsonFile.saveAsync(
+        {
+          fileVersion: 0,
+          linksBySubspace: {
+            [subspace.subspaceName]: [
+              {
+                linkType: 'BridgePackage',
+                linkedPackageName: 'lib',
+                linkedPackagePath: source,
+                affectedPnpmVirtualStoreFolderPaths: [replaced, unchanged]
+              }
+            ]
+          }
+        },
+        `${config.commonTempFolder}/rush-hotlink-state.json`
+      );
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        expect(await FileSystem.readFileAsync(`${replaced}/index.js`)).toBe('restored');
+        expect(await FileSystem.existsAsync(unchanged)).toBe(false);
+      });
+      await createInstallManager(config, subspace, 'canary', {
+        allowShrinkwrapUpdates: false,
+        beforeInstallAsync: async () => {
+          await FileSystem.moveAsync({ sourcePath: replaced, destinationPath: `${tempFolderPath}/old` });
+          await FileSystem.writeFileAsync(`${replaced}/index.js`, 'restored', { ensureFolderExists: true });
+        }
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(
+        HotlinkManager.loadFromRushConfiguration(config).hasAnyHotlinksInSubspace(subspace.subspaceName)
+      ).toBe(false);
+    });
+
     it('purges hotlinks before beforeInstall when the installation has no preflight', async () => {
       const { config, subspace } = await prepareVariantSwitchAsync('10.27.0');
       const order: string[] = [];

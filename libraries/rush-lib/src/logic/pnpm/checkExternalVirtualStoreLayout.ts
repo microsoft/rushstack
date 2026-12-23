@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { type BigIntStats, statSync } from 'node:fs';
 import * as path from 'node:path';
 
 import * as semver from 'semver';
@@ -28,6 +29,11 @@ interface IPnpmWorkspaceState {
 
 const PNPM_WORKSPACE_STATE_FILENAME: string = '.pnpm-workspace-state-v1.json';
 export const MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE: string = '10.12.1';
+
+export function getStoreFolderIdentity(folder: string): string | undefined {
+  const stats: BigIntStats | undefined = statSync(folder, { bigint: true, throwIfNoEntry: false });
+  return stats && `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`;
+}
 
 /**
  * PNPM's global virtual store is shared by every checkout that uses the same content-addressable store,

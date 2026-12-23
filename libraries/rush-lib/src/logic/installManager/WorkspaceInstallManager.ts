@@ -3,7 +3,6 @@
 
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { type BigIntStats, statSync } from 'node:fs';
 
 import * as semver from 'semver';
 
@@ -49,6 +48,7 @@ import { FlagFile } from '../../api/FlagFile';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import {
   checkExternalVirtualStoreLayoutAsync,
+  getStoreFolderIdentity,
   MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE,
   readIsolatedPnpmLayoutAsync,
   type IInstalledLayout
@@ -58,11 +58,6 @@ import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
-}
-
-function getStoreIdentity(folder: string): string | undefined {
-  const stats: BigIntStats | undefined = statSync(folder, { bigint: true, throwIfNoEntry: false });
-  return stats && `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`;
 }
 
 export interface IGlobalVirtualStoreValidationOptions {
@@ -637,7 +632,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (recheckLockfileSettings || checkExternalStore || validateFilteredInstall) {
       const previousStoreIdentity: string | undefined =
         checkExternalStore && previousLayout?.isExternal && this.options.beforeInstallAsync
-          ? getStoreIdentity(previousLayout.virtualStoreDir)
+          ? getStoreFolderIdentity(previousLayout.virtualStoreDir)
           : undefined;
       validateBeforeInstallAsync = async (restoredFlag) => {
         const environment: NodeJS.ProcessEnv = recheckLockfileSettings
@@ -658,7 +653,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           const reusePreviousStore: boolean =
             !!previousLayout?.isExternal &&
             (!this.options.beforeInstallAsync ||
-              previousStoreIdentity === getStoreIdentity(previousLayout.virtualStoreDir));
+              previousStoreIdentity === getStoreFolderIdentity(previousLayout.virtualStoreDir));
           if (reusePreviousStore) {
             await checkExternalVirtualStoreLayoutAsync(workingDirectory, getConfigAsync, previousLayout);
           }

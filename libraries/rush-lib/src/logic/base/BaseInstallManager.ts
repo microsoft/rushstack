@@ -275,6 +275,10 @@ export abstract class BaseInstallManager {
       const validateAsync: InstallValidator | undefined = resolutionOnly
         ? () => this.installAsync(false, subspace)
         : validateBeforeInstallAsync;
+      const bridgedFolders: ReadonlyMap<string, string | undefined> | undefined =
+        validateAsync && beforeInstallAsync && !resolutionOnly
+          ? hotlinkManager.captureBridgedFolders(subspace.subspaceName)
+          : undefined;
       if (validateAsync) {
         // The hook and PNPM must see the requested lockfiles, but only a real installation
         // that passes validation may keep them.
@@ -304,16 +308,14 @@ export abstract class BaseInstallManager {
 
       // A preflight must accept the installation before Rush purges hotlinks. Without one, purge
       // before the hook so that it can restore packages at the same paths.
-      await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
+      await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName, bridgedFolders);
       if (!validateAsync && beforeInstallAsync) {
         try {
           await beforeInstallAsync(subspace);
-          if (!hasShrinkwrap) {
+          if (!hasShrinkwrap && this.rushConfiguration.isPnpm) {
             // A full update must resolve from scratch, even if the hook restored cached lockfiles.
             FileSystem.deleteFile(subspace.getTempShrinkwrapFilename());
-            if (this.rushConfiguration.isPnpm) {
-              this.#deleteInstalledPnpmLockfile(subspace);
-            }
+            this.#deleteInstalledPnpmLockfile(subspace);
           }
         } finally {
           await this.#clearFlagsAsync(commonTempInstallFlag);
