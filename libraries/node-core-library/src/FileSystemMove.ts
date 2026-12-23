@@ -7,6 +7,14 @@ import * as nodeJsPath from 'node:path';
 
 import { Async } from './Async';
 import type { IFileSystemMoveOptions } from './FileSystem';
+import { copyFileSystemObject, copyFileSystemObjectAsync } from './FileSystemCopy';
+import {
+  checkFileSystemParentPaths,
+  checkFileSystemParentPathsAsync,
+  checkFileSystemPaths,
+  checkFileSystemPathsAsync,
+  pathExistsAsync
+} from './FileSystemPath';
 
 export const FS_RM_DEFAULT_OPTIONS: Partial<fs.RmOptions> = {
   recursive: true,
@@ -16,22 +24,21 @@ export const FS_RM_DEFAULT_OPTIONS: Partial<fs.RmOptions> = {
   retryDelay: 0
 };
 
-interface IMovePathInfo {
-  destinationStatistics: fs.BigIntStats | undefined;
-  isChangingCase: boolean;
-}
-
 export function moveFileSystemObject(options: IFileSystemMoveOptions): void {
   const { sourcePath, destinationPath, overwrite } = options;
-  const { destinationStatistics, isChangingCase } = _checkMovePathsSync(sourcePath, destinationPath);
+  const { sourceStatistics, isChangingCase } = checkFileSystemPaths(sourcePath, destinationPath, 'move');
+  checkFileSystemParentPaths(sourcePath, destinationPath, sourceStatistics, 'move');
 
-  fs.mkdirSync(nodeJsPath.dirname(destinationPath), { recursive: true });
+  const destinationParentPath: string = nodeJsPath.dirname(destinationPath);
+  if (destinationParentPath !== nodeJsPath.parse(destinationParentPath).root) {
+    fs.mkdirSync(destinationParentPath, { recursive: true });
+  }
   if (!isChangingCase) {
     if (overwrite) {
       retryFolderDeletion(() => {
         fs.rmSync(destinationPath, FS_RM_DEFAULT_OPTIONS);
       });
-    } else if (destinationStatistics) {
+    } else if (fs.existsSync(destinationPath)) {
       throw new Error('dest already exists.');
     }
   }
@@ -49,13 +56,21 @@ export function moveFileSystemObject(options: IFileSystemMoveOptions): void {
 
 export async function moveFileSystemObjectAsync(options: IFileSystemMoveOptions): Promise<void> {
   const { sourcePath, destinationPath, overwrite } = options;
-  const { destinationStatistics, isChangingCase } = await _checkMovePathsAsync(sourcePath, destinationPath);
+  const { sourceStatistics, isChangingCase } = await checkFileSystemPathsAsync(
+    sourcePath,
+    destinationPath,
+    'move'
+  );
+  await checkFileSystemParentPathsAsync(sourcePath, destinationPath, sourceStatistics, 'move');
 
-  await fsPromises.mkdir(nodeJsPath.dirname(destinationPath), { recursive: true });
+  const destinationParentPath: string = nodeJsPath.dirname(destinationPath);
+  if (destinationParentPath !== nodeJsPath.parse(destinationParentPath).root) {
+    await fsPromises.mkdir(destinationParentPath, { recursive: true });
+  }
   if (!isChangingCase) {
     if (overwrite) {
       await retryFolderDeletionAsync(() => fsPromises.rm(destinationPath, FS_RM_DEFAULT_OPTIONS));
-    } else if (destinationStatistics) {
+    } else if (await pathExistsAsync(destinationPath)) {
       throw new Error('dest already exists.');
     }
   }
@@ -100,12 +115,10 @@ export async function retryFolderDeletionAsync(action: () => Promise<void>): Pro
 }
 
 function _moveAcrossDeviceSync(sourcePath: string, destinationPath: string, overwrite: boolean): void {
-  fs.cpSync(sourcePath, destinationPath, {
-    recursive: true,
-    force: overwrite,
+  copyFileSystemObject(sourcePath, destinationPath, {
+    overwrite,
     errorOnExist: true,
-    preserveTimestamps: true,
-    verbatimSymlinks: true
+    preserveTimestamps: true
   });
   retryFolderDeletion(() => {
     fs.rmSync(sourcePath, FS_RM_DEFAULT_OPTIONS);
@@ -117,192 +130,12 @@ async function _moveAcrossDeviceAsync(
   destinationPath: string,
   overwrite: boolean
 ): Promise<void> {
-  await fsPromises.cp(sourcePath, destinationPath, {
-    recursive: true,
-    force: overwrite,
+  await copyFileSystemObjectAsync(sourcePath, destinationPath, {
+    overwrite,
     errorOnExist: true,
-    preserveTimestamps: true,
-    verbatimSymlinks: true
+    preserveTimestamps: true
   });
   await retryFolderDeletionAsync(() => fsPromises.rm(sourcePath, FS_RM_DEFAULT_OPTIONS));
-}
-
-function _checkMovePathsSync(sourcePath: string, destinationPath: string): IMovePathInfo {
-  const sourceStatistics: fs.BigIntStats = fs.lstatSync(sourcePath, { bigint: true });
-  const destinationStatistics: fs.BigIntStats | undefined = _tryGetStatisticsSync(destinationPath);
-  const isChangingCase: boolean = _checkMovePathStatistics(
-    sourcePath,
-    destinationPath,
-    sourceStatistics,
-    destinationStatistics
-  );
-
-  _checkMoveParentPathsSync(sourcePath, destinationPath, sourceStatistics);
-  return { destinationStatistics, isChangingCase };
-}
-
-async function _checkMovePathsAsync(sourcePath: string, destinationPath: string): Promise<IMovePathInfo> {
-  const sourceStatistics: fs.BigIntStats = await fsPromises.lstat(sourcePath, { bigint: true });
-  const destinationStatistics: fs.BigIntStats | undefined = await _tryGetStatisticsAsync(destinationPath);
-  const isChangingCase: boolean = _checkMovePathStatistics(
-    sourcePath,
-    destinationPath,
-    sourceStatistics,
-    destinationStatistics
-  );
-
-  await _checkMoveParentPathsAsync(sourcePath, destinationPath, sourceStatistics);
-  return { destinationStatistics, isChangingCase };
-}
-
-function _tryGetStatisticsSync(path: string): fs.BigIntStats | undefined {
-  try {
-    return fs.lstatSync(path, { bigint: true });
-  } catch (error) {
-    if (!_isNotExistError(error)) {
-      throw error;
-    }
-
-    return undefined;
-  }
-}
-
-async function _tryGetStatisticsAsync(path: string): Promise<fs.BigIntStats | undefined> {
-  try {
-    return await fsPromises.lstat(path, { bigint: true });
-  } catch (error) {
-    if (!_isNotExistError(error)) {
-      throw error;
-    }
-
-    return undefined;
-  }
-}
-
-function _checkMovePathStatistics(
-  sourcePath: string,
-  destinationPath: string,
-  sourceStatistics: fs.BigIntStats,
-  destinationStatistics: fs.BigIntStats | undefined
-): boolean {
-  let isChangingCase: boolean = false;
-  if (destinationStatistics) {
-    if (_areIdenticalFileSystemObjects(sourceStatistics, destinationStatistics)) {
-      const sourceBaseName: string = nodeJsPath.basename(sourcePath);
-      const destinationBaseName: string = nodeJsPath.basename(destinationPath);
-      if (
-        sourceBaseName !== destinationBaseName &&
-        sourceBaseName.toLowerCase() === destinationBaseName.toLowerCase()
-      ) {
-        isChangingCase = true;
-      } else {
-        throw new Error('Source and destination must not be the same.');
-      }
-    }
-
-    if (sourceStatistics.isDirectory() && !destinationStatistics.isDirectory()) {
-      throw new Error(`Cannot overwrite non-directory '${destinationPath}' with directory '${sourcePath}'.`);
-    }
-
-    if (!sourceStatistics.isDirectory() && destinationStatistics.isDirectory()) {
-      throw new Error(`Cannot overwrite directory '${destinationPath}' with non-directory '${sourcePath}'.`);
-    }
-  }
-
-  if (sourceStatistics.isDirectory() && _isSubdirectory(sourcePath, destinationPath)) {
-    throw new Error(`Cannot move '${sourcePath}' to a subdirectory of itself, '${destinationPath}'.`);
-  }
-
-  return isChangingCase;
-}
-
-function _checkMoveParentPathsSync(
-  sourcePath: string,
-  destinationPath: string,
-  sourceStatistics: fs.BigIntStats
-): void {
-  const sourceParentPath: string = nodeJsPath.resolve(nodeJsPath.dirname(sourcePath));
-  let destinationParentPath: string = nodeJsPath.resolve(nodeJsPath.dirname(destinationPath));
-  while (
-    destinationParentPath !== sourceParentPath &&
-    destinationParentPath !== nodeJsPath.parse(destinationParentPath).root
-  ) {
-    let destinationParentStatistics: fs.BigIntStats;
-    try {
-      destinationParentStatistics = fs.statSync(destinationParentPath, { bigint: true });
-    } catch (error) {
-      if (_isNotExistError(error)) {
-        return;
-      }
-
-      throw error;
-    }
-
-    if (_areIdenticalFileSystemObjects(sourceStatistics, destinationParentStatistics)) {
-      throw new Error(`Cannot move '${sourcePath}' to a subdirectory of itself, '${destinationPath}'.`);
-    }
-
-    destinationParentPath = nodeJsPath.dirname(destinationParentPath);
-  }
-}
-
-async function _checkMoveParentPathsAsync(
-  sourcePath: string,
-  destinationPath: string,
-  sourceStatistics: fs.BigIntStats
-): Promise<void> {
-  const sourceParentPath: string = nodeJsPath.resolve(nodeJsPath.dirname(sourcePath));
-  let destinationParentPath: string = nodeJsPath.resolve(nodeJsPath.dirname(destinationPath));
-  while (
-    destinationParentPath !== sourceParentPath &&
-    destinationParentPath !== nodeJsPath.parse(destinationParentPath).root
-  ) {
-    let destinationParentStatistics: fs.BigIntStats;
-    try {
-      destinationParentStatistics = await fsPromises.stat(destinationParentPath, { bigint: true });
-    } catch (error) {
-      if (_isNotExistError(error)) {
-        return;
-      }
-
-      throw error;
-    }
-
-    if (_areIdenticalFileSystemObjects(sourceStatistics, destinationParentStatistics)) {
-      throw new Error(`Cannot move '${sourcePath}' to a subdirectory of itself, '${destinationPath}'.`);
-    }
-
-    destinationParentPath = nodeJsPath.dirname(destinationParentPath);
-  }
-}
-
-function _areIdenticalFileSystemObjects(
-  firstStatistics: fs.BigIntStats,
-  secondStatistics: fs.BigIntStats
-): boolean {
-  return firstStatistics.ino === secondStatistics.ino && firstStatistics.dev === secondStatistics.dev;
-}
-
-function _isSubdirectory(sourcePath: string, destinationPath: string): boolean {
-  const relativePath: string = nodeJsPath.relative(
-    nodeJsPath.resolve(sourcePath),
-    nodeJsPath.resolve(destinationPath)
-  );
-  return (
-    relativePath.length > 0 &&
-    relativePath !== '..' &&
-    !relativePath.startsWith(`..${nodeJsPath.sep}`) &&
-    !nodeJsPath.isAbsolute(relativePath)
-  );
-}
-
-function _isNotExistError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as NodeJS.ErrnoException).code === 'ENOENT'
-  );
 }
 
 export function isTransientFolderDeletionError(error: unknown): boolean {

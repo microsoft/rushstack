@@ -294,7 +294,7 @@ export class Async {
       try {
         return await action(retryCount);
       } catch (e) {
-        if (retryCount >= maxRetries || (shouldRetry && !shouldRetry(e, retryCount))) {
+        if (retryCount + 1 > maxRetries || (shouldRetry && !shouldRetry(e, retryCount))) {
           throw e;
         }
 

@@ -8,6 +8,8 @@ import * as fsPromises from 'node:fs/promises';
 import { Text, type NewlineKind, Encoding } from './Text';
 import { PosixModeBits } from './PosixModeBits';
 import { Async } from './Async';
+import { copyFileSystemObject, copyFileSystemObjectAsync } from './FileSystemCopy';
+import { pathExistsAsync } from './FileSystemPath';
 import {
   FS_RM_DEFAULT_OPTIONS,
   isTransientFolderDeletionError,
@@ -427,9 +429,7 @@ export class FileSystem {
    */
   public static async existsAsync(path: string): Promise<boolean> {
     return await _wrapExceptionAsync(() => {
-      return new Promise<boolean>((resolve: (result: boolean) => void) => {
-        fs.access(path, (error) => resolve(error === null));
-      });
+      return pathExistsAsync(path);
     });
   }
 
@@ -1182,7 +1182,7 @@ export class FileSystem {
    * The `copyFile()` API cannot be used to copy folders.  It copies at most one file.
    * Use {@link FileSystem.copyFiles} if you need to recursively copy a tree of folders.
    *
-   * Behind the scenes it uses `fs.cpSync()`.
+   * Uses native file system operations while preserving symbolic link targets.
    */
   public static copyFile(options: IFileSystemCopyFileOptions): void {
     options = {
@@ -1197,11 +1197,9 @@ export class FileSystem {
     }
 
     _wrapException(() => {
-      fs.cpSync(options.sourcePath, options.destinationPath, {
-        recursive: false,
+      copyFileSystemObject(options.sourcePath, options.destinationPath, {
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
-        verbatimSymlinks: true
+        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite
       });
     });
   }
@@ -1222,11 +1220,9 @@ export class FileSystem {
     }
 
     await _wrapExceptionAsync(() => {
-      return fsPromises.cp(options.sourcePath, options.destinationPath, {
-        recursive: false,
+      return copyFileSystemObjectAsync(options.sourcePath, options.destinationPath, {
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
-        verbatimSymlinks: true
+        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite
       });
     });
   }
@@ -1239,7 +1235,7 @@ export class FileSystem {
    * If you only intend to copy a single file, it is recommended to use {@link FileSystem.copyFile}
    * instead to more clearly communicate the intended operation.
    *
-   * Behind the scenes it uses `fs.cpSync()`.
+   * Uses native file system operations while preserving symbolic link targets unless dereferencing is requested.
    */
   public static copyFiles(options: IFileSystemCopyFilesOptions): void {
     options = {
@@ -1248,14 +1244,12 @@ export class FileSystem {
     };
 
     _wrapException(() => {
-      fs.cpSync(options.sourcePath, options.destinationPath, {
-        recursive: true,
-        dereference: !!options.dereferenceSymlinks,
+      copyFileSystemObject(options.sourcePath, options.destinationPath, {
+        dereferenceSymlinks: options.dereferenceSymlinks,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
-        preserveTimestamps: !!options.preserveTimestamps,
-        filter: options.filter,
-        verbatimSymlinks: true
+        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        preserveTimestamps: options.preserveTimestamps,
+        filter: options.filter
       });
     });
   }
@@ -1270,14 +1264,12 @@ export class FileSystem {
     };
 
     await _wrapExceptionAsync(async () => {
-      await fsPromises.cp(options.sourcePath, options.destinationPath, {
-        recursive: true,
-        dereference: !!options.dereferenceSymlinks,
+      await copyFileSystemObjectAsync(options.sourcePath, options.destinationPath, {
+        dereferenceSymlinks: options.dereferenceSymlinks,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
-        preserveTimestamps: !!options.preserveTimestamps,
-        filter: options.filter,
-        verbatimSymlinks: true
+        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        preserveTimestamps: options.preserveTimestamps,
+        filter: options.filter
       });
     });
   }
