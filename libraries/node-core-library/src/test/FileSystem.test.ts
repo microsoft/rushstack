@@ -220,10 +220,9 @@ describe(FileSystem.name, () => {
     test('dereferences a source directory symlink when requested', async () => {
       const sourcePath: string = `${tempDir}/source`;
       const destinationPath: string = `${tempDir}/destination`;
-      const targetPath: string = `${tempDir}/target`;
-      FileSystem.writeFile(`${targetPath}/child.txt`, 'contents', { ensureFolderExists: true });
+      const targetPath: string = `${__dirname}/test-data/example-package`;
       FileSystem.createSymbolicLinkJunction({
-        linkTargetPath: path.resolve(targetPath),
+        linkTargetPath: targetPath,
         newLinkPath: sourcePath
       });
 
@@ -232,7 +231,9 @@ describe(FileSystem.name, () => {
       ).resolves.toBeUndefined();
 
       expect(FileSystem.getLinkStatistics(destinationPath).isDirectory()).toBe(true);
-      expect(FileSystem.readFile(`${destinationPath}/child.txt`)).toBe('contents');
+      expect(FileSystem.readFile(`${destinationPath}/package.json`)).toBe(
+        FileSystem.readFile(`${targetPath}/package.json`)
+      );
       expect(FileSystem.getLinkStatistics(sourcePath).isSymbolicLink()).toBe(true);
     });
 
@@ -242,14 +243,15 @@ describe(FileSystem.name, () => {
       async (dereferenceSymlinks) => {
         const sourcePath: string = `${tempDir}/source`;
         const destinationPath: string = `${tempDir}/destination`;
+        const targetPath: string = `${__dirname}/test-data/example-package/package.json`;
+        const linkTarget: string = path.relative(sourcePath, targetPath);
         FileSystem.ensureFolder(sourcePath);
-        FileSystem.writeFile(`${tempDir}/target.txt`, 'contents');
-        fs.symlinkSync('../target.txt', `${sourcePath}/linked.txt`);
+        fs.symlinkSync(linkTarget, `${sourcePath}/linked.json`);
 
         await expect(runAsync({ sourcePath, destinationPath, dereferenceSymlinks })).resolves.toBeUndefined();
 
-        expect(FileSystem.readLink(`${destinationPath}/linked.txt`)).toBe('../target.txt');
-        expect(FileSystem.readFile(`${destinationPath}/linked.txt`)).toBe('contents');
+        expect(FileSystem.readLink(`${destinationPath}/linked.json`)).toBe(linkTarget);
+        expect(FileSystem.readFile(`${destinationPath}/linked.json`)).toBe(FileSystem.readFile(targetPath));
       }
     );
 
