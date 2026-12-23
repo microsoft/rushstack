@@ -56,6 +56,8 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
     pnpmConfig: Record<string, unknown>;
     /** The "allowBuilds" that PNPM wrote to the generated pnpm-workspace.yaml */
     workspaceAllowBuilds?: Record<string, boolean | string>;
+    /** Other settings of the generated pnpm-workspace.yaml */
+    workspaceSettings?: Record<string, unknown>;
     /** The "pnpm" field that PNPM 10 wrote to the generated package.json */
     packageJsonPnpm?: Record<string, unknown>;
     /** Whether the update that follows an approval regenerates the pnpm-workspace.yaml (default: true) */
@@ -76,7 +78,11 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
     await JsonFile.saveAsync(options.pnpmConfig, PNPM_CONFIG_FILENAME);
     await FileSystem.writeFileAsync(
       WORKSPACE_YAML_FILENAME,
-      JSON.stringify({ packages: ['../../apps/*'], allowBuilds: options.workspaceAllowBuilds })
+      JSON.stringify({
+        packages: ['../../apps/*'],
+        allowBuilds: options.workspaceAllowBuilds,
+        ...options.workspaceSettings
+      })
     );
     await FileSystem.writeFileAsync(
       COMMON_PACKAGE_JSON_FILENAME,
@@ -549,18 +555,20 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       async (recordedKey: string) => {
         const context: IApproveBuildsTestContext = await setupAsync({
           pnpmVersion: '10.27.0',
-          // The generated files are out of date: the package was added to the ignored packages after the last update
           pnpmConfig: {
             useWorkspaces: true,
             globalAllowBuilds: { esbuild: true },
             pnpmWorkspaceSettings: { ignoredBuiltDependencies: [IGNORED_PACKAGE] }
           },
+          workspaceAllowBuilds: { esbuild: true },
+          workspaceSettings: { ignoredBuiltDependencies: [IGNORED_PACKAGE] },
           packageJsonPnpm: { onlyBuiltDependencies: ['esbuild'] }
         });
         const configBefore: string = await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME);
 
         expect(
           await runPnpmAsync(context, 0, async () => {
+            // For example, if the package was named on the command line
             await writePackageJsonPnpmAsync({ onlyBuiltDependencies: ['esbuild', recordedKey] });
           })
         ).toEqual({ exitCode: 0 });
@@ -582,6 +590,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
             globalOnlyBuiltDependencies: ['esbuild'],
             pnpmWorkspaceSettings: { ignoredBuiltDependencies: [IGNORED_PACKAGE] }
           },
+          workspaceSettings: { ignoredBuiltDependencies: [IGNORED_PACKAGE] },
           packageJsonPnpm: { onlyBuiltDependencies: ['esbuild'] }
         });
         const configBefore: string = await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME);
@@ -596,6 +605,119 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         expect(context.terminalProvider.getWarningOutput()).toContain(`"${recordedKey}"`);
       }
     );
+
+    it.each([
+      ['10.27.0', { globalAllowBuilds: { [IGNORED_PACKAGE]: false } }],
+      ['12.24.0', { globalAllowBuilds: { [IGNORED_PACKAGE]: false } }],
+      ['12.24.0', { globalNeverBuiltDependencies: [IGNORED_PACKAGE] }],
+      [
+        '10.27.0',
+        {
+          globalOnlyBuiltDependencies: ['esbuild'],
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: [IGNORED_PACKAGE] }
+        }
+      ]
+    ])(
+      'is rejected before PNPM %s runs when the generated files do not deny the package yet (%j)',
+      async (pnpmVersion: string, settings: Record<string, unknown>) => {
+        const context: IApproveBuildsTestContext = await setupAsync({
+          pnpmVersion,
+          pnpmConfig: { useWorkspaces: true, ...settings }
+        });
+        const configBefore: string = await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME);
+
+        const result = await runPnpmAsync(context, 0, async () => {
+          throw new Error('PNPM must not run');
+        });
+
+        expect(result.exitCode).toBe(1);
+        expect(Utilities.executeCommandAsync).not.toHaveBeenCalled();
+        expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toEqual(configBefore);
+        expect(
+          context.terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ')
+        ).toContain(`do not include the denials "${IGNORED_PACKAGE}"`);
+      }
+    );
+
+    it.each([
+      ['10.27.0', IGNORED_PACKAGE, IGNORED_PACKAGE_KEYS[1]],
+      ['12.24.0', IGNORED_PACKAGE, IGNORED_PACKAGE_KEYS[1]],
+      ['12.24.0', `${IGNORED_PACKAGE}@1.0.0`, IGNORED_PACKAGE]
+    ])(
+      'keeps the denial of %s "%s" when PNPM approves the overlapping "%s"',
+      async (pnpmVersion: string, deniedKey: string, approvedKey: string) => {
+        const allowBuilds: Record<string, boolean> = { [deniedKey]: false, esbuild: true };
+        const context: IApproveBuildsTestContext = await setupAsync({
+          pnpmVersion,
+          pnpmConfig: { useWorkspaces: true, globalAllowBuilds: allowBuilds },
+          workspaceAllowBuilds: allowBuilds
+        });
+
+        expect(await runAsync(context, 0, { [approvedKey]: true, 'other-dep': true })).toEqual({
+          exitCode: 0
+        });
+
+        const expected: Record<string, boolean> = { ...allowBuilds, 'other-dep': true };
+        expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual(expected);
+        expect(context.allowBuildsSeenByUpdate).toEqual([expected]);
+        expect(context.terminalProvider.getWarningOutput({ normalizeSpecialCharacters: false })).toContain(
+          `PNPM recorded "${approvedKey}": true, but "${deniedKey}": false in "globalAllowBuilds"`
+        );
+      }
+    );
+
+    it('is rejected before PNPM runs when pnpmWorkspaceSettings has "permissions" for PNPM 12.11 and newer', async () => {
+      await setupAsync({
+        pnpmVersion: '12.30.1',
+        pnpmConfig: { useWorkspaces: true, pnpmWorkspaceSettings: { permissions: {} } }
+      });
+
+      await expect(validateAsync('12.11.0')).rejects.toThrow(
+        /"permissions" is set in "pnpmWorkspaceSettings"/
+      );
+      await expect(validateAsync('12.30.1')).rejects.toThrow(
+        /"permissions" is set in "pnpmWorkspaceSettings"/
+      );
+      // Older versions do not read it
+      await expect(validateAsync('12.10.0')).resolves.toBeUndefined();
+    });
+
+    it('reports the packageExtensions that PNPM 12.30 adds for an approved package, which the update discards', async () => {
+      const configuredExtension: Record<string, unknown> = { peerDependencies: { react: '*' } };
+      const nodePeer: Record<string, unknown> = {
+        peerDependencies: { node: '*' },
+        peerDependenciesMeta: { node: { optional: true } }
+      };
+      const context: IApproveBuildsTestContext = await setupAsync({
+        pnpmVersion: '12.30.1',
+        pnpmConfig: {
+          useWorkspaces: true,
+          globalPackageExtensions: { 'configured-dep': configuredExtension }
+        },
+        workspaceSettings: { packageExtensions: { 'configured-dep': configuredExtension } }
+      });
+
+      expect(
+        await runPnpmAsync(context, 0, async () => {
+          await JsonFile.saveAsync(
+            {
+              packages: ['../../apps/*'],
+              allowBuilds: { [TARBALL_SELECTOR]: true },
+              packageExtensions: { 'configured-dep': configuredExtension, [TARBALL_SELECTOR]: nodePeer }
+            },
+            WORKSPACE_YAML_FILENAME
+          );
+        })
+      ).toEqual({ exitCode: 0 });
+
+      expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ [TARBALL_SELECTOR]: true });
+      const warnings: string = context.terminalProvider
+        .getWarningOutput({ normalizeSpecialCharacters: false })
+        .replace(/\s+/g, ' ');
+      expect(warnings).toContain(
+        `add them to "globalPackageExtensions" yourself: ${JSON.stringify({ [TARBALL_SELECTOR]: nodePeer })}`
+      );
+    });
 
     it('is rejected before PNPM runs when PNPM 10 would get both globalNeverBuiltDependencies and an approval list', async () => {
       const context: IApproveBuildsTestContext = await setupAsync({
@@ -864,12 +986,27 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       }
     );
 
-    it('does not record anything after PNPM failed', async () => {
-      const context = await setupWorkspaceAsync();
+    it('does not record anything after PNPM failed, and names what PNPM recorded before it failed', async () => {
+      const allowBuilds: Record<string, boolean> = { 'denied-dep': false };
+      const context = await setupAsync({
+        pnpmVersion: '12.24.0',
+        pnpmConfig: { useWorkspaces: true, globalAllowBuilds: allowBuilds },
+        workspaceAllowBuilds: allowBuilds
+      });
 
-      expect(await runAsync(context, 1)).toEqual({ exitCode: 1 });
+      expect(await runAsync(context, 1, { [TARBALL_SELECTOR]: true, 'denied-dep@1.0.0': true })).toEqual({
+        exitCode: 1
+      });
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
-      expect(await loadSavedConfigAsync()).toEqual({ useWorkspaces: true });
+      expect(await loadSavedConfigAsync()).toEqual({ useWorkspaces: true, globalAllowBuilds: allowBuilds });
+      // PNPM keeps an approval whose build script failed, and does not ask about the package again
+      const warnings: string = context.terminalProvider
+        .getWarningOutput({ normalizeSpecialCharacters: false })
+        .replace(/\s+/g, ' ');
+      expect(warnings).toContain(
+        `PNPM failed, so Rush did not save its decisions. PNPM recorded "${TARBALL_SELECTOR}": true. Add them`
+      );
+      expect(warnings).not.toContain('denied-dep@1.0.0');
     });
 
     describe('with an out-of-date pnpm-workspace.yaml', () => {

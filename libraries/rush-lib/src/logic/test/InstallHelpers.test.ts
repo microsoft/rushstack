@@ -705,7 +705,7 @@ describe(InstallHelpers.name, () => {
   });
 
   describe(InstallHelpers.resolvePnpmSettings.name, () => {
-    it('does not activate workspace settings in the generated pnpm-config template', async () => {
+    it('does not activate workspace or build settings in the generated pnpm-config template', async () => {
       const tempFolder: string = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-pnpm-config-template-'));
       try {
         const sourcePath: string = path.resolve(
@@ -716,6 +716,10 @@ describe(InstallHelpers.name, () => {
         await copyTemplateFileAsync(sourcePath, destinationPath, true);
         const generatedConfig: Record<string, unknown> = JsonFile.load(destinationPath);
         expect(generatedConfig.pnpmWorkspaceSettings).toBeUndefined();
+        // Even an empty legacy list is a setting: PNPM 10 then runs every build script and rejects any approvals
+        expect(generatedConfig.globalNeverBuiltDependencies).toBeUndefined();
+        expect(generatedConfig.globalOnlyBuiltDependencies).toBeUndefined();
+        expect(generatedConfig.globalAllowBuilds).toBeUndefined();
       } finally {
         fs.rmSync(tempFolder, { recursive: true, force: true });
       }

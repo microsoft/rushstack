@@ -361,9 +361,11 @@
    *
    * PNPM documentation: https://pnpm.io/package_json#pnpmneverbuiltdependencies
    */
+  /*[BEGIN "HYPOTHETICAL"]*/
   "globalNeverBuiltDependencies": [
-    /*[LINE "HYPOTHETICAL"]*/ "fsevents"
+    "fsevents"
   ],
+  /*[END "HYPOTHETICAL"]*/
 
   /**
    * The `globalOnlyBuiltDependencies` setting specifies which dependencies are permitted to run
