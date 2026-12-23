@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import { AlreadyReportedError, Async, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
@@ -180,6 +182,7 @@ describe(WorkspaceInstallManager.name, () => {
       excludeLinksFromLockfile?: boolean | string | number | null;
       workspaceSettings?: Record<string, unknown>;
       environmentVariables?: IConfigurationEnvironment;
+      globalOverrides?: Record<string, string>;
     }): Promise<RushConfiguration> {
       const repoPath: string = `${tempFolderPath}/repo`;
       await FileSystem.copyFilesAsync({
@@ -223,6 +226,12 @@ describe(WorkspaceInstallManager.name, () => {
           `${repoPath}/common/config/subspaces/default/pnpm-config.json`,
           { updateExistingFile: true }
         );
+      }
+      if (options.globalOverrides) {
+        const subspacePnpmConfigPath: string = `${repoPath}/common/config/subspaces/default/pnpm-config.json`;
+        const subspacePnpmConfig: Record<string, unknown> = await JsonFile.loadAsync(subspacePnpmConfigPath);
+        subspacePnpmConfig.globalOverrides = options.globalOverrides;
+        await JsonFile.saveAsync(subspacePnpmConfig, subspacePnpmConfigPath, { updateExistingFile: true });
       }
 
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonPath);
@@ -1292,6 +1301,46 @@ importers:
     });
 
     it.each([
+      { variant: undefined, sibling: 'canary' },
+      { variant: 'canary', sibling: undefined }
+    ])(
+      'requires an update to remove an obsolete injected dependencies hash for variant $variant',
+      async ({ variant, sibling }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('10.27.0');
+        const rushJson: Record<string, unknown> = await JsonFile.loadAsync(config.rushJsonFile);
+        rushJson.variants = [{ variantName: 'canary', description: 'Canary' }];
+        await JsonFile.saveAsync(rushJson, config.rushJsonFile, { updateExistingFile: true });
+        // Recorded before the injected dependencies were removed
+        const repoStatePath: string = config.defaultSubspace.getRepoStateFilePath();
+        const repoState: Record<string, unknown> = await JsonFile.loadAsync(repoStatePath);
+        await JsonFile.saveAsync(
+          variant
+            ? { ...repoState, packageJsonInjectedDependenciesHashByVariant: { [variant]: 'obsolete' } }
+            : { ...repoState, packageJsonInjectedDependenciesHash: 'obsolete' },
+          repoStatePath
+        );
+
+        const reloaded: RushConfiguration = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
+        const subspace: Subspace = reloaded.defaultSubspace;
+        const prepareAsync = (
+          selected: string | undefined
+        ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> =>
+          createInstallManager(reloaded, subspace, selected).prepareCommonTempForTestAsync(
+            subspace,
+            getShrinkwrapFile('18.3.1')
+          );
+        const current: object = { shrinkwrapIsUpToDate: true, shrinkwrapWarnings: [] };
+        await expect(prepareAsync(sibling)).resolves.toEqual(current);
+        await expect(prepareAsync(variant)).resolves.toEqual({
+          shrinkwrapIsUpToDate: false,
+          shrinkwrapWarnings: [expect.stringContaining('still tracks injected dependencies')]
+        });
+        subspace.getRepoState().refreshState(reloaded, subspace, variant);
+        await expect(prepareAsync(variant)).resolves.toEqual(current);
+      }
+    );
+
+    it.each([
       { change: 'changed', before: '^18.0.0', after: '^19.0.0' },
       { change: 'added', before: undefined, after: '^18.0.0' },
       { change: 'removed', before: '^18.0.0', after: undefined }
@@ -1686,6 +1735,137 @@ importers:
         expect(shrinkwrapWarnings).toEqual(
           upToDate ? [] : ['Dependencies of project "a" do not match the current shrinkwrap.']
         );
+      }
+    });
+
+    const otherImporters = {
+      '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
+      '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
+    };
+
+    it.each([
+      [{ foo: '1.0.1', ' foo ': '1.0.2' }, '1.0.1', '1.0.2'],
+      [{ ' foo ': '1.0.2', foo: '1.0.1' }, '1.0.2', '1.0.1']
+    ])(
+      'matches PNPM 11.29.0 overrides %j that trim to one key in declaration order',
+      async (globalOverrides, expected, last) => {
+        const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '11.29.0', globalOverrides });
+        const subspace = configuration.defaultSubspace;
+        subspace.getRepoState().refreshState(configuration, subspace);
+        const manager = createInstallManager(configuration, subspace, undefined, {
+          allowShrinkwrapUpdates: false
+        });
+        for (const specifier of [expected, last]) {
+          // PNPM applies the first rule, but records the last value under the trimmed key.
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              overrides: { foo: last },
+              importers: {
+                '.': {},
+                ...otherImporters,
+                '../../../b': { dependencies: { foo: { specifier, version: specifier } } }
+              }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          const { shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
+          expect(shrinkwrapWarnings).toEqual(
+            specifier === expected ? [] : ['Dependencies of project "b" do not match the current shrinkwrap.']
+          );
+        }
+      }
+    );
+
+    async function expectLinkExclusionAsync(
+      configuration: RushConfiguration,
+      expected: boolean
+    ): Promise<void> {
+      const subspace = configuration.defaultSubspace;
+      subspace.getRepoState().refreshState(configuration, subspace);
+      const manager = createInstallManager(configuration, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      });
+      for (const recorded of [true, false]) {
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            settings: { excludeLinksFromLockfile: recorded },
+            importers: {
+              '.': {},
+              ...otherImporters,
+              '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } }
+            }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        const { shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
+        expect(shrinkwrapWarnings).toEqual(
+          recorded === expected ? [] : [expect.stringContaining('excludeLinksFromLockfile')]
+        );
+      }
+    }
+
+    (process.platform === 'win32' ? it.each : it.skip.each)([
+      ['UserProfile', '.npmrc'],
+      ['Xdg_Config_Home', 'pnpm/rc']
+    ])('reads PNPM 10.34.9 settings through a mixed-case %s variable', async (variable, file) => {
+      const folder: string = `${tempFolderPath}/mixed-case`;
+      await FileSystem.writeFileAsync(`${folder}/${file}`, 'exclude-links-from-lockfile=true', {
+        ensureFolderExists: true
+      });
+      const configuration = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.34.9',
+        environmentVariables: { [variable]: { value: folder, override: true } }
+      });
+      // PNPM 10.34 then receives Rush's environment with its original variable names.
+      jest.replaceProperty(configuration.experimentsConfiguration, 'configuration', {
+        provideNpmrcCredentialsViaEnvironment: true
+      });
+      await expectLinkExclusionAsync(configuration, true);
+    });
+
+    it('reads a PNPM 12 include relative to the canonical workspace folder', async () => {
+      const configuration = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        workspaceSettings: { include: { '../settings.yaml': ['excludeLinksFromLockfile'] } }
+      });
+      const workingDirectory: string = configuration.defaultSubspace.getSubspaceTempFolderPath();
+      const physicalFolder: string = `${tempFolderPath}/physical`;
+      await FileSystem.ensureFolderAsync(`${physicalFolder}/workspace`);
+      await FileSystem.deleteFolderAsync(workingDirectory);
+      await FileSystem.createSymbolicLinkJunctionAsync({
+        linkTargetPath: `${physicalFolder}/workspace`,
+        newLinkPath: workingDirectory
+      });
+      await FileSystem.writeFileAsync(`${physicalFolder}/settings.yaml`, 'excludeLinksFromLockfile: true');
+      await FileSystem.writeFileAsync(
+        `${path.dirname(workingDirectory)}/settings.yaml`,
+        'excludeLinksFromLockfile: false'
+      );
+      await expectLinkExclusionAsync(configuration, true);
+    });
+
+    it.each([
+      ['link:../b', true],
+      ['link:../vendor/b', false]
+    ])('requires a workspace reference instead of %s to a Rush project', async (version, rejected) => {
+      const fixture = await prepareFixtureRepoAsync({});
+      await JsonFile.saveAsync(
+        { name: 'a', version: '1.0.0', dependencies: { b: version } },
+        `${fixture.projectsByName.get('a')!.projectFolder}/package.json`,
+        { updateExistingFile: true }
+      );
+      const configuration = RushConfiguration.loadFromConfigurationFile(fixture.rushJsonFile);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const result = createInstallManager(configuration).prepareCommonTempForTestAsync(
+        configuration.defaultSubspace
+      );
+      if (rejected) {
+        await expect(result).rejects.toBeInstanceOf(AlreadyReportedError);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
+      } else {
+        await expect(result).resolves.toBeDefined();
       }
     });
 

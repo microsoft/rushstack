@@ -24,7 +24,7 @@ import type { IConfigurationEnvironment } from '../base/BasePackageManagerOption
 import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
-import { getLockfileOverrides } from '../pnpm/PnpmOverrides';
+import { getLockfileOverrides, resolvePnpmOverrideEntries } from '../pnpm/PnpmOverrides';
 import { merge } from '../../utilities/objectUtilities';
 import {
   getNpmrcEnvironmentVariables,
@@ -82,6 +82,12 @@ export interface IResolvedPnpmSettings {
    * Used to verify that the shrinkwrap file is up to date.
    */
   configuredOverrides: Record<string, string>;
+
+  /**
+   * The same overrides in declaration order. Unlike `configuredOverrides`, selectors that PNPM trims to
+   * the same key remain separate rules.
+   */
+  configuredOverrideEntries: [string, string][];
 
   /**
    * The configured pnpm `globalPackageExtensions`, regardless of the pnpm version. Used to verify
@@ -448,13 +454,19 @@ export class InstallHelpers {
       };
     }
 
+    const configuredOverrideEntries: [string, string][] = resolvePnpmOverrideEntries(
+      globalOverrides,
+      globalCatalogs,
+      pnpmVersion
+    );
     return {
       packageJsonPnpmSection,
       additionalPackageJsonProperties: unsupportedPackageJsonSettings,
       workspaceFile,
       // The configured overrides/packageExtensions are needed to verify the shrinkwrap is up to
       // date, regardless of the pnpm version.
-      configuredOverrides: getLockfileOverrides(globalOverrides, globalCatalogs, pnpmVersion),
+      configuredOverrides: getLockfileOverrides(configuredOverrideEntries, pnpmVersion),
+      configuredOverrideEntries,
       configuredPackageExtensions: globalPackageExtensions
     };
   }

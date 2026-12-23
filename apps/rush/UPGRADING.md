@@ -28,7 +28,13 @@ the new field.
    injected dependencies from other subspaces. After an approval or update, the next daemon build
    discards its previous incremental results, just as it does after a standalone `rush update`.
    Rush records only what PNPM changed, so an unrelated approval does not restore packages
-   you removed from `globalAllowBuilds`. If you change the build policy while PNPM waits for
+   you removed from `globalAllowBuilds`. Run `rush update` to apply new denials before approving
+   other builds. On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules
+   to `globalAllowBuilds`, remove `permissions` and run `rush update` before using `approve-builds`.
+   If PNPM adds `packageExtensions` during approval, Rush saves the decisions but stops before the
+   update would overwrite those entries. Merge the reported entries into `globalPackageExtensions`
+   in the subspace's `pnpm-config.json`, then run `rush update`.
+   If you change the build policy while PNPM waits for
    answers, Rush stops instead of overwriting your changes. With PNPM 10.x and the
    legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
    `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`; PNPM 10 does not build a package that is
@@ -37,7 +43,7 @@ the new field.
    record the result, for example when `pnpm-config.json` cannot be written, for
    `globalNeverBuiltDependencies` without `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy
    list that a file it `extends` defines (even one that is not a list) would become visible again. If
-   Rush cannot reload or save the file after PNPM runs, the error lists the approvals and denials
+   PNPM fails after recording decisions or Rush cannot reload or save the file, Rush lists the decisions
    still to record. Add them manually to the subspace's own file; running the command again may not
    ask about the same packages. An `inheritanceType`
    that you set on these settings is honored (`replace` is kept, `merge` keeps the entries and `null`
@@ -132,7 +138,9 @@ upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older
 the hash from whichever variant was updated last, so even a matching hash cannot confirm that the
 default lockfile is current. Repositories without named variants keep their existing injected hash.
 To remove all of the variants, refresh the default installation first; once the last variant is removed,
-the default installation needs one more `rush update`.
+the default installation needs one more `rush update`. If `repo-state.json` still records an injected
+dependencies hash after the injected dependencies were removed, `rush install` now reports the lockfile as
+out of date. Run `rush update` for that installation once to remove the hash.
 
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
 Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`

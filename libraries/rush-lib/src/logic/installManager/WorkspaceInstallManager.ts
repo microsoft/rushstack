@@ -285,9 +285,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       );
       shrinkwrapIsUpToDate = false;
     } else if (!injectedHash && recordedInjectedHash !== undefined) {
+      // Injected dependencies don't depend on the variant, so this record is obsolete. "rush update"
+      // only refreshes repo-state.json when it installs.
       shrinkwrapWarnings.push(
         `The ${repoState.filePath} file still tracks injected dependencies. Run "rush update" to refresh it.`
       );
+      shrinkwrapIsUpToDate = false;
     }
 
     // Read the pnpm options in a single place, deriving the "pnpm" field for the common package.json
@@ -304,7 +307,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // To generate the workspace file, we will add each project to the file as we loop through and
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
-    const { workspaceFile, configuredOverrides, configuredPackageExtensions } = pnpmSettings;
+    const { workspaceFile, configuredOverrides, configuredOverrideEntries, configuredPackageExtensions } =
+      pnpmSettings;
 
     // For pnpm package manager, we need to handle dependenciesMeta changes in package.json. See more: https://pnpm.io/package_json#dependenciesmeta
     // If dependenciesMeta settings is different between package.json and pnpm-lock.yaml, then shrinkwrapIsUpToDate return false.
@@ -338,6 +342,30 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         }
 
         const dependencySpecifier: DependencySpecifier = DependencySpecifier.parseWithCache(name, version);
+
+        // Rush's project graph only follows "workspace:" references to other Rush projects.
+        if (
+          dependencySpecifier.specifierType === DependencySpecifierType.Directory &&
+          version.startsWith('link:')
+        ) {
+          const target: string = path.resolve(rushProject.projectFolder, version.slice('link:'.length));
+          const linkedProject: RushConfigurationProject | undefined = this.rushConfiguration.projects.find(
+            (project) => Path.isEqual(project.projectFolder, target)
+          );
+          if (linkedProject) {
+            // eslint-disable-next-line no-console
+            console.log();
+            // eslint-disable-next-line no-console
+            console.log(
+              Colorize.red(
+                `"${rushProject.packageName}" links to the Rush project "${linkedProject.packageName}" ` +
+                  `(${version}). Use the "workspace:" protocol so that Rush can order builds and ` +
+                  'select dependent projects.'
+              )
+            );
+            throw new AlreadyReportedError();
+          }
+        }
 
         // Is there a locally built Rush project that could satisfy this dependency?
         let referencedLocalProject: RushConfigurationProject | undefined =
@@ -583,7 +611,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
       // Overlapping selectors can change precedence even when only their declaration order changed.
       const overrides: PnpmOverrides = new PnpmOverrides(
-        Object.entries(configuredOverrides),
+        configuredOverrideEntries,
         this.rushConfiguration.packageManagerToolVersion
       );
       for (const rushProject of subspace.getProjects()) {
