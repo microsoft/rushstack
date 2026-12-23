@@ -104,7 +104,12 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
         }
 
         // Resolved references distinguish parameter initializers from bindings only visible in the body.
-        if (!reference?.resolved?.defs.length) {
+        if (
+          !reference?.resolved?.defs.some(
+            (definition: TSESLint.Scope.Definition) =>
+              !('isVariableDefinition' in definition) || definition.isVariableDefinition === true
+          )
+        ) {
           return;
         }
       }

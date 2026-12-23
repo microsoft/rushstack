@@ -43,6 +43,16 @@ ruleTester.run('typedef-var options', typedefVar, {
       options: [{ arrowParameter: true }]
     },
     {
+      code: 'interface Promise<T> {} new Promise<void>((resolve) => resolve());',
+      languageOptions: { parserOptions: { sourceType: 'script' } },
+      options: [{ arrowParameter: true }]
+    },
+    {
+      code: 'type Promise = unknown; new Promise(function (resolve) {});',
+      languageOptions: { parserOptions: { sourceType: 'script' } },
+      options: [{ parameter: true }]
+    },
+    {
       code: 'function f(value = new Promise((resolve) => resolve())) { let Promise = other; }',
       options: [{ arrowParameter: true }]
     },
@@ -142,6 +152,12 @@ ruleTester.run('typedef-var options', typedefVar, {
       errors: [{ messageId: 'expected-typedef-named' }]
     },
     {
+      code: 'function Promise(executor: Function) {} interface Promise<T> {} new Promise((resolve) => resolve());',
+      languageOptions: { parserOptions: { sourceType: 'script' } },
+      options: [{ arrowParameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
       code: 'function f(Promise: Function, value = new Promise((resolve) => resolve())) {}',
       options: [{ arrowParameter: true }],
       errors: [{ messageId: 'expected-typedef-named' }]
@@ -200,6 +216,16 @@ ruleTester.run('typedef-var legacy scope', legacyScopeRule, {
       options: [{ parameter: true }]
     },
     {
+      code: 'interface Promise<T> {} new Promise<void>((resolve) => resolve());',
+      languageOptions: { parserOptions: { sourceType: 'script' } },
+      options: [{ arrowParameter: true }]
+    },
+    {
+      code: 'type Promise = unknown; new Promise(function (resolve) {});',
+      languageOptions: { parserOptions: { sourceType: 'script' } },
+      options: [{ parameter: true }]
+    },
+    {
       code: 'function f(value = new Promise((resolve) => resolve())) { let Promise = other; }',
       options: [{ arrowParameter: true }]
     },
@@ -213,6 +239,12 @@ ruleTester.run('typedef-var legacy scope', legacyScopeRule, {
     }
   ],
   invalid: [
+    {
+      code: 'function Promise(executor: Function) {} interface Promise<T> {} new Promise(function (resolve) {});',
+      languageOptions: { parserOptions: { sourceType: 'script' } },
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
     {
       code: 'function f(Promise: Function) { new Promise(function Promise(resolve) { resolve(); }); }',
       options: [{ parameter: true }],
