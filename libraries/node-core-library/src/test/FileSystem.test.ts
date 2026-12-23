@@ -217,6 +217,42 @@ describe(FileSystem.name, () => {
       FileSystem.deleteFolder(tempDir);
     });
 
+    test('dereferences a source directory symlink when requested', async () => {
+      const sourcePath: string = `${tempDir}/source`;
+      const destinationPath: string = `${tempDir}/destination`;
+      const targetPath: string = `${tempDir}/target`;
+      FileSystem.writeFile(`${targetPath}/child.txt`, 'contents', { ensureFolderExists: true });
+      FileSystem.createSymbolicLinkJunction({
+        linkTargetPath: path.resolve(targetPath),
+        newLinkPath: sourcePath
+      });
+
+      await expect(
+        runAsync({ sourcePath, destinationPath, dereferenceSymlinks: true })
+      ).resolves.toBeUndefined();
+
+      expect(FileSystem.getLinkStatistics(destinationPath).isDirectory()).toBe(true);
+      expect(FileSystem.readFile(`${destinationPath}/child.txt`)).toBe('contents');
+      expect(FileSystem.getLinkStatistics(sourcePath).isSymbolicLink()).toBe(true);
+    });
+
+    // File symlinks require elevated privileges on Windows.
+    (process.platform === 'win32' ? test.skip : test).each([undefined, false])(
+      'preserves raw symlink targets with dereferenceSymlinks=%s',
+      async (dereferenceSymlinks) => {
+        const sourcePath: string = `${tempDir}/source`;
+        const destinationPath: string = `${tempDir}/destination`;
+        FileSystem.ensureFolder(sourcePath);
+        FileSystem.writeFile(`${tempDir}/target.txt`, 'contents');
+        fs.symlinkSync('../target.txt', `${sourcePath}/linked.txt`);
+
+        await expect(runAsync({ sourcePath, destinationPath, dereferenceSymlinks })).resolves.toBeUndefined();
+
+        expect(FileSystem.readLink(`${destinationPath}/linked.txt`)).toBe('../target.txt');
+        expect(FileSystem.readFile(`${destinationPath}/linked.txt`)).toBe('contents');
+      }
+    );
+
     test('recursively copies filtered files and preserves timestamps', async () => {
       const sourcePath: string = `${tempDir}/source`;
       const destinationPath: string = `${tempDir}/destination`;

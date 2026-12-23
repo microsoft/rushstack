@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/node-core-library",
+      "comment": "Fix copyFiles() and copyFilesAsync() failing when dereferenceSymlinks is enabled by disabling verbatimSymlinks only while dereferencing.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/node-core-library"
+}
