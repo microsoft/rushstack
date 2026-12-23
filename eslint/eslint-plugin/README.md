@@ -595,6 +595,7 @@ To balance this strictness with code authoring convenience, the rule deliberatel
 
 - Variable declarations within a function body.
 - Variable declarations within a class method.
+- Variables initialized directly with a function expression or arrow function.
 - Variables declared via object or array destructuring assignments.
 - Variables initialized using an `as const` assertion, with or without a `satisfies` check.
 
@@ -659,6 +660,93 @@ let { a, b } = { // passes
   b: 234
 }
 ```
+
+#### Options
+
+The existing defaults are unchanged. Projects requiring more explicit types can enable:
+
+```js
+{
+  '@rushstack/typedef-var': ['warn', {
+    localVariables: true,
+    variableDeclarationIgnoreFunction: false,
+    parameter: true,
+    arrowParameter: true
+  }]
+}
+```
+
+The rule accepts one optional options object after the severity. ESLint validates the schema and
+rejects configurations with additional option entries.
+
+- `localVariables` (default `false`) also checks declarations inside functions and methods.
+- `variableDeclarationIgnoreFunction` (default `true`) exempts direct function/arrow initializers.
+  Setting it to `false` requires annotations on those variable bindings too.
+- `parameter` (default `false`) checks named parameters of declarations, expressions, and methods.
+  Ambient declarations, overload signatures, and bodyless methods are included.
+- `arrowParameter` (default `false`) checks named arrow parameters.
+
+Parameter checking includes defaults, rest parameters, and constructor parameter properties.
+Destructured bindings/parameters (including rest destructuring), `for...in` / `for...of` bindings,
+and `as const` assertions remain exempt. Inline executors of the global `new Promise(...)` keep
+contextual parameter inference; shadowed constructors named `Promise` are not exempt. Type-only
+declarations do not hide an outer constructor's value binding.
+
+When enabling parameter and variable checks here, disable the corresponding `parameter`,
+`arrowParameter`, and `variableDeclaration` options of `@typescript-eslint/typedef` to avoid duplicate
+diagnostics. Its member/property checks can remain enabled.
+
+## `@rushstack/no-parameter-destructuring`
+
+Disallow object and array destructuring in any function parameter. Destructured parameter bindings
+are implicitly mutable. Accept a named parameter and destructure inside the body instead, explicitly
+choosing `const` or `let`:
+
+```ts
+// Reported
+function read({ value }: IOptions): string {
+  return value;
+}
+
+// Allowed
+function read(options: IOptions): string {
+  const { value } = options;
+  return value;
+}
+```
+
+This syntax-only rule applies to declarations, function expressions, arrows, callbacks, methods,
+constructors, and TypeScript function signatures. Defaults, rest parameters, and parameters beyond
+the first are included. Nested patterns produce one diagnostic for the outer parameter pattern.
+Local destructuring declarations are not restricted. There are no React-specific checks.
+
+#### Options
+
+`allowExpressionBodyArrowFunctions` (default `false`) permits destructuring in expression-bodied
+arrow functions, including async arrows, without requiring a block just to declare the bindings:
+
+```js
+{
+  '@rushstack/no-parameter-destructuring': ['warn', {
+    allowExpressionBodyArrowFunctions: true
+  }]
+}
+```
+
+```ts
+// Allowed with the option enabled
+promise.then(({ a }) => a);
+promise.then(async ({ a, b }) => await c(a, b));
+
+// Still reported, even with the option enabled
+promise.then(({ a }) => {
+  return a;
+});
+```
+
+Other functions and block-bodied arrows remain restricted. There are no automatic fixes: moving
+destructuring and default expressions can change evaluation behavior. The rule is exported by the
+plugin but does not change existing RushStack profile defaults; consumers enable it explicitly.
 
 ## Links
 
