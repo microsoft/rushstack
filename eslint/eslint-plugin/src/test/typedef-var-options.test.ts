@@ -47,6 +47,10 @@ ruleTester.run('typedef-var options', typedefVar, {
       options: [{ arrowParameter: true }]
     },
     {
+      code: 'function f() { switch (new Promise((resolve) => resolve())) { default: const Promise = other; } }',
+      options: [{ arrowParameter: true }]
+    },
+    {
       code: 'function f(value: unknown = new Promise(function Promise(resolve) { resolve(); })) { var Promise = other; }',
       options: [{ parameter: true }]
     },
@@ -143,6 +147,11 @@ ruleTester.run('typedef-var options', typedefVar, {
       errors: [{ messageId: 'expected-typedef-named' }]
     },
     {
+      code: 'function f(Promise: Function) { switch (new Promise((resolve) => resolve())) {} }',
+      options: [{ arrowParameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
       code: 'function f(Promise: Function) { { type Promise = unknown; new Promise((resolve) => resolve()); } }',
       options: [{ arrowParameter: true }],
       errors: [{ messageId: 'expected-typedef-named' }]
@@ -195,6 +204,10 @@ ruleTester.run('typedef-var legacy scope', legacyScopeRule, {
       options: [{ arrowParameter: true }]
     },
     {
+      code: 'function f() { switch (new Promise((resolve) => resolve())) { default: const Promise = other; } }',
+      options: [{ arrowParameter: true }]
+    },
+    {
       code: 'function f(value: unknown = new Promise(function Promise(resolve) { resolve(); })) { var Promise = other; }',
       options: [{ parameter: true }]
     }
@@ -212,6 +225,11 @@ ruleTester.run('typedef-var legacy scope', legacyScopeRule, {
     },
     {
       code: 'function f(Promise: Function, value = new Promise((resolve) => resolve())) {}',
+      options: [{ arrowParameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'function f(Promise: Function) { switch (new Promise((resolve) => resolve())) {} }',
       options: [{ arrowParameter: true }],
       errors: [{ messageId: 'expected-typedef-named' }]
     }

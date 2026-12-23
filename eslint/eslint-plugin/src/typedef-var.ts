@@ -91,14 +91,19 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
         // Resolve at the constructor, not inside the executor, which can introduce its own Promise binding.
         const sourceCode: TSESLint.SourceCode = context.sourceCode ?? context.getSourceCode();
         let scope: TSESLint.Scope.Scope | null = sourceCode.getScope?.(parent) ?? context.getScope().upper;
-        if (!sourceCode.getScope && scope?.type === 'function-expression-name') {
+        let reference: TSESLint.Scope.Reference | undefined;
+        while (scope) {
+          reference = scope.references.find(
+            (candidate: TSESLint.Scope.Reference) => candidate.identifier === parent.callee
+          );
+          if (reference) {
+            break;
+          }
+
           scope = scope.upper;
         }
 
         // Resolved references distinguish parameter initializers from bindings only visible in the body.
-        const reference: TSESLint.Scope.Reference | undefined = scope?.references.find(
-          (candidate: TSESLint.Scope.Reference) => candidate.identifier === parent.callee
-        );
         if (!reference?.resolved?.defs.length) {
           return;
         }
