@@ -557,6 +557,46 @@ importers:
     });
 
     it.each([
+      { variant: undefined, sibling: 'canary' },
+      { variant: 'canary', sibling: undefined }
+    ])(
+      'requires an update to remove an obsolete injected dependencies hash for variant $variant',
+      async ({ variant, sibling }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('10.27.0');
+        const rushJson: Record<string, unknown> = await JsonFile.loadAsync(config.rushJsonFile);
+        rushJson.variants = [{ variantName: 'canary', description: 'Canary' }];
+        await JsonFile.saveAsync(rushJson, config.rushJsonFile, { updateExistingFile: true });
+        // Recorded before the injected dependencies were removed
+        const repoStatePath: string = config.defaultSubspace.getRepoStateFilePath();
+        const repoState: Record<string, unknown> = await JsonFile.loadAsync(repoStatePath);
+        await JsonFile.saveAsync(
+          variant
+            ? { ...repoState, packageJsonInjectedDependenciesHashByVariant: { [variant]: 'obsolete' } }
+            : { ...repoState, packageJsonInjectedDependenciesHash: 'obsolete' },
+          repoStatePath
+        );
+
+        const reloaded: RushConfiguration = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
+        const subspace: Subspace = reloaded.defaultSubspace;
+        const prepareAsync = (
+          selected: string | undefined
+        ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> =>
+          createInstallManager(reloaded, subspace, selected).prepareCommonTempForTestAsync(
+            subspace,
+            getShrinkwrapFile('18.3.1')
+          );
+        const current: object = { shrinkwrapIsUpToDate: true, shrinkwrapWarnings: [] };
+        await expect(prepareAsync(sibling)).resolves.toEqual(current);
+        await expect(prepareAsync(variant)).resolves.toEqual({
+          shrinkwrapIsUpToDate: false,
+          shrinkwrapWarnings: [expect.stringContaining('still tracks injected dependencies')]
+        });
+        subspace.getRepoState().refreshState(reloaded, subspace, variant);
+        await expect(prepareAsync(variant)).resolves.toEqual(current);
+      }
+    );
+
+    it.each([
       { change: 'changed', before: '^18.0.0', after: '^19.0.0' },
       { change: 'added', before: undefined, after: '^18.0.0' },
       { change: 'removed', before: '^18.0.0', after: undefined }

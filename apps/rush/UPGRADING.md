@@ -82,7 +82,9 @@ upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older
 the hash from whichever variant was updated last, so even a matching hash cannot confirm that the
 default lockfile is current. Repositories without named variants keep their existing injected hash.
 To remove all of the variants, refresh the default installation first; once the last variant is removed,
-the default installation needs one more `rush update`.
+the default installation needs one more `rush update`. If `repo-state.json` still records an injected
+dependencies hash after the injected dependencies were removed, `rush install` now reports the lockfile as
+out of date. Run `rush update` for that installation once to remove the hash.
 
 `rush install --check-only` no longer selects an installed variant. In repositories using subspaces and
 variants, Rush records the installed variant in each subspace's `last-install.flag`. The first install

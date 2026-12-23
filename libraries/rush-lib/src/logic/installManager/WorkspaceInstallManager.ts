@@ -274,9 +274,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       );
       shrinkwrapIsUpToDate = false;
     } else if (!injectedHash && recordedInjectedHash !== undefined) {
+      // Injected dependencies don't depend on the variant, so this record is obsolete. "rush update"
+      // only refreshes repo-state.json when it installs.
       shrinkwrapWarnings.push(
         `The ${repoState.filePath} file still tracks injected dependencies. Run "rush update" to refresh it.`
       );
+      shrinkwrapIsUpToDate = false;
     }
 
     // Read the pnpm options in a single place, deriving the "pnpm" field for the common package.json
