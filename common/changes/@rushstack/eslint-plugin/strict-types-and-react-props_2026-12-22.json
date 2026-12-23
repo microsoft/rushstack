@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/eslint-plugin",
-      "comment": "Add opt-in typedef-var checks for local variables, function-initialized variables and parameters, preserving existing defaults and Promise executor inference. Add no-react-props-destructuring for in-body component props bindings.",
+      "comment": "Add opt-in typedef-var checks for local variables, function-initialized variables and parameters, preserving existing defaults and Promise executor inference. Add no-parameter-destructuring so function-body bindings explicitly choose const or let.",
       "type": "minor"
     }
   ],

@@ -14,6 +14,10 @@ ruleTester.run('typedef-var options', typedefVar, {
     { code: 'const f = (value) => value;' },
     { code: 'function f(value) {}' },
     { code: 'function f() { const local = 1; }', options: [{}] },
+    {
+      code: 'function f(value) { const local = 1; } const callback = (value) => value;',
+      options: [{}]
+    },
     { code: 'function f() { const local: number = 1; }', options: [{ localVariables: true }] },
     { code: 'for (const item of items) {} for (const key in input) {}', options: [{ localVariables: true }] },
     { code: 'const { value } = input; const [first] = items;', options: [{ localVariables: true }] },

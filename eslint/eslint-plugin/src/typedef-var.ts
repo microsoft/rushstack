@@ -55,12 +55,13 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
   },
 
   create: (context: TSESLint.RuleContext<MessageIds, Options>) => {
+    const [options = {}] = context.options;
     const {
       localVariables = false,
       variableDeclarationIgnoreFunction = true,
       parameter = false,
       arrowParameter = false
-    } = context.options[0] ?? {};
+    } = options;
 
     // This rule implements the variableDeclarationIgnoreFunction=true behavior from
     // @typescript-eslint/typedef
