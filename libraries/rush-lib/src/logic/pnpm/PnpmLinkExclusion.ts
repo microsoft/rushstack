@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
@@ -57,12 +58,14 @@ export async function getPnpmLinkExclusionAsync(
   });
   const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
     InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration);
-  const env: NodeJS.ProcessEnv = executionOptions.keepEnvironment
-    ? environment
-    : Utilities.createEnvironmentForRushCommand({
-        initialEnvironment: environment,
-        preserveNpmUserConfig: executionOptions.preserveNpmUserConfig
-      });
+  const env: NodeJS.ProcessEnv = normalizeWindowsEnvironment(
+    executionOptions.keepEnvironment
+      ? environment
+      : Utilities.createEnvironmentForRushCommand({
+          initialEnvironment: environment,
+          preserveNpmUserConfig: executionOptions.preserveNpmUserConfig
+        })
+  );
 
   const workspace: Settings = semver.gte(version, '10.6.0')
     ? (getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings ?? {})
@@ -135,6 +138,37 @@ export async function getPnpmLinkExclusionAsync(
 }
 
 const pnpmfileSettings: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
+
+/**
+ * Windows variable names are case-insensitive, but a copied environment is not. When names differ only by
+ * case, Node passes the first in sorted order to child processes. URL-scoped settings keep their spelling.
+ */
+function normalizeWindowsEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (process.platform !== 'win32') {
+    return env;
+  }
+  const normalized: NodeJS.ProcessEnv = {};
+  for (const name of Object.keys(env).sort()) {
+    const key: string = /^p?npm_config_\/\//i.test(name) ? name : name.toUpperCase();
+    if (!Object.prototype.hasOwnProperty.call(normalized, key)) {
+      normalized[key] = env[name];
+    }
+  }
+  return normalized;
+}
+
+// PNPM resolves local includes from its canonical workspace folder, which may not exist yet.
+function getRealFolder(folder: string): string {
+  try {
+    return realpathSync.native(folder);
+  } catch (error) {
+    const parent: string = path.dirname(folder);
+    if (!FileSystem.isNotExistError(error) || parent === folder) {
+      throw error;
+    }
+    return path.join(getRealFolder(parent), path.basename(folder));
+  }
+}
 
 function isPnpmfileSetting(key: string): boolean {
   return pnpmfileSettings.has(key.replace(/[-_]/g, '').toLowerCase());
@@ -335,6 +369,7 @@ async function readIncludedSettingAsync(
   }
   const result: IIncludedSetting = { unknown: false, hooks: false };
   let claimed: boolean = false;
+  let workspaceFolder: string | undefined;
   const claim = (): void => {
     if (claimed || Object.hasOwn(workspace, settingName)) {
       throw new Error(`Multiple sources own "${settingName}" in pnpm-workspace.yaml.`);
@@ -351,7 +386,8 @@ async function readIncludedSettingAsync(
       continue;
     }
     if (/^\.\.?\//.test(source) && /\.ya?ml$/.test(source)) {
-      const settings: Settings = await readYamlAsync(path.resolve(cwd, source));
+      workspaceFolder ??= getRealFolder(cwd);
+      const settings: Settings = await readYamlAsync(path.resolve(workspaceFolder, source));
       if (
         Object.keys(settings).some(
           (key) => isPnpmfileSetting(key) && (all || names.includes(key)) && settings[key] != null
