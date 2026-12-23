@@ -95,18 +95,11 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
           scope = scope.upper;
         }
 
-        let promiseVariable: TSESLint.Scope.Variable | undefined;
-        while (scope) {
-          const variable: TSESLint.Scope.Variable | undefined = scope.set.get('Promise');
-          if (variable && (!('isValueVariable' in variable) || variable.isValueVariable !== false)) {
-            promiseVariable = variable;
-            break;
-          }
-
-          scope = scope.upper;
-        }
-
-        if (!promiseVariable?.defs.length) {
+        // Resolved references distinguish parameter initializers from bindings only visible in the body.
+        const reference: TSESLint.Scope.Reference | undefined = scope?.references.find(
+          (candidate: TSESLint.Scope.Reference) => candidate.identifier === parent.callee
+        );
+        if (!reference?.resolved?.defs.length) {
           return;
         }
       }

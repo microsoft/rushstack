@@ -43,6 +43,14 @@ ruleTester.run('typedef-var options', typedefVar, {
       options: [{ arrowParameter: true }]
     },
     {
+      code: 'function f(value = new Promise((resolve) => resolve())) { let Promise = other; }',
+      options: [{ arrowParameter: true }]
+    },
+    {
+      code: 'function f(value: unknown = new Promise(function Promise(resolve) { resolve(); })) { var Promise = other; }',
+      options: [{ parameter: true }]
+    },
+    {
       code: 'declare function f(value: string): void; abstract class C { abstract f(value: string): void; }',
       options: [{ parameter: true }]
     },
@@ -130,6 +138,11 @@ ruleTester.run('typedef-var options', typedefVar, {
       errors: [{ messageId: 'expected-typedef-named' }]
     },
     {
+      code: 'function f(Promise: Function, value = new Promise((resolve) => resolve())) {}',
+      options: [{ arrowParameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
       code: 'function f(Promise: Function) { { type Promise = unknown; new Promise((resolve) => resolve()); } }',
       options: [{ arrowParameter: true }],
       errors: [{ messageId: 'expected-typedef-named' }]
@@ -176,6 +189,14 @@ ruleTester.run('typedef-var legacy scope', legacyScopeRule, {
     {
       code: 'type Promise = unknown; new Promise(function Promise(resolve) { resolve(); });',
       options: [{ parameter: true }]
+    },
+    {
+      code: 'function f(value = new Promise((resolve) => resolve())) { let Promise = other; }',
+      options: [{ arrowParameter: true }]
+    },
+    {
+      code: 'function f(value: unknown = new Promise(function Promise(resolve) { resolve(); })) { var Promise = other; }',
+      options: [{ parameter: true }]
     }
   ],
   invalid: [
@@ -186,6 +207,11 @@ ruleTester.run('typedef-var legacy scope', legacyScopeRule, {
     },
     {
       code: 'function f(Promise: Function) { new Promise((resolve) => resolve()); }',
+      options: [{ arrowParameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'function f(Promise: Function, value = new Promise((resolve) => resolve())) {}',
       options: [{ arrowParameter: true }],
       errors: [{ messageId: 'expected-typedef-named' }]
     }
