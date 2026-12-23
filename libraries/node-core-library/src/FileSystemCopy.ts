@@ -55,7 +55,9 @@ export function copyFileSystemObject(
   }
 
   const copyRoot: IFileSystemCopyRoot = {
-    sourcePath: pathInfo.sourceStatistics.isDirectory() ? fs.realpathSync(sourcePath) : sourcePath,
+    sourcePath: pathInfo.sourceStatistics.isDirectory()
+      ? resolveFileSystemDestinationPath(sourcePath)
+      : sourcePath,
     statistics: pathInfo.sourceStatistics
   };
   if (pathInfo.sourceStatistics.isDirectory()) {
@@ -87,7 +89,9 @@ export async function copyFileSystemObjectAsync(
   }
 
   const copyRoot: IFileSystemCopyRoot = {
-    sourcePath: pathInfo.sourceStatistics.isDirectory() ? await fsPromises.realpath(sourcePath) : sourcePath,
+    sourcePath: pathInfo.sourceStatistics.isDirectory()
+      ? await resolveFileSystemDestinationPathAsync(sourcePath)
+      : sourcePath,
     statistics: pathInfo.sourceStatistics
   };
   if (pathInfo.sourceStatistics.isDirectory()) {
@@ -113,12 +117,12 @@ function _copyEntry(
     checkFileSystemParentPaths(sourcePath, destinationPath, sourceStatistics, 'copy');
     _checkCopyDestination(copyRoot, destinationPath);
     if (!destinationStatistics) {
-      fs.mkdirSync(destinationPath);
+      fs.mkdirSync(destinationPath, { mode: 0o700 });
     }
 
     for (const entry of fs.readdirSync(sourcePath, { withFileTypes: true })) {
-      const sourceEntryPath: string = nodeJsPath.join(sourcePath, entry.name);
-      const destinationEntryPath: string = nodeJsPath.join(destinationPath, entry.name);
+      const sourceEntryPath: string = `${sourcePath}/${entry.name}`;
+      const destinationEntryPath: string = `${destinationPath}/${entry.name}`;
       if (!options.filter || options.filter(sourceEntryPath, destinationEntryPath)) {
         _copyEntry(
           sourceEntryPath,
@@ -147,6 +151,7 @@ function _copyEntry(
       preserveTimestamps: !!options.preserveTimestamps
     });
   } else if (sourceStatistics.isSymbolicLink()) {
+    // Match fs-extra: link replacement does not use the regular-file overwrite policy.
     const sourceTarget: string = fs.readlinkSync(sourcePath);
     if (destinationStatistics) {
       let destinationTarget: string;
@@ -187,12 +192,12 @@ async function _copyEntryAsync(
     await checkFileSystemParentPathsAsync(sourcePath, destinationPath, sourceStatistics, 'copy');
     await _checkCopyDestinationAsync(copyRoot, destinationPath);
     if (!destinationStatistics) {
-      await fsPromises.mkdir(destinationPath);
+      await fsPromises.mkdir(destinationPath, { mode: 0o700 });
     }
 
     for (const entry of await fsPromises.readdir(sourcePath, { withFileTypes: true })) {
-      const sourceEntryPath: string = nodeJsPath.join(sourcePath, entry.name);
-      const destinationEntryPath: string = nodeJsPath.join(destinationPath, entry.name);
+      const sourceEntryPath: string = `${sourcePath}/${entry.name}`;
+      const destinationEntryPath: string = `${destinationPath}/${entry.name}`;
       if (!options.filter || (await options.filter(sourceEntryPath, destinationEntryPath))) {
         await _copyEntryAsync(
           sourceEntryPath,

@@ -15,6 +15,18 @@ export function pathExistsAsync(path: string): Promise<boolean> {
   return new Promise<boolean>((resolve) => fs.exists(path, resolve));
 }
 
+export function getRealPathAsync(path: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    fs.realpath(path, (error, resolvedPath) => {
+      if (error) {
+        reject(error);
+      } else {
+        resolve(resolvedPath);
+      }
+    });
+  });
+}
+
 export function checkFileSystemPaths(
   sourcePath: string,
   destinationPath: string,
@@ -42,6 +54,15 @@ export function checkFileSystemPaths(
     destinationStatistics,
     operation
   );
+  if (sourceStatistics.isDirectory() && !isChangingCase) {
+    _checkDirectoryPaths(
+      sourcePath,
+      destinationPath,
+      resolveFileSystemDestinationPath(sourcePath),
+      resolveFileSystemDestinationPath(destinationPath),
+      operation
+    );
+  }
   return { sourceStatistics, destinationStatistics, isChangingCase };
 }
 
@@ -72,6 +93,15 @@ export async function checkFileSystemPathsAsync(
     destinationStatistics,
     operation
   );
+  if (sourceStatistics.isDirectory() && !isChangingCase) {
+    _checkDirectoryPaths(
+      sourcePath,
+      destinationPath,
+      await resolveFileSystemDestinationPathAsync(sourcePath),
+      await resolveFileSystemDestinationPathAsync(destinationPath),
+      operation
+    );
+  }
   return { sourceStatistics, destinationStatistics, isChangingCase };
 }
 
@@ -81,8 +111,8 @@ export function checkFileSystemParentPaths(
   sourceStatistics: fs.BigIntStats,
   operation: 'copy' | 'move'
 ): void {
-  const sourceParentPath: string = nodeJsPath.resolve(nodeJsPath.dirname(sourcePath));
-  let destinationParentPath: string = nodeJsPath.resolve(nodeJsPath.dirname(destinationPath));
+  const sourceParentPath: string = resolveFileSystemDestinationPath(nodeJsPath.dirname(sourcePath));
+  let destinationParentPath: string = resolveFileSystemDestinationPath(nodeJsPath.dirname(destinationPath));
   while (
     destinationParentPath !== sourceParentPath &&
     destinationParentPath !== nodeJsPath.parse(destinationParentPath).root
@@ -115,8 +145,12 @@ export async function checkFileSystemParentPathsAsync(
   sourceStatistics: fs.BigIntStats,
   operation: 'copy' | 'move'
 ): Promise<void> {
-  const sourceParentPath: string = nodeJsPath.resolve(nodeJsPath.dirname(sourcePath));
-  let destinationParentPath: string = nodeJsPath.resolve(nodeJsPath.dirname(destinationPath));
+  const sourceParentPath: string = await resolveFileSystemDestinationPathAsync(
+    nodeJsPath.dirname(sourcePath)
+  );
+  let destinationParentPath: string = await resolveFileSystemDestinationPathAsync(
+    nodeJsPath.dirname(destinationPath)
+  );
   while (
     destinationParentPath !== sourceParentPath &&
     destinationParentPath !== nodeJsPath.parse(destinationParentPath).root
@@ -144,13 +178,58 @@ export async function checkFileSystemParentPathsAsync(
 }
 
 export function resolveFileSystemDestinationPath(destinationPath: string): string {
-  let existingPath: string = nodeJsPath.resolve(destinationPath);
+  if (nodeJsPath.sep === '\\') {
+    return _resolveExistingPath(nodeJsPath.resolve(destinationPath));
+  }
+
+  const rootPath: string = nodeJsPath.parse(destinationPath).root;
+  let resolvedPath: string = nodeJsPath.resolve(rootPath || '.');
+  // Resolve symlinks before consuming "..", rather than normalizing the input lexically.
+  for (const component of _getPathComponents(destinationPath, rootPath.length)) {
+    if (component === '..') {
+      resolvedPath = nodeJsPath.dirname(_resolveExistingPath(resolvedPath));
+    } else if (component !== '' && component !== '.') {
+      resolvedPath = nodeJsPath.join(resolvedPath, component);
+    }
+  }
+  return _resolveExistingPath(resolvedPath);
+}
+
+export async function resolveFileSystemDestinationPathAsync(destinationPath: string): Promise<string> {
+  if (nodeJsPath.sep === '\\') {
+    return await _resolveExistingPathAsync(nodeJsPath.resolve(destinationPath));
+  }
+
+  const rootPath: string = nodeJsPath.parse(destinationPath).root;
+  let resolvedPath: string = nodeJsPath.resolve(rootPath || '.');
+  for (const component of _getPathComponents(destinationPath, rootPath.length)) {
+    if (component === '..') {
+      resolvedPath = nodeJsPath.dirname(await _resolveExistingPathAsync(resolvedPath));
+    } else if (component !== '' && component !== '.') {
+      resolvedPath = nodeJsPath.join(resolvedPath, component);
+    }
+  }
+  return await _resolveExistingPathAsync(resolvedPath);
+}
+
+function* _getPathComponents(path: string, startingIndex: number): IterableIterator<string> {
+  let start: number = startingIndex;
+  for (;;) {
+    const end: number = path.indexOf(nodeJsPath.sep, start);
+    if (end < 0) {
+      yield path.slice(start);
+      return;
+    }
+    yield path.slice(start, end);
+    start = end + 1;
+  }
+}
+
+function _resolveExistingPath(path: string): string {
+  let existingPath: string = path;
   for (;;) {
     try {
-      return nodeJsPath.resolve(
-        fs.realpathSync(existingPath),
-        nodeJsPath.relative(existingPath, destinationPath)
-      );
+      return nodeJsPath.resolve(fs.realpathSync(existingPath), nodeJsPath.relative(existingPath, path));
     } catch (error) {
       const parentPath: string = nodeJsPath.dirname(existingPath);
       if (!_hasFileSystemErrorCode(error, 'ENOENT') || parentPath === existingPath) {
@@ -161,13 +240,13 @@ export function resolveFileSystemDestinationPath(destinationPath: string): strin
   }
 }
 
-export async function resolveFileSystemDestinationPathAsync(destinationPath: string): Promise<string> {
-  let existingPath: string = nodeJsPath.resolve(destinationPath);
+async function _resolveExistingPathAsync(path: string): Promise<string> {
+  let existingPath: string = path;
   for (;;) {
     try {
       return nodeJsPath.resolve(
-        await fsPromises.realpath(existingPath),
-        nodeJsPath.relative(existingPath, destinationPath)
+        await getRealPathAsync(existingPath),
+        nodeJsPath.relative(existingPath, path)
       );
     } catch (error) {
       const parentPath: string = nodeJsPath.dirname(existingPath);
@@ -244,11 +323,19 @@ function _checkPathStatistics(
     }
   }
 
-  if (sourceStatistics.isDirectory() && isFileSystemSubdirectory(sourcePath, destinationPath)) {
+  return false;
+}
+
+function _checkDirectoryPaths(
+  sourcePath: string,
+  destinationPath: string,
+  resolvedSourcePath: string,
+  resolvedDestinationPath: string,
+  operation: 'copy' | 'move'
+): void {
+  if (isFileSystemSubdirectory(resolvedSourcePath, resolvedDestinationPath)) {
     throw new Error(`Cannot ${operation} '${sourcePath}' to a subdirectory of itself, '${destinationPath}'.`);
   }
-
-  return false;
 }
 
 function _areIdenticalFileSystemObjects(

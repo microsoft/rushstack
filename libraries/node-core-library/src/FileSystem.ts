@@ -9,7 +9,7 @@ import { Text, type NewlineKind, Encoding } from './Text';
 import { PosixModeBits } from './PosixModeBits';
 import { Async } from './Async';
 import { copyFileSystemObject, copyFileSystemObjectAsync } from './FileSystemCopy';
-import { pathExistsAsync } from './FileSystemPath';
+import { getRealPathAsync, pathExistsAsync } from './FileSystemPath';
 import {
   FS_RM_DEFAULT_OPTIONS,
   isTransientFolderDeletionError,
@@ -159,6 +159,11 @@ export interface IFileSystemCopyFileBaseOptions {
 
   /**
    * Specifies what to do if the destination path already exists.
+   *
+   * @remarks
+   * For historical compatibility, copying one symbolic link over another does not apply this policy.
+   * The destination link is replaced if the link-safety checks permit it.
+   *
    * @defaultValue {@link AlreadyExistsBehavior.Overwrite}
    */
   alreadyExistsBehavior?: AlreadyExistsBehavior;
@@ -259,6 +264,9 @@ export interface IFileSystemCopyFilesAsyncOptions {
    * This setting is applied individually for each file being copied.
    * For example, `AlreadyExistsBehavior.Overwrite` will not recursively delete a folder
    * whose path corresponds to an individual file that is being copied to that location.
+   *
+   * For historical compatibility, copying one symbolic link over another does not apply this policy.
+   * The destination link is replaced if the link-safety checks permit it.
    */
   alreadyExistsBehavior?: AlreadyExistsBehavior;
 
@@ -1236,6 +1244,8 @@ export class FileSystem {
    * instead to more clearly communicate the intended operation.
    *
    * Uses native file system operations while preserving symbolic link targets unless dereferencing is requested.
+   * New directories remain owner-only while being populated, then receive the source permissions.
+   * A failed copy can leave partially populated, owner-only directories.
    */
   public static copyFiles(options: IFileSystemCopyFilesOptions): void {
     options = {
@@ -1584,15 +1594,7 @@ export class FileSystem {
    */
   public static async getRealPathAsync(linkPath: string): Promise<string> {
     return await _wrapExceptionAsync(() => {
-      return new Promise<string>((resolve, reject) => {
-        fs.realpath(linkPath, (error, resolvedPath) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve(resolvedPath);
-          }
-        });
-      });
+      return getRealPathAsync(linkPath);
     });
   }
 

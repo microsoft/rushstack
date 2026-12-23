@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/node-core-library",
-      "comment": "Restore filesystem compatibility for symlink copying and dereferencing, filtered source validation, asynchronous existence checks, and moves without reintroducing fs-extra. Prevent recursive copies through source or destination symlink aliases. Preserve existing retry limits when using Async.runWithRetriesAsync.",
+      "comment": "Restore filesystem compatibility for copying, symlink dereferencing, source validation, existence checks and moves without fs-extra. Reject recursive aliases using filesystem-order path checks, keep copied directories private until complete, and preserve portable asynchronous realpath and retry-limit behavior.",
       "type": "patch"
     }
   ],
