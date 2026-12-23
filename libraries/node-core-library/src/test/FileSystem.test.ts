@@ -9,6 +9,7 @@ import { Async } from '../Async';
 import {
   AlreadyExistsBehavior,
   FileSystem,
+  type FileSystemCopyFilesFilter,
   type IFileSystemCopyFileOptions,
   type IFileSystemCopyFilesOptions,
   type IFileSystemMoveOptions
@@ -87,7 +88,12 @@ function createDeletionError(code: string): NodeJS.ErrnoException {
   });
 }
 
-function mockCrossDeviceRename(isAsync: boolean, sourcePath: string, destinationPath: string): void {
+function mockCrossDeviceRename(
+  isAsync: boolean,
+  sourcePath: string,
+  destinationPath: string,
+  beforeError?: () => void
+): void {
   const error: NodeJS.ErrnoException = Object.assign(new Error('cross-device rename'), {
     code: 'EXDEV',
     errno: -1,
@@ -96,12 +102,27 @@ function mockCrossDeviceRename(isAsync: boolean, sourcePath: string, destination
     dest: destinationPath
   });
   if (isAsync) {
-    jest.spyOn(fsPromises, 'rename').mockRejectedValueOnce(error);
+    jest.spyOn(fsPromises, 'rename').mockImplementationOnce(async () => {
+      beforeError?.();
+      throw error;
+    });
   } else {
     jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      beforeError?.();
       throw error;
     });
   }
+}
+
+// Bound fixture growth if a recursive-copy guard regresses.
+function createBoundedCopyFilter(): FileSystemCopyFilesFilter {
+  let remainingEntries: number = 16;
+  return () => {
+    if (--remainingEntries < 0) {
+      throw new Error('Copy exceeded the test traversal limit');
+    }
+    return true;
+  };
 }
 
 describe(FileSystem.name, () => {
@@ -344,24 +365,96 @@ describe(FileSystem.name, () => {
       expect(FileSystem.exists(destinationPath)).toBe(false);
     });
 
-    test.each([false, true])('rejects a destination inside the source, via symlink=%s', async (viaLink) => {
-      const sourcePath: string = `${tempDir}/source`;
-      FileSystem.writeFile(`${sourcePath}/child.txt`, 'contents', { ensureFolderExists: true });
-      let destinationPath: string = `${sourcePath}/nested`;
-      if (viaLink) {
-        const linkPath: string = `${tempDir}/link`;
-        FileSystem.createSymbolicLinkJunction({
-          linkTargetPath: path.resolve(sourcePath),
-          newLinkPath: linkPath
-        });
-        destinationPath = `${linkPath}/nested`;
+    test.each([
+      { viaLink: false, destinationSuffix: 'nested' },
+      { viaLink: true, destinationSuffix: 'nested' },
+      { viaLink: true, destinationSuffix: 'missing/deeper/nested' }
+    ])(
+      'rejects a destination inside the source, via symlink=$viaLink and path=$destinationSuffix',
+      async ({ viaLink, destinationSuffix }) => {
+        const sourcePath: string = `${tempDir}/source`;
+        FileSystem.writeFile(`${sourcePath}/child.txt`, 'contents', { ensureFolderExists: true });
+        let destinationPath: string = `${sourcePath}/${destinationSuffix}`;
+        if (viaLink) {
+          const linkPath: string = `${tempDir}/link`;
+          FileSystem.createSymbolicLinkJunction({
+            linkTargetPath: path.resolve(sourcePath),
+            newLinkPath: linkPath
+          });
+          destinationPath = `${linkPath}/${destinationSuffix}`;
+        }
+
+        await expect(
+          runAsync({ sourcePath, destinationPath, filter: createBoundedCopyFilter() })
+        ).rejects.toThrow(/subdirectory/);
+
+        expect(FileSystem.readFile(`${sourcePath}/child.txt`)).toBe('contents');
+        expect(FileSystem.readFolderItemNames(sourcePath)).toEqual(['child.txt']);
       }
+    );
 
-      await expect(runAsync({ sourcePath, destinationPath })).rejects.toThrow(/subdirectory/);
+    test('rejects output beneath a dereferenced source directory before traversing it', async () => {
+      const sourcePath: string = `${tempDir}/source`;
+      const targetPath: string = `${tempDir}/target`;
+      const destinationPath: string = `${targetPath}/output`;
+      FileSystem.ensureFolder(sourcePath);
+      FileSystem.writeFile(`${targetPath}/child.txt`, 'contents', { ensureFolderExists: true });
+      FileSystem.createSymbolicLinkJunction({
+        linkTargetPath: path.resolve(targetPath),
+        newLinkPath: `${sourcePath}/linked`
+      });
 
-      expect(FileSystem.readFile(`${sourcePath}/child.txt`)).toBe('contents');
-      expect(FileSystem.exists(`${sourcePath}/nested`)).toBe(false);
+      await expect(
+        runAsync({
+          sourcePath,
+          destinationPath,
+          dereferenceSymlinks: true,
+          filter: createBoundedCopyFilter()
+        })
+      ).rejects.toThrow(/subdirectory/);
+
+      expect(FileSystem.exists(`${destinationPath}/linked`)).toBe(false);
+      expect(FileSystem.readFile(`${targetPath}/child.txt`)).toBe('contents');
     });
+
+    test.each(['root', 'nested', 'missing-parents'])(
+      'rejects a destination alias into the original source at %s',
+      async (aliasLocation) => {
+        const sourcePath: string = `${tempDir}/source`;
+        const outputPath: string = `${tempDir}/output`;
+        FileSystem.writeFile(`${sourcePath}/file.txt`, 'original', { ensureFolderExists: true });
+        FileSystem.writeFile(`${sourcePath}/sub/file.txt`, 'nested', { ensureFolderExists: true });
+        let destinationPath: string = outputPath;
+        if (aliasLocation === 'nested') {
+          FileSystem.ensureFolder(outputPath);
+          FileSystem.createSymbolicLinkJunction({
+            linkTargetPath: path.resolve(sourcePath),
+            newLinkPath: `${outputPath}/sub`
+          });
+        } else {
+          FileSystem.createSymbolicLinkJunction({
+            linkTargetPath: path.resolve(`${sourcePath}/sub`),
+            newLinkPath: outputPath
+          });
+          if (aliasLocation === 'missing-parents') {
+            destinationPath = `${outputPath}/missing/deeper`;
+          }
+        }
+
+        await expect(
+          runAsync({
+            sourcePath,
+            destinationPath,
+            dereferenceSymlinks: true,
+            filter: createBoundedCopyFilter()
+          })
+        ).rejects.toThrow(/subdirectory|must not be the same/);
+
+        expect(FileSystem.readFile(`${sourcePath}/file.txt`)).toBe('original');
+        expect(FileSystem.readFile(`${sourcePath}/sub/file.txt`)).toBe('nested');
+        expect(FileSystem.readFolderItemNames(`${sourcePath}/sub`)).toEqual(['file.txt']);
+      }
+    );
 
     test('recursively copies filtered files and preserves timestamps', async () => {
       const sourcePath: string = `${tempDir}/source`;
@@ -391,6 +484,69 @@ describe(FileSystem.name, () => {
       ).toBeLessThan(1000);
     });
   });
+
+  describe.each([...copyFileOperations, ...copyFilesOperations])(
+    '$operationName symlink targets',
+    ({ operationName, runAsync }) => {
+      const tempDir: string = `${testTempFolder}/${operationName}/symlink-targets`;
+
+      beforeEach(() => {
+        FileSystem.ensureFolder(tempDir);
+      });
+
+      afterEach(() => {
+        FileSystem.deleteFolder(tempDir);
+      });
+
+      testFileSymlinks.each([
+        { sourceTarget: 'target.txt', destinationTarget: './target.txt' },
+        { sourceTarget: './target.txt', destinationTarget: 'target.txt' }
+      ])(
+        'preserves source spelling $sourceTarget when replacing $destinationTarget',
+        async ({ sourceTarget, destinationTarget }) => {
+          const sourcePath: string = `${tempDir}/source`;
+          const destinationPath: string = `${tempDir}/destination`;
+          FileSystem.writeFile(`${tempDir}/target.txt`, 'contents');
+          fs.symlinkSync(sourceTarget, sourcePath);
+          fs.symlinkSync(destinationTarget, destinationPath);
+
+          await expect(runAsync({ sourcePath, destinationPath })).resolves.toBeUndefined();
+
+          expect(FileSystem.readLink(destinationPath)).toBe(sourceTarget);
+          expect(FileSystem.readFile(destinationPath)).toBe('contents');
+          expect(FileSystem.readLink(sourcePath)).toBe(sourceTarget);
+        }
+      );
+
+      testFileSymlinks('anchors relative targets to their own link directories', async () => {
+        const sourcePath: string = `${tempDir}/source/link`;
+        const destinationPath: string = `${tempDir}/destination/link`;
+        FileSystem.writeFile(`${tempDir}/source/foo/bar`, 'source', { ensureFolderExists: true });
+        FileSystem.writeFile(`${tempDir}/destination/foo`, 'retained', { ensureFolderExists: true });
+        fs.symlinkSync('foo/bar', sourcePath);
+        fs.symlinkSync('foo', destinationPath);
+
+        await expect(runAsync({ sourcePath, destinationPath })).resolves.toBeUndefined();
+
+        expect(FileSystem.readLink(destinationPath)).toBe('foo/bar');
+        expect(FileSystem.readFile(`${tempDir}/destination/foo`)).toBe('retained');
+        expect(FileSystem.readLink(sourcePath)).toBe('foo/bar');
+      });
+
+      testFileSymlinks('retains reverse-ancestry protection for directory targets', async () => {
+        const sourcePath: string = `${tempDir}/source`;
+        const destinationPath: string = `${tempDir}/destination`;
+        FileSystem.writeFile(`${tempDir}/target/file.txt`, 'contents', { ensureFolderExists: true });
+        fs.symlinkSync('target/file.txt', sourcePath);
+        fs.symlinkSync('target', destinationPath, 'dir');
+
+        await expect(runAsync({ sourcePath, destinationPath })).rejects.toThrow(/Cannot overwrite/);
+
+        expect(FileSystem.readLink(destinationPath)).toBe('target');
+        expect(FileSystem.readFile(`${tempDir}/target/file.txt`)).toBe('contents');
+      });
+    }
+  );
 
   test('copyFilesAsync supports an asynchronous filter', async () => {
     const tempDir: string = `${testTempFolder}/copyFilesAsyncFilter`;
@@ -523,6 +679,23 @@ describe(FileSystem.name, () => {
       expect(FileSystem.readFile(sourcePath)).toBe('contents');
     });
 
+    test('rejects moving into a source alias below missing destination parents', async () => {
+      const sourcePath: string = `${tempDir}/source`;
+      const linkPath: string = `${tempDir}/link`;
+      FileSystem.writeFile(`${sourcePath}/child.txt`, 'contents', { ensureFolderExists: true });
+      FileSystem.createSymbolicLinkJunction({
+        linkTargetPath: path.resolve(sourcePath),
+        newLinkPath: linkPath
+      });
+
+      await expect(
+        runAsync({ sourcePath, destinationPath: `${linkPath}/missing/deeper/output` })
+      ).rejects.toThrow(/subdirectory/);
+
+      expect(FileSystem.readFolderItemNames(sourcePath)).toEqual(['child.txt']);
+      expect(FileSystem.readFile(`${sourcePath}/child.txt`)).toBe('contents');
+    });
+
     test('falls back to copying and deleting for cross-device moves', async () => {
       const sourcePath: string = `${tempDir}/source`;
       const destinationPath: string = `${tempDir}/destination`;
@@ -546,6 +719,41 @@ describe(FileSystem.name, () => {
       expect(() => FileSystem.getLinkStatistics(sourcePath)).toThrow();
       expect(FileSystem.readLink(destinationPath)).toBe('missing.txt');
     });
+
+    testFileSymlinks('replaces a dangling destination across devices with overwrite disabled', async () => {
+      const sourcePath: string = `${tempDir}/source.txt`;
+      const destinationPath: string = `${tempDir}/destination`;
+      FileSystem.writeFile(sourcePath, 'contents');
+      fs.symlinkSync('missing.txt', destinationPath);
+      mockCrossDeviceRename(isAsync, sourcePath, destinationPath);
+
+      await expect(runAsync({ sourcePath, destinationPath, overwrite: false })).resolves.toBeUndefined();
+
+      expect(FileSystem.exists(sourcePath)).toBe(false);
+      expect(FileSystem.getLinkStatistics(destinationPath).isFile()).toBe(true);
+      expect(FileSystem.readFile(destinationPath)).toBe('contents');
+      expect(FileSystem.exists(`${tempDir}/missing.txt`)).toBe(false);
+    });
+
+    testFileSymlinks(
+      'does not replace a destination link that becomes live before the fallback',
+      async () => {
+        const sourcePath: string = `${tempDir}/source.txt`;
+        const destinationPath: string = `${tempDir}/destination`;
+        const targetPath: string = `${tempDir}/missing.txt`;
+        FileSystem.writeFile(sourcePath, 'source');
+        fs.symlinkSync('missing.txt', destinationPath);
+        mockCrossDeviceRename(isAsync, sourcePath, destinationPath, () => {
+          FileSystem.writeFile(targetPath, 'retained');
+        });
+
+        await expect(runAsync({ sourcePath, destinationPath, overwrite: false })).rejects.toThrow();
+
+        expect(FileSystem.readFile(sourcePath)).toBe('source');
+        expect(FileSystem.readLink(destinationPath)).toBe('missing.txt');
+        expect(FileSystem.readFile(targetPath)).toBe('retained');
+      }
+    );
   });
 
   describe(FileSystem.createReadStream.name, () => {

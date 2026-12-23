@@ -30,7 +30,7 @@ export function checkFileSystemPaths(
       ? fs.statSync(destinationPath, { bigint: true })
       : fs.lstatSync(destinationPath, { bigint: true });
   } catch (error) {
-    if (!_isNotExistError(error)) {
+    if (!_hasFileSystemErrorCode(error, 'ENOENT')) {
       throw error;
     }
   }
@@ -60,7 +60,7 @@ export async function checkFileSystemPathsAsync(
       ? await fsPromises.stat(destinationPath, { bigint: true })
       : await fsPromises.lstat(destinationPath, { bigint: true });
   } catch (error) {
-    if (!_isNotExistError(error)) {
+    if (!_hasFileSystemErrorCode(error, 'ENOENT')) {
       throw error;
     }
   }
@@ -91,8 +91,9 @@ export function checkFileSystemParentPaths(
     try {
       destinationParentStatistics = fs.statSync(destinationParentPath, { bigint: true });
     } catch (error) {
-      if (_isNotExistError(error)) {
-        return;
+      if (_hasFileSystemErrorCode(error, 'ENOENT')) {
+        destinationParentPath = nodeJsPath.dirname(destinationParentPath);
+        continue;
       }
 
       throw error;
@@ -124,8 +125,9 @@ export async function checkFileSystemParentPathsAsync(
     try {
       destinationParentStatistics = await fsPromises.stat(destinationParentPath, { bigint: true });
     } catch (error) {
-      if (_isNotExistError(error)) {
-        return;
+      if (_hasFileSystemErrorCode(error, 'ENOENT')) {
+        destinationParentPath = nodeJsPath.dirname(destinationParentPath);
+        continue;
       }
 
       throw error;
@@ -138,6 +140,64 @@ export async function checkFileSystemParentPathsAsync(
     }
 
     destinationParentPath = nodeJsPath.dirname(destinationParentPath);
+  }
+}
+
+export function resolveFileSystemDestinationPath(destinationPath: string): string {
+  let existingPath: string = nodeJsPath.resolve(destinationPath);
+  for (;;) {
+    try {
+      return nodeJsPath.resolve(
+        fs.realpathSync(existingPath),
+        nodeJsPath.relative(existingPath, destinationPath)
+      );
+    } catch (error) {
+      const parentPath: string = nodeJsPath.dirname(existingPath);
+      if (!_hasFileSystemErrorCode(error, 'ENOENT') || parentPath === existingPath) {
+        throw error;
+      }
+      existingPath = parentPath;
+    }
+  }
+}
+
+export async function resolveFileSystemDestinationPathAsync(destinationPath: string): Promise<string> {
+  let existingPath: string = nodeJsPath.resolve(destinationPath);
+  for (;;) {
+    try {
+      return nodeJsPath.resolve(
+        await fsPromises.realpath(existingPath),
+        nodeJsPath.relative(existingPath, destinationPath)
+      );
+    } catch (error) {
+      const parentPath: string = nodeJsPath.dirname(existingPath);
+      if (!_hasFileSystemErrorCode(error, 'ENOENT') || parentPath === existingPath) {
+        throw error;
+      }
+      existingPath = parentPath;
+    }
+  }
+}
+
+export function tryGetFileSystemStatistics(path: string): fs.Stats | undefined {
+  try {
+    return fs.statSync(path);
+  } catch (error) {
+    if (!_hasFileSystemErrorCode(error, 'ENOENT') && !_hasFileSystemErrorCode(error, 'ENOTDIR')) {
+      throw error;
+    }
+    return undefined;
+  }
+}
+
+export async function tryGetFileSystemStatisticsAsync(path: string): Promise<fs.Stats | undefined> {
+  try {
+    return await fsPromises.stat(path);
+  } catch (error) {
+    if (!_hasFileSystemErrorCode(error, 'ENOENT') && !_hasFileSystemErrorCode(error, 'ENOTDIR')) {
+      throw error;
+    }
+    return undefined;
   }
 }
 
@@ -198,11 +258,6 @@ function _areIdenticalFileSystemObjects(
   return firstStatistics.ino === secondStatistics.ino && firstStatistics.dev === secondStatistics.dev;
 }
 
-function _isNotExistError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as NodeJS.ErrnoException).code === 'ENOENT'
-  );
+function _hasFileSystemErrorCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }

@@ -13,6 +13,10 @@ import {
   checkFileSystemPathsAsync,
   isFileSystemSubdirectory,
   pathExistsAsync,
+  resolveFileSystemDestinationPath,
+  resolveFileSystemDestinationPathAsync,
+  tryGetFileSystemStatistics,
+  tryGetFileSystemStatisticsAsync,
   type IFileSystemPathInfo
 } from './FileSystemPath';
 
@@ -26,6 +30,11 @@ export interface IFileSystemCopyOptions {
 
 export interface IFileSystemCopyAsyncOptions extends Omit<IFileSystemCopyOptions, 'filter'> {
   filter?: FileSystemCopyFilesFilter | FileSystemCopyFilesAsyncFilter;
+}
+
+interface IFileSystemCopyRoot {
+  sourcePath: string;
+  statistics: fs.BigIntStats;
 }
 
 // Native cp/cpSync have different symlink and root-filter semantics. Only use them for file contents.
@@ -45,12 +54,20 @@ export function copyFileSystemObject(
     return;
   }
 
+  const copyRoot: IFileSystemCopyRoot = {
+    sourcePath: pathInfo.sourceStatistics.isDirectory() ? fs.realpathSync(sourcePath) : sourcePath,
+    statistics: pathInfo.sourceStatistics
+  };
+  if (pathInfo.sourceStatistics.isDirectory()) {
+    _checkCopyDestination(copyRoot, destinationPath);
+  }
+
   const destinationParentPath: string = nodeJsPath.dirname(destinationPath);
   if (!fs.existsSync(destinationParentPath)) {
     fs.mkdirSync(destinationParentPath, { recursive: true });
   }
 
-  _copyEntry(sourcePath, destinationPath, options, pathInfo);
+  _copyEntry(sourcePath, destinationPath, options, pathInfo, copyRoot);
 }
 
 export async function copyFileSystemObjectAsync(
@@ -69,21 +86,32 @@ export async function copyFileSystemObjectAsync(
     return;
   }
 
+  const copyRoot: IFileSystemCopyRoot = {
+    sourcePath: pathInfo.sourceStatistics.isDirectory() ? await fsPromises.realpath(sourcePath) : sourcePath,
+    statistics: pathInfo.sourceStatistics
+  };
+  if (pathInfo.sourceStatistics.isDirectory()) {
+    await _checkCopyDestinationAsync(copyRoot, destinationPath);
+  }
+
   const destinationParentPath: string = nodeJsPath.dirname(destinationPath);
   if (!(await pathExistsAsync(destinationParentPath))) {
     await fsPromises.mkdir(destinationParentPath, { recursive: true });
   }
 
-  await _copyEntryAsync(sourcePath, destinationPath, options, pathInfo);
+  await _copyEntryAsync(sourcePath, destinationPath, options, pathInfo, copyRoot);
 }
 
 function _copyEntry(
   sourcePath: string,
   destinationPath: string,
   options: IFileSystemCopyOptions,
-  { sourceStatistics, destinationStatistics }: IFileSystemPathInfo
+  { sourceStatistics, destinationStatistics }: IFileSystemPathInfo,
+  copyRoot: IFileSystemCopyRoot
 ): void {
   if (sourceStatistics.isDirectory()) {
+    checkFileSystemParentPaths(sourcePath, destinationPath, sourceStatistics, 'copy');
+    _checkCopyDestination(copyRoot, destinationPath);
     if (!destinationStatistics) {
       fs.mkdirSync(destinationPath);
     }
@@ -96,7 +124,8 @@ function _copyEntry(
           sourceEntryPath,
           destinationEntryPath,
           options,
-          checkFileSystemPaths(sourceEntryPath, destinationEntryPath, 'copy', options.dereferenceSymlinks)
+          checkFileSystemPaths(sourceEntryPath, destinationEntryPath, 'copy', options.dereferenceSymlinks),
+          copyRoot
         );
       }
     }
@@ -132,7 +161,12 @@ function _copyEntry(
         return;
       }
 
-      _checkSymlinkTargets(sourceTarget, destinationTarget);
+      if (
+        _checkSymlinkTargets(sourcePath, destinationPath, sourceTarget, destinationTarget) &&
+        tryGetFileSystemStatistics(destinationPath)?.isDirectory()
+      ) {
+        throw new Error(`Cannot overwrite '${destinationTarget}' with '${sourceTarget}'.`);
+      }
       fs.unlinkSync(destinationPath);
     }
 
@@ -146,9 +180,12 @@ async function _copyEntryAsync(
   sourcePath: string,
   destinationPath: string,
   options: IFileSystemCopyAsyncOptions,
-  { sourceStatistics, destinationStatistics }: IFileSystemPathInfo
+  { sourceStatistics, destinationStatistics }: IFileSystemPathInfo,
+  copyRoot: IFileSystemCopyRoot
 ): Promise<void> {
   if (sourceStatistics.isDirectory()) {
+    await checkFileSystemParentPathsAsync(sourcePath, destinationPath, sourceStatistics, 'copy');
+    await _checkCopyDestinationAsync(copyRoot, destinationPath);
     if (!destinationStatistics) {
       await fsPromises.mkdir(destinationPath);
     }
@@ -166,7 +203,8 @@ async function _copyEntryAsync(
             destinationEntryPath,
             'copy',
             options.dereferenceSymlinks
-          )
+          ),
+          copyRoot
         );
       }
     }
@@ -201,7 +239,12 @@ async function _copyEntryAsync(
         return;
       }
 
-      _checkSymlinkTargets(sourceTarget, destinationTarget);
+      if (
+        _checkSymlinkTargets(sourcePath, destinationPath, sourceTarget, destinationTarget) &&
+        (await tryGetFileSystemStatisticsAsync(destinationPath))?.isDirectory()
+      ) {
+        throw new Error(`Cannot overwrite '${destinationTarget}' with '${sourceTarget}'.`);
+      }
       await fsPromises.unlink(destinationPath);
     }
 
@@ -211,16 +254,45 @@ async function _copyEntryAsync(
   }
 }
 
-function _checkSymlinkTargets(sourceTarget: string, destinationTarget: string): void {
-  if (sourceTarget !== destinationTarget) {
-    if (isFileSystemSubdirectory(sourceTarget, destinationTarget)) {
-      throw new Error(`Cannot copy '${sourceTarget}' to a subdirectory of itself, '${destinationTarget}'.`);
-    }
+function _checkCopyDestination(copyRoot: IFileSystemCopyRoot, destinationPath: string): void {
+  const resolvedDestinationPath: string = resolveFileSystemDestinationPath(destinationPath);
+  checkFileSystemPaths(copyRoot.sourcePath, resolvedDestinationPath, 'copy', true);
+  checkFileSystemParentPaths(copyRoot.sourcePath, resolvedDestinationPath, copyRoot.statistics, 'copy');
+}
 
-    if (isFileSystemSubdirectory(destinationTarget, sourceTarget)) {
-      throw new Error(`Cannot overwrite '${destinationTarget}' with '${sourceTarget}'.`);
-    }
+async function _checkCopyDestinationAsync(
+  copyRoot: IFileSystemCopyRoot,
+  destinationPath: string
+): Promise<void> {
+  const resolvedDestinationPath: string = await resolveFileSystemDestinationPathAsync(destinationPath);
+  await checkFileSystemPathsAsync(copyRoot.sourcePath, resolvedDestinationPath, 'copy', true);
+  await checkFileSystemParentPathsAsync(
+    copyRoot.sourcePath,
+    resolvedDestinationPath,
+    copyRoot.statistics,
+    'copy'
+  );
+}
+
+// Returns whether reverse ancestry requires checking the destination target's directory type.
+function _checkSymlinkTargets(
+  sourcePath: string,
+  destinationPath: string,
+  sourceTarget: string,
+  destinationTarget: string
+): boolean {
+  const resolvedSourceTarget: string = nodeJsPath.resolve(nodeJsPath.dirname(sourcePath), sourceTarget);
+  const resolvedDestinationTarget: string = nodeJsPath.resolve(
+    nodeJsPath.dirname(destinationPath),
+    destinationTarget
+  );
+  if (nodeJsPath.relative(resolvedSourceTarget, resolvedDestinationTarget) === '') {
+    return false;
   }
+  if (isFileSystemSubdirectory(resolvedSourceTarget, resolvedDestinationTarget)) {
+    throw new Error(`Cannot copy '${sourceTarget}' to a subdirectory of itself, '${destinationTarget}'.`);
+  }
+  return isFileSystemSubdirectory(resolvedDestinationTarget, resolvedSourceTarget);
 }
 
 function _isNonSymlinkError(error: unknown): boolean {

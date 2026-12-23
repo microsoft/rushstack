@@ -13,7 +13,9 @@ import {
   checkFileSystemParentPathsAsync,
   checkFileSystemPaths,
   checkFileSystemPathsAsync,
-  pathExistsAsync
+  pathExistsAsync,
+  tryGetFileSystemStatistics,
+  tryGetFileSystemStatisticsAsync
 } from './FileSystemPath';
 
 export const FS_RM_DEFAULT_OPTIONS: Partial<fs.RmOptions> = {
@@ -115,6 +117,16 @@ export async function retryFolderDeletionAsync(action: () => Promise<void>): Pro
 }
 
 function _moveAcrossDeviceSync(sourcePath: string, destinationPath: string, overwrite: boolean): void {
+  if (!overwrite) {
+    const { destinationStatistics } = checkFileSystemPaths(sourcePath, destinationPath, 'copy');
+    if (destinationStatistics) {
+      if (!destinationStatistics.isSymbolicLink() || tryGetFileSystemStatistics(destinationPath)) {
+        throw new Error('dest already exists.');
+      }
+      fs.unlinkSync(destinationPath);
+    }
+  }
+
   copyFileSystemObject(sourcePath, destinationPath, {
     overwrite,
     errorOnExist: true,
@@ -130,6 +142,19 @@ async function _moveAcrossDeviceAsync(
   destinationPath: string,
   overwrite: boolean
 ): Promise<void> {
+  if (!overwrite) {
+    const { destinationStatistics } = await checkFileSystemPathsAsync(sourcePath, destinationPath, 'copy');
+    if (destinationStatistics) {
+      if (
+        !destinationStatistics.isSymbolicLink() ||
+        (await tryGetFileSystemStatisticsAsync(destinationPath))
+      ) {
+        throw new Error('dest already exists.');
+      }
+      await fsPromises.unlink(destinationPath);
+    }
+  }
+
   await copyFileSystemObjectAsync(sourcePath, destinationPath, {
     overwrite,
     errorOnExist: true,
