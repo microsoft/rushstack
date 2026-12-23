@@ -13,6 +13,7 @@ import { noTransitiveDependencyImportsRule } from './no-transitive-dependency-im
 import { noUntypedUnderscoreRule } from './no-untyped-underscore';
 import { normalizedImportsRule } from './normalized-imports';
 import { typedefVar } from './typedef-var';
+import { noReactPropsDestructuringRule } from './no-react-props-destructuring';
 import { importRequiresChunkNameRule } from './import-requires-chunk-name';
 import { pairReactDomRenderUnmountRule } from './pair-react-dom-render-unmount';
 import { preferEcmascriptPrivateMembersRule } from './prefer-ecmascript-private-members';
@@ -49,6 +50,9 @@ const plugin: IPlugin = {
 
     // Full name: "@rushstack/typedef-var"
     'typedef-var': typedefVar,
+
+    // Full name: "@rushstack/no-react-props-destructuring"
+    'no-react-props-destructuring': noReactPropsDestructuringRule,
 
     // Full name: "@rushstack/import-requires-chunk-name"
     'import-requires-chunk-name': importRequiresChunkNameRule,

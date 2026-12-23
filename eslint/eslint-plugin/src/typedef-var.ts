@@ -5,10 +5,17 @@ import type { TSESLint, TSESTree } from '@typescript-eslint/utils';
 import { AST_NODE_TYPES } from '@typescript-eslint/utils';
 
 type MessageIds = 'expected-typedef' | 'expected-typedef-named';
-type Options = [];
+interface ITypedefVarOptions {
+  localVariables?: boolean;
+  variableDeclarationIgnoreFunction?: boolean;
+  parameter?: boolean;
+  arrowParameter?: boolean;
+}
+
+type Options = [ITypedefVarOptions?];
 
 const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
-  defaultOptions: [],
+  defaultOptions: [{}],
   meta: {
     type: 'problem',
     messages: {
@@ -18,18 +25,43 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
     schema: [
       {
         type: 'object',
-        additionalProperties: false
+        additionalProperties: false,
+        properties: {
+          localVariables: {
+            type: 'boolean',
+            description: 'Also require annotations for variables inside functions and methods.'
+          },
+          variableDeclarationIgnoreFunction: {
+            type: 'boolean',
+            description: 'Allow variables initialized directly with a function to omit their annotation.'
+          },
+          parameter: {
+            type: 'boolean',
+            description: 'Require annotations for named non-arrow function parameters.'
+          },
+          arrowParameter: {
+            type: 'boolean',
+            description: 'Require annotations for named arrow parameters except global Promise executors.'
+          }
+        }
       }
     ],
     docs: {
       description:
-        'Supplements the "@typescript-eslint/typedef" rule by relaxing the requirements for local variables',
+        'Require variable type annotations, with configurable local-variable and parameter checking',
       recommended: 'recommended',
       url: 'https://www.npmjs.com/package/@rushstack/eslint-plugin'
     } as TSESLint.RuleMetaDataDocs
   },
 
   create: (context: TSESLint.RuleContext<MessageIds, Options>) => {
+    const {
+      localVariables = false,
+      variableDeclarationIgnoreFunction = true,
+      parameter = false,
+      arrowParameter = false
+    } = context.options[0] ?? {};
+
     // This rule implements the variableDeclarationIgnoreFunction=true behavior from
     // @typescript-eslint/typedef
     function isVariableDeclarationIgnoreFunction(node: TSESTree.Node): boolean {
@@ -43,7 +75,49 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
       return node.type === AST_NODE_TYPES.Identifier ? node.name : undefined;
     }
 
+    function checkParameters(
+      node: TSESTree.FunctionDeclaration | TSESTree.FunctionExpression | TSESTree.ArrowFunctionExpression
+    ): void {
+      if (node.type === AST_NODE_TYPES.ArrowFunctionExpression ? !arrowParameter : !parameter) {
+        return;
+      }
+
+      const { parent } = node;
+      if (
+        parent?.type === AST_NODE_TYPES.NewExpression &&
+        parent.callee.type === AST_NODE_TYPES.Identifier &&
+        parent.callee.name === 'Promise' &&
+        parent.arguments[0] === node
+      ) {
+        // Resolve at the constructor, not inside the executor, which can introduce its own Promise binding.
+        let scope: TSESLint.Scope.Scope | null =
+          context.sourceCode?.getScope?.(parent) ?? context.getScope().upper;
+        while (scope && !scope.set.has('Promise')) {
+          scope = scope.upper;
+        }
+
+        if (!scope?.set.get('Promise')?.defs.length) {
+          return;
+        }
+      }
+
+      for (const parameterNode of node.params) {
+        const value: TSESTree.Parameter =
+          parameterNode.type === AST_NODE_TYPES.TSParameterProperty ? parameterNode.parameter : parameterNode;
+        const binding: TSESTree.Node = value.type === AST_NODE_TYPES.AssignmentPattern ? value.left : value;
+        if (
+          (binding.type === AST_NODE_TYPES.Identifier || binding.type === AST_NODE_TYPES.RestElement) &&
+          !binding.typeAnnotation
+        ) {
+          context.report({ node: binding, messageId: 'expected-typedef-named' });
+        }
+      }
+    }
+
     return {
+      FunctionDeclaration: checkParameters,
+      FunctionExpression: checkParameters,
+      ArrowFunctionExpression: checkParameters,
       VariableDeclarator(node: TSESTree.VariableDeclarator): void {
         if (node.id.typeAnnotation) {
           // An explicit type declaration was provided
@@ -69,7 +143,7 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
         if (
           node.id.type === AST_NODE_TYPES.ArrayPattern /* ArrayDestructuring */ ||
           node.id.type === AST_NODE_TYPES.ObjectPattern /* ObjectDestructuring */ ||
-          (node.init && isVariableDeclarationIgnoreFunction(node.init))
+          (variableDeclarationIgnoreFunction && node.init && isVariableDeclarationIgnoreFunction(node.init))
         ) {
           return;
         }
@@ -96,7 +170,7 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
         }
 
         // Is it a local variable?
-        current = node.parent;
+        current = localVariables ? undefined : node.parent;
         while (current) {
           switch (current.type) {
             // function f() {

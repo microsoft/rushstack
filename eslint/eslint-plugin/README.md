@@ -595,6 +595,7 @@ To balance this strictness with code authoring convenience, the rule deliberatel
 
 - Variable declarations within a function body.
 - Variable declarations within a class method.
+- Variables initialized directly with a function expression or arrow function.
 - Variables declared via object or array destructuring assignments.
 - Variables initialized using an `as const` assertion, with or without a `satisfies` check.
 
@@ -659,6 +660,64 @@ let { a, b } = { // passes
   b: 234
 }
 ```
+
+#### Options
+
+The existing defaults are unchanged. Projects requiring more explicit types can enable:
+
+```js
+{
+  '@rushstack/typedef-var': ['warn', {
+    localVariables: true,
+    variableDeclarationIgnoreFunction: false,
+    parameter: true,
+    arrowParameter: true
+  }]
+}
+```
+
+- `localVariables` (default `false`) also checks declarations inside functions and methods.
+- `variableDeclarationIgnoreFunction` (default `true`) exempts direct function/arrow initializers.
+  Setting it to `false` requires annotations on those variable bindings too.
+- `parameter` (default `false`) checks named parameters of declarations, expressions, and methods.
+- `arrowParameter` (default `false`) checks named arrow parameters.
+
+Parameter checking includes defaults, rest parameters, and constructor parameter properties.
+Destructured bindings/parameters, `for...in` / `for...of` bindings, and `as const` assertions remain
+exempt. Inline executors of the global `new Promise(...)` keep contextual parameter inference;
+shadowed constructors named `Promise` are not exempt.
+
+When enabling parameter and variable checks here, disable the corresponding `parameter`,
+`arrowParameter`, and `variableDeclaration` options of `@typescript-eslint/typedef` to avoid duplicate
+diagnostics. Its member/property checks can remain enabled.
+
+## `@rushstack/no-react-props-destructuring`
+
+Disallow destructuring React component props in function signatures. Accept a props parameter
+and destructure inside the body instead, keeping the props binding and defaults explicit:
+
+```tsx
+// Reported
+function Panel({ title }: IPanelProps): React.ReactElement {
+  return <h1>{title}</h1>;
+}
+
+// Allowed
+function Panel(props: IPanelProps): React.ReactElement {
+  const { title } = props;
+  return <h1>{title}</h1>;
+}
+```
+
+This syntax-only rule recognizes PascalCase/default-exported functions with their own JSX or React
+element/node return types, React `FC` / `FunctionComponent` annotations, and imported `memo` /
+`forwardRef` wrappers (including aliases). JSX inside a nested function does not identify its parent
+as a component. Ordinary object-parameter functions, array callbacks, and Playwright fixtures are
+not restricted. Imported React identifiers are resolved by scope, not by a `Props` suffix.
+
+The rule has no options or automatic fixes: moving destructuring and default expressions can change
+evaluation behavior. It is exported by the plugin but does not change existing RushStack profile
+defaults; consumers enable it in their React configuration.
 
 ## Links
 

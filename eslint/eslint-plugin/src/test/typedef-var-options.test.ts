@@ -1,0 +1,96 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+import type { RuleTester } from '@typescript-eslint/rule-tester';
+
+import { getRuleTesterWithoutProject } from './ruleTester';
+import { typedefVar } from '../typedef-var';
+
+const ruleTester: RuleTester = getRuleTesterWithoutProject();
+
+ruleTester.run('typedef-var options', typedefVar, {
+  valid: [
+    { code: 'function f() { const local = 1; }' },
+    { code: 'const f = (value) => value;' },
+    { code: 'function f(value) {}' },
+    { code: 'function f() { const local = 1; }', options: [{}] },
+    { code: 'function f() { const local: number = 1; }', options: [{ localVariables: true }] },
+    { code: 'for (const item of items) {} for (const key in input) {}', options: [{ localVariables: true }] },
+    { code: 'const { value } = input; const [first] = items;', options: [{ localVariables: true }] },
+    { code: 'const value = { x: 1 } as const satisfies { x: number };', options: [{ localVariables: true }] },
+    { code: 'const f: () => void = () => {};', options: [{ variableDeclarationIgnoreFunction: false }] },
+    { code: 'function f({ value }: IOptions, [first]: string[]) {}', options: [{ parameter: true }] },
+    { code: 'items.map(({ value }) => value);', options: [{ arrowParameter: true }] },
+    { code: 'function f(value: string = "", ...rest: string[]) {}', options: [{ parameter: true }] },
+    { code: 'class C { constructor(private value: string = "") {} }', options: [{ parameter: true }] },
+    { code: 'new Promise<void>((resolve, reject) => resolve());', options: [{ arrowParameter: true }] },
+    { code: 'new Promise(function (resolve, reject) { resolve(); });', options: [{ parameter: true }] },
+    { code: 'new Promise((Promise) => Promise());', options: [{ arrowParameter: true }] },
+    {
+      code: 'new Promise((resolve) => { const Promise: string = ""; resolve(); });',
+      options: [{ arrowParameter: true }]
+    }
+  ],
+  invalid: [
+    {
+      code: 'function f() { const local = 1; }',
+      options: [{ localVariables: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'class C { method() { const local = 1; } }',
+      options: [{ localVariables: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'function f(value) {}',
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'const callback: Function = function (value) {};',
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'const f = () => {}; const g = function () {};',
+      options: [{ variableDeclarationIgnoreFunction: false }],
+      errors: [{ messageId: 'expected-typedef-named' }, { messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'function f() { const callback = () => {}; }',
+      options: [{ localVariables: true, variableDeclarationIgnoreFunction: false }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'function f() { for (let index = 0; index < 3; index++) {} }',
+      options: [{ localVariables: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'items.map((item, index) => index);',
+      options: [{ arrowParameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }, { messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'function f(value = "", ...rest) {}',
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }, { messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'class C { constructor(private value = "") {} }',
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'function f(Promise: Function) { new Promise((resolve) => resolve()); }',
+      options: [{ arrowParameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'const { Promise } = other; new Promise(function (resolve) {});',
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    }
+  ]
+});
