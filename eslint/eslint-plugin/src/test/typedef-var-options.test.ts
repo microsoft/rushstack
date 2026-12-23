@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import type { RuleTester } from '@typescript-eslint/rule-tester';
+import type { TSESLint, TSESTree } from '@typescript-eslint/utils';
 
 import { getRuleTesterWithoutProject } from './ruleTester';
 import { typedefVar } from '../typedef-var';
@@ -37,6 +38,15 @@ ruleTester.run('typedef-var options', typedefVar, {
     { code: 'class C { constructor(private value: string = "") {} }', options: [{ parameter: true }] },
     { code: 'new Promise<void>((resolve, reject) => resolve());', options: [{ arrowParameter: true }] },
     { code: 'new Promise(function (resolve, reject) { resolve(); });', options: [{ parameter: true }] },
+    {
+      code: 'type Promise = unknown; new Promise<void>((resolve) => resolve());',
+      options: [{ arrowParameter: true }]
+    },
+    {
+      code: 'declare function f(value: string): void; abstract class C { abstract f(value: string): void; }',
+      options: [{ parameter: true }]
+    },
+    { code: 'declare function f(value): void; abstract class C { abstract f(value): void; }' },
     { code: 'new Promise((Promise) => Promise());', options: [{ arrowParameter: true }] },
     {
       code: 'new Promise((resolve) => { const Promise: string = ""; resolve(); });',
@@ -56,6 +66,21 @@ ruleTester.run('typedef-var options', typedefVar, {
     },
     {
       code: 'function f(value) {}',
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'declare function f(value): void;',
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'function f(value): void; function f(value: string): void {}',
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'abstract class C { abstract f(value): void; }',
       options: [{ parameter: true }],
       errors: [{ messageId: 'expected-typedef-named' }]
     },
@@ -105,8 +130,63 @@ ruleTester.run('typedef-var options', typedefVar, {
       errors: [{ messageId: 'expected-typedef-named' }]
     },
     {
+      code: 'function f(Promise: Function) { { type Promise = unknown; new Promise((resolve) => resolve()); } }',
+      options: [{ arrowParameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
       code: 'const { Promise } = other; new Promise(function (resolve) {});',
       options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    }
+  ]
+});
+
+const legacyScopeRule: typeof typedefVar = {
+  ...typedefVar,
+  create(context: Parameters<typeof typedefVar.create>[0]): TSESLint.RuleListener {
+    const sourceCode: TSESLint.SourceCode = context.sourceCode;
+    let currentNode: TSESTree.Node = sourceCode.ast;
+    const legacySourceCode: TSESLint.SourceCode = Object.create(sourceCode, {
+      getScope: { value: undefined }
+    });
+    const legacyContext: typeof context = Object.create(context, {
+      sourceCode: { value: undefined },
+      getSourceCode: { value: (): TSESLint.SourceCode => legacySourceCode },
+      getScope: { value: (): TSESLint.Scope.Scope => sourceCode.getScope(currentNode) }
+    });
+    const listeners: TSESLint.RuleListener = typedefVar.create(legacyContext);
+    return {
+      ...listeners,
+      FunctionExpression(node: TSESTree.FunctionExpression): void {
+        currentNode = node;
+        listeners.FunctionExpression?.(node);
+      },
+      ArrowFunctionExpression(node: TSESTree.ArrowFunctionExpression): void {
+        currentNode = node;
+        listeners.ArrowFunctionExpression?.(node);
+      }
+    };
+  }
+};
+
+ruleTester.run('typedef-var legacy scope', legacyScopeRule, {
+  valid: [
+    { code: 'new Promise(function Promise(resolve) { resolve(); });', options: [{ parameter: true }] },
+    {
+      code: 'type Promise = unknown; new Promise(function Promise(resolve) { resolve(); });',
+      options: [{ parameter: true }]
+    }
+  ],
+  invalid: [
+    {
+      code: 'function f(Promise: Function) { new Promise(function Promise(resolve) { resolve(); }); }',
+      options: [{ parameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'function f(Promise: Function) { new Promise((resolve) => resolve()); }',
+      options: [{ arrowParameter: true }],
       errors: [{ messageId: 'expected-typedef-named' }]
     }
   ]

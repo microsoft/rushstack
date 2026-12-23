@@ -683,12 +683,14 @@ rejects configurations with additional option entries.
 - `variableDeclarationIgnoreFunction` (default `true`) exempts direct function/arrow initializers.
   Setting it to `false` requires annotations on those variable bindings too.
 - `parameter` (default `false`) checks named parameters of declarations, expressions, and methods.
+  Ambient declarations, overload signatures, and bodyless methods are included.
 - `arrowParameter` (default `false`) checks named arrow parameters.
 
 Parameter checking includes defaults, rest parameters, and constructor parameter properties.
 Destructured bindings/parameters (including rest destructuring), `for...in` / `for...of` bindings,
 and `as const` assertions remain exempt. Inline executors of the global `new Promise(...)` keep
-contextual parameter inference; shadowed constructors named `Promise` are not exempt.
+contextual parameter inference; shadowed constructors named `Promise` are not exempt. Type-only
+declarations do not hide an outer constructor's value binding.
 
 When enabling parameter and variable checks here, disable the corresponding `parameter`,
 `arrowParameter`, and `variableDeclaration` options of `@typescript-eslint/typedef` to avoid duplicate

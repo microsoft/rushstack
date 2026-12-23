@@ -76,9 +76,7 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
       return node.type === AST_NODE_TYPES.Identifier ? node.name : undefined;
     }
 
-    function checkParameters(
-      node: TSESTree.FunctionDeclaration | TSESTree.FunctionExpression | TSESTree.ArrowFunctionExpression
-    ): void {
+    function checkParameters(node: TSESTree.FunctionLike): void {
       if (node.type === AST_NODE_TYPES.ArrowFunctionExpression ? !arrowParameter : !parameter) {
         return;
       }
@@ -91,13 +89,24 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
         parent.arguments[0] === node
       ) {
         // Resolve at the constructor, not inside the executor, which can introduce its own Promise binding.
-        let scope: TSESLint.Scope.Scope | null =
-          context.sourceCode?.getScope?.(parent) ?? context.getScope().upper;
-        while (scope && !scope.set.has('Promise')) {
+        const sourceCode: TSESLint.SourceCode = context.sourceCode ?? context.getSourceCode();
+        let scope: TSESLint.Scope.Scope | null = sourceCode.getScope?.(parent) ?? context.getScope().upper;
+        if (!sourceCode.getScope && scope?.type === 'function-expression-name') {
           scope = scope.upper;
         }
 
-        if (!scope?.set.get('Promise')?.defs.length) {
+        let promiseVariable: TSESLint.Scope.Variable | undefined;
+        while (scope) {
+          const variable: TSESLint.Scope.Variable | undefined = scope.set.get('Promise');
+          if (variable && (!('isValueVariable' in variable) || variable.isValueVariable !== false)) {
+            promiseVariable = variable;
+            break;
+          }
+
+          scope = scope.upper;
+        }
+
+        if (!promiseVariable?.defs.length) {
           return;
         }
       }
@@ -121,6 +130,8 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
       FunctionDeclaration: checkParameters,
       FunctionExpression: checkParameters,
       ArrowFunctionExpression: checkParameters,
+      TSDeclareFunction: checkParameters,
+      TSEmptyBodyFunctionExpression: checkParameters,
       VariableDeclarator(node: TSESTree.VariableDeclarator): void {
         if (node.id.typeAnnotation) {
           // An explicit type declaration was provided
