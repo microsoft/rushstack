@@ -686,9 +686,9 @@ rejects configurations with additional option entries.
 - `arrowParameter` (default `false`) checks named arrow parameters.
 
 Parameter checking includes defaults, rest parameters, and constructor parameter properties.
-Destructured bindings/parameters, `for...in` / `for...of` bindings, and `as const` assertions remain
-exempt. Inline executors of the global `new Promise(...)` keep contextual parameter inference;
-shadowed constructors named `Promise` are not exempt.
+Destructured bindings/parameters (including rest destructuring), `for...in` / `for...of` bindings,
+and `as const` assertions remain exempt. Inline executors of the global `new Promise(...)` keep
+contextual parameter inference; shadowed constructors named `Promise` are not exempt.
 
 When enabling parameter and variable checks here, disable the corresponding `parameter`,
 `arrowParameter`, and `variableDeclaration` options of `@typescript-eslint/typedef` to avoid duplicate

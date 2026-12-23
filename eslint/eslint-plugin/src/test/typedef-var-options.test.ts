@@ -26,6 +26,14 @@ ruleTester.run('typedef-var options', typedefVar, {
     { code: 'function f({ value }: IOptions, [first]: string[]) {}', options: [{ parameter: true }] },
     { code: 'items.map(({ value }) => value);', options: [{ arrowParameter: true }] },
     { code: 'function f(value: string = "", ...rest: string[]) {}', options: [{ parameter: true }] },
+    {
+      code: 'function f(...[first]) {} function g(...{ length }) {}',
+      options: [{ parameter: true }]
+    },
+    {
+      code: 'const f = (...[first]) => first; const g = (...{ length }) => length;',
+      options: [{ arrowParameter: true }]
+    },
     { code: 'class C { constructor(private value: string = "") {} }', options: [{ parameter: true }] },
     { code: 'new Promise<void>((resolve, reject) => resolve());', options: [{ arrowParameter: true }] },
     { code: 'new Promise(function (resolve, reject) { resolve(); });', options: [{ parameter: true }] },
@@ -80,6 +88,11 @@ ruleTester.run('typedef-var options', typedefVar, {
       code: 'function f(value = "", ...rest) {}',
       options: [{ parameter: true }],
       errors: [{ messageId: 'expected-typedef-named' }, { messageId: 'expected-typedef-named' }]
+    },
+    {
+      code: 'const f = (...rest) => rest;',
+      options: [{ arrowParameter: true }],
+      errors: [{ messageId: 'expected-typedef-named' }]
     },
     {
       code: 'class C { constructor(private value = "") {} }',

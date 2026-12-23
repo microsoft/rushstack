@@ -107,7 +107,9 @@ const typedefVar: TSESLint.RuleModule<MessageIds, Options> = {
           parameterNode.type === AST_NODE_TYPES.TSParameterProperty ? parameterNode.parameter : parameterNode;
         const binding: TSESTree.Node = value.type === AST_NODE_TYPES.AssignmentPattern ? value.left : value;
         if (
-          (binding.type === AST_NODE_TYPES.Identifier || binding.type === AST_NODE_TYPES.RestElement) &&
+          (binding.type === AST_NODE_TYPES.Identifier ||
+            (binding.type === AST_NODE_TYPES.RestElement &&
+              binding.argument.type === AST_NODE_TYPES.Identifier)) &&
           !binding.typeAnnotation
         ) {
           context.report({ node: binding, messageId: 'expected-typedef-named' });
