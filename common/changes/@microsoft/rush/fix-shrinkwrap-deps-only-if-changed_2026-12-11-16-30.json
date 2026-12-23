@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Only rewrite a project's `.rush/temp/shrinkwrap-deps.json` when its contents change, so an up-to-date `rush install` no longer rewrites the file for every project.",
+      "type": "none"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "124761596+AloysJehwin@users.noreply.github.com"
+}

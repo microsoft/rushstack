@@ -33,7 +33,10 @@ export abstract class BaseProjectShrinkwrapFile<TShrinkwrapFile extends BaseShri
    */
   public static async saveEmptyProjectShrinkwrapFileAsync(project: RushConfigurationProject): Promise<void> {
     const projectShrinkwrapFilePath: string = BaseProjectShrinkwrapFile.getFilePathForProject(project);
-    await JsonFile.saveAsync({}, projectShrinkwrapFilePath, { ensureFolderExists: true });
+    await JsonFile.saveAsync({}, projectShrinkwrapFilePath, {
+      ensureFolderExists: true,
+      onlyIfChanged: true
+    });
   }
 
   /**

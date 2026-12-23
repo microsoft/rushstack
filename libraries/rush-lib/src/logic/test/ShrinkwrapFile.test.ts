@@ -1,8 +1,10 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
-import { JsonFile } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
 import type { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
@@ -259,6 +261,69 @@ describe(PnpmShrinkwrapFile.name, () => {
 
       validateWorkspaceLockfile(shrinkwrapFile);
       expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+    });
+
+    describe('updateProjectShrinkwrapAsync', () => {
+      const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
+        packageManager: 'pnpm',
+        shrinkwrapFilePath: path.resolve(
+          __dirname,
+          '../../../src/logic/test/shrinkwrapFile/workspace-pnpm-lock-v9.yaml'
+        ),
+        subspaceHasNoProjects: false
+      })!;
+
+      let tempFolder: string;
+      beforeEach(() => {
+        // Use the real JsonFile.saveAsync for these tests
+        jsonSaveAsyncSpy.mockRestore();
+        tempFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-project-shrinkwrap-'));
+      });
+
+      afterEach(() => {
+        FileSystem.deleteFolder(tempFolder);
+      });
+
+      function createProject(): RushConfigurationProject {
+        return {
+          projectRushTempFolder: `${tempFolder}/project1/.rush/temp`,
+          projectFolder: 'project1',
+          rushConfiguration: {
+            commonTempFolder: 'common/temp'
+          },
+          subspace: {
+            getSubspaceTempFolderPath: () => 'common/temp'
+          }
+        } as RushConfigurationProject;
+      }
+
+      it('does not rewrite an unchanged shrinkwrap-deps.json', async () => {
+        const project: RushConfigurationProject = createProject();
+        const projectShrinkwrapFilePath: string = `${project.projectRushTempFolder}/shrinkwrap-deps.json`;
+
+        await shrinkwrapFile.getProjectShrinkwrap(project)!.updateProjectShrinkwrapAsync();
+        const originalContents: string = fs.readFileSync(projectShrinkwrapFilePath, 'utf8');
+
+        // Backdate the file, so that any rewrite shows up as a new mtime
+        const oldTime: Date = new Date('2000-01-01T00:00:00Z');
+        fs.utimesSync(projectShrinkwrapFilePath, oldTime, oldTime);
+
+        await shrinkwrapFile.getProjectShrinkwrap(project)!.updateProjectShrinkwrapAsync();
+        expect(fs.statSync(projectShrinkwrapFilePath).mtime.getTime()).toEqual(oldTime.getTime());
+        expect(fs.readFileSync(projectShrinkwrapFilePath, 'utf8')).toEqual(originalContents);
+      });
+
+      it('rewrites shrinkwrap-deps.json when its contents are out of date', async () => {
+        const project: RushConfigurationProject = createProject();
+        const projectShrinkwrapFilePath: string = `${project.projectRushTempFolder}/shrinkwrap-deps.json`;
+
+        await shrinkwrapFile.getProjectShrinkwrap(project)!.updateProjectShrinkwrapAsync();
+        const originalContents: string = fs.readFileSync(projectShrinkwrapFilePath, 'utf8');
+
+        fs.writeFileSync(projectShrinkwrapFilePath, '{}');
+        await shrinkwrapFile.getProjectShrinkwrap(project)!.updateProjectShrinkwrapAsync();
+        expect(fs.readFileSync(projectShrinkwrapFilePath, 'utf8')).toEqual(originalContents);
+      });
     });
 
     describe('V9 lockfile with no projects', () => {
