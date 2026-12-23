@@ -871,6 +871,26 @@ describe(Async.name, () => {
       });
     });
   });
+
+  describe(Async.runWithTimeoutAsync.name, () => {
+    it('returns the result of an action that finishes before the timeout', async () => {
+      const result: string = await Async.runWithTimeoutAsync({
+        action: () => Promise.resolve('done'),
+        timeoutMs: 10000
+      });
+      expect(result).toEqual('done');
+    });
+
+    it('rejects when the action does not finish before the timeout', async () => {
+      await expect(
+        Async.runWithTimeoutAsync({
+          action: () => Async.sleepAsync(500),
+          timeoutMs: 10,
+          timeoutMessage: 'Too slow'
+        })
+      ).rejects.toThrow('Too slow');
+    });
+  });
 });
 
 describe(AsyncQueue.name, () => {
