@@ -639,6 +639,19 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       }
     );
 
+    it('rejects a stale PNPM 10 approval that still overrides an installed denial', async () => {
+      const context = await setupAsync({
+        pnpmVersion: '10.27.0',
+        pnpmConfig: { useWorkspaces: true, globalAllowBuilds: { [IGNORED_PACKAGE]: false } },
+        workspaceAllowBuilds: { [IGNORED_PACKAGE]: false, [IGNORED_PACKAGE_KEYS[1]]: true }
+      });
+
+      expect(await runAsync(context, 0)).toEqual({ exitCode: 1 });
+      expect(Utilities.executeCommandAsync).not.toHaveBeenCalled();
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(context.terminalProvider.getErrorOutput()).toContain(IGNORED_PACKAGE_KEYS[1]);
+    });
+
     it.each([
       ['10.27.0', IGNORED_PACKAGE, IGNORED_PACKAGE_KEYS[1]],
       ['12.24.0', IGNORED_PACKAGE, IGNORED_PACKAGE_KEYS[1]],
@@ -682,7 +695,36 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       await expect(validateAsync('12.10.0')).resolves.toBeUndefined();
     });
 
-    it('reports the packageExtensions that PNPM 12.30 adds for an approved package, which the update discards', async () => {
+    it('refuses stale permissions in pnpm-workspace.yaml after they were removed from pnpm-config.json', async () => {
+      const context = await setupAsync({
+        pnpmVersion: '12.11.0',
+        pnpmConfig: { useWorkspaces: true },
+        workspaceSettings: { permissions: {} }
+      });
+      const before: string = await FileSystem.readFileAsync(WORKSPACE_YAML_FILENAME);
+
+      expect(await runAsync(context, 0)).toEqual({ exitCode: 1 });
+      expect(Utilities.executeCommandAsync).not.toHaveBeenCalled();
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(await loadSavedConfigAsync()).toEqual({ useWorkspaces: true });
+      expect(await FileSystem.readFileAsync(WORKSPACE_YAML_FILENAME)).toBe(before);
+      expect(
+        context.terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ')
+      ).toMatch(/"permissions".*pnpm-workspace\.yaml.*rush update/);
+    });
+
+    it('still records approvals when PNPM is too old to use permissions in pnpm-workspace.yaml', async () => {
+      const context = await setupAsync({
+        pnpmVersion: '12.10.0',
+        pnpmConfig: { useWorkspaces: true },
+        workspaceSettings: { permissions: {} }
+      });
+
+      expect(await runAsync(context, 0)).toEqual({ exitCode: 0 });
+      expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ [TARBALL_SELECTOR]: true });
+    });
+
+    it('saves the approval but stops before rush update can discard PNPM 12.30 package extensions', async () => {
       const configuredExtension: Record<string, unknown> = { peerDependencies: { react: '*' } };
       const nodePeer: Record<string, unknown> = {
         peerDependencies: { node: '*' },
@@ -708,15 +750,20 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
             WORKSPACE_YAML_FILENAME
           );
         })
-      ).toEqual({ exitCode: 0 });
+      ).toEqual({ exitCode: 1 });
 
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
       expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ [TARBALL_SELECTOR]: true });
-      const warnings: string = context.terminalProvider
-        .getWarningOutput({ normalizeSpecialCharacters: false })
+      expect((await JsonFile.loadAsync(WORKSPACE_YAML_FILENAME)).packageExtensions).toEqual({
+        'configured-dep': configuredExtension,
+        [TARBALL_SELECTOR]: nodePeer
+      });
+      const errors: string = context.terminalProvider
+        .getErrorOutput({ normalizeSpecialCharacters: false })
         .replace(/\s+/g, ' ');
-      expect(warnings).toContain(
-        `add them to "globalPackageExtensions" yourself: ${JSON.stringify({ [TARBALL_SELECTOR]: nodePeer })}`
-      );
+      expect(errors).toMatch(/"globalPackageExtensions".*pnpm-config\.json.*rush update/);
+      expect(errors).toContain(JSON.stringify({ [TARBALL_SELECTOR]: nodePeer }));
+      expect(errors).not.toContain('configured-dep');
     });
 
     it('is rejected before PNPM runs when PNPM 10 would get both globalNeverBuiltDependencies and an approval list', async () => {
