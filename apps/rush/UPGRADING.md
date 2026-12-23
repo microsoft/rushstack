@@ -28,7 +28,13 @@ the new field.
    injected dependencies from other subspaces. After an approval or update, the next daemon build
    discards its previous incremental results, just as it does after a standalone `rush update`.
    Rush records only what PNPM changed, so an unrelated approval does not restore packages
-   you removed from `globalAllowBuilds`. If you change the build policy while PNPM waits for
+   you removed from `globalAllowBuilds`. Run `rush update` to apply new denials before approving
+   other builds. On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules
+   to `globalAllowBuilds`, remove `permissions` and run `rush update` before using `approve-builds`.
+   If PNPM adds `packageExtensions` during approval, Rush saves the decisions but stops before the
+   update would overwrite those entries. Merge the reported entries into `globalPackageExtensions`
+   in the subspace's `pnpm-config.json`, then run `rush update`.
+   If you change the build policy while PNPM waits for
    answers, Rush stops instead of overwriting your changes. With PNPM 10.x and the
    legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
    `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`; PNPM 10 does not build a package that is
@@ -37,7 +43,7 @@ the new field.
    record the result, for example when `pnpm-config.json` cannot be written, for
    `globalNeverBuiltDependencies` without `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy
    list that a file it `extends` defines (even one that is not a list) would become visible again. If
-   Rush cannot reload or save the file after PNPM runs, the error lists the approvals and denials
+   PNPM fails after recording decisions or Rush cannot reload or save the file, Rush lists the decisions
    still to record. Add them manually to the subspace's own file; running the command again may not
    ask about the same packages. An `inheritanceType`
    that you set on these settings is honored (`replace` is kept, `merge` keeps the entries and `null`
@@ -72,10 +78,10 @@ the new field.
    reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
    Rush checks for an in-place external store resize before starting the PNPM 12 install. This includes
    layouts restored from a cache by a `beforeInstall` plugin. If Rush refuses the resize, it keeps
-   the previous temporary lockfile and installed variant. For a PNPM 10 installation,
-   Rush still checks `storeDir/links` if `last-install.flag` is missing or was written by another
-   PNPM version: a private virtual store can also use that path. Do not rely on this check after
-   removing `.modules.yaml`.
+   the previous temporary lockfile and installed variant. For a PNPM 10 or early PNPM 11 installation,
+   which does not record whether `storeDir/links` is private or shared, Rush still checks that path if
+   `last-install.flag` is missing or was written by another PNPM version: a private virtual store can
+   also use that path. Do not rely on this check after removing `.modules.yaml`.
    PNPM 12 can report a successful frozen install and create the new folders while dependencies
    still point at the old ones. Recreating only the subspace's
    `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
@@ -132,15 +138,18 @@ upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older
 the hash from whichever variant was updated last, so even a matching hash cannot confirm that the
 default lockfile is current. Repositories without named variants keep their existing injected hash.
 To remove all of the variants, refresh the default installation first; once the last variant is removed,
-the default installation needs one more `rush update`.
+the default installation needs one more `rush update`. If `repo-state.json` still records an injected
+dependencies hash after the injected dependencies were removed, `rush install` now reports the lockfile as
+out of date. Run `rush update` for that installation once to remove the hash.
 
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
 Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
 plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
 packages. Local links and pnpm-sync metadata also stay unchanged. If a `beforeInstall` plugin ran,
 Rush cannot rule out changes to installed packages, so it invalidates both the install and link
-flags when restoring the temporary lockfiles. In this case, or if Rush was interrupted or could not
-restore the files, run `rush install` before running `rush link` or building again.
+flags when restoring the temporary lockfiles. In this case, run `rush install` before running `rush link`
+or building again. If Rush was interrupted or could not restore the files, run `rush install --purge`
+instead: the remaining success flags may not describe the installed packages.
 
 `rush-pnpm` now takes the repository lock even for queries. Wait for other Rush commands to finish
 before running it. Some PNPM versions can delete packages during `dedupe --check` or run project
@@ -170,7 +179,10 @@ just like `update` and `up`. Rush applies only the entries PNPM changed on top o
 Help and version requests do not copy stale patch, approval or catalog settings back to the configuration.
 
 If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
-Rush restores the generated inputs, including pending approvals. If the process is interrupted before
+Rush restores the generated inputs, including pending approvals. If PNPM itself fails during
+`approve-builds`, Rush lists the decisions it discarded and restores the pending builds, so the retry asks
+about those packages again; add the decisions manually only if Rush reports that it could not restore them.
+If the process is interrupted before
 Rush saves the result, the next locked `rush-pnpm` command restores them using the saved patch files
 and mappings. A regular `rush install` or `rush update` also handles the interruption before it copies
 the committed patches and runs PNPM: it discards partially published patch files, restores deleted ones,

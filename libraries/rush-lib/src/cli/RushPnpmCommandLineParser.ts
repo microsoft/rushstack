@@ -91,16 +91,22 @@ import {
   getStringArray,
   getNeverBuiltDependenciesConflictMessage,
   getUnsavedDecisionsAdvice,
+  getRestoredDecisionsWarning,
+  getUnrestoredDecisionsWarning,
   getNewBuildDecisions,
   readBuildPolicySnapshotAsync,
-  throwIfSharedBuildConfig,
   getApproveBuildsPnpmOptionsOrThrow,
   getBuildSettingsToUpdate,
   checkApprovalInputs,
   checkApprovalContext,
   getLegacyBuildDecisions,
   mergeAllowBuildsDecisions,
-  checkCanSaveDecisions
+  checkCanSaveDecisions,
+  checkInstalledBuildPolicy,
+  checkCanApproveBuildsAsync,
+  EMPTY_BUILD_POLICY_SNAPSHOT,
+  getChangedPackageExtensions,
+  readUnsavedDecisionsAsync
 } from './RushPnpmApproveBuildsUtilities';
 
 const RUSH_SKIP_CHECKS_PARAMETER: string = '--rush-skip-checks';
@@ -827,24 +833,45 @@ export class RushPnpmCommandLineParser {
     }
 
     let completed: boolean = false;
+    let unsavedDecisions: string[] = [];
     try {
       if (retriedPatches) await this.#markPatchWriteTimesAsync(retriedPatches);
       await this.#executeAsync();
       if (process.exitCode === 0) {
         await this.#postExecuteAsync(before);
         completed = true;
+      } else if (commandName === 'approve-builds' && this.#approveBuildsBaseline) {
+        // Read before restoring the generated files. PNPM records an approval before it runs the build script.
+        unsavedDecisions = await readUnsavedDecisionsAsync(
+          this.#approveBuildsBaseline,
+          this.#subspace,
+          this.#rushConfiguration,
+          this.#terminal
+        );
       }
     } finally {
       await this.#restorePatchWriteTimesAsync();
       if (this.#rollback) {
         if (!completed) {
-          await this.#revertUnsavedPatchFilesAsync();
-          await this.#discardUnpublishedPatchFilesAsync(this.#rollback);
-          await restoreRushPnpmRollbackAsync(folder, this.#rollback);
-          await this.#restoreProtectedPatchFilesAsync(this.#rollback.protectedPatchFiles);
+          let restored: boolean = false;
+          try {
+            await this.#revertUnsavedPatchFilesAsync();
+            await this.#discardUnpublishedPatchFilesAsync(this.#rollback);
+            await restoreRushPnpmRollbackAsync(folder, this.#rollback);
+            await this.#restoreProtectedPatchFilesAsync(this.#rollback.protectedPatchFiles);
+            restored = true;
+          } finally {
+            // PNPM does not ask about a package again while the generated files keep its decision.
+            if (!restored && unsavedDecisions.length > 0) {
+              this.#terminal.writeWarningLine(getUnrestoredDecisionsWarning(unsavedDecisions));
+            }
+          }
         }
         await FileSystem.deleteFileAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`);
       }
+    }
+    if (unsavedDecisions.length > 0) {
+      this.#terminal.writeWarningLine(getRestoredDecisionsWarning(unsavedDecisions));
     }
   }
 
@@ -1081,42 +1108,12 @@ export class RushPnpmCommandLineParser {
             throw new AlreadyReportedError();
           }
           // Reject before PNPM runs, because it would run the approved build scripts without Rush recording them
-          const approveBuildsPnpmOptions: PnpmOptionsConfiguration = getApproveBuildsPnpmOptionsOrThrow(
+          await checkCanApproveBuildsAsync(
             this.#subspace,
-            this.#rushConfiguration
-          );
-          const settings: PnpmBuildSetting[] = getBuildSettingsToUpdate(
             this.#rushConfiguration,
-            approveBuildsPnpmOptions,
-            semver
+            semver,
+            pnpmOptionsJsonFilename
           );
-          throwIfSharedBuildConfig(settings, this.#rushConfiguration, {
-            rushConfiguration: this.#rushConfiguration,
-            subspace: this.#subspace
-          });
-          await approveBuildsPnpmOptions._checkCanSaveAsync();
-          if (settings.includes('globalAllowBuilds')) {
-            if (
-              approveBuildsPnpmOptions.globalOnlyBuiltDependencies ||
-              approveBuildsPnpmOptions.globalNeverBuiltDependencies
-            ) {
-              // The legacy lists become "globalAllowBuilds" entries, which fails if another file defines them
-              await approveBuildsPnpmOptions._checkGlobalAllowBuildsUpdateAsync(
-                getEffectiveAllowBuilds(approveBuildsPnpmOptions)
-              );
-            }
-          } else {
-            // PNPM 10 with the legacy lists: the approvals are added to "globalOnlyBuiltDependencies"
-            if (
-              approveBuildsPnpmOptions.globalNeverBuiltDependencies &&
-              !approveBuildsPnpmOptions.globalOnlyBuiltDependencies
-            ) {
-              throw new Error(getNeverBuiltDependenciesConflictMessage());
-            }
-            await approveBuildsPnpmOptions._checkGlobalOnlyBuiltDependenciesUpdateAsync(
-              approveBuildsPnpmOptions.globalOnlyBuiltDependencies ?? []
-            );
-          }
           break;
         }
 
@@ -1256,6 +1253,14 @@ export class RushPnpmCommandLineParser {
     const environment: NodeJS.ProcessEnv = pnpmEnvironmentMap.toObject();
     clearPhasedCommandEnvironment(environment);
     if (this.#commandName === 'approve-builds') {
+      if (this.#approveBuildsBaseline) {
+        checkInstalledBuildPolicy(
+          this.#approveBuildsBaseline,
+          getApproveBuildsPnpmOptionsOrThrow(this.#subspace, this.#rushConfiguration),
+          this.#rushConfiguration,
+          await import('semver')
+        );
+      }
       checkApprovalInputs(
         this.#approvalInputs,
         this.#rushConfiguration.rushJsonFile,
@@ -1652,16 +1657,16 @@ export class RushPnpmCommandLineParser {
     const ignoredByWorkspaceSettings: string[] = getStringArray(
       pnpmOptions.pnpmWorkspaceSettings?.ignoredBuiltDependencies
     );
-    const decisions: IBuildDecisions = getNewBuildDecisions(
-      this.#approveBuildsBaseline ?? {
-        allowBuilds: {},
-        onlyBuiltDependencies: [],
-        ignoredBuiltDependencies: []
-      },
-      await readBuildPolicySnapshotAsync(subspaceTempFolder),
-      ignoredByWorkspaceSettings
+    const baseline: IBuildPolicySnapshot = this.#approveBuildsBaseline ?? EMPTY_BUILD_POLICY_SNAPSHOT;
+    const snapshot: IBuildPolicySnapshot = await readBuildPolicySnapshotAsync(subspaceTempFolder);
+    const decisions: IBuildDecisions = getNewBuildDecisions(baseline, snapshot, ignoredByWorkspaceSettings);
+    const changedExtensions: Record<string, unknown> = getChangedPackageExtensions(
+      baseline,
+      snapshot,
+      pnpmOptions
     );
-    if (decisions.approved.length === 0 && decisions.denied.length === 0) {
+    const hasChangedExtensions: boolean = Object.keys(changedExtensions).length > 0;
+    if (!hasChangedExtensions && decisions.approved.length === 0 && decisions.denied.length === 0) {
       this.#mayHaveChangedOutputs = false;
       return;
     }
@@ -1753,27 +1758,36 @@ export class RushPnpmCommandLineParser {
       this.#terminal
     );
 
-    // Nothing to save, which also keeps the settings of the file as they are, such as an explicit empty map
+    if (newDecisions.length > 0) {
+      if (this.#rollback) {
+        // A stop after the save must not restore the pending list of a decision that is already saved.
+        await this.#saveRollbackAsync({
+          ...this.#rollback,
+          allowBuilds: Object.fromEntries(
+            Object.entries(approvedAllowBuilds).filter(
+              ([name]) => !currentAllowBuilds || !Object.hasOwn(currentAllowBuilds, name)
+            )
+          )
+        });
+      }
+      await this.#saveDecisionsAsync(pnpmOptions, settings, newDecisions, () =>
+        pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds)
+      );
+    }
+
+    if (hasChangedExtensions) {
+      // The saved decisions retire the rollback, which keeps PNPM's files for the user to compare.
+      if (newDecisions.length > 0) await this.#retireRollbackAsync();
+      throw new Error(
+        (newDecisions.length > 0 ? 'Rush saved the build decisions.  ' : '') +
+          `Rush stopped before regenerating ${RushConstants.pnpmWorkspaceFileName} because PNPM changed ` +
+          `"packageExtensions".  Merge these entries into "globalPackageExtensions" in ` +
+          `${pnpmOptions.jsonFilename ?? configFilename}, then run "rush update": ${JSON.stringify(changedExtensions)}`
+      );
+    }
     if (newDecisions.length === 0) {
       return;
     }
-
-    if (this.#rollback) {
-      // A stop after the save must not restore the pending list of a decision that is already saved.
-      await this.#saveRollbackAsync({
-        ...this.#rollback,
-        allowBuilds: Object.fromEntries(
-          Object.entries(approvedAllowBuilds).filter(
-            ([name]) => !currentAllowBuilds || !Object.hasOwn(currentAllowBuilds, name)
-          )
-        )
-      });
-    }
-
-    // Update allowBuilds to pnpm configuration file
-    await this.#saveDecisionsAsync(pnpmOptions, settings, newDecisions, () =>
-      pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds)
-    );
 
     // The decisions are saved, so this retires the rollback. A failed install keeps the new pending list.
     await this.#doRushUpdateAsync();
@@ -1816,15 +1830,19 @@ export class RushPnpmCommandLineParser {
     }
   }
 
-  async #doRushUpdateAsync(): Promise<void> {
+  // Patches and decisions are now persisted. A later failure must not undo their generated inputs or resurrect an
+  // obsolete pending-build list.
+  async #retireRollbackAsync(): Promise<void> {
     if (this.#rollback && this.#commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(this.#commandName)) {
-      // Patches and decisions are now persisted. An install failure must not undo their generated
-      // inputs or resurrect an obsolete pending-build list.
       this.#rollback = undefined;
       await FileSystem.deleteFileAsync(
         `${this.#subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`
       );
     }
+  }
+
+  async #doRushUpdateAsync(): Promise<void> {
+    await this.#retireRollbackAsync();
     if (this.#doRushUpdateAsyncOverride) {
       await this.#doRushUpdateAsyncOverride();
       return;

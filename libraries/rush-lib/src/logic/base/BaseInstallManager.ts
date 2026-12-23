@@ -100,6 +100,7 @@ export abstract class BaseInstallManager {
   readonly #commonTempLinkFlag: FlagFile;
   #npmSetupValidated: boolean = false;
   #syncNpmrcAlreadyCalled: boolean = false;
+  #previousPnpmfileSettings: Buffer | undefined;
 
   protected readonly _terminal: ITerminal;
 
@@ -274,6 +275,10 @@ export abstract class BaseInstallManager {
       const validateAsync: InstallValidator | undefined = resolutionOnly
         ? () => this.installAsync(false, subspace)
         : validateBeforeInstallAsync;
+      const bridgedFolders: ReadonlyMap<string, string | undefined> | undefined =
+        validateAsync && beforeInstallAsync && !resolutionOnly
+          ? hotlinkManager.captureBridgedFolders(subspace.subspaceName)
+          : undefined;
       if (validateAsync) {
         // The hook and PNPM must see the requested lockfiles, but only a real installation
         // that passes validation may keep them.
@@ -303,10 +308,15 @@ export abstract class BaseInstallManager {
 
       // A preflight must accept the installation before Rush purges hotlinks. Without one, purge
       // before the hook so that it can restore packages at the same paths.
-      await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
+      await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName, bridgedFolders);
       if (!validateAsync && beforeInstallAsync) {
         try {
           await beforeInstallAsync(subspace);
+          if (!hasShrinkwrap && this.rushConfiguration.isPnpm) {
+            // A full update must resolve from scratch, even if the hook restored cached lockfiles.
+            FileSystem.deleteFile(subspace.getTempShrinkwrapFilename());
+            this.#deleteInstalledPnpmLockfile(subspace);
+          }
         } finally {
           await this.#clearFlagsAsync(commonTempInstallFlag);
         }
@@ -722,6 +732,15 @@ export abstract class BaseInstallManager {
     // Shim support for pnpmfile in.
     // Additionally when in workspaces, the shim implements support for common versions.
     if (this.rushConfiguration.isPnpm) {
+      // A rollback must not leave the requested variant's preferred versions and pnpmfile for rush-pnpm.
+      try {
+        this.#previousPnpmfileSettings = await readFile(this.#getPnpmfileSettingsPath(subspace));
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
+        }
+      }
+
       await PnpmfileConfiguration.writeCommonTempPnpmfileShimAsync(
         this.rushConfiguration,
         subspace.getSubspaceTempFolderPath(),
@@ -815,13 +834,8 @@ export abstract class BaseInstallManager {
 
   async #publishInstallStateAsync(subspace: Subspace, hasShrinkwrap: boolean): Promise<void> {
     if (!hasShrinkwrap && this.rushConfiguration.isPnpm) {
-      // PNPM may recover a missing wanted lockfile from the installed one, defeating `update --full`.
-      // Only remove it once validation has passed. See https://github.com/pnpm/pnpm/issues/1890.
-      const pnpmPackageManager: PnpmPackageManager = this.rushConfiguration
-        .packageManagerWrapper as PnpmPackageManager;
-      FileSystem.deleteFile(
-        path.join(subspace.getSubspaceTempFolderPath(), pnpmPackageManager.internalShrinkwrapRelativePath)
-      );
+      // Only remove it once validation has passed.
+      this.#deleteInstalledPnpmLockfile(subspace);
     }
     if (this.options.skipVariantUpdate) {
       return;
@@ -1472,6 +1486,20 @@ ${gitLfsHookHandling}
     await this.#commonTempLinkFlag.clearAsync();
   }
 
+  #getPnpmfileSettingsPath(subspace: Subspace): string {
+    return path.join(subspace.getSubspaceTempFolderPath(), 'pnpmfileSettings.json');
+  }
+
+  #deleteInstalledPnpmLockfile(subspace: Subspace): void {
+    // PNPM may recover a missing wanted lockfile from the installed one, defeating `update --full`.
+    // See https://github.com/pnpm/pnpm/issues/1890.
+    const pnpmPackageManager: PnpmPackageManager = this.rushConfiguration
+      .packageManagerWrapper as PnpmPackageManager;
+    FileSystem.deleteFile(
+      path.join(subspace.getSubspaceTempFolderPath(), pnpmPackageManager.internalShrinkwrapRelativePath)
+    );
+  }
+
   #getProvisionalFiles(subspace: Subspace, installFlag: LastInstallFlag): string[] {
     // Invalidate success first. A crash or failed rollback must not let a later install skip
     // or "rush link" compute fingerprints from the diagnostic variant's lockfile.
@@ -1524,7 +1552,7 @@ ${gitLfsHookHandling}
             // A full update must resolve from scratch, even if the hook restored a cached lockfile.
             await FileSystem.deleteFileAsync(subspace.getTempShrinkwrapFilename());
           }
-          // PNPM 10 records the global store setting only in Rush's install flag.
+          // PNPM 10 and early PNPM 11 releases record the global store setting only in Rush's install flag.
           restoredFlag = await installFlag.tryLoadStateAsync();
         } finally {
           await this.#clearFlagsAsync(installFlag);
@@ -1534,6 +1562,13 @@ ${gitLfsHookHandling}
       keepChanges = !this.options.resolutionOnly;
     } finally {
       if (!keepChanges) {
+        // Without a previous installation, there are no shim settings to restore.
+        if (this.#previousPnpmfileSettings) {
+          await FileSystem.writeFileAsync(
+            this.#getPnpmfileSettingsPath(subspace),
+            this.#previousPnpmfileSettings
+          );
+        }
         // Restore in reverse order so neither flag is published until both files are back.
         for (const [file, backup] of Array.from(backups).reverse()) {
           if (!backup) {

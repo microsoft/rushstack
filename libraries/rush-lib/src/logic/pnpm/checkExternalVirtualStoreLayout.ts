@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { type BigIntStats, statSync } from 'node:fs';
 import * as path from 'node:path';
 
 import * as semver from 'semver';
@@ -28,6 +29,11 @@ interface IPnpmWorkspaceState {
 
 const PNPM_WORKSPACE_STATE_FILENAME: string = '.pnpm-workspace-state-v1.json';
 export const MINIMUM_PNPM_VERSION_FOR_GLOBAL_VIRTUAL_STORE: string = '10.12.1';
+
+export function getStoreFolderIdentity(folder: string): string | undefined {
+  const stats: BigIntStats | undefined = statSync(folder, { bigint: true, throwIfNoEntry: false });
+  return stats && `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`;
+}
 
 /**
  * PNPM's global virtual store is shared by every checkout that uses the same content-addressable store,
@@ -63,9 +69,10 @@ async function usesGlobalVirtualStoreAsync(
   if (version?.startsWith('12.') && state?.settings && enabled === undefined) {
     return false;
   }
-  // On PNPM 10 even a private store can be named storeDir/links. Without a successful Rush
-  // installation by the same PNPM version confirming the global setting, keep the resize check enabled.
-  if (version?.startsWith('10.')) {
+  // PNPM 10 and early PNPM 11 releases don't record the setting, and even a private store can be named
+  // storeDir/links. Without a successful Rush installation by the same PNPM version confirming the global
+  // setting, keep the resize check enabled.
+  if (version?.startsWith('10.') || version?.startsWith('11.')) {
     const flagVersion: unknown = installFlag?.packageManagerVersion;
     if (
       installFlag?.packageManager !== 'pnpm' ||
@@ -104,7 +111,7 @@ export async function readPnpmModulesManifestAsync(
  * node linkers and for the global virtual store, whose links Rush must not interpret.
  *
  * @param installFlag - Rush's last-install flag for this installation, if known. When it matches the
- * installed PNPM 10 version, it disambiguates a virtual store in the default global location.
+ * installed PNPM 10 or 11 version, it disambiguates a virtual store in the default global location.
  */
 export async function readIsolatedPnpmLayoutAsync(
   workspaceFolder: string,

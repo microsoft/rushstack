@@ -124,7 +124,7 @@ export class PnpmDirectLinks {
     const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
       this.#workspace
     ).tryLoadStateAsync();
-    // PNPM 10 doesn't record whether its storeDir/links directory is private or shared.
+    // PNPM 10 and early PNPM 11 releases don't record whether storeDir/links is private or shared.
     const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace, flag);
     if (!layout) {
       return;

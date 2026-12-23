@@ -95,42 +95,52 @@ function matchesName({ name, pattern }: ISelector, input: string): boolean {
   return offset + last.length <= input.length;
 }
 
-/** PNPM writes the resolved catalog value, not the catalog reference, in lockfile.overrides. */
-export function getLockfileOverrides(
+/**
+ * Resolves catalog values as PNPM does before matching overrides. Keeps every declared selector in order,
+ * because selectors that differ only by surrounding whitespace remain separate rules.
+ */
+export function resolvePnpmOverrideEntries(
   overrides: Record<string, string>,
   catalogs: PnpmCatalogs | undefined,
   pnpmVersion: string
+): [string, string][] {
+  const trimKeys: boolean = trimsSelectors(pnpmVersion);
+  return Object.entries(overrides).map(([key, value]) => {
+    if (value.startsWith('catalog:') && semver.gte(pnpmVersion, '9.6.0')) {
+      const { target } = parseOverride(key, value, trimKeys, supportsGroupsAndWildcards(pnpmVersion));
+      const resolved: string | undefined = tryResolvePnpmCatalogReference(
+        target.name,
+        value,
+        catalogs
+      )?.resolvedVersion;
+      // Never let a rejected catalog value compare equal to a previously valid literal override.
+      const protocol: string | undefined = resolved?.split(':', 1)[0];
+      if (
+        resolved === undefined ||
+        resolved.startsWith('catalog:') ||
+        ((protocol === 'file' || protocol === 'link') && semver.lt(pnpmVersion, '12.6.0')) ||
+        (protocol === 'workspace' && !semver.satisfies(pnpmVersion, '>=11.26.0 <12 || >=12.2.0'))
+      ) {
+        throw new Error(
+          `PNPM ${pnpmVersion} cannot resolve "${value}" in globalOverrides for "${key}": ` +
+            (resolved === undefined
+              ? `missing catalog entry for "${target.name}".`
+              : `unsupported catalog value "${resolved}".`)
+        );
+      }
+      value = resolved;
+    }
+    return [key, value];
+  });
+}
+
+/** PNPM writes the resolved catalog value, not the catalog reference, in lockfile.overrides. */
+export function getLockfileOverrides(
+  entries: Iterable<[string, string]>,
+  pnpmVersion: string
 ): Record<string, string> {
   const trimKeys: boolean = trimsSelectors(pnpmVersion);
-  return Object.fromEntries(
-    Object.entries(overrides).map(([key, value]) => {
-      if (value.startsWith('catalog:') && semver.gte(pnpmVersion, '9.6.0')) {
-        const { target } = parseOverride(key, value, trimKeys, supportsGroupsAndWildcards(pnpmVersion));
-        const resolved: string | undefined = tryResolvePnpmCatalogReference(
-          target.name,
-          value,
-          catalogs
-        )?.resolvedVersion;
-        // Never let a rejected catalog value compare equal to a previously valid literal override.
-        const protocol: string | undefined = resolved?.split(':', 1)[0];
-        if (
-          resolved === undefined ||
-          resolved.startsWith('catalog:') ||
-          ((protocol === 'file' || protocol === 'link') && semver.lt(pnpmVersion, '12.6.0')) ||
-          (protocol === 'workspace' && !semver.satisfies(pnpmVersion, '>=11.26.0 <12 || >=12.2.0'))
-        ) {
-          throw new Error(
-            `PNPM ${pnpmVersion} cannot resolve "${value}" in globalOverrides for "${key}": ` +
-              (resolved === undefined
-                ? `missing catalog entry for "${target.name}".`
-                : `unsupported catalog value "${resolved}".`)
-          );
-        }
-        value = resolved;
-      }
-      return [trimKeys ? key.trim() : key, value];
-    })
-  );
+  return Object.fromEntries(Array.from(entries, ([key, value]) => [trimKeys ? key.trim() : key, value]));
 }
 
 function matchesRange(range: string | undefined, specifier: string, subset: boolean): boolean {
@@ -143,12 +153,212 @@ function matchesRange(range: string | undefined, specifier: string, subset: bool
   );
 }
 
-function covers(broad: IOverride, narrow: IOverride): boolean {
-  const coversRange = (outer: string | undefined, inner: string | undefined): boolean =>
-    !outer || (!!inner && matchesRange(outer, inner, true));
+type ReleasePoint = [number, number, number];
+type PrereleasePoint = (string | number)[];
+type Compare<T> = (a: T, b: T) => number;
+
+interface IInterval<T> {
+  low: T;
+  // An undefined upper bound is unbounded.
+  high: T | undefined;
+}
+
+interface ISemverIntervals {
+  release: IInterval<ReleasePoint>[];
+  prerelease: Map<string, IInterval<PrereleasePoint>[]>;
+}
+
+// undefined matches every version, and a string is a non-semver range that covers only itself.
+type SelectorRange = ISemverIntervals | string | undefined;
+
+const compareRelease: Compare<ReleasePoint> = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+function comparePrerelease(a: PrereleasePoint, b: PrereleasePoint): number {
+  for (let i: number = 0; i < Math.min(a.length, b.length); i++) {
+    const difference: number = semver.compareIdentifiers(String(a[i]), String(b[i]));
+    if (difference) {
+      return difference;
+    }
+  }
+  return a.length - b.length;
+}
+
+function maxOf<T>(a: T | undefined, b: T, compare: Compare<T>): T {
+  return a !== undefined && compare(a, b) >= 0 ? a : b;
+}
+
+function minOf<T>(a: T | undefined, b: T, compare: Compare<T>): T {
+  return a !== undefined && compare(a, b) <= 0 ? a : b;
+}
+
+function getReleaseInterval(comparators: readonly semver.Comparator[]): IInterval<ReleasePoint> | undefined {
+  let low: ReleasePoint = [0, 0, 0];
+  let high: ReleasePoint | undefined;
+  for (const { operator, semver: version, value } of comparators) {
+    if (!value) {
+      continue;
+    }
+    const isRelease: boolean = version.prerelease.length === 0;
+    const point = (delta: number): ReleasePoint => [version.major, version.minor, version.patch + delta];
+    if (operator === '' || operator === '=') {
+      if (!isRelease) {
+        return undefined;
+      }
+      low = maxOf(low, point(0), compareRelease);
+      high = minOf(high, point(1), compareRelease);
+    } else if (operator.startsWith('>')) {
+      low = maxOf(low, point(operator === '>' && isRelease ? 1 : 0), compareRelease);
+    } else {
+      high = minOf(high, point(operator === '<=' && isRelease ? 1 : 0), compareRelease);
+    }
+  }
+  return high === undefined || compareRelease(low, high) < 0 ? { low, high } : undefined;
+}
+
+// A prerelease satisfies a comparator set only through a comparator with the same release tuple.
+function getPrereleaseIntervals(
+  comparators: readonly semver.Comparator[]
+): [string, IInterval<PrereleasePoint>][] {
+  let exclusiveFloor: ReleasePoint | undefined;
+  let inclusiveFloor: ReleasePoint | undefined;
+  let inclusiveCeiling: ReleasePoint | undefined;
+  const boundsByTuple: Map<string, semver.Comparator[]> = new Map();
+  for (const comparator of comparators) {
+    const { operator, semver: version, value } = comparator;
+    if (!value) {
+      continue;
+    }
+    const tuple: ReleasePoint = [version.major, version.minor, version.patch];
+    const isPrerelease: boolean = version.prerelease.length > 0;
+    if (operator === '' || operator === '=') {
+      if (!isPrerelease) {
+        return [];
+      }
+      inclusiveFloor = maxOf(inclusiveFloor, tuple, compareRelease);
+      inclusiveCeiling = minOf(inclusiveCeiling, tuple, compareRelease);
+    } else if (operator.startsWith('>')) {
+      if (isPrerelease) {
+        inclusiveFloor = maxOf(inclusiveFloor, tuple, compareRelease);
+      } else {
+        exclusiveFloor = maxOf(exclusiveFloor, tuple, compareRelease);
+      }
+    } else {
+      inclusiveCeiling = minOf(inclusiveCeiling, tuple, compareRelease);
+    }
+    if (isPrerelease) {
+      const key: string = tuple.join('.');
+      boundsByTuple.set(key, [...(boundsByTuple.get(key) ?? []), comparator]);
+    }
+  }
+
+  const intervals: [string, IInterval<PrereleasePoint>][] = [];
+  for (const [key, bounds] of boundsByTuple) {
+    const { major, minor, patch } = bounds[0].semver;
+    const tuple: ReleasePoint = [major, minor, patch];
+    if (
+      (exclusiveFloor && compareRelease(tuple, exclusiveFloor) <= 0) ||
+      (inclusiveFloor && compareRelease(tuple, inclusiveFloor) < 0) ||
+      (inclusiveCeiling && compareRelease(tuple, inclusiveCeiling) > 0)
+    ) {
+      continue;
+    }
+    let low: PrereleasePoint = [0];
+    let high: PrereleasePoint | undefined;
+    for (const { operator, semver: version } of bounds) {
+      const current: PrereleasePoint = [...version.prerelease];
+      const next: PrereleasePoint = [...current, 0];
+      if (operator === '' || operator === '=') {
+        low = maxOf(low, current, comparePrerelease);
+        high = minOf(high, next, comparePrerelease);
+      } else if (operator.startsWith('>')) {
+        low = maxOf(low, operator === '>' ? next : current, comparePrerelease);
+      } else {
+        high = minOf(high, operator === '<=' ? next : current, comparePrerelease);
+      }
+    }
+    if (high === undefined || comparePrerelease(low, high) < 0) {
+      intervals.push([key, { low, high }]);
+    }
+  }
+  return intervals;
+}
+
+function coalesce<T>(intervals: IInterval<T>[], compare: Compare<T>): IInterval<T>[] {
+  const merged: IInterval<T>[] = [];
+  for (const { low, high } of [...intervals].sort((a, b) => compare(a.low, b.low))) {
+    const current: IInterval<T> | undefined = merged[merged.length - 1];
+    if (current && (current.high === undefined || compare(low, current.high) <= 0)) {
+      if (current.high !== undefined && (high === undefined || compare(high, current.high) > 0)) {
+        current.high = high;
+      }
+    } else {
+      merged.push({ low, high });
+    }
+  }
+  return merged;
+}
+
+function intervalsCover<T>(outer: IInterval<T>[], inner: IInterval<T>[], compare: Compare<T>): boolean {
+  let index: number = 0;
+  return inner.every(({ low, high }) => {
+    while (index < outer.length && outer[index].high !== undefined && compare(outer[index].high!, low) <= 0) {
+      index++;
+    }
+    const candidate: IInterval<T> | undefined = outer[index];
+    return (
+      !!candidate &&
+      compare(candidate.low, low) <= 0 &&
+      (candidate.high === undefined || (high !== undefined && compare(high, candidate.high) <= 0))
+    );
+  });
+}
+
+// Like PNPM, coalesce the branches of a union so that jointly covering branches count as broader.
+function parseSelectorRange(range: string | undefined): SelectorRange {
+  const trimmed: string | undefined = range?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (semver.validRange(trimmed) === null) {
+    return trimmed;
+  }
+  const release: IInterval<ReleasePoint>[] = [];
+  const prerelease: Map<string, IInterval<PrereleasePoint>[]> = new Map();
+  for (const comparators of new semver.Range(trimmed).set) {
+    const interval: IInterval<ReleasePoint> | undefined = getReleaseInterval(comparators);
+    if (interval) {
+      release.push(interval);
+    }
+    for (const [key, prereleaseInterval] of getPrereleaseIntervals(comparators)) {
+      prerelease.set(key, [...(prerelease.get(key) ?? []), prereleaseInterval]);
+    }
+  }
+  for (const [key, intervals] of prerelease) {
+    prerelease.set(key, coalesce(intervals, comparePrerelease));
+  }
+  return { release: coalesce(release, compareRelease), prerelease };
+}
+
+function rangeCovers(broad: SelectorRange, narrow: SelectorRange): boolean {
+  if (broad === undefined || narrow === undefined) {
+    return broad === undefined;
+  }
+  if (typeof broad === 'string' || typeof narrow === 'string') {
+    return broad === narrow;
+  }
   return (
-    coversRange(broad.parent?.range, narrow.parent?.range) &&
-    coversRange(broad.target.range, narrow.target.range)
+    intervalsCover(broad.release, narrow.release, compareRelease) &&
+    Array.from(narrow.prerelease).every(([key, intervals]) => {
+      const outer: IInterval<PrereleasePoint>[] | undefined = broad.prerelease.get(key);
+      return !!outer && intervalsCover(outer, intervals, comparePrerelease);
+    })
+  );
+}
+
+function covers(broad: IOverride, narrow: IOverride): boolean {
+  return (
+    rangeCovers(parseSelectorRange(broad.parent?.range), parseSelectorRange(narrow.parent?.range)) &&
+    rangeCovers(parseSelectorRange(broad.target.range), parseSelectorRange(narrow.target.range))
   );
 }
 
