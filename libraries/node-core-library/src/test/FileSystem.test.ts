@@ -217,6 +217,44 @@ describe(FileSystem.name, () => {
       FileSystem.deleteFolder(tempDir);
     });
 
+    test('dereferences a source directory symlink when requested', async () => {
+      const sourcePath: string = `${tempDir}/source`;
+      const destinationPath: string = `${tempDir}/destination`;
+      const targetPath: string = `${__dirname}/test-data/example-package`;
+      FileSystem.createSymbolicLinkJunction({
+        linkTargetPath: targetPath,
+        newLinkPath: sourcePath
+      });
+
+      await expect(
+        runAsync({ sourcePath, destinationPath, dereferenceSymlinks: true })
+      ).resolves.toBeUndefined();
+
+      expect(FileSystem.getLinkStatistics(destinationPath).isDirectory()).toBe(true);
+      expect(FileSystem.readFile(`${destinationPath}/package.json`)).toBe(
+        FileSystem.readFile(`${targetPath}/package.json`)
+      );
+      expect(FileSystem.getLinkStatistics(sourcePath).isSymbolicLink()).toBe(true);
+    });
+
+    // File symlinks require elevated privileges on Windows.
+    (process.platform === 'win32' ? test.skip : test).each([undefined, false])(
+      'preserves raw symlink targets with dereferenceSymlinks=%s',
+      async (dereferenceSymlinks) => {
+        const sourcePath: string = `${tempDir}/source`;
+        const destinationPath: string = `${tempDir}/destination`;
+        const targetPath: string = `${__dirname}/test-data/example-package/package.json`;
+        const linkTarget: string = path.relative(sourcePath, targetPath);
+        FileSystem.ensureFolder(sourcePath);
+        fs.symlinkSync(linkTarget, `${sourcePath}/linked.json`);
+
+        await expect(runAsync({ sourcePath, destinationPath, dereferenceSymlinks })).resolves.toBeUndefined();
+
+        expect(FileSystem.readLink(`${destinationPath}/linked.json`)).toBe(linkTarget);
+        expect(FileSystem.readFile(`${destinationPath}/linked.json`)).toBe(FileSystem.readFile(targetPath));
+      }
+    );
+
     test('recursively copies filtered files and preserves timestamps', async () => {
       const sourcePath: string = `${tempDir}/source`;
       const destinationPath: string = `${tempDir}/destination`;
