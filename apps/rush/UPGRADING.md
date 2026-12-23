@@ -72,10 +72,10 @@ the new field.
    reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
    Rush checks for an in-place external store resize before starting the PNPM 12 install. This includes
    layouts restored from a cache by a `beforeInstall` plugin. If Rush refuses the resize, it keeps
-   the previous temporary lockfile and installed variant. For a PNPM 10 installation,
-   Rush still checks `storeDir/links` if `last-install.flag` is missing or was written by another
-   PNPM version: a private virtual store can also use that path. Do not rely on this check after
-   removing `.modules.yaml`.
+   the previous temporary lockfile and installed variant. For a PNPM 10 or early PNPM 11 installation,
+   which does not record whether `storeDir/links` is private or shared, Rush still checks that path if
+   `last-install.flag` is missing or was written by another PNPM version: a private virtual store can
+   also use that path. Do not rely on this check after removing `.modules.yaml`.
    PNPM 12 can report a successful frozen install and create the new folders while dependencies
    still point at the old ones. Recreating only the subspace's
    `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
@@ -139,8 +139,9 @@ Resolution restores the previous temporary lockfiles if PNPM or a hook fails and
 plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
 packages. Local links and pnpm-sync metadata also stay unchanged. If a `beforeInstall` plugin ran,
 Rush cannot rule out changes to installed packages, so it invalidates both the install and link
-flags when restoring the temporary lockfiles. In this case, or if Rush was interrupted or could not
-restore the files, run `rush install` before running `rush link` or building again.
+flags when restoring the temporary lockfiles. In this case, run `rush install` before running `rush link`
+or building again. If Rush was interrupted or could not restore the files, run `rush install --purge`
+instead: the remaining success flags may not describe the installed packages.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

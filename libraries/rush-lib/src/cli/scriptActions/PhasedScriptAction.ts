@@ -746,8 +746,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           rushGlobalFolder: this.rushGlobalFolder,
           isDebug: this.parser.isDebug,
           variant,
-          beforeInstallAsync: (subspace: Subspace) =>
-            this.rushSession.hooks.beforeInstall.promise(this, subspace, variant),
+          beforeInstallAsync: this.rushSession.hooks.beforeInstall.isUsed()
+            ? (subspace: Subspace) => this.rushSession.hooks.beforeInstall.promise(this, subspace, variant)
+            : undefined,
           afterInstallAsync: (subspace: Subspace) =>
             this.rushSession.hooks.afterInstall.promise(this, subspace, variant),
           // Eventually we may want to allow a subspace to be selected here

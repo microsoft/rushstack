@@ -1016,12 +1016,15 @@ importers:
         const wanted: string = subspace.getTempShrinkwrapFilename();
         const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
         const linkFlag: string = `${subspace.getSubspaceTempFolderPath()}/last-link.flag`;
+        const pnpmfileSettings: string = `${subspace.getSubspaceTempFolderPath()}/pnpmfileSettings.json`;
         await JsonFile.saveAsync({}, linkFlag);
+        await FileSystem.writeFileAsync(pnpmfileSettings, '{ "installed": "default" }');
         jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
           expect(await FileSystem.existsAsync(flag.path)).toBe(false);
           expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
           expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
           expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
+          expect(await JsonFile.loadAsync(pnpmfileSettings)).not.toHaveProperty('installed');
           await FileSystem.writeFileAsync(wanted, 'diagnostic resolution');
           if (outcome === 'failure') {
             throw new Error('resolution failed');
@@ -1038,6 +1041,7 @@ importers:
         }
         expect(await FileSystem.readFileAsync(wanted)).toBe('wanted');
         expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
+        expect(await FileSystem.readFileAsync(pnpmfileSettings)).toBe('{ "installed": "default" }');
         expect(await flag.isValidAsync()).toBe(true);
         expect(await JsonFile.loadAsync(linkFlag)).toEqual({});
       }
@@ -1112,28 +1116,36 @@ importers:
       }
     );
 
-    it('resolves a full update from scratch after beforeInstall restores cached lockfiles', async () => {
-      const { config, subspace } = await prepareInstalledSubspaceAsync();
-      const wanted: string = subspace.getTempShrinkwrapFilename();
-      const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
-      await FileSystem.writeFileAsync(preinstall, 'previous');
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        expect(await FileSystem.existsAsync(wanted)).toBe(false);
-        expect(await FileSystem.readFileAsync(preinstall)).toBe('cached preinstall');
-        await FileSystem.writeFileAsync(wanted, installedInjectedLockfile);
-      });
-      await createInstallManager(config, subspace, 'canary', {
-        fullUpgrade: true,
-        beforeInstallAsync: async () => {
-          expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
-          await FileSystem.writeFileAsync(wanted, 'cached wanted');
-          await FileSystem.writeFileAsync(preinstall, 'cached preinstall');
-        }
-      }).doInstallAsync();
-      expect(install).toHaveBeenCalledTimes(1);
-      expect(await FileSystem.existsAsync(`${wanted}.rush-backup`)).toBe(false);
-      expect(await FileSystem.existsAsync(`${preinstall}.rush-backup`)).toBe(false);
-    });
+    it.each([
+      ['with', '10.12.1'],
+      ['without', '8.15.9']
+    ])(
+      'resolves a full update from scratch after beforeInstall restores cached lockfiles %s a preflight',
+      async (description, pnpmVersion) => {
+        const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync(pnpmVersion);
+        const wanted: string = subspace.getTempShrinkwrapFilename();
+        const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
+        await FileSystem.writeFileAsync(preinstall, 'previous');
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          expect(await FileSystem.existsAsync(wanted)).toBe(false);
+          expect(await FileSystem.existsAsync(installedLockfile)).toBe(false);
+          expect(await FileSystem.readFileAsync(preinstall)).toBe('cached preinstall');
+          await FileSystem.writeFileAsync(wanted, installedInjectedLockfile);
+        });
+        await createInstallManager(config, subspace, 'canary', {
+          fullUpgrade: true,
+          beforeInstallAsync: async () => {
+            expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
+            await FileSystem.writeFileAsync(wanted, 'cached wanted');
+            await FileSystem.writeFileAsync(preinstall, 'cached preinstall');
+            await FileSystem.writeFileAsync(installedLockfile, 'cached installed');
+          }
+        }).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.existsAsync(`${wanted}.rush-backup`)).toBe(false);
+        expect(await FileSystem.existsAsync(`${preinstall}.rush-backup`)).toBe(false);
+      }
+    );
 
     it('rejects a beforeInstall hook disabling lockfile writes after an injected catalog edit', async () => {
       const config: RushConfiguration = await prepareFixtureRepoAsync({
