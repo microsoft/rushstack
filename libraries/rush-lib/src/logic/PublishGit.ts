@@ -1,12 +1,22 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import { PublishUtilities } from './PublishUtilities';
 import { Utilities } from '../utilities/Utilities';
 import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import type { Git } from './Git';
+import type { RushConfiguration } from '../api/RushConfiguration';
+import { ChangelogGenerator } from './ChangelogGenerator';
 
 const DUMMY_BRANCH_NAME: string = '-branch-name-';
+
+export interface IGeneratedVersionChanges {
+  gitRoot: string;
+  packageChanges: string[];
+  changelogChanges: string[];
+}
 
 export class PublishGit {
   readonly #targetBranch: string | undefined;
@@ -17,6 +27,57 @@ export class PublishGit {
     this.#targetBranch = targetBranch;
     this.#gitPath = git.getGitPathOrThrow();
     this.#gitTagSeparator = git.getTagSeparator();
+  }
+
+  public static async assertCleanVersionInputsAsync(
+    git: Git,
+    configuration: RushConfiguration,
+    variant?: string
+  ): Promise<void> {
+    const managed: Set<string> = new Set([configuration.rushJsonFile]);
+    for (const project of configuration.projects) {
+      managed.add(path.join(project.projectFolder, 'package.json'));
+      for (const filePath of Object.values(ChangelogGenerator.getChangelogPaths(project.projectFolder))) {
+        managed.add(filePath);
+      }
+    }
+    for (const subspace of configuration.subspaces) {
+      managed.add(subspace.getCommittedShrinkwrapFilePath(variant));
+      managed.add(subspace.getRepoStateFilePath());
+    }
+    const configFolder: string = path.dirname(configuration.commonRushConfigFolder) + path.sep;
+    const gitRoot: string = git.getGitInfo()?.root ?? configuration.rushJsonFolder;
+    for (const filePath of await git.getUncommittedChangesAsync(true)) {
+      const absolute: string = path.resolve(gitRoot, filePath);
+      if (
+        managed.has(absolute) ||
+        absolute.startsWith(configFolder) ||
+        absolute.startsWith(configuration.changesFolder + path.sep)
+      ) {
+        throw new Error(
+          `Cannot automatically commit version changes with pre-existing edits to "${filePath}". ` +
+            'Commit or stash release inputs before using --target-branch.'
+        );
+      }
+    }
+  }
+
+  public static async getGeneratedChangesAsync(
+    git: Git,
+    configuration: RushConfiguration,
+    updatedFiles: ReadonlySet<string>,
+    changelogCommitFiles?: ReadonlySet<string>
+  ): Promise<IGeneratedVersionChanges> {
+    const gitRoot: string = git.getGitInfo()?.root ?? configuration.rushJsonFolder;
+    const packageChanges: string[] = [];
+    const changelogChanges: string[] = [];
+    for (const filePath of await git.getUncommittedChangesAsync(true)) {
+      const absolute: string = path.resolve(gitRoot, filePath);
+      if (updatedFiles.has(absolute)) {
+        (changelogCommitFiles?.has(absolute) ? changelogChanges : packageChanges).push(filePath);
+      }
+    }
+    return { gitRoot, packageChanges, changelogChanges };
   }
 
   public async checkoutAsync(branchName: string | undefined, createBranch: boolean = false): Promise<void> {
@@ -95,8 +156,15 @@ export class PublishGit {
       shouldExecute: !!this.#targetBranch,
       command: this.#gitPath,
       args: ['add', files],
-      workingDirectory
+      workingDirectory,
+      useShell: false
     });
+  }
+
+  public async addFilesAsync(files: Iterable<string>, gitRoot: string): Promise<void> {
+    for (const filePath of files) {
+      await this.addChangesAsync(`:(top,literal)${filePath}`, gitRoot);
+    }
   }
 
   public async addTagAsync(
