@@ -121,7 +121,10 @@ export class DtsEmitHelpers {
     if (exportName === ts.InternalSymbolName.Default) {
       writer.writeLine(`export default ${localName};`);
     } else if (localName !== exportName) {
-      writer.writeLine(`export { ${localName} as ${exportName} }`);
+      const nameForExport: string = SyntaxHelpers.canEmitAsIdentifier(exportName, /* asBinding */ false)
+        ? exportName
+        : JSON.stringify(exportName);
+      writer.writeLine(`export { ${localName} as ${nameForExport} }`);
     } else {
       writer.writeLine(`export { ${exportName} }`);
     }

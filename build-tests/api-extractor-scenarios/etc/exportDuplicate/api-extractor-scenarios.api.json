@@ -189,6 +189,51 @@
       "preserveMemberOrder": false,
       "members": [
         {
+          "kind": "Variable",
+          "canonicalReference": "api-extractor-scenarios!foo:var",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "foo = "
+            },
+            {
+              "kind": "Content",
+              "text": "\"bar\""
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "initializerTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          },
+          "isReadonly": true,
+          "releaseTag": "Public",
+          "name": "foo",
+          "variableTypeTokenRange": {
+            "startIndex": 0,
+            "endIndex": 0
+          }
+        },
+        {
+          "kind": "Class",
+          "canonicalReference": "api-extractor-scenarios!Public:class",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "declare class Internal "
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "Public",
+          "isAbstract": false,
+          "name": "Public",
+          "preserveMemberOrder": false,
+          "members": [],
+          "implementsTokenRanges": []
+        },
+        {
           "kind": "Class",
           "canonicalReference": "api-extractor-scenarios!X:class",
           "docComment": "/**\n * @public\n */\n",

@@ -21,6 +21,7 @@ import type { AstEntity } from '../analyzer/AstEntity';
 import type { AstModule, IAstModuleExportInfo } from '../analyzer/AstModule';
 import { AstSymbol } from '../analyzer/AstSymbol';
 import type { AstDeclaration } from '../analyzer/AstDeclaration';
+import { SyntaxHelpers } from '../analyzer/SyntaxHelpers';
 import { TypeScriptHelpers } from '../analyzer/TypeScriptHelpers';
 import { WorkingPackage } from './WorkingPackage';
 import { PackageDocComment } from '../aedoc/PackageDocComment';
@@ -90,10 +91,7 @@ export class Collector {
   #astEntryPoint: AstModule | undefined;
 
   readonly #entities: CollectorEntity[] = [];
-  readonly #entitiesByAstEntity: Map<AstEntity, CollectorEntity> = new Map<
-    AstEntity,
-    CollectorEntity
-  >();
+  readonly #entitiesByAstEntity: Map<AstEntity, CollectorEntity> = new Map<AstEntity, CollectorEntity>();
   readonly #entitiesBySymbol: Map<ts.Symbol, CollectorEntity> = new Map<ts.Symbol, CollectorEntity>();
 
   readonly #starExportedExternalModulePaths: string[] = [];
@@ -480,7 +478,7 @@ export class Collector {
       this.#collectReferenceDirectives(astEntity);
     }
 
-    if (exportName) {
+    if (exportName !== undefined) {
       if (parent) {
         entity.addLocalExportName(exportName, parent);
       } else {
@@ -573,10 +571,12 @@ export class Collector {
       // What name would we ideally want to emit it as?
       let idealNameForEmit: string;
 
-      // If this entity is exported exactly once, then we prefer the exported name
+      // Prefer a single exported name if it can also serve as a local declaration name.
       if (
         entity.singleExportName !== undefined &&
-        entity.singleExportName !== ts.InternalSymbolName.Default
+        entity.singleExportName !== ts.InternalSymbolName.Default &&
+        (entity.singleExportName === entity.astEntity.localName ||
+          SyntaxHelpers.canEmitAsIdentifier(entity.singleExportName, /* asBinding */ true))
       ) {
         idealNameForEmit = entity.singleExportName;
       } else {

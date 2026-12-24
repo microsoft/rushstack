@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Preserve string literal names in named exports in declaration rollups and API reports.",
+      "type": "patch",
+      "packageName": "@microsoft/api-extractor"
+    }
+  ],
+  "packageName": "@microsoft/api-extractor",
+  "email": "144600900+Jiayze@users.noreply.github.com"
+}

@@ -15,10 +15,20 @@ export { A as B }
 export { A as C }
 
 // @public (undocumented)
+const foo = "bar";
+export { foo as "module.exports" }
+
+// @public (undocumented)
+export class Public {
+}
+
+// @public (undocumented)
 class X {
 }
 export { X }
+export { X as "X\"Y" }
 export { X as Y }
+export { X as 𐐀 }
 
 // (No @packageDocumentation comment for this package)
 

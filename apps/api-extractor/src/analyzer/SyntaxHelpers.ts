@@ -8,6 +8,35 @@ import * as ts from 'typescript';
  */
 export class SyntaxHelpers {
   /**
+   * A named export may be a keyword, but a local declaration in a module needs a strict-mode binding.
+   */
+  public static canEmitAsIdentifier(name: string, asBinding: boolean): boolean {
+    const scanner: ts.Scanner = ts.createScanner(
+      ts.ScriptTarget.Latest,
+      false,
+      ts.LanguageVariant.Standard,
+      name
+    );
+    const token: ts.SyntaxKind = scanner.scan();
+    if (
+      scanner.getTextPos() !== name.length ||
+      scanner.getTokenValue() !== name ||
+      (token !== ts.SyntaxKind.Identifier &&
+        (token < ts.SyntaxKind.FirstKeyword || token > ts.SyntaxKind.LastKeyword))
+    ) {
+      return false;
+    }
+
+    return (
+      !asBinding ||
+      ((token === ts.SyntaxKind.Identifier || token > ts.SyntaxKind.LastFutureReservedWord) &&
+        token !== ts.SyntaxKind.AwaitKeyword &&
+        name !== 'arguments' &&
+        name !== 'eval')
+    );
+  }
+
+  /**
    * Tests whether the input string is safe to use as an ECMAScript identifier without quotes.
    *
    * @remarks
