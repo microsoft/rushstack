@@ -27,6 +27,8 @@ export interface IValidateOptions {
  * for those change files.
  */
 export class ChangeFiles {
+  public readonly deletedFiles: Set<string> = new Set();
+
   /**
    * Change file path relative to changes folder.
    */
@@ -239,11 +241,7 @@ export class ChangeFiles {
     }
   }
 
-  async #deleteFilesAsync(
-    terminal: ITerminal,
-    files: string[],
-    shouldDelete: boolean
-  ): Promise<number> {
+  async #deleteFilesAsync(terminal: ITerminal, files: string[], shouldDelete: boolean): Promise<number> {
     if (files.length) {
       terminal.writeLine(
         `\n* ${shouldDelete ? 'DELETING:' : 'DRYRUN: Deleting'} ${files.length} change file(s).`
@@ -255,6 +253,7 @@ export class ChangeFiles {
           terminal.writeLine(` - ${filePath}`);
           if (shouldDelete) {
             await FileSystem.deleteFileAsync(filePath);
+            this.deletedFiles.add(filePath);
           }
         },
         { concurrency: 5 }

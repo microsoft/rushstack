@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import type { IPackageJson } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
@@ -26,6 +28,9 @@ export class ChangeManager {
   #changeFiles!: ChangeFiles;
   #rushConfiguration: RushConfiguration;
   #projectsToExclude: Set<string> | undefined;
+
+  public readonly updatedFiles: Set<string> = new Set();
+  public readonly changelogCommitFiles: Set<string> = new Set();
 
   public constructor(rushConfiguration: RushConfiguration, projectsToExclude?: Set<string> | undefined) {
     this.#rushConfiguration = rushConfiguration;
@@ -101,6 +106,9 @@ export class ChangeManager {
         versionPolicyChange.newVersion,
         shouldCommit
       );
+      if (shouldCommit) {
+        this.updatedFiles.add(this.#rushConfiguration.versionPolicyConfigurationFilePath);
+      }
     });
 
     // Apply all changes to package.json files.
@@ -112,6 +120,12 @@ export class ChangeManager {
       this.#prereleaseToken,
       this.#projectsToExclude
     );
+
+    if (shouldCommit) {
+      for (const packageName of updatedPackages.keys()) {
+        this.updatedFiles.add(path.join(this.#allPackages.get(packageName)!.projectFolder, 'package.json'));
+      }
+    }
 
     return updatedPackages;
   }
@@ -128,8 +142,25 @@ export class ChangeManager {
         shouldCommit
       );
 
+      if (shouldCommit) {
+        for (const changelog of updatedChangelogs) {
+          const project: RushConfigurationProject = this.#allPackages.get(changelog.name)!;
+          for (const filePath of Object.values(ChangelogGenerator.getChangelogPaths(project.projectFolder))) {
+            this.#recordChangelogFile(filePath);
+          }
+        }
+      }
+
       // Remove the change request files only if "-a" was provided.
       await this.#changeFiles.deleteAllAsync(terminal, shouldCommit, updatedChangelogs);
+      for (const filePath of this.#changeFiles.deletedFiles) {
+        this.#recordChangelogFile(filePath);
+      }
     }
+  }
+
+  #recordChangelogFile(filePath: string): void {
+    this.updatedFiles.add(filePath);
+    this.changelogCommitFiles.add(filePath);
   }
 }

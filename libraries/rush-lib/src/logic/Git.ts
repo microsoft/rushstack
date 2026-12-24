@@ -416,9 +416,13 @@ export class Git {
   /**
    * The list of files changed but not committed
    */
-  public async getUncommittedChangesAsync(): Promise<ReadonlyArray<string>> {
+  public async getUncommittedChangesAsync(
+    expandUntrackedDirectories: boolean = false
+  ): Promise<ReadonlyArray<string>> {
     const result: string[] = [];
-    const gitStatusEntries: Iterable<IGitStatusEntry> = await this.getGitStatusAsync();
+    const gitStatusEntries: Iterable<IGitStatusEntry> = expandUntrackedDirectories
+      ? await this.getGitStatusAsync(true)
+      : await this.getGitStatusAsync();
     for (const gitStatusEntry of gitStatusEntries) {
       result.push(gitStatusEntry.path);
     }
@@ -430,14 +434,17 @@ export class Git {
     return this.#rushConfiguration.gitTagSeparator || DEFAULT_GIT_TAG_SEPARATOR;
   }
 
-  public async getGitStatusAsync(): Promise<Iterable<IGitStatusEntry>> {
+  public async getGitStatusAsync(
+    expandUntrackedDirectories: boolean = false
+  ): Promise<Iterable<IGitStatusEntry>> {
     const gitPath: string = this.getGitPathOrThrow();
     // See Git.test.ts for example output
     const output: string = await this._executeGitCommandAndCaptureOutputAsync(gitPath, [
       'status',
       '--porcelain=2',
       '--null',
-      '--ignored=no'
+      '--ignored=no',
+      ...(expandUntrackedDirectories ? ['--untracked-files=all'] : [])
     ]);
 
     return parseGitStatus(output);
