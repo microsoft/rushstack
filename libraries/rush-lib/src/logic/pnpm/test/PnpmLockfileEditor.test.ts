@@ -55,6 +55,41 @@ describe(PnpmLockfileEditor.name, () => {
     );
   });
 
+  it('rejects anchored mappings preceded by YAML comments', () => {
+    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(
+      "lockfileVersion: '9.0'\npackages:\n  local:\n" +
+        '    peerDependencies: # preserve the shared mapping\n' +
+        '      &peers {tool: ^1.0.0}\n  external:\n    peerDependencies: *peers\n'
+    );
+
+    expect(() => editor.updateScalar(['packages', 'local', 'peerDependencies', 'tool'], '^1.0.1')).toThrow(
+      'Cannot safely edit'
+    );
+  });
+
+  it('removes a pending scalar edit when the original value is requested again', () => {
+    const contents: string =
+      "lockfileVersion: '9.0'\npackages:\n  local:\n    peerDependencies: {tool: '^1.0.0'}\n";
+    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+    const field: string[] = ['packages', 'local', 'peerDependencies', 'tool'];
+
+    editor.updateScalar(field, '^1.0.1');
+    editor.updateScalar(field, '^1.0.0');
+
+    expect(editor.serialize()).toBe(contents);
+  });
+
+  it('preserves leading scalar comments and CRLF newlines', () => {
+    const contents: string =
+      "lockfileVersion: '9.0'\r\npackages:\r\n  local:\r\n    peerDependencies:\r\n" +
+      "      tool: # keep this comment\r\n        '^1.0.0'\r\n";
+    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+
+    editor.updateScalar(['packages', 'local', 'peerDependencies', 'tool'], '^1.0.1');
+
+    expect(editor.serialize()).toBe(contents.replace("'^1.0.0'", "'^1.0.1'"));
+  });
+
   it('rejects changes outside the selected scalar edits', () => {
     const editor: PnpmLockfileEditor = new PnpmLockfileEditor(
       "lockfileVersion: '9.0'\npackages:\n  external@1.2.3: {version: 1.2.3}\n"
