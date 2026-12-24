@@ -120,15 +120,19 @@ export class CredentialCache implements Disposable {
     }
     const cacheFilePath: string = `${cacheDirectory}/${cacheFileName}`;
 
-    const loadedJson: ICredentialCacheJson | undefined = await loadCredentialsJsonAsync(cacheFilePath);
-
     let lockfile: LockFile | undefined;
     if (options.supportEditing) {
       lockfile = await LockFile.acquireAsync(cacheDirectory, `${cacheFileName}.lock`);
     }
 
-    const credentialCache: CredentialCache = new CredentialCache(cacheFilePath, loadedJson, lockfile);
-    return credentialCache;
+    try {
+      // Read the file only after acquiring the lock, because another process may update it while we wait
+      const loadedJson: ICredentialCacheJson | undefined = await loadCredentialsJsonAsync(cacheFilePath);
+      return new CredentialCache(cacheFilePath, loadedJson, lockfile);
+    } catch (error) {
+      lockfile?.release();
+      throw error;
+    }
   }
 
   public static async usingAsync(
