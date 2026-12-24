@@ -6,7 +6,7 @@ import * as fsPromises from 'node:fs/promises';
 import * as nodeJsPath from 'node:path';
 
 import { Async } from './Async';
-import type { IFileSystemMoveOptions } from './FileSystem';
+import { FileSystem, type IFileSystemMoveOptions } from './FileSystem';
 
 export const FS_RM_DEFAULT_OPTIONS: Partial<fs.RmOptions> = {
   recursive: true,
@@ -26,7 +26,7 @@ export function moveFileSystemObject(options: IFileSystemMoveOptions): void {
   const { destinationStatistics, isChangingCase } = _checkMovePathsSync(sourcePath, destinationPath);
 
   const destinationParentPath: string = nodeJsPath.dirname(destinationPath);
-  if (destinationParentPath !== nodeJsPath.parse(destinationParentPath).root) {
+  if (destinationParentPath !== nodeJsPath.dirname(destinationParentPath)) {
     fs.mkdirSync(destinationParentPath, { recursive: true });
   }
   if (!isChangingCase) {
@@ -55,7 +55,7 @@ export async function moveFileSystemObjectAsync(options: IFileSystemMoveOptions)
   const { destinationStatistics, isChangingCase } = await _checkMovePathsAsync(sourcePath, destinationPath);
 
   const destinationParentPath: string = nodeJsPath.dirname(destinationPath);
-  if (destinationParentPath !== nodeJsPath.parse(destinationParentPath).root) {
+  if (destinationParentPath !== nodeJsPath.dirname(destinationParentPath)) {
     await fsPromises.mkdir(destinationParentPath, { recursive: true });
   }
   if (!isChangingCase) {
@@ -328,12 +328,12 @@ function _isSubdirectory(sourcePath: string, destinationPath: string): boolean {
 }
 
 function _isNotExistError(error: unknown, includeNotDirectory: boolean = false): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error.code === 'ENOENT' || (includeNotDirectory && error.code === 'ENOTDIR'))
-  );
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  return includeNotDirectory
+    ? FileSystem.isNotExistError(error as Error)
+    : FileSystem.isFileDoesNotExistError(error as Error);
 }
 
 export function isTransientFolderDeletionError(error: unknown): boolean {
