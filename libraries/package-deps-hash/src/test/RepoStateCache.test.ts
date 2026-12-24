@@ -530,6 +530,44 @@ describe(RepoStateCache.name, () => {
     expect(state.files.get('a.txt')).toBe(runGit('hash-object', 'a.txt').trim());
   });
 
+  // Git for Windows reports the creation time of a file as its change time, and an edit in place keeps that, so
+  // no Git setting can reveal this kind of edit there. The other platforms report the real change time.
+  const itWithChangeTime: jest.It = process.platform === 'win32' ? it.skip : it;
+  itWithChangeTime(
+    'detects a change that the recorded times and size of a file cannot reveal, after the copy of the index has recorded the file',
+    async () => {
+      // Git then compares only the whole seconds of the modification time, and the size
+      runGit('config', 'core.trustctime', 'false');
+      runGit('config', 'core.checkStat', 'minimal');
+      const time: number = Math.floor(originalDateNow() / 1000) - 100;
+      const filePath: string = path.join(repoPath, 'a.txt');
+      FileSystem.updateTimes(filePath, { accessedTime: time, modifiedTime: time });
+      runGit('update-index', '--refresh');
+      // The first "git status" records the settled file in the copy of the index
+      const initialState: IDetailedRepoState = await getStateAsync();
+      expect(initialState.files.get('a.txt')).toBe(runGit('hash-object', 'a.txt').trim());
+
+      // Only the change time of the file reveals this change, and Git compares it in whole seconds. The kernel
+      // stamps it from a clock that can lag Date.now(), so repeat the edit until the stamp itself is in a later
+      // second than the one that the copy of the index recorded.
+      const recordedChangeTime: number = Math.floor(fs.statSync(filePath).ctimeMs / 1000);
+      for (let attempt: number = 0; ; attempt++) {
+        FileSystem.writeFile(filePath, 'A\n');
+        FileSystem.updateTimes(filePath, { accessedTime: time, modifiedTime: time });
+        if (Math.floor(fs.statSync(filePath).ctimeMs / 1000) > recordedChangeTime) {
+          break;
+        }
+        if (attempt >= 100) {
+          throw new Error('The change time of the file did not move to a later second');
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      }
+
+      const state: IDetailedRepoState = await getStateAsync();
+      expect(state.files.get('a.txt')).toBe(runGit('hash-object', 'a.txt').trim());
+    }
+  );
+
   it('copies the index again when the recorded size of a file changes', async () => {
     settleFiles();
     runGit('config', 'core.autocrlf', 'true');
