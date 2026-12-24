@@ -108,4 +108,14 @@ describe('Generated version files', () => {
       'pre-existing edits'
     );
   });
+
+  it('refuses pre-existing staged source edits rather than including them in a version commit', async () => {
+    await fs.writeFile(path.join(root, 'unrelated.ts'), 'already staged\n');
+    runGit('add', '--', 'unrelated.ts');
+
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'pre-existing staged edits'
+    );
+    expect(runGit('diff', '--cached', '--name-only')).toBe('unrelated.ts');
+  });
 });

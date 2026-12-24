@@ -1,0 +1,290 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { stripVTControlCharacters } from 'node:util';
+
+import { FileSystem, JsonFile, type IPackageJson } from '@rushstack/node-core-library';
+
+import { VersionManager } from '../../VersionManager';
+import { ChangeFiles } from '../../ChangeFiles';
+import { createVersionBumpFixture, type IVersionBumpFixture } from './PnpmVersionBumpTestRepo';
+
+describe('Versioned lockfile commands', () => {
+  const folders: string[] = [];
+
+  afterEach(() => {
+    for (const folder of folders.splice(0)) {
+      FileSystem.deleteFolder(folder);
+    }
+  });
+
+  it.each([5, 6, 9])('integrates applied version policies with native lockfile format %s', async (format) => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, format);
+    const lockfile: string = FileSystem.readFile(fixture.lockfilePath);
+    const manager: VersionManager = new VersionManager(
+      fixture.configuration,
+      'fixture@example.com',
+      fixture.configuration.versionPolicyConfiguration
+    );
+
+    await manager.ensureAsync('tools', true);
+
+    expect(FileSystem.readFile(fixture.lockfilePath)).toBe(lockfile.replace('tool: 1.0.0', 'tool: 1.0.1'));
+    expect(manager.updatedFiles).toContain(fixture.lockfilePath);
+    expect(manager.updatedFiles).toContain(fixture.statePath);
+  });
+
+  it('does not mutate lockfiles or state during a version dry run', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const lockfile: string = FileSystem.readFile(fixture.lockfilePath);
+    const state: string = FileSystem.readFile(fixture.statePath);
+    const manager: VersionManager = new VersionManager(
+      fixture.configuration,
+      'fixture@example.com',
+      fixture.configuration.versionPolicyConfiguration
+    );
+
+    await manager.ensureAsync('tools', false);
+
+    expect(FileSystem.readFile(fixture.lockfilePath)).toBe(lockfile);
+    expect(FileSystem.readFile(fixture.statePath)).toBe(state);
+    expect(manager.updatedFiles.size).toBe(0);
+    expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
+  });
+
+  it('restores generated version files when a peer cannot use the frozen resolution', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, 9, '0.9.9');
+    const lockfile: string = FileSystem.readFile(fixture.lockfilePath);
+    const state: string = FileSystem.readFile(fixture.statePath);
+    const manager: VersionManager = new VersionManager(
+      fixture.configuration,
+      'fixture@example.com',
+      fixture.configuration.versionPolicyConfiguration
+    );
+
+    await expect(manager.ensureAsync('tools', true)).rejects.toThrow('does not satisfy "1.0.1"');
+
+    expect(FileSystem.readFile(fixture.lockfilePath)).toBe(lockfile);
+    expect(FileSystem.readFile(fixture.statePath)).toBe(state);
+    expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
+    expect(JsonFile.load(path.join(fixture.folder, 'plugin/package.json')).peerDependencies.tool).toBe(
+      '1.0.0'
+    );
+    expect(await new ChangeFiles(fixture.configuration).getAllChangeFilesAsync()).toEqual([]);
+  });
+
+  it.each([
+    { command: 'version', migration: false },
+    { command: 'version', migration: true },
+    { command: 'publish', migration: true }
+  ])(
+    'automatically commits generated files without unrelated edits ($command, migration: $migration)',
+    ({ command, migration }) => {
+      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      if (migration) {
+        for (const name of ['tool', 'plugin']) {
+          const filePath: string = path.join(fixture.folder, name, 'package.json');
+          const manifest: IPackageJson = JsonFile.load(filePath);
+          manifest.version = '1.0.1';
+          if (manifest.peerDependencies) manifest.peerDependencies.tool = '1.0.1';
+          JsonFile.save(manifest, filePath);
+        }
+        const state: Record<string, string> = JsonFile.load(fixture.statePath);
+        state.packageJsonInjectedDependenciesHash = '3534ebd8fce0418d166d2af00c39855c06309dca';
+        JsonFile.save(state, fixture.statePath, { updateExistingFile: true });
+      }
+      if (command === 'publish') {
+        JsonFile.save(
+          {
+            packageName: 'plugin',
+            changes: [{ packageName: 'plugin', type: 'none', comment: '' }]
+          },
+          path.join(fixture.folder, 'common/changes/plugin/migrate.json'),
+          { ensureFolderExists: true }
+        );
+      }
+
+      const remote: string = fs.realpathSync.native(
+        fs.mkdtempSync(path.join(__dirname, 'version-bump-remote-'))
+      );
+      folders.push(remote);
+      const git = (...args: string[]): string =>
+        execFileSync('git', args, { cwd: fixture.folder, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+      git('init', '--initial-branch=main');
+      git('config', 'user.name', 'Release fixture');
+      git('config', 'user.email', 'fixture@example.com');
+      git('config', 'core.hooksPath', '.git/no-hooks');
+      git('init', '--bare', remote);
+      FileSystem.writeFile(path.join(fixture.folder, 'unrelated.txt'), 'original\n');
+      git('add', '.');
+      git('commit', '-m', 'Initial release fixture');
+      const initial: string = git('rev-parse', 'HEAD').trim();
+      git('remote', 'add', 'origin', remote);
+      git('push', '--set-upstream', 'origin', 'main');
+      FileSystem.writeFile(path.join(fixture.folder, 'unrelated.txt'), 'uncommitted user edit\n');
+
+      const result: SpawnSyncReturns<string> = spawnSync(
+        process.execPath,
+        [
+          path.resolve(__dirname, '../../../../lib-commonjs/start.js'),
+          command,
+          ...(command === 'version' ? ['--ensure-version-policy', '--version-policy', 'tools'] : ['--apply']),
+          '--target-branch',
+          'main',
+          '--ignore-git-hooks'
+        ],
+        {
+          cwd: fixture.folder,
+          encoding: 'utf8',
+          env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') },
+          timeout: 20_000
+        }
+      );
+      if (result.status !== 0) throw new Error(result.stdout + result.stderr);
+
+      const changed: string[] = git('diff', '--name-only', initial, 'origin/main').trim().split('\n');
+      expect(changed).toContain('common/config/subspaces/tests/pnpm-lock.yaml');
+      expect(changed).toContain('common/config/subspaces/tests/repo-state.json');
+      expect(changed).not.toContain('unrelated.txt');
+      if (!migration) expect(changed.some((filePath) => filePath.startsWith('common/changes/'))).toBe(true);
+      expect(git('show', 'origin/main:unrelated.txt')).toBe('original\n');
+      expect(FileSystem.readFile(path.join(fixture.folder, 'unrelated.txt'))).toBe('uncommitted user edit\n');
+      expect(git('branch', '--show-current').trim()).toBe('main');
+    },
+    30_000
+  );
+
+  it.each([
+    { command: 'version', input: 'manifest' },
+    { command: 'publish', input: 'manifest' },
+    { command: 'version', input: 'untracked-changefile' }
+  ])(
+    'rejects pre-existing $input edits before $command automatically commits anything',
+    ({ command, input }) => {
+      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      JsonFile.save(
+        {
+          packageName: 'plugin',
+          changes: [{ packageName: 'plugin', type: 'none', comment: '' }]
+        },
+        path.join(fixture.folder, 'common/changes/plugin/change.json'),
+        { ensureFolderExists: true }
+      );
+      const git = (...args: string[]): string =>
+        execFileSync('git', args, {
+          cwd: fixture.folder,
+          encoding: 'utf8',
+          stdio: ['pipe', 'pipe', 'pipe']
+        });
+      git('init', '--initial-branch=main');
+      git('config', 'user.name', 'Release fixture');
+      git('config', 'user.email', 'fixture@example.com');
+      git('config', 'core.hooksPath', '.git/no-hooks');
+      git('add', '.');
+      git('commit', '-m', 'Initial release fixture');
+      const initial: string = git('rev-parse', 'HEAD').trim();
+      const manifestPath: string = path.join(fixture.folder, 'plugin/package.json');
+      const manifest: IPackageJson = JsonFile.load(manifestPath);
+      if (input === 'manifest') {
+        manifest.description = 'uncommitted user edit';
+        JsonFile.save(manifest, manifestPath);
+      } else {
+        JsonFile.save(
+          {
+            packageName: 'plugin',
+            changes: [{ packageName: 'plugin', type: 'none', comment: '' }]
+          },
+          path.join(fixture.folder, 'common/changes/untracked/input.json'),
+          { ensureFolderExists: true }
+        );
+      }
+      const state: string = FileSystem.readFile(fixture.statePath);
+
+      const result: SpawnSyncReturns<string> = spawnSync(
+        process.execPath,
+        [
+          path.resolve(__dirname, '../../../../lib-commonjs/start.js'),
+          command,
+          ...(command === 'version' ? ['--ensure-version-policy', '--version-policy', 'tools'] : ['--apply']),
+          '--target-branch',
+          'main',
+          '--ignore-git-hooks'
+        ],
+        {
+          cwd: fixture.folder,
+          encoding: 'utf8',
+          env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') },
+          timeout: 20_000
+        }
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain('pre-existing edits');
+      expect(git('rev-parse', 'HEAD').trim()).toBe(initial);
+      expect(git('branch', '--show-current').trim()).toBe('main');
+      expect(git('diff', '--cached', '--name-only')).toBe('');
+      if (input === 'manifest') {
+        expect(JsonFile.load(manifestPath).description).toBe('uncommitted user edit');
+      } else {
+        expect(FileSystem.exists(path.join(fixture.folder, 'common/changes/untracked/input.json'))).toBe(
+          true
+        );
+      }
+      expect(JsonFile.load(manifestPath).version).toBe('1.0.0');
+      expect(FileSystem.readFile(fixture.statePath)).toBe(state);
+    },
+    30_000
+  );
+
+  it('restores an overridden version policy when its new version cannot use the frozen peers', () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, 9, '0.9.9');
+    const git = (...args: string[]): string =>
+      execFileSync('git', args, {
+        cwd: fixture.folder,
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+    git('init', '--initial-branch=main');
+    git('config', 'user.name', 'Release fixture');
+    git('config', 'user.email', 'fixture@example.com');
+    git('config', 'core.hooksPath', '.git/no-hooks');
+    git('add', '.');
+    git('commit', '-m', 'Initial release fixture');
+    const policyPath: string = fixture.configuration.versionPolicyConfigurationFilePath;
+    const originalPolicy: string = FileSystem.readFile(policyPath);
+    const state: string = FileSystem.readFile(fixture.statePath);
+    const initial: string = git('rev-parse', 'HEAD').trim();
+
+    const result: SpawnSyncReturns<string> = spawnSync(
+      process.execPath,
+      [
+        path.resolve(__dirname, '../../../../lib-commonjs/start.js'),
+        'version',
+        '--ensure-version-policy',
+        '--version-policy',
+        'tools',
+        '--override-version',
+        '2.0.0',
+        '--target-branch',
+        'main',
+        '--ignore-git-hooks'
+      ],
+      {
+        cwd: fixture.folder,
+        encoding: 'utf8',
+        env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') },
+        timeout: 20_000
+      }
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(stripVTControlCharacters(result.stdout + result.stderr)).toMatch(/does not satisfy\s+"2\.0\.0"/);
+    expect(FileSystem.readFile(policyPath)).toBe(originalPolicy);
+    expect(FileSystem.readFile(fixture.statePath)).toBe(state);
+    expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
+    expect(git('rev-parse', 'HEAD').trim()).toBe(initial);
+  }, 30_000);
+});

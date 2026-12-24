@@ -47,7 +47,14 @@ export class PublishGit {
     }
     const configFolder: string = path.dirname(configuration.commonRushConfigFolder) + path.sep;
     const gitRoot: string = git.getGitInfo()?.root ?? configuration.rushJsonFolder;
-    for (const filePath of await git.getUncommittedChangesAsync(true)) {
+    for (const entry of await git.getGitStatusAsync(true)) {
+      const filePath: string = entry.path;
+      if ('stagedChangeType' in entry && entry.stagedChangeType !== undefined) {
+        throw new Error(
+          `Cannot automatically commit version changes with pre-existing staged edits to "${filePath}". ` +
+            'Commit or unstage those changes before using --target-branch.'
+        );
+      }
       const absolute: string = path.resolve(gitRoot, filePath);
       if (
         managed.has(absolute) ||
