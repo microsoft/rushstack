@@ -137,24 +137,39 @@ also performs a full scan; a nonempty array processes only those inputs. Neither
 `runWatcherAsync()` owns a standalone watcher and removes outputs when it observes an unlink.
 
 For hosts such as Heft that already own the watcher, use `reconcileTypingsAsync()` with a **complete
-snapshot** of current inputs and a persistent state file unique to this generator:
+snapshot** of current inputs and a persistent state file unique to this generator. Keep the pending
+change set outside the task's run callback, and clear it only after a successful reconciliation:
 
 ```TypeScript
-const files = await watchGlobAsync(generator.inputFileGlob, {
-  cwd: generator.sourceFolderPath,
-  ignore: [...generator.ignoredFileGlobs],
-  absolute: false
-});
+const pendingChanges: Set<string> = new Set();
 
-await generator.reconcileTypingsAsync({
-  inputFilePaths: [...files.keys()],
-  changedFilePaths: [...files].filter(([, state]) => state.changed).map(([file]) => file),
-  stateFilePath: `${taskSession.tempFolderPath}/asset-typings.json`
-});
+async function runIncrementalAsync(): Promise<void> {
+  const files = await watchGlobAsync(generator.inputFileGlob, {
+    cwd: generator.sourceFolderPath,
+    ignore: [...generator.ignoredFileGlobs],
+    absolute: false
+  });
+  for (const [file, state] of files) {
+    if (state.changed) {
+      pendingChanges.add(file);
+    }
+  }
+
+  await generator.reconcileTypingsAsync({
+    inputFilePaths: [...files.keys()],
+    changedFilePaths: [...pendingChanges],
+    stateFilePath: `${taskSession.tempFolderPath}/asset-typings.json`
+  });
+  pendingChanges.clear();
+}
 ```
 
 - Omit `changedFilePaths` to reprocess all current inputs. An empty changed list does **not** scan or
   re-emit unchanged, complete outputs, even after restarting the generator.
+- Retain and replay changed paths until reconciliation succeeds, even if the host resets its change
+  flags after a failed run. Validation or an initial state-save failure can occur before pending work
+  is recorded. Alternatively, omit `changedFilePaths` after any rejection. If a restart loses the
+  host's change history, omit it on the first call after restarting.
 - An empty `inputFilePaths` snapshot removes this generator's recorded outputs, including the last
   declaration, maps, secondary copies and companions. Never pass a partial batch as this snapshot.
 - New inputs, missing confirmed outputs and failed or interrupted inputs are processed even if the
@@ -164,6 +179,8 @@ await generator.reconcileTypingsAsync({
   within a snapshot for portability, even on a case-sensitive filesystem.
 - Output paths must be exclusively owned by this generator. Separate state files do not detect or
   coordinate overlapping writers. Do not overlap calls or use another emission API on the same outputs.
+  Built-in map paths are claimed only when maps are enabled; explicitly listed map companions remain
+  parser-owned. Disabling maps retires only maps recorded by earlier reconciliation.
 - The state file must be absolute. Keep it alongside cached outputs with the same relative folder
   layout; outputs must be on the same volume. Companion paths must be absolute, but can be outside
   the generated typings folders. No output may be under `srcFolder` or overwrite the state file or its
@@ -192,8 +209,8 @@ It cannot discover declarations for inputs removed before an ownership file exis
 remove only the adapter's known legacy outputs once, or reconcile them with its previous configuration.
 Never empty a folder shared with another generator.
 
-Mapping and output-folder changes are reconciled using recorded paths. After changing parser behavior,
-the source root or other content options (including map generation), omit `changedFilePaths` to force
+Mapping, map-generation and output-folder changes are reconciled using the recorded output layout.
+After changing parser behavior, the source root or other content options, omit `changedFilePaths` to force
 regeneration. If the state is deliberately removed, clean the owner's obsolete outputs at the same time.
 
 ## `StringValuesTypingsGenerator`

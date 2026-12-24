@@ -22,6 +22,7 @@ import {
 interface IReconcileInputPlan {
   typingsFilePaths: string[];
   outputFilePaths: string[];
+  additionalOutputFilePaths: ReadonlySet<string>;
 }
 
 /**
@@ -88,6 +89,7 @@ export interface ITypingsGeneratorReconcileOptions {
    * Paths changed since the preceding successful call, relative to `srcFolder` or absolute.
    * May include registered dependencies outside the input snapshot. Omit to process all inputs;
    * an empty array processes only new, incomplete, or pending inputs and removals.
+   * Retain and replay changed paths after rejection, or omit this option on the next call.
    */
   changedFilePaths?: readonly string[];
 
@@ -305,13 +307,20 @@ export class TypingsGenerator<TFileContents = string> {
     const state: Map<string, ITypingsGeneratorInputState> = loadedState ?? new Map();
     const plans: Map<string, IReconcileInputPlan> = new Map();
     const owners: Map<string, string> = new Map();
+    const caseInsensitivePaths: boolean = process.platform === 'win32';
+
+    function getPathKey(file: string): string {
+      return caseInsensitivePaths ? file.toLowerCase() : file;
+    }
 
     function validateOutput(output: string): void {
       const key: string = output.toLowerCase();
       if (
-        key === statePath.toLowerCase() ||
-        key === `${statePath}.tmp`.toLowerCase() ||
-        Path.isUnderOrEqual(key, sourceFolder.toLowerCase())
+        [statePath, `${statePath}.tmp`, sourceFolder].some(
+          (reserved) =>
+            Path.isUnderOrEqual(key, reserved.toLowerCase()) ||
+            Path.isUnderOrEqual(reserved.toLowerCase(), key)
+        )
       ) {
         throw new Error(`Output "${output}" overlaps a source or typings state file`);
       }
@@ -332,12 +341,15 @@ export class TypingsGenerator<TFileContents = string> {
         throw new Error('Reconciliation requires absolute additional output paths');
       }
 
+      const additionalOutputFilePaths: Set<string> = new Set(
+        additional.map((file) => Path.convertToSlashes(path.resolve(file)))
+      );
       const outputFilePaths: string[] = [
-        ...new Set(
-          [...typingsFilePaths, ...typingsFilePaths.map((file) => `${file}.map`), ...additional].map((file) =>
-            Path.convertToSlashes(path.resolve(file))
-          )
-        )
+        ...new Set([
+          ...typingsFilePaths,
+          ...(this._options.generateDeclarationMaps ? typingsFilePaths.map((file) => `${file}.map`) : []),
+          ...additionalOutputFilePaths
+        ])
       ];
       for (const output of outputFilePaths) {
         validateOutput(output);
@@ -350,22 +362,38 @@ export class TypingsGenerator<TFileContents = string> {
         owners.set(key, relativePath);
       }
 
-      plans.set(relativePath, { typingsFilePaths, outputFilePaths });
+      plans.set(relativePath, { typingsFilePaths, outputFilePaths, additionalOutputFilePaths });
+    }
+
+    for (const [output, owner] of owners) {
+      let parent: string = path.posix.dirname(output);
+      while (parent !== '.' && parent !== '/') {
+        const parentOwner: string | undefined = owners.get(parent);
+        if (parentOwner !== undefined) {
+          throw new Error(
+            `Inputs "${parentOwner}" and "${owner}" have a file/directory output conflict: "${parent}" and "${output}"`
+          );
+        }
+
+        parent = path.posix.dirname(parent);
+      }
     }
 
     const selected: Set<string> = new Set();
     const removed: string[] = [...state.keys()].filter((input) => !inputs.has(input));
+    const removedPaths: Set<string> = new Set(removed.map((input) => getPathKey(`${sourceFolder}/${input}`)));
     const consumers: Map<string, Set<string>> = new Map();
-    for (const [relativePath, { outputs, dependencies, pending }] of state) {
-      for (const output of [...outputs, ...(pending ?? [])]) {
+    for (const [relativePath, { outputs, dependencies, pending, plannedOutputs }] of state) {
+      for (const output of [...outputs, ...(pending ?? []), ...(plannedOutputs ?? [])]) {
         validateOutput(output);
       }
 
       for (const dependency of dependencies) {
-        let dependencyConsumers: Set<string> | undefined = consumers.get(dependency);
+        const key: string = getPathKey(dependency);
+        let dependencyConsumers: Set<string> | undefined = consumers.get(key);
         if (!dependencyConsumers) {
           dependencyConsumers = new Set();
-          consumers.set(dependency, dependencyConsumers);
+          consumers.set(key, dependencyConsumers);
         }
 
         dependencyConsumers.add(relativePath);
@@ -374,48 +402,73 @@ export class TypingsGenerator<TFileContents = string> {
 
     for (const [relativePath, plan] of plans) {
       const previous: ITypingsGeneratorInputState | undefined = state.get(relativePath);
-      const existing: boolean[] = await Promise.all(
-        plan.typingsFilePaths.map((file) => FileSystem.existsAsync(file))
-      );
       if (
-        !loadedState ||
         !previous ||
         previous.pending ||
         changedFilePaths === undefined ||
-        previous.outputs.some((output) => !plan.outputFilePaths.includes(output)) ||
-        (existing.some(Boolean) && !existing.every(Boolean)) ||
-        !(await Promise.all(previous.outputs.map((output) => FileSystem.existsAsync(output)))).every(Boolean)
+        !previous.plannedOutputs ||
+        previous.plannedOutputs.length !== plan.outputFilePaths.length ||
+        previous.plannedOutputs.some((output) => !plan.outputFilePaths.includes(output))
       ) {
         selected.add(relativePath);
       }
     }
 
     const inputByAbsolutePath: Map<string, string> = new Map(
-      [...inputs].map((input) => [`${sourceFolder}/${input}`, input])
+      [...inputs].map((input) => [getPathKey(`${sourceFolder}/${input}`), input])
     );
-    const changed: Set<string> = new Set(
-      [...(changedFilePaths ?? []), ...removed, ...selected].map((file) =>
-        Path.convertToSlashes(path.resolve(sourceFolder, Path.convertToSlashes(file)))
-      )
-    );
-    for (const file of changed) {
-      const input: string | undefined = inputByAbsolutePath.get(file);
-      if (input !== undefined) {
-        selected.add(input);
-      }
-
-      const dependentInputs: Set<string> | undefined = consumers.get(file);
-      if (dependentInputs) {
-        for (const consumer of dependentInputs) {
-          changed.add(`${sourceFolder}/${consumer}`);
+    const terminal: ITerminal = this.terminal;
+    function expandChanges(changes: Iterable<string>): void {
+      const changed: Set<string> = new Set(
+        [...changes].map((file) =>
+          getPathKey(Path.convertToSlashes(path.resolve(sourceFolder, Path.convertToSlashes(file))))
+        )
+      );
+      for (const file of changed) {
+        const input: string | undefined = inputByAbsolutePath.get(file);
+        if (input !== undefined) {
+          selected.add(input);
         }
-      } else if (
-        input === undefined &&
-        !removed.some((removedInput) => `${sourceFolder}/${removedInput}` === file)
-      ) {
-        this.terminal.writeVerboseLine(`Ignoring unregistered typings dependency change "${file}"`);
+
+        const dependentInputs: Set<string> | undefined = consumers.get(file);
+        if (dependentInputs) {
+          for (const consumer of dependentInputs) {
+            changed.add(getPathKey(`${sourceFolder}/${consumer}`));
+          }
+        } else if (input === undefined && !removedPaths.has(file)) {
+          terminal.writeVerboseLine(`Ignoring unregistered typings dependency change "${file}"`);
+        }
       }
     }
+
+    expandChanges([...(changedFilePaths ?? []), ...removed, ...selected]);
+    await Async.forEachAsync(
+      plans,
+      async ([relativePath, { typingsFilePaths }]) => {
+        if (selected.has(relativePath)) {
+          return;
+        }
+
+        const { outputs }: ITypingsGeneratorInputState = state.get(relativePath)!;
+        const existing: Set<string> = new Set();
+        await Promise.all(
+          [...new Set([...typingsFilePaths, ...outputs])].map(async (file) => {
+            if (await FileSystem.existsAsync(file)) {
+              existing.add(file);
+            }
+          })
+        );
+        if (
+          outputs.some((file) => !existing.has(file)) ||
+          (typingsFilePaths.some((file) => existing.has(file)) &&
+            !typingsFilePaths.every((file) => existing.has(file)))
+        ) {
+          selected.add(relativePath);
+        }
+      },
+      { concurrency: 20 }
+    );
+    expandChanges(selected);
 
     if (selected.size === 0 && removed.length === 0) {
       return;
@@ -465,7 +518,7 @@ export class TypingsGenerator<TFileContents = string> {
       selected,
       async (relativePath) => {
         const entry: ITypingsGeneratorInputState = state.get(relativePath)!;
-        const { typingsFilePaths, outputFilePaths } = plans.get(relativePath)!;
+        const { typingsFilePaths, outputFilePaths, additionalOutputFilePaths } = plans.get(relativePath)!;
         const resolvedPath: string = path.resolve(sourceFolder, relativePath);
         // Old paths have been removed. Retaining them here could delete another input's swapped output on retry.
         entry.pending = outputFilePaths;
@@ -475,10 +528,10 @@ export class TypingsGenerator<TFileContents = string> {
             resolvedPath,
             typingsFilePaths
           );
-          if (emitted) {
+          if (emitted && this._options.generateDeclarationMaps) {
             for (const typingsPath of typingsFilePaths) {
               const mapPath: string = `${typingsPath}.map`;
-              if (!emitted.includes(mapPath)) {
+              if (!emitted.includes(mapPath) && !additionalOutputFilePaths.has(mapPath)) {
                 await FileSystem.deleteFileAsync(mapPath);
               }
             }
@@ -505,6 +558,7 @@ export class TypingsGenerator<TFileContents = string> {
           const dependencies: string[] = [...(this.#dependenciesOfFile.get(resolvedPath) ?? [])];
           state.set(relativePath, {
             outputs: [...existing],
+            plannedOutputs: outputFilePaths,
             dependencies: emitted ? dependencies : [...new Set([...entry.dependencies, ...dependencies])]
           });
         } catch (error) {

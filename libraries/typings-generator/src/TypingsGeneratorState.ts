@@ -10,6 +10,7 @@ export interface ITypingsGeneratorInputState {
   outputs: string[];
   dependencies: string[];
   pending?: string[];
+  plannedOutputs?: string[];
 }
 
 interface ISerializedState {
@@ -32,7 +33,8 @@ const STATE_SCHEMA: JsonSchema = JsonSchema.fromLoadedObject({
         properties: {
           outputs: { type: 'array', items: { type: 'string', minLength: 1 } },
           dependencies: { type: 'array', items: { type: 'string' } },
-          pending: { type: 'array', items: { type: 'string', minLength: 1 } }
+          pending: { type: 'array', items: { type: 'string', minLength: 1 } },
+          plannedOutputs: { type: 'array', items: { type: 'string', minLength: 1 } }
         }
       }
     }
@@ -87,7 +89,9 @@ export async function loadTypingsGeneratorStateAsync(
     return Path.convertToSlashes(path.resolve(stateFolder, relativePath));
   }
 
-  for (const [relativePath, { outputs, dependencies, pending }] of Object.entries(serialized.inputs)) {
+  for (const [relativePath, { outputs, dependencies, pending, plannedOutputs }] of Object.entries(
+    serialized.inputs
+  )) {
     if (normalizeInputFilePath(relativePath) !== relativePath) {
       throw new Error(`Invalid input path "${relativePath}" in typings state "${stateFilePath}"`);
     }
@@ -97,7 +101,8 @@ export async function loadTypingsGeneratorStateAsync(
       dependencies: dependencies.map((dependency) =>
         Path.convertToSlashes(path.resolve(sourceFolderPath, dependency))
       ),
-      ...(pending ? { pending: pending.map(resolveOutput) } : {})
+      ...(pending ? { pending: pending.map(resolveOutput) } : {}),
+      ...(plannedOutputs ? { plannedOutputs: plannedOutputs.map(resolveOutput) } : {})
     });
   }
 
@@ -111,8 +116,8 @@ export async function saveTypingsGeneratorStateAsync(
 ): Promise<void> {
   const stateFolder: string = path.dirname(stateFilePath);
   const serializedInputs: Map<string, ITypingsGeneratorInputState> = new Map();
-  for (const [relativePath, { outputs, dependencies, pending }] of [...inputs].sort(([a], [b]) =>
-    a < b ? -1 : a > b ? 1 : 0
+  for (const [relativePath, { outputs, dependencies, pending, plannedOutputs }] of [...inputs].sort(
+    ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)
   )) {
     serializedInputs.set(relativePath, {
       outputs: outputs.map((output) => getRelativeOutputPath(output, stateFolder)).sort(),
@@ -121,6 +126,11 @@ export async function saveTypingsGeneratorStateAsync(
         .sort(),
       ...(pending
         ? { pending: pending.map((output) => getRelativeOutputPath(output, stateFolder)).sort() }
+        : {}),
+      ...(plannedOutputs
+        ? {
+            plannedOutputs: plannedOutputs.map((output) => getRelativeOutputPath(output, stateFolder)).sort()
+          }
         : {})
     });
   }

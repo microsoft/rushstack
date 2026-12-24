@@ -23,6 +23,7 @@ const BUILD_FOLDER: string = `${TEST_FOLDER}/build`;
 const INPUT: string = 'nested/diagram.svg';
 const RENAMED: string = 'nested/renamed.svg';
 const OTHER: string = 'nested/other.svg';
+const PLATFORM_DESCRIPTOR: PropertyDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
 
 type IOptions = ITypingsGeneratorOptionsWithCustomReadFile<string | IGeneratedTypings | undefined, false>;
 
@@ -37,6 +38,7 @@ describe(TypingsGenerator.name, () => {
   });
 
   afterEach(() => {
+    Object.defineProperty(process, 'platform', PLATFORM_DESCRIPTOR);
     jest.restoreAllMocks();
   });
 
@@ -210,6 +212,123 @@ describe(TypingsGenerator.name, () => {
     ).resolves.toBe(false);
   });
 
+  it('leaves unowned declaration maps untouched when built-in maps are disabled', async () => {
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      generateDeclarationMaps: false,
+      parseAndGenerateTypings: () => 'export {};'
+    });
+    const maps: string[] = [
+      `${BUILD_FOLDER}/out/${INPUT}.d.ts.map`,
+      `${BUILD_FOLDER}/deep/secondary/${INPUT}.d.ts.map`
+    ];
+    for (const map of maps) {
+      await FileSystem.writeFileAsync(map, 'another generator owns this map', {
+        ensureFolderExists: true
+      });
+    }
+
+    const before: unknown[] = await snapshotAsync(maps);
+    await generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+    await expect(snapshotAsync(maps)).resolves.toEqual(before);
+    await generator.reconcileTypingsAsync({
+      inputFilePaths: [],
+      changedFilePaths: [],
+      stateFilePath: statePath()
+    });
+    await expect(snapshotAsync(maps)).resolves.toEqual(before);
+  });
+
+  it.each([false, true])(
+    'preserves explicit map companions with generateDeclarationMaps=%s',
+    async (generateDeclarationMaps) => {
+      const map: string = `${BUILD_FOLDER}/out/${INPUT}.d.ts.map`;
+      const generator: TypingsGenerator<false> = createGenerator('', {
+        generateDeclarationMaps,
+        getAdditionalOutputFiles: () => [map],
+        // eslint-disable-next-line @typescript-eslint/naming-convention
+        parseAndGenerateTypings: async () => {
+          await FileSystem.writeFileAsync(map, 'parser-generated companion map', {
+            ensureFolderExists: true
+          });
+          return 'export {};';
+        }
+      });
+      await generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+      await expect(FileSystem.readFileAsync(map)).resolves.toBe('parser-generated companion map');
+      await generator.reconcileTypingsAsync({
+        inputFilePaths: [],
+        changedFilePaths: [],
+        stateFilePath: statePath()
+      });
+      await expect(FileSystem.existsAsync(map)).resolves.toBe(false);
+    }
+  );
+
+  it('refreshes and records a newly added pre-populated output folder without repeated optional-map emission', async () => {
+    const parser: jest.Mock = jest.fn(() => 'export {};');
+    await createGenerator('', {
+      secondaryGeneratedTsFolders: [],
+      parseAndGenerateTypings: parser
+    }).reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+    const addedFolder: string = `${BUILD_FOLDER}/added`;
+    const addedDeclaration: string = `${addedFolder}/${INPUT}.d.ts`;
+    await FileSystem.writeFileAsync(addedDeclaration, 'stale pre-populated declaration', {
+      ensureFolderExists: true
+    });
+    parser.mockClear();
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      secondaryGeneratedTsFolders: [addedFolder],
+      parseAndGenerateTypings: parser
+    });
+    const options = { inputFilePaths: [INPUT], changedFilePaths: [], stateFilePath: statePath() };
+    await generator.reconcileTypingsAsync(options);
+    expect(parser).toHaveBeenCalledTimes(1);
+    await expect(FileSystem.readFileAsync(addedDeclaration)).resolves.toContain('export {};');
+    await generator.reconcileTypingsAsync(options);
+    expect(parser).toHaveBeenCalledTimes(1);
+    await generator.reconcileTypingsAsync({ ...options, inputFilePaths: [] });
+    await expect(FileSystem.existsAsync(addedDeclaration)).resolves.toBe(false);
+  });
+
+  it('short-circuits filesystem preflight checks when all inputs are explicitly selected', async () => {
+    const exists: jest.SpyInstance = jest.spyOn(FileSystem, 'existsAsync');
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      parseAndGenerateTypings: () => {
+        expect(exists).not.toHaveBeenCalled();
+        return 'export {};';
+      }
+    });
+    await generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+  });
+
+  it('checks unchanged inputs concurrently with bounded preflight work', async () => {
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      getAdditionalOutputFiles: () => [],
+      parseAndGenerateTypings: () => 'export {};'
+    });
+    const options = {
+      inputFilePaths: [INPUT, OTHER, RENAMED],
+      changedFilePaths: [],
+      stateFilePath: statePath()
+    };
+    await generator.reconcileTypingsAsync(options);
+    let active: number = 0;
+    let maximum: number = 0;
+    const existsAsync: typeof FileSystem.existsAsync = FileSystem.existsAsync;
+    jest.spyOn(FileSystem, 'existsAsync').mockImplementation(async (file) => {
+      active++;
+      maximum = Math.max(maximum, active);
+      const exists: boolean = await existsAsync(file);
+      active--;
+      return exists;
+    });
+    await generator.reconcileTypingsAsync(options);
+    expect(maximum).toBeGreaterThan(1);
+    expect(maximum).toBeLessThanOrEqual(20);
+  });
+
   it('cleans pending outputs after an interrupted first emission and a rename on restart', async () => {
     const generator: TypingsGenerator<false> = createGenerator('.sized', {
       // eslint-disable-next-line @typescript-eslint/naming-convention
@@ -378,6 +497,49 @@ describe(TypingsGenerator.name, () => {
     await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/${INPUT}.d.ts`)).resolves.toBe(false);
   });
 
+  it('matches differently cased Windows input and dependency changes after restarting', async () => {
+    const dependency: string = path.resolve(SOURCE_FOLDER, '../shared.txt');
+    function createDependentGenerator(): TypingsGenerator<false> {
+      const generator: TypingsGenerator<false> = createGenerator('', {
+        parseAndGenerateTypings: (contents, file, input) => {
+          calls.push(input);
+          generator.registerDependency(file, input === INPUT ? dependency : INPUT);
+          return 'export {};';
+        }
+      });
+      return generator;
+    }
+
+    await createDependentGenerator().reconcileTypingsAsync({
+      inputFilePaths: [INPUT, OTHER],
+      stateFilePath: statePath()
+    });
+    Object.defineProperty(process, 'platform', { ...PLATFORM_DESCRIPTOR, value: 'win32' });
+    const restarted: TypingsGenerator<false> = createDependentGenerator();
+    for (const changed of [`${SOURCE_FOLDER}/${INPUT}`, dependency]) {
+      calls = [];
+      await restarted.reconcileTypingsAsync({
+        inputFilePaths: [INPUT, OTHER],
+        changedFilePaths: [changed.toUpperCase()],
+        stateFilePath: statePath()
+      });
+      expect(calls.sort()).toEqual([INPUT, OTHER].sort());
+    }
+  });
+
+  it('keeps POSIX input change lookup case-sensitive', async () => {
+    const generator: TypingsGenerator<false> = createGenerator();
+    await generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+    Object.defineProperty(process, 'platform', { ...PLATFORM_DESCRIPTOR, value: 'linux' });
+    calls = [];
+    await generator.reconcileTypingsAsync({
+      inputFilePaths: [INPUT],
+      changedFilePaths: [`${SOURCE_FOLDER}/${INPUT}`.toUpperCase()],
+      stateFilePath: statePath()
+    });
+    expect(calls).toEqual([]);
+  });
+
   it('preserves skipped outputs but rejects a skip that leaves a declaration missing', async () => {
     await createGenerator().reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
     const generator: TypingsGenerator<false> = createGenerator('', {
@@ -473,6 +635,24 @@ describe(TypingsGenerator.name, () => {
 
     await expect(FileSystem.existsAsync(BUILD_FOLDER)).resolves.toBe(false);
   });
+
+  it.each([false, true])(
+    'rejects ancestor/descendant output conflicts before saving ownership (companion=%s)',
+    async (companion) => {
+      const generator: TypingsGenerator<false> = createGenerator('', {
+        getTypingsRelativePath: (input) => (input === INPUT ? 'a.d.ts' : 'a.d.ts/b.d.ts'),
+        getAdditionalOutputFiles: companion ? () => [`${BUILD_FOLDER}/out/a.d.ts/companion.js`] : () => []
+      });
+      await expect(
+        generator.reconcileTypingsAsync({
+          inputFilePaths: companion ? [INPUT] : [INPUT, OTHER],
+          stateFilePath: statePath()
+        })
+      ).rejects.toThrow('file/directory');
+      await expect(FileSystem.existsAsync(BUILD_FOLDER)).resolves.toBe(false);
+      expect(calls).toEqual([]);
+    }
+  );
 
   it('rejects corrupt state instead of abandoning its ownership records', async () => {
     await FileSystem.writeFileAsync(statePath(), '{"version": 999, "inputs": {}}', {
