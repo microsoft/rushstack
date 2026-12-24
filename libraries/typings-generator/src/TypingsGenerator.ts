@@ -312,15 +312,15 @@ export class TypingsGenerator<TFileContents = string> {
   }
 
   #getOutputFilePathsWithoutCheck(relativePath: string): string[] {
-    const typingsFilePaths: Iterable<string> = this.#getTypingsFilePaths(relativePath);
+    const typingsFilePaths: string[] = [...this.#getTypingsFilePaths(relativePath)];
+    const mapFilePaths: string[] = this._options.generateDeclarationMaps
+      ? typingsFilePaths.map((file) => `${file}.map`)
+      : [];
     const additionalPaths: string[] | undefined = this._options.getAdditionalOutputFiles?.(relativePath);
-    return additionalPaths ? [...typingsFilePaths, ...additionalPaths] : Array.from(typingsFilePaths);
+    return [...typingsFilePaths, ...mapFilePaths, ...(additionalPaths ?? [])];
   }
 
-  async #reprocessFilesAsync(
-    relativePaths: Iterable<string>,
-    checkFilePaths: boolean
-  ): Promise<void> {
+  async #reprocessFilesAsync(relativePaths: Iterable<string>, checkFilePaths: boolean): Promise<void> {
     // Build a queue of resolved paths
     const toProcess: Set<string> = new Set();
     for (const rawPath of relativePaths) {

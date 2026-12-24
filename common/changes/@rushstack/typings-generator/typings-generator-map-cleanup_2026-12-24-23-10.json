@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/typings-generator",
+      "comment": "Include possible declaration maps in output enumeration so standalone watcher unlink cleanup removes maps alongside declarations.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/typings-generator"
+}
