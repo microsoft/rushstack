@@ -87,6 +87,9 @@ Standalone watching serializes batches with unlink cleanup, preserving other own
 while removing the deleted input's exclusive companions. Do not call generation methods concurrently
 with a running standalone watcher. These checks do not provide cross-process ownership or legacy
 restart reconciliation.
+Mapped standalone watching conservatively preserves paths shared under case-insensitive comparison.
+A case-only rename on a case-sensitive filesystem can therefore leave an old declaration behind;
+use snapshot reconciliation when complete cleanup across renames and restarts is required.
 
 For example:
 
