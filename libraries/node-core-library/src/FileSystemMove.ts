@@ -191,7 +191,7 @@ function _replaceDanglingDestinationSync(
   destinationPath: string,
   expectedStatistics: fs.BigIntStats
 ): void {
-  const stagingPath: string = fs.mkdtempSync(`${nodeJsPath.dirname(destinationPath)}/.rush-move-`);
+  const stagingPath: string = fs.mkdtempSync(`${_getDestinationParentPath(destinationPath)}/.rush-move-`);
   const copiedPath: string = `${stagingPath}/copy`;
   const backupPath: string = `${stagingPath}/previous`;
   let destinationClaimed: boolean = false;
@@ -217,11 +217,11 @@ function _replaceDanglingDestinationSync(
     if (_tryGetStatisticsSync(_getLinkTargetPath(destinationPath, linkTarget), true)) {
       throw new Error('dest already exists.');
     }
-    fs.linkSync(copiedPath, destinationPath);
+    _createExclusiveEntrySync(copiedPath, destinationPath);
   } catch (error) {
     if (destinationClaimed) {
       try {
-        fs.linkSync(backupPath, destinationPath);
+        _createExclusiveEntrySync(backupPath, destinationPath);
       } catch (restoreError) {
         preserveStaging = true;
         throw _createPreservedDestinationError(error, restoreError, backupPath);
@@ -240,7 +240,9 @@ async function _replaceDanglingDestinationAsync(
   destinationPath: string,
   expectedStatistics: fs.BigIntStats
 ): Promise<void> {
-  const stagingPath: string = await fsPromises.mkdtemp(`${nodeJsPath.dirname(destinationPath)}/.rush-move-`);
+  const stagingPath: string = await fsPromises.mkdtemp(
+    `${_getDestinationParentPath(destinationPath)}/.rush-move-`
+  );
   const copiedPath: string = `${stagingPath}/copy`;
   const backupPath: string = `${stagingPath}/previous`;
   let destinationClaimed: boolean = false;
@@ -271,11 +273,11 @@ async function _replaceDanglingDestinationAsync(
     if (claimedTargetStatistics) {
       throw new Error('dest already exists.');
     }
-    await fsPromises.link(copiedPath, destinationPath);
+    await _createExclusiveEntryAsync(copiedPath, destinationPath);
   } catch (error) {
     if (destinationClaimed) {
       try {
-        await fsPromises.link(backupPath, destinationPath);
+        await _createExclusiveEntryAsync(backupPath, destinationPath);
       } catch (restoreError) {
         preserveStaging = true;
         throw _createPreservedDestinationError(error, restoreError, backupPath);
@@ -289,10 +291,40 @@ async function _replaceDanglingDestinationAsync(
   }
 }
 
+function _createExclusiveEntrySync(sourcePath: string, destinationPath: string): void {
+  // macOS link() follows source symlinks instead of linking the entry itself.
+  if (process.platform === 'darwin') {
+    const statistics: fs.Stats = FileSystem.getLinkStatistics(sourcePath);
+    if (statistics.isSymbolicLink()) {
+      fs.symlinkSync(FileSystem.readLink(sourcePath), destinationPath);
+      return;
+    }
+  }
+  fs.linkSync(sourcePath, destinationPath);
+}
+
+async function _createExclusiveEntryAsync(sourcePath: string, destinationPath: string): Promise<void> {
+  if (process.platform === 'darwin') {
+    const statistics: fs.Stats = await FileSystem.getLinkStatisticsAsync(sourcePath);
+    if (statistics.isSymbolicLink()) {
+      const linkTarget: string = await FileSystem.readLinkAsync(sourcePath);
+      await fsPromises.symlink(linkTarget, destinationPath);
+      return;
+    }
+  }
+  await fsPromises.link(sourcePath, destinationPath);
+}
+
+function _getDestinationParentPath(destinationPath: string): string {
+  return nodeJsPath.dirname(
+    process.platform === 'win32' ? nodeJsPath.resolve(destinationPath) : destinationPath
+  );
+}
+
 function _getLinkTargetPath(destinationPath: string, linkTarget: string): string {
   return nodeJsPath.isAbsolute(linkTarget)
     ? linkTarget
-    : `${nodeJsPath.dirname(destinationPath)}/${linkTarget}`;
+    : `${_getDestinationParentPath(destinationPath)}/${linkTarget}`;
 }
 
 function _createPreservedDestinationError(

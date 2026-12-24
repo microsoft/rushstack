@@ -553,7 +553,8 @@ export class FileSystem {
    *
    * @remarks
    * Cross-device replacement of a dangling destination with `overwrite: false` stages the copy and
-   * publishes it using an exclusive hard link. If a concurrent writer prevents rollback, the move
+   * publishes it exclusively using a hard link, or a new symlink for symbolic entries on macOS.
+   * If a concurrent writer prevents rollback, the move
    * throws an `AggregateError` identifying the preserved destination entry's recovery path.
    */
   public static move(options: IFileSystemMoveOptions): void {

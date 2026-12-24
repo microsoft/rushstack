@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 
 import { Async } from '../Async';
 import {
@@ -106,6 +107,27 @@ function mockCrossDeviceRename(
     jest.spyOn(fsPromises, 'rename').mockImplementationOnce(async () => failRename());
   } else {
     jest.spyOn(fs, 'renameSync').mockImplementationOnce(failRename);
+  }
+}
+
+function simulateDarwinHardLinks(isAsync: boolean): void {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  if (isAsync) {
+    const linkAsync: typeof fsPromises.link = fsPromises.link;
+    jest.spyOn(fsPromises, 'link').mockImplementation(async (source, destination) => {
+      const statistics: fs.Stats = await fsPromises.lstat(source);
+      let target: fs.PathLike = source;
+      if (statistics.isSymbolicLink()) {
+        target = await fsPromises.realpath(source);
+      }
+      await linkAsync(target, destination);
+    });
+  } else {
+    const link: typeof fs.linkSync = fs.linkSync;
+    jest.spyOn(fs, 'linkSync').mockImplementation((source, destination) => {
+      const target: fs.PathLike = fs.lstatSync(source).isSymbolicLink() ? fs.realpathSync(source) : source;
+      link(target, destination);
+    });
   }
 }
 
@@ -349,6 +371,7 @@ describe(FileSystem.name, () => {
   describe.each(moveOperations)('$operationName', ({ operationName, isAsync, runAsync }) => {
     const tempDir: string = `${testTempFolder}/${operationName}`;
     const fixturePath: string = `${__dirname}/test-data/example-package/package.json`;
+    const platformDescriptor: PropertyDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
 
     beforeEach(() => {
       FileSystem.ensureFolder(tempDir);
@@ -356,6 +379,7 @@ describe(FileSystem.name, () => {
 
     afterEach(() => {
       jest.restoreAllMocks();
+      Object.defineProperty(process, 'platform', platformDescriptor);
       FileSystem.deleteFolder(tempDir);
     });
 
@@ -526,6 +550,171 @@ describe(FileSystem.name, () => {
       expect(FileSystem.readFile(sourcePath)).toBe(FileSystem.readFile(fixturePath));
       expect(FileSystem.readFolderItemNames(tempDir).sort()).toEqual(['destination', 'source.json']);
     });
+
+    testFileSymlinks('restores a dangling link when Darwin hard links follow symlinks', async () => {
+      const sourcePath: string = `${tempDir}/source.json`;
+      const destinationPath: string = `${tempDir}/destination`;
+      const publicationError: Error = new Error('injected publication failure');
+      FileSystem.copyFile({ sourcePath: fixturePath, destinationPath: sourcePath });
+      fs.symlinkSync('missing.json', destinationPath);
+      mockCrossDeviceRename(isAsync, sourcePath, destinationPath);
+      simulateDarwinHardLinks(isAsync);
+      if (isAsync) {
+        jest.spyOn(fsPromises, 'link').mockRejectedValueOnce(publicationError);
+      } else {
+        jest.spyOn(fs, 'linkSync').mockImplementationOnce(() => {
+          throw publicationError;
+        });
+      }
+
+      await expect(runAsync({ sourcePath, destinationPath, overwrite: false })).rejects.toBe(
+        publicationError
+      );
+
+      expect(FileSystem.readLink(destinationPath)).toBe('missing.json');
+      expect(FileSystem.readFile(sourcePath)).toBe(FileSystem.readFile(fixturePath));
+      expect(FileSystem.readFolderItemNames(tempDir).sort()).toEqual(['destination', 'source.json']);
+    });
+
+    testFileSymlinks('publishes the source symlink itself with Darwin hard-link semantics', async () => {
+      const sourcePath: string = `${tempDir}/source`;
+      const destinationPath: string = `${tempDir}/destination`;
+      fs.symlinkSync(fixturePath, sourcePath);
+      fs.symlinkSync('missing.json', destinationPath);
+      mockCrossDeviceRename(isAsync, sourcePath, destinationPath);
+      simulateDarwinHardLinks(isAsync);
+
+      await expect(runAsync({ sourcePath, destinationPath, overwrite: false })).resolves.toBeUndefined();
+
+      expect(FileSystem.readLink(destinationPath)).toBe(fixturePath);
+      expect(FileSystem.readFile(destinationPath)).toBe(FileSystem.readFile(fixturePath));
+      expect(FileSystem.exists(sourcePath)).toBe(false);
+      expect(FileSystem.readFolderItemNames(tempDir)).toEqual(['destination']);
+    });
+
+    testFileSymlinks.each([
+      { moment: 'during-copy', expectedRenames: 1 },
+      { moment: 'after-claim', expectedRenames: 2 }
+    ])(
+      'preserves source, link and target when the target becomes live $moment',
+      async ({ moment, expectedRenames }) => {
+        const sourcePath: string = `${tempDir}/source.json`;
+        const destinationPath: string = `${tempDir}/destination`;
+        const targetPath: string = `${tempDir}/missing.json`;
+        const targetFixturePath: string = `${__dirname}/test-data/example-package-no-version/package.json`;
+        const copy: typeof fs.cpSync = fs.cpSync;
+        const copyAsync: typeof fsPromises.cp = fsPromises.cp;
+        const rename: typeof fs.renameSync = fs.renameSync;
+        const renameAsync: typeof fsPromises.rename = fsPromises.rename;
+        FileSystem.copyFile({ sourcePath: fixturePath, destinationPath: sourcePath });
+        fs.symlinkSync('missing.json', destinationPath);
+        mockCrossDeviceRename(isAsync, sourcePath, destinationPath);
+        const renameSpy: jest.SpyInstance = isAsync
+          ? jest.spyOn(fsPromises, 'rename')
+          : jest.spyOn(fs, 'renameSync');
+        const createTarget: () => void = () => fs.copyFileSync(targetFixturePath, targetPath);
+        if (moment === 'during-copy') {
+          if (isAsync) {
+            jest.spyOn(fsPromises, 'cp').mockImplementationOnce(async (source, destination, options) => {
+              await copyAsync(source, destination, options);
+              createTarget();
+            });
+          } else {
+            jest.spyOn(fs, 'cpSync').mockImplementationOnce((source, destination, options) => {
+              copy(source, destination, options);
+              createTarget();
+            });
+          }
+        } else if (isAsync) {
+          jest.spyOn(fsPromises, 'rename').mockImplementationOnce(async (source, destination) => {
+            await renameAsync(source, destination);
+            createTarget();
+          });
+        } else {
+          jest.spyOn(fs, 'renameSync').mockImplementationOnce((source, destination) => {
+            rename(source, destination);
+            createTarget();
+          });
+        }
+
+        await expect(runAsync({ sourcePath, destinationPath, overwrite: false })).rejects.toThrow();
+
+        expect(FileSystem.readLink(destinationPath)).toBe('missing.json');
+        expect(FileSystem.readFile(sourcePath)).toBe(FileSystem.readFile(fixturePath));
+        expect(FileSystem.readFile(targetPath)).toBe(FileSystem.readFile(targetFixturePath));
+        expect(renameSpy).toHaveBeenCalledTimes(expectedRenames);
+        expect(FileSystem.readFolderItemNames(tempDir).sort()).toEqual([
+          'destination',
+          'missing.json',
+          'source.json'
+        ]);
+      }
+    );
+
+    (process.platform === 'win32' ? test : test.skip)(
+      'stages a drive-relative destination in its actual current directory',
+      () => {
+        const sourcePath: string = `${tempDir}/source.json`;
+        const destinationPath: string = `${tempDir}/destination`;
+        FileSystem.copyFile({ sourcePath: fixturePath, destinationPath: sourcePath });
+        FileSystem.createSymbolicLinkJunction({
+          linkTargetPath: path.resolve(`${tempDir}/missing`),
+          newLinkPath: destinationPath
+        });
+        const script: string = `
+          const fs = require('node:fs');
+          const fsp = require('node:fs/promises');
+          const path = require('node:path');
+          const { FileSystem } = require(process.argv[1]);
+          const isAsync = process.argv[2] === 'true';
+          let stagingParent;
+          if (isAsync) {
+            const rename = fsp.rename;
+            fsp.rename = async () => {
+              fsp.rename = rename;
+              throw Object.assign(new Error('cross-device rename'), { code: 'EXDEV' });
+            };
+            const mkdtemp = fsp.mkdtemp;
+            fsp.mkdtemp = async (...args) => {
+              const folder = await mkdtemp(...args);
+              stagingParent = path.dirname(path.resolve(folder));
+              return folder;
+            };
+          } else {
+            const rename = fs.renameSync;
+            fs.renameSync = () => {
+              fs.renameSync = rename;
+              throw Object.assign(new Error('cross-device rename'), { code: 'EXDEV' });
+            };
+            const mkdtemp = fs.mkdtempSync;
+            fs.mkdtempSync = (...args) => {
+              const folder = mkdtemp(...args);
+              stagingParent = path.dirname(path.resolve(folder));
+              return folder;
+            };
+          }
+          (async () => {
+            const drive = path.parse(process.cwd()).root.slice(0, 2);
+            const options = { sourcePath: 'source.json', destinationPath: drive + 'destination', overwrite: false };
+            if (isAsync) await FileSystem.moveAsync(options);
+            else FileSystem.move(options);
+            process.stdout.write(JSON.stringify({ stagingParent }));
+          })().catch((error) => { console.error(error); process.exitCode = 1; });
+        `;
+        const result: SpawnSyncReturns<string> = spawnSync(
+          process.execPath,
+          ['-e', script, require.resolve('../FileSystem'), String(isAsync)],
+          { cwd: tempDir, encoding: 'utf8', timeout: 15_000 }
+        );
+
+        expect(result.stderr).toBe('');
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe(JSON.stringify({ stagingParent: path.resolve(tempDir) }));
+        expect(FileSystem.readFile(destinationPath)).toBe(FileSystem.readFile(fixturePath));
+        expect(FileSystem.exists(sourcePath)).toBe(false);
+      },
+      20_000
+    );
 
     testFileSymlinks(
       'preserves both destination entries if rollback is blocked by another writer',
