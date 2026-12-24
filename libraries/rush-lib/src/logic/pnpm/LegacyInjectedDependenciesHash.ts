@@ -10,6 +10,7 @@ import type { RushConfigurationProject } from '../../api/RushConfigurationProjec
 import type { Subspace } from '../../api/Subspace';
 import type { ISubspacePnpmfileShimSettings } from './IPnpmfile';
 import { SubspacePnpmfileConfiguration } from './SubspacePnpmfileConfiguration';
+import { tryGetProjectDependency } from './ProjectDependencySpecifier';
 
 /**
  * Reproduce the pre-5.183.0 fingerprint, not the current catalog-aware normalization.
@@ -27,9 +28,27 @@ export function getLegacyInjectedDependenciesHash(
     const injected: ReadonlySet<string> = new Set(
       settings.subspaceProjects[project.packageName]?.injectedDependencies
     );
-    queue.push(
-      ...[...project.dependencyProjects].filter((dependency) => injected.has(dependency.packageName))
+    const roots: RushConfigurationProject[] = [...project.dependencyProjects].filter((dependency) =>
+      injected.has(dependency.packageName)
     );
+    for (const dependencyName of injected) {
+      const version: string | undefined =
+        project.packageJson.optionalDependencies?.[dependencyName] ??
+        project.packageJson.dependencies?.[dependencyName] ??
+        project.packageJson.devDependencies?.[dependencyName];
+      if (version?.startsWith('catalog:')) {
+        return undefined;
+      }
+      const target: RushConfigurationProject | undefined = tryGetProjectDependency(
+        project,
+        dependencyName,
+        version
+      );
+      if (target && !roots.includes(target)) {
+        return undefined;
+      }
+    }
+    queue.push(...roots);
   }
   if (queue.length === 0) {
     return undefined;
@@ -48,7 +67,7 @@ export function getLegacyInjectedDependenciesHash(
     } = project.packageJson;
     let peers: Record<string, string> | undefined = project.packageJson.peerDependencies;
     if (
-      [dependencies, optionalDependencies, peers].some((entries) =>
+      [dependencies, optionalDependencies, project.packageJson.devDependencies, peers].some((entries) =>
         Object.values(entries ?? {}).some((version) => version.startsWith('catalog:'))
       )
     ) {
@@ -58,6 +77,12 @@ export function getLegacyInjectedDependenciesHash(
       peers = { ...peers };
       for (const dependencyName of Object.keys(peers)) {
         if (configuration.projectsByName.has(dependencyName)) {
+          if (
+            tryGetProjectDependency(project, dependencyName, peers[dependencyName])?.packageName !==
+            dependencyName
+          ) {
+            return undefined;
+          }
           peers[dependencyName] = 'workspace:*';
         }
       }
