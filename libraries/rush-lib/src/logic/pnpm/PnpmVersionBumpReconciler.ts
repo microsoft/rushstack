@@ -336,11 +336,14 @@ export class PnpmVersionBumpReconciler {
             peerProject !== undefined &&
             this.#projects.get(peerProject.packageName)!.packageJson.version !==
               peerProject.packageJson.version;
-          if (newRequirement === undefined || (newRequirement === oldRequirement && !targetChanged)) {
+          if (
+            newRequirement === undefined ||
+            (newRequirement === oldRequirement && !targetChanged && !legacy)
+          ) {
             continue;
           }
           if (!peerProject || (oldRequirement !== beforeRequirement && !legacy)) {
-            if (newRequirement === beforeRequirement && !legacy && !targetChanged) {
+            if (newRequirement === beforeRequirement && !targetChanged && (!legacy || !peerProject)) {
               continue;
             }
             throw this.#error(
