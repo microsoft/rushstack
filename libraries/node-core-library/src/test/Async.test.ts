@@ -712,22 +712,22 @@ describe(Async.name, () => {
     });
 
     it.each([
-      { maxRetries: 0.5, expectedAttempts: 1 },
-      { maxRetries: 1.5, expectedAttempts: 2 }
+      { maxRetries: 0.5, expectedAttempts: [0] },
+      { maxRetries: 1.5, expectedAttempts: [0, 1] }
     ])('Preserves the retry limit for maxRetries=$maxRetries', async ({ maxRetries, expectedAttempts }) => {
       const error: Error = new Error('error');
-      let attemptCount: number = 0;
+      const attempts: number[] = [];
       await expect(
         Async.runWithRetriesAsync({
-          action: () => {
-            attemptCount++;
+          action: (retryCount) => {
+            attempts.push(retryCount);
             throw error;
           },
           maxRetries
         })
       ).rejects.toBe(error);
 
-      expect(attemptCount).toBe(expectedAttempts);
+      expect(attempts).toEqual(expectedAttempts);
     });
 
     it('Uses shouldRetry to control retries and reports the retry count', async () => {
@@ -888,6 +888,26 @@ describe(Async.name, () => {
         expect(taskToMaxConcurrency[3]).toEqual(2); // task 2 + 3
         expect(taskToMaxConcurrency[4]).toEqual(1); // task 4
       });
+    });
+  });
+
+  describe(Async.runWithTimeoutAsync.name, () => {
+    it('returns the result of an action that finishes before the timeout', async () => {
+      const result: string = await Async.runWithTimeoutAsync({
+        action: () => Promise.resolve('done'),
+        timeoutMs: 10000
+      });
+      expect(result).toEqual('done');
+    });
+
+    it('rejects when the action does not finish before the timeout', async () => {
+      await expect(
+        Async.runWithTimeoutAsync({
+          action: () => Async.sleepAsync(500),
+          timeoutMs: 10,
+          timeoutMessage: 'Too slow'
+        })
+      ).rejects.toThrow('Too slow');
     });
   });
 });

@@ -8,8 +8,6 @@ import * as fsPromises from 'node:fs/promises';
 import { Text, type NewlineKind, Encoding } from './Text';
 import { PosixModeBits } from './PosixModeBits';
 import { Async } from './Async';
-import { copyFileSystemObject, copyFileSystemObjectAsync } from './FileSystemCopy';
-import { getRealPathAsync, pathExistsAsync } from './FileSystemPath';
 import {
   FS_RM_DEFAULT_OPTIONS,
   isTransientFolderDeletionError,
@@ -159,11 +157,6 @@ export interface IFileSystemCopyFileBaseOptions {
 
   /**
    * Specifies what to do if the destination path already exists.
-   *
-   * @remarks
-   * For historical compatibility, copying one symbolic link over another does not apply this policy.
-   * The destination link is replaced if the link-safety checks permit it.
-   *
    * @defaultValue {@link AlreadyExistsBehavior.Overwrite}
    */
   alreadyExistsBehavior?: AlreadyExistsBehavior;
@@ -264,9 +257,6 @@ export interface IFileSystemCopyFilesAsyncOptions {
    * This setting is applied individually for each file being copied.
    * For example, `AlreadyExistsBehavior.Overwrite` will not recursively delete a folder
    * whose path corresponds to an individual file that is being copied to that location.
-   *
-   * For historical compatibility, copying one symbolic link over another does not apply this policy.
-   * The destination link is replaced if the link-safety checks permit it.
    */
   alreadyExistsBehavior?: AlreadyExistsBehavior;
 
@@ -437,7 +427,9 @@ export class FileSystem {
    */
   public static async existsAsync(path: string): Promise<boolean> {
     return await _wrapExceptionAsync(() => {
-      return pathExistsAsync(path);
+      return new Promise<boolean>((resolve: (result: boolean) => void) => {
+        fs.exists(path, resolve);
+      });
     });
   }
 
@@ -1190,7 +1182,7 @@ export class FileSystem {
    * The `copyFile()` API cannot be used to copy folders.  It copies at most one file.
    * Use {@link FileSystem.copyFiles} if you need to recursively copy a tree of folders.
    *
-   * Uses native file system operations while preserving symbolic link targets.
+   * Behind the scenes it uses `fs.cpSync()`.
    */
   public static copyFile(options: IFileSystemCopyFileOptions): void {
     options = {
@@ -1205,9 +1197,11 @@ export class FileSystem {
     }
 
     _wrapException(() => {
-      copyFileSystemObject(options.sourcePath, options.destinationPath, {
+      fs.cpSync(options.sourcePath, options.destinationPath, {
+        recursive: false,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite
+        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        verbatimSymlinks: true
       });
     });
   }
@@ -1228,9 +1222,11 @@ export class FileSystem {
     }
 
     await _wrapExceptionAsync(() => {
-      return copyFileSystemObjectAsync(options.sourcePath, options.destinationPath, {
+      return fsPromises.cp(options.sourcePath, options.destinationPath, {
+        recursive: false,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite
+        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        verbatimSymlinks: true
       });
     });
   }
@@ -1243,9 +1239,7 @@ export class FileSystem {
    * If you only intend to copy a single file, it is recommended to use {@link FileSystem.copyFile}
    * instead to more clearly communicate the intended operation.
    *
-   * Uses native file system operations while preserving symbolic link targets unless dereferencing is requested.
-   * New directories remain owner-only while being populated, then receive the source permissions.
-   * A failed copy can leave partially populated, owner-only directories.
+   * Behind the scenes it uses `fs.cpSync()`.
    */
   public static copyFiles(options: IFileSystemCopyFilesOptions): void {
     options = {
@@ -1254,12 +1248,14 @@ export class FileSystem {
     };
 
     _wrapException(() => {
-      copyFileSystemObject(options.sourcePath, options.destinationPath, {
-        dereferenceSymlinks: options.dereferenceSymlinks,
+      fs.cpSync(options.sourcePath, options.destinationPath, {
+        recursive: true,
+        dereference: !!options.dereferenceSymlinks,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
-        preserveTimestamps: options.preserveTimestamps,
-        filter: options.filter
+        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        preserveTimestamps: !!options.preserveTimestamps,
+        filter: options.filter,
+        verbatimSymlinks: !options.dereferenceSymlinks
       });
     });
   }
@@ -1274,12 +1270,14 @@ export class FileSystem {
     };
 
     await _wrapExceptionAsync(async () => {
-      await copyFileSystemObjectAsync(options.sourcePath, options.destinationPath, {
-        dereferenceSymlinks: options.dereferenceSymlinks,
+      await fsPromises.cp(options.sourcePath, options.destinationPath, {
+        recursive: true,
+        dereference: !!options.dereferenceSymlinks,
         errorOnExist: options.alreadyExistsBehavior === AlreadyExistsBehavior.Error,
-        overwrite: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
-        preserveTimestamps: options.preserveTimestamps,
-        filter: options.filter
+        force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
+        preserveTimestamps: !!options.preserveTimestamps,
+        filter: options.filter,
+        verbatimSymlinks: !options.dereferenceSymlinks
       });
     });
   }
@@ -1594,7 +1592,15 @@ export class FileSystem {
    */
   public static async getRealPathAsync(linkPath: string): Promise<string> {
     return await _wrapExceptionAsync(() => {
-      return getRealPathAsync(linkPath);
+      return new Promise<string>((resolve, reject) => {
+        fs.realpath(linkPath, (error, resolvedPath) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve(resolvedPath);
+          }
+        });
+      });
     });
   }
 
