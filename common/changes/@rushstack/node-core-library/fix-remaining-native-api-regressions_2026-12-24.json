@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/node-core-library",
-      "comment": "Restore invalid-path `FileSystem.existsAsync` results, fractional `Async.runWithRetriesAsync` limits, and `FileSystem.move` behavior for filesystem-root and dangling-link destinations.",
+      "comment": "Restore invalid-path `FileSystem.existsAsync` results, fractional `Async.runWithRetriesAsync` limits, and `FileSystem.move` behavior for filesystem-root and dangling-link destinations. Preserve destination entries when a cross-device staged replacement fails.",
       "type": "patch"
     }
   ],

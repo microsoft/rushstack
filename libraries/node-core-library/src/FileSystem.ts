@@ -550,6 +550,11 @@ export class FileSystem {
   /**
    * Moves a file. The folder must exist, unless the `ensureFolderExists` option is provided.
    * Uses a rename followed by a copy and removal when the source and destination are on different devices.
+   *
+   * @remarks
+   * Cross-device replacement of a dangling destination with `overwrite: false` stages the copy and
+   * publishes it using an exclusive hard link. If a concurrent writer prevents rollback, the move
+   * throws an `AggregateError` identifying the preserved destination entry's recovery path.
    */
   public static move(options: IFileSystemMoveOptions): void {
     _wrapException(() => {
@@ -1666,7 +1671,7 @@ export class FileSystem {
     // Don't check for `path` because the syscall may not have a path.
     // For example, when invoked with a file descriptor.
     return (
-      typeof typedError.code === 'string' &&
+      typeof typedError?.code === 'string' &&
       typeof typedError.errno === 'number' &&
       typeof typedError.syscall === 'string'
     );
