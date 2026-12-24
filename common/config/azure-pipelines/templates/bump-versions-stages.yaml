@@ -74,7 +74,10 @@ stages:
 
           - template: /common/config/azure-pipelines/templates/install-node.yaml@self
 
-          - template: /common/config/azure-pipelines/templates/build.yaml@self
+          - template: /common/config/azure-pipelines/templates/install-run-rush.yaml@self
+            parameters:
+              Arguments: 'change --verify'
+              DisplayName: 'Verify incoming change files'
 
           - ${{ if eq(parameters.BumpNonRushFirst, true) }}:
               # The Rush lockstep packages can depend on independently versioned packages. Preserve
@@ -106,21 +109,9 @@ stages:
                 displayName: 'Restore other publishing cohort change files'
                 condition: succeededOrFailed()
 
-          - bash: |
-              git add -u -- common/changes
-              git add -- '**/CHANGELOG.*' '**/package.json' 'common/config/rush/version-policies.json'
-
-              if [ -n "$(git diff --cached --numstat)" ]; then
-                git commit -m "Applying package version bumps
-
-              Pipeline Run: $(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)
-              Run ID: $(Build.BuildId)"
-                echo "Changes committed"
-                echo "##vso[task.setvariable variable=HasChanges]true"
-              else
-                echo "No changes to commit"
-                echo "##vso[task.setvariable variable=HasChanges]false"
-              fi
+          - script: >
+              node common/scripts/publish-release.js commit-version-bumps
+              --source-commit $(Build.SourceVersion)
             displayName: 'Commit Version Bumps'
 
           - template: /common/config/azure-pipelines/templates/install-run-rush.yaml@self
@@ -141,6 +132,18 @@ stages:
               DisplayName: 'Verify generated change files'
               Condition: "and(succeeded(), eq(variables.HasChanges, 'true'))"
 
+          - script: >
+              node common/scripts/publish-release.js commit-version-bumps
+              --source-commit $(Build.SourceVersion)
+            displayName: 'Finalize release commit'
+
+          - template: /common/config/azure-pipelines/templates/build.yaml@self
+
+          - script: >
+              node common/scripts/publish-release.js verify-release-tree
+              --commit-sha $(ReleaseCommitSha)
+            displayName: 'Verify build used the finalized release tree'
+
           - script: 'node libraries/rush-lib/scripts/plugins-prepublish.js'
             displayName: 'Prepublish workaround for rush-lib'
 
@@ -160,6 +163,24 @@ stages:
 
           - template: /common/config/azure-pipelines/templates/post-publish.yaml@self
 
+          - bash: |
+              mkdir -p "$(Build.ArtifactStagingDirectory)/packages"
+              mkdir -p "$(Build.ArtifactStagingDirectory)/package-versions"
+            displayName: 'Create artifact staging directories'
+            condition: always()
+
+          - template: /common/config/azure-pipelines/templates/prepare-publish-artifacts.yaml@self
+            parameters:
+              ReleaseCommitSha: $(ReleaseCommitSha)
+
+          - template: /common/config/azure-pipelines/templates/record-versions.yaml@self
+
+          - script: >
+              node common/scripts/publish-release.js verify-release-tree
+              --commit-sha $(ReleaseCommitSha)
+              --allow-packaging
+            displayName: 'Verify packed artifacts match the release commit'
+
           - template: /common/config/azure-pipelines/templates/push-and-create-github-pr.yaml@self
             parameters:
               BranchName: ${{ parameters.FeatureBranch }}
@@ -169,19 +190,13 @@ stages:
           - bash: |
               set -e
               BUMP_SHA=$(git rev-parse HEAD)
+              if [ "$BUMP_SHA" != "$(ReleaseCommitSha)" ]; then
+                echo "##[error]The PR head no longer matches the built release commit."
+                exit 1
+              fi
               echo "##vso[task.setvariable variable=BumpSha;isOutput=true]${BUMP_SHA}"
               echo "##vso[build.addbuildtag]bump-versions|${BUMP_SHA}"
               echo "Tagged build with bump SHA: ${BUMP_SHA}"
             name: TagBuild
-            displayName: 'Tag build with bump commit SHA'
+            displayName: 'Tag build with verified release commit SHA'
             condition: and(succeeded(), eq(variables['HasChanges'], 'true'))
-
-          - bash: |
-              mkdir -p "$(Build.ArtifactStagingDirectory)/packages"
-              mkdir -p "$(Build.ArtifactStagingDirectory)/package-versions"
-            displayName: 'Create artifact staging directories'
-            condition: always()
-
-          - template: /common/config/azure-pipelines/templates/prepare-publish-artifacts.yaml@self
-
-          - template: /common/config/azure-pipelines/templates/record-versions.yaml@self
