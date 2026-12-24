@@ -16,13 +16,43 @@ import {
   getRelativeOutputPath,
   loadTypingsGeneratorStateAsync,
   normalizeInputFilePath,
-  saveTypingsGeneratorStateAsync
+  saveTypingsGeneratorStateAsync,
+  validateOutputFileLocationsAsync
 } from './TypingsGeneratorState';
 
-interface IReconcileInputPlan {
+interface IInputOutputPlan {
   typingsFilePaths: string[];
   outputFilePaths: string[];
   additionalOutputFilePaths: ReadonlySet<string>;
+}
+
+function validateOutputPlans(plans: ReadonlyMap<string, IInputOutputPlan>): void {
+  const owners: Map<string, { input: string; output: string }> = new Map();
+  for (const [input, { outputFilePaths }] of plans) {
+    for (const output of outputFilePaths) {
+      const key: string = output.toLowerCase();
+      const previous: { input: string; output: string } | undefined = owners.get(key);
+      if (previous && (previous.input !== input || previous.output !== output)) {
+        throw new Error(`Inputs "${previous.input}" and "${input}" both claim output "${output}"`);
+      }
+
+      owners.set(key, { input, output });
+    }
+  }
+
+  for (const [output, { input }] of owners) {
+    let parent: string = path.posix.dirname(output);
+    while (parent !== '.' && parent !== '/') {
+      const parentOwner: { input: string; output: string } | undefined = owners.get(parent);
+      if (parentOwner) {
+        throw new Error(
+          `Inputs "${parentOwner.input}" and "${input}" have a file/directory output conflict: "${parent}" and "${output}"`
+        );
+      }
+
+      parent = path.posix.dirname(parent);
+    }
+  }
 }
 
 /**
@@ -154,6 +184,8 @@ export interface ITypingsGeneratorOptionsWithCustomReadFile<
  */
 export class TypingsGenerator<TFileContents = string> {
   #reconciling: boolean = false;
+  #legacyOutputPlans: Map<string, IInputOutputPlan> = new Map();
+  #legacySourcesSeen: Set<string> = new Set();
 
   // Map of resolved consumer file path -> Set<resolved dependency file path>
   readonly #dependenciesOfFile: Map<string, Set<string>>;
@@ -262,7 +294,7 @@ export class TypingsGenerator<TFileContents = string> {
       });
     }
 
-    await this.#reprocessFilesAsync(relativeFilePaths!, checkFilePaths);
+    await this.#reprocessFilesAsync(relativeFilePaths!, checkFilePaths, !checkFilePaths);
   }
 
   /**
@@ -301,12 +333,13 @@ export class TypingsGenerator<TFileContents = string> {
     const sourceFolder: string = Path.convertToSlashes(path.resolve(this.sourceFolderPath));
     const statePath: string = Path.convertToSlashes(path.resolve(stateFilePath));
     const stateFolder: string = path.dirname(statePath);
+    const stateFiles: string[] = [statePath, `${statePath}.tmp`];
+    await validateOutputFileLocationsAsync(sourceFolder, stateFolder, [], new Set(), stateFiles);
     const inputs: Set<string> = new Set(inputFilePaths.map(normalizeInputFilePath));
     const loadedState: Map<string, ITypingsGeneratorInputState> | undefined =
       await loadTypingsGeneratorStateAsync(statePath, sourceFolder);
     const state: Map<string, ITypingsGeneratorInputState> = loadedState ?? new Map();
-    const plans: Map<string, IReconcileInputPlan> = new Map();
-    const owners: Map<string, string> = new Map();
+    const plans: Map<string, IInputOutputPlan> = new Map();
     const caseInsensitivePaths: boolean = process.platform === 'win32';
 
     function getPathKey(file: string): string {
@@ -329,55 +362,15 @@ export class TypingsGenerator<TFileContents = string> {
     }
 
     for (const relativePath of inputs) {
-      const typingsFilePaths: string[] = [
-        ...new Set(
-          [...this.#getTypingsFilePaths(relativePath)].map((file) =>
-            Path.convertToSlashes(path.resolve(file))
-          )
-        )
-      ];
-      const additional: string[] = this._options.getAdditionalOutputFiles?.(relativePath) ?? [];
-      if (additional.some((file) => !path.isAbsolute(file))) {
-        throw new Error('Reconciliation requires absolute additional output paths');
-      }
-
-      const additionalOutputFilePaths: Set<string> = new Set(
-        additional.map((file) => Path.convertToSlashes(path.resolve(file)))
-      );
-      const outputFilePaths: string[] = [
-        ...new Set([
-          ...typingsFilePaths,
-          ...(this._options.generateDeclarationMaps ? typingsFilePaths.map((file) => `${file}.map`) : []),
-          ...additionalOutputFilePaths
-        ])
-      ];
-      for (const output of outputFilePaths) {
+      const plan: IInputOutputPlan = this.#createOutputPlan(relativePath, true);
+      for (const output of plan.outputFilePaths) {
         validateOutput(output);
-        const key: string = output.toLowerCase();
-        const owner: string | undefined = owners.get(key);
-        if (owner !== undefined && owner !== relativePath) {
-          throw new Error(`Inputs "${owner}" and "${relativePath}" both claim output "${output}"`);
-        }
-
-        owners.set(key, relativePath);
       }
 
-      plans.set(relativePath, { typingsFilePaths, outputFilePaths, additionalOutputFilePaths });
+      plans.set(relativePath, plan);
     }
 
-    for (const [output, owner] of owners) {
-      let parent: string = path.posix.dirname(output);
-      while (parent !== '.' && parent !== '/') {
-        const parentOwner: string | undefined = owners.get(parent);
-        if (parentOwner !== undefined) {
-          throw new Error(
-            `Inputs "${parentOwner}" and "${owner}" have a file/directory output conflict: "${parent}" and "${output}"`
-          );
-        }
-
-        parent = path.posix.dirname(parent);
-      }
-    }
+    validateOutputPlans(plans);
 
     const selected: Set<string> = new Set();
     const removed: string[] = [...state.keys()].filter((input) => !inputs.has(input));
@@ -406,13 +399,36 @@ export class TypingsGenerator<TFileContents = string> {
         !previous ||
         previous.pending ||
         changedFilePaths === undefined ||
+        (previous.generateDeclarationMaps ?? false) !== !!this._options.generateDeclarationMaps ||
         !previous.plannedOutputs ||
         previous.plannedOutputs.length !== plan.outputFilePaths.length ||
-        previous.plannedOutputs.some((output) => !plan.outputFilePaths.includes(output))
+        previous.plannedOutputs.some((output) => !plan.outputFilePaths.includes(output)) ||
+        previous.outputs.some((output) => !plan.outputFilePaths.includes(output))
       ) {
         selected.add(relativePath);
       }
     }
+
+    const toDelete: Set<string> = new Set();
+    for (const [relativePath, entry] of state) {
+      const current: string[] | undefined = plans.get(relativePath)?.outputFilePaths;
+      for (const output of entry.pending ?? entry.outputs) {
+        if (!current?.includes(output)) {
+          toDelete.add(output);
+        }
+      }
+    }
+
+    const existingFiles: ReadonlyMap<string, boolean> = await validateOutputFileLocationsAsync(
+      sourceFolder,
+      stateFolder,
+      [
+        ...[...plans.values()].flatMap((plan) => plan.outputFilePaths),
+        ...[...state.values()].flatMap((entry) => entry.pending ?? entry.outputs)
+      ],
+      toDelete,
+      stateFiles
+    );
 
     const inputByAbsolutePath: Map<string, string> = new Map(
       [...inputs].map((input) => [getPathKey(`${sourceFolder}/${input}`), input])
@@ -442,32 +458,20 @@ export class TypingsGenerator<TFileContents = string> {
     }
 
     expandChanges([...(changedFilePaths ?? []), ...removed, ...selected]);
-    await Async.forEachAsync(
-      plans,
-      async ([relativePath, { typingsFilePaths }]) => {
-        if (selected.has(relativePath)) {
-          return;
-        }
+    for (const [relativePath, { typingsFilePaths }] of plans) {
+      if (selected.has(relativePath)) {
+        continue;
+      }
 
-        const { outputs }: ITypingsGeneratorInputState = state.get(relativePath)!;
-        const existing: Set<string> = new Set();
-        await Promise.all(
-          [...new Set([...typingsFilePaths, ...outputs])].map(async (file) => {
-            if (await FileSystem.existsAsync(file)) {
-              existing.add(file);
-            }
-          })
-        );
-        if (
-          outputs.some((file) => !existing.has(file)) ||
-          (typingsFilePaths.some((file) => existing.has(file)) &&
-            !typingsFilePaths.every((file) => existing.has(file)))
-        ) {
-          selected.add(relativePath);
-        }
-      },
-      { concurrency: 20 }
-    );
+      const { outputs }: ITypingsGeneratorInputState = state.get(relativePath)!;
+      if (
+        outputs.some((file) => !existingFiles.get(file)) ||
+        (typingsFilePaths.some((file) => existingFiles.get(file)) &&
+          !typingsFilePaths.every((file) => existingFiles.get(file)))
+      ) {
+        selected.add(relativePath);
+      }
+    }
     expandChanges(selected);
 
     if (selected.size === 0 && removed.length === 0) {
@@ -489,18 +493,6 @@ export class TypingsGenerator<TFileContents = string> {
 
     // Record ownership before callbacks can emit anything, including companion files.
     await saveTypingsGeneratorStateAsync(statePath, sourceFolder, state);
-    const toDelete: Set<string> = new Set();
-    for (const [relativePath, entry] of state) {
-      const current: string[] | undefined = plans.get(relativePath)?.outputFilePaths;
-      if (!current || selected.has(relativePath)) {
-        for (const output of entry.pending ?? entry.outputs) {
-          if (!current?.includes(output)) {
-            toDelete.add(output);
-          }
-        }
-      }
-    }
-
     for (const output of toDelete) {
       await FileSystem.deleteFileAsync(output);
     }
@@ -513,12 +505,21 @@ export class TypingsGenerator<TFileContents = string> {
       this.#relativePaths.delete(resolvedPath);
     }
 
-    const errors: unknown[] = [];
+    for (const relativePath of selected) {
+      state.get(relativePath)!.pending = plans.get(relativePath)!.outputFilePaths;
+    }
+
+    if (toDelete.size > 0 && selected.size > 0) {
+      await saveTypingsGeneratorStateAsync(statePath, sourceFolder, state);
+    }
+
+    const errors: Error[] = [];
     await Async.forEachAsync(
       selected,
       async (relativePath) => {
         const entry: ITypingsGeneratorInputState = state.get(relativePath)!;
-        const { typingsFilePaths, outputFilePaths, additionalOutputFilePaths } = plans.get(relativePath)!;
+        const plan: IInputOutputPlan = plans.get(relativePath)!;
+        const { typingsFilePaths, outputFilePaths, additionalOutputFilePaths } = plan;
         const resolvedPath: string = path.resolve(sourceFolder, relativePath);
         // Old paths have been removed. Retaining them here could delete another input's swapped output on retry.
         entry.pending = outputFilePaths;
@@ -526,7 +527,7 @@ export class TypingsGenerator<TFileContents = string> {
           const emitted: string[] | undefined = await this.#parseFileAndGenerateTypingsAsync(
             relativePath,
             resolvedPath,
-            typingsFilePaths
+            plan
           );
           if (emitted && this._options.generateDeclarationMaps) {
             for (const typingsPath of typingsFilePaths) {
@@ -547,10 +548,13 @@ export class TypingsGenerator<TFileContents = string> {
           const previousLayout: readonly string[] = entry.plannedOutputs ?? entry.outputs;
           const layoutRequiresEmission: boolean =
             typingsFilePaths.some((file) => entry.outputs.includes(file)) &&
-            [
-              ...typingsFilePaths,
-              ...(this._options.generateDeclarationMaps ? typingsFilePaths.map((file) => `${file}.map`) : [])
-            ].some((file) => !previousLayout.includes(file));
+            ((entry.generateDeclarationMaps ?? false) !== !!this._options.generateDeclarationMaps ||
+              [
+                ...typingsFilePaths,
+                ...(this._options.generateDeclarationMaps
+                  ? typingsFilePaths.map((file) => `${file}.map`)
+                  : [])
+              ].some((file) => !previousLayout.includes(file)));
           if (
             !emitted &&
             (layoutRequiresEmission ||
@@ -567,13 +571,19 @@ export class TypingsGenerator<TFileContents = string> {
           state.set(relativePath, {
             outputs: [...existing],
             plannedOutputs: outputFilePaths,
+            generateDeclarationMaps: !!this._options.generateDeclarationMaps,
             dependencies: emitted ? dependencies : [...new Set([...entry.dependencies, ...dependencies])]
           });
         } catch (error) {
           entry.dependencies = [
             ...new Set([...entry.dependencies, ...(this.#dependenciesOfFile.get(resolvedPath) ?? [])])
           ];
-          errors.push(error);
+          errors.push(
+            new Error(
+              `Failed to generate typings for "${relativePath}": ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error }
+            )
+          );
         }
       },
       { concurrency: 20 }
@@ -581,7 +591,10 @@ export class TypingsGenerator<TFileContents = string> {
 
     await saveTypingsGeneratorStateAsync(statePath, sourceFolder, state);
     if (errors.length > 0) {
-      throw new AggregateError(errors, `Failed to reconcile typings for ${errors.length} input(s)`);
+      throw new AggregateError(
+        errors,
+        `Failed to reconcile typings for ${errors.length} input(s):\n${errors.map((error) => error.message).join('\n')}`
+      );
     }
   }
 
@@ -640,11 +653,25 @@ export class TypingsGenerator<TFileContents = string> {
       watcher.on('add', onChange);
       watcher.on('change', onChange);
       watcher.on('unlink', async (relativePath) => {
-        await Promise.all(
-          this.#getOutputFilePathsWithoutCheck(relativePath).map(async (outputFile: string) => {
-            await FileSystem.deleteFileAsync(outputFile);
-          })
-        );
+        let input: string = Path.convertToSlashes(relativePath);
+        try {
+          if (this._options.getTypingsRelativePath) {
+            input = normalizeInputFilePath(input);
+          }
+
+          const plans: ReadonlyMap<string, IInputOutputPlan> | undefined =
+            await this.#prepareLegacyOutputPlansAsync([input], false);
+          const outputs: string[] =
+            plans?.get(input)?.outputFilePaths ?? this.#getOutputFilePathsWithoutCheck(input);
+          for (const output of outputs) {
+            await FileSystem.deleteFileAsync(output);
+          }
+        } catch (error) {
+          this.terminal.writeError(`Error removing typings for "${input}": ${error}`);
+        } finally {
+          this.#legacyOutputPlans.delete(input);
+          this.#legacySourcesSeen.delete(input);
+        }
       });
       watcher.on('error', reject);
     });
@@ -695,7 +722,96 @@ export class TypingsGenerator<TFileContents = string> {
     return [...typingsFilePaths, ...mapFilePaths, ...(additionalPaths ?? [])];
   }
 
-  async #reprocessFilesAsync(relativePaths: Iterable<string>, checkFilePaths: boolean): Promise<void> {
+  #createOutputPlan(relativePath: string, requireAbsoluteAdditional: boolean = false): IInputOutputPlan {
+    const typingsFilePaths: string[] = [
+      ...new Set(
+        [...this.#getTypingsFilePaths(relativePath)].map((file) => Path.convertToSlashes(path.resolve(file)))
+      )
+    ];
+    const additional: string[] = this._options.getAdditionalOutputFiles?.(relativePath) ?? [];
+    if (requireAbsoluteAdditional && additional.some((file) => !path.isAbsolute(file))) {
+      throw new Error('Reconciliation requires absolute additional output paths');
+    }
+
+    const additionalOutputFilePaths: Set<string> = new Set(
+      additional.map((file) => Path.convertToSlashes(path.resolve(file)))
+    );
+    return {
+      typingsFilePaths,
+      additionalOutputFilePaths,
+      outputFilePaths: [
+        ...new Set([
+          ...typingsFilePaths,
+          ...(this._options.generateDeclarationMaps ? typingsFilePaths.map((file) => `${file}.map`) : []),
+          ...additionalOutputFilePaths
+        ])
+      ]
+    };
+  }
+
+  async #prepareLegacyOutputPlansAsync(
+    relativePaths: Iterable<string>,
+    fullScan: boolean
+  ): Promise<ReadonlyMap<string, IInputOutputPlan> | undefined> {
+    if (!this._options.getTypingsRelativePath) {
+      return undefined;
+    }
+
+    const batch: Map<string, IInputOutputPlan> = new Map(
+      [...relativePaths].map((input) => [input, this.#createOutputPlan(input)])
+    );
+    const plans: Map<string, IInputOutputPlan> = fullScan ? new Map() : new Map(this.#legacyOutputPlans);
+    const sourcesSeen: Set<string> = fullScan ? new Set() : new Set(this.#legacySourcesSeen);
+    const newOutputs: string[] = [...batch.values()].flatMap((plan) =>
+      plan.outputFilePaths.map((file) => file.toLowerCase())
+    );
+    for (const [input, plan] of plans) {
+      if (
+        !batch.has(input) &&
+        sourcesSeen.has(input) &&
+        plan.outputFilePaths.some((file) =>
+          newOutputs.some(
+            (output) =>
+              Path.isUnderOrEqual(file.toLowerCase(), output) ||
+              Path.isUnderOrEqual(output, file.toLowerCase())
+          )
+        ) &&
+        !(await FileSystem.existsAsync(`${this.sourceFolderPath}/${input}`))
+      ) {
+        plans.delete(input);
+        sourcesSeen.delete(input);
+      }
+    }
+
+    for (const [input, plan] of batch) {
+      plans.set(input, plan);
+    }
+
+    validateOutputPlans(plans);
+    await validateOutputFileLocationsAsync(
+      path.resolve(this.sourceFolderPath),
+      path.resolve(this._options.generatedTsFolder),
+      [...batch.values()].flatMap((plan) => plan.outputFilePaths)
+    );
+    await Async.forEachAsync(
+      batch.keys(),
+      async (input) => {
+        if (await FileSystem.existsAsync(`${this.sourceFolderPath}/${input}`)) {
+          sourcesSeen.add(input);
+        }
+      },
+      { concurrency: 20 }
+    );
+    this.#legacyOutputPlans = plans;
+    this.#legacySourcesSeen = sourcesSeen;
+    return batch;
+  }
+
+  async #reprocessFilesAsync(
+    relativePaths: Iterable<string>,
+    checkFilePaths: boolean,
+    fullScan: boolean = false
+  ): Promise<void> {
     // Build a queue of resolved paths
     const toProcess: Set<string> = new Set();
     for (const rawPath of relativePaths) {
@@ -703,7 +819,9 @@ export class TypingsGenerator<TFileContents = string> {
         throw new Error(`"${rawPath}" must be relative`);
       }
 
-      const relativePath: string = Path.convertToSlashes(rawPath);
+      const relativePath: string = this._options.getTypingsRelativePath
+        ? normalizeInputFilePath(rawPath)
+        : Path.convertToSlashes(rawPath);
       const resolvedPath: string = path.resolve(this._options.srcFolder, rawPath);
       this.#relativePaths.set(resolvedPath, relativePath);
       toProcess.add(resolvedPath);
@@ -719,6 +837,12 @@ export class TypingsGenerator<TFileContents = string> {
       }
     }
 
+    const plans: ReadonlyMap<string, IInputOutputPlan> | undefined =
+      await this.#prepareLegacyOutputPlansAsync(
+        [...toProcess].map((file) => this.#relativePaths.get(file)!),
+        fullScan
+      );
+
     // Map back to the relative paths so that the information is available
     await Async.forEachAsync(
       toProcess,
@@ -728,7 +852,7 @@ export class TypingsGenerator<TFileContents = string> {
           throw new Error(`Missing relative path for file ${resolvedPath}`);
         }
         try {
-          await this.#parseFileAndGenerateTypingsAsync(relativePath, resolvedPath);
+          await this.#parseFileAndGenerateTypingsAsync(relativePath, resolvedPath, plans?.get(relativePath));
         } catch (error) {
           this.terminal.writeError(
             `Error occurred parsing and generating typings for file "${resolvedPath}": ${error}`
@@ -742,7 +866,7 @@ export class TypingsGenerator<TFileContents = string> {
   async #parseFileAndGenerateTypingsAsync(
     relativePath: string,
     resolvedPath: string,
-    plannedTypingsFilePaths?: readonly string[]
+    plannedOutputs?: IInputOutputPlan
   ): Promise<string[] | undefined> {
     // Clear registered dependencies prior to reprocessing.
     this.#clearDependencies(resolvedPath);
@@ -772,26 +896,41 @@ export class TypingsGenerator<TFileContents = string> {
       declarationMappings &&
       declarationMappings.length > 0
     );
-    const generatedTsFilePaths: Iterable<string> =
-      plannedTypingsFilePaths ?? this.#getTypingsFilePaths(relativePath);
+    const plan: IInputOutputPlan = plannedOutputs ?? this.#createOutputPlan(relativePath);
+    if (!plannedOutputs && emitDeclarationMap) {
+      validateOutputPlans(new Map([[relativePath, plan]]));
+    }
+
+    if (emitDeclarationMap) {
+      for (const generatedTsFilePath of plan.typingsFilePaths) {
+        const mapFilePath: string = `${generatedTsFilePath}.map`;
+        if (plan.additionalOutputFilePaths.has(mapFilePath) && !(await FileSystem.existsAsync(mapFilePath))) {
+          throw new Error(`Missing registered declaration map "${mapFilePath}"`);
+        }
+      }
+    }
+
+    const generatedTsFilePaths: Iterable<string> = plan.typingsFilePaths;
     for (const generatedTsFilePath of generatedTsFilePaths) {
       const outputLines: string[] = [...headerLines, typingsData];
       if (emitDeclarationMap) {
         const mapFileName: string = `${path.basename(generatedTsFilePath)}.map`;
         outputLines.push(`//# sourceMappingURL=${mapFileName}`);
 
-        const sourcePath: string = Path.convertToSlashes(
-          path.relative(path.dirname(generatedTsFilePath), resolvedPath)
-        );
-        const serializedMap: string = serializeDeclarationMap(
-          declarationMappings!,
-          path.basename(generatedTsFilePath),
-          sourcePath,
-          headerLines.length
-        );
-        await FileSystem.writeFileAsync(`${generatedTsFilePath}.map`, serializedMap, {
-          ensureFolderExists: true
-        });
+        if (!plan.additionalOutputFilePaths.has(`${generatedTsFilePath}.map`)) {
+          const sourcePath: string = Path.convertToSlashes(
+            path.relative(path.dirname(generatedTsFilePath), resolvedPath)
+          );
+          const serializedMap: string = serializeDeclarationMap(
+            declarationMappings!,
+            path.basename(generatedTsFilePath),
+            sourcePath,
+            headerLines.length
+          );
+          await FileSystem.writeFileAsync(`${generatedTsFilePath}.map`, serializedMap, {
+            ensureFolderExists: true
+          });
+        }
         outputFilePaths.push(`${generatedTsFilePath}.map`);
       }
 

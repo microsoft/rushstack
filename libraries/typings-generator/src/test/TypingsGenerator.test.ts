@@ -1,8 +1,16 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+jest.mock('chokidar', () => ({
+  ...jest.requireActual<typeof import('chokidar')>('chokidar'),
+  watch: jest.fn()
+}));
+
 import * as path from 'node:path';
 import { promises as fs } from 'node:fs';
+import { EOL } from 'node:os';
+
+import * as chokidar from 'chokidar';
 
 import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
@@ -99,6 +107,28 @@ describe(TypingsGenerator.name, () => {
         (await FileSystem.getStatisticsAsync(file)).mtimeMs
       ])
     );
+  }
+
+  async function startWatcherAsync(
+    generator: TypingsGenerator<false>
+  ): Promise<{ watcher: chokidar.FSWatcher; operation: Promise<void> }> {
+    const watcher: chokidar.FSWatcher = new chokidar.FSWatcher();
+    const started: Promise<void> = new Promise((resolve) => {
+      jest.mocked(chokidar.watch).mockImplementationOnce(() => {
+        resolve();
+        return watcher;
+      });
+    });
+    const operation: Promise<void> = generator.runWatcherAsync();
+    await started;
+    return { watcher, operation };
+  }
+
+  async function stopWatcherAsync(watcher: chokidar.FSWatcher, operation: Promise<void>): Promise<void> {
+    const stopped: Promise<void> = expect(operation).rejects.toThrow('Test watcher stop');
+    watcher.emit('error', new Error('Test watcher stop'));
+    await stopped;
+    await watcher.close();
   }
 
   it('reconciles independent declarations, maps and companions without changing another owner', async () => {
@@ -374,13 +404,15 @@ describe(TypingsGenerator.name, () => {
     await generator.reconcileTypingsAsync(options);
     let active: number = 0;
     let maximum: number = 0;
-    const existsAsync: typeof FileSystem.existsAsync = FileSystem.existsAsync;
-    jest.spyOn(FileSystem, 'existsAsync').mockImplementation(async (file) => {
+    const getStatisticsAsync: typeof FileSystem.getLinkStatisticsAsync = FileSystem.getLinkStatisticsAsync;
+    jest.spyOn(FileSystem, 'getLinkStatisticsAsync').mockImplementation(async (file) => {
       active++;
       maximum = Math.max(maximum, active);
-      const exists: boolean = await existsAsync(file);
-      active--;
-      return exists;
+      try {
+        return await getStatisticsAsync(file);
+      } finally {
+        active--;
+      }
     });
     await generator.reconcileTypingsAsync(options);
     expect(maximum).toBeGreaterThan(1);
@@ -720,5 +752,479 @@ describe(TypingsGenerator.name, () => {
       createGenerator().reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() })
     ).rejects.toThrow('url.json');
     expect(calls).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'rejects symbolic output ancestors before emission or cleanup (cleanup=%s)',
+    async (cleanup) => {
+      const sourceCopy: string = `${TEST_FOLDER}/source`;
+      await FileSystem.copyFilesAsync({ sourcePath: SOURCE_FOLDER, destinationPath: sourceCopy });
+      const generator: TypingsGenerator<false> = createGenerator('', {
+        srcFolder: sourceCopy,
+        secondaryGeneratedTsFolders: [],
+        generateDeclarationMaps: false,
+        getTypingsRelativePath: () => 'linked/protected.d.ts',
+        getAdditionalOutputFiles: () => [],
+        parseAndGenerateTypings: () => 'export {};'
+      });
+      if (cleanup) {
+        await generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+        await FileSystem.deleteFolderAsync(`${BUILD_FOLDER}/out/linked`);
+      }
+
+      await FileSystem.ensureFolderAsync(`${BUILD_FOLDER}/out`);
+      await fs.symlink(
+        sourceCopy,
+        `${BUILD_FOLDER}/out/linked`,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+      const protectedFiles: string[] = [`${sourceCopy}/protected.d.ts`, ...(cleanup ? [statePath()] : [])];
+      const before: unknown[] = await snapshotAsync(protectedFiles);
+      await expect(
+        generator.reconcileTypingsAsync({
+          inputFilePaths: cleanup ? [] : [INPUT],
+          stateFilePath: statePath()
+        })
+      ).rejects.toThrow(/symbolic link/i);
+      await expect(snapshotAsync(protectedFiles)).resolves.toEqual(before);
+      if (!cleanup) {
+        await expect(FileSystem.existsAsync(statePath())).resolves.toBe(false);
+      }
+    }
+  );
+
+  it('protects the real source root when the configured source path is a symbolic alias', async () => {
+    const sourceCopy: string = `${TEST_FOLDER}/source`;
+    const sourceAlias: string = `${TEST_FOLDER}/source-alias`;
+    await FileSystem.copyFilesAsync({ sourcePath: SOURCE_FOLDER, destinationPath: sourceCopy });
+    await fs.symlink(sourceCopy, sourceAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      srcFolder: sourceAlias,
+      generatedTsFolder: `${sourceCopy}/generated`,
+      secondaryGeneratedTsFolders: [],
+      getAdditionalOutputFiles: () => [],
+      parseAndGenerateTypings: () => 'export {};'
+    });
+    await expect(
+      generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() })
+    ).rejects.toThrow('source');
+    await expect(FileSystem.existsAsync(`${sourceCopy}/generated`)).resolves.toBe(false);
+    await expect(FileSystem.existsAsync(statePath())).resolves.toBe(false);
+  });
+
+  it('rejects a historical directory-to-file mapping change before replacing ownership', async () => {
+    const original: TypingsGenerator<false> = createGenerator('', {
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      getAdditionalOutputFiles: () => [],
+      getTypingsRelativePath: () => 'a.d.ts/b.d.ts'
+    });
+    await original.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+    const before: unknown[] = await snapshotAsync([statePath(), ...original.getOutputFilePaths(INPUT)]);
+    const changed: TypingsGenerator<false> = createGenerator('', {
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      getAdditionalOutputFiles: () => [],
+      getTypingsRelativePath: () => 'a.d.ts'
+    });
+    await expect(
+      changed.reconcileTypingsAsync({
+        inputFilePaths: [INPUT],
+        changedFilePaths: [],
+        stateFilePath: statePath()
+      })
+    ).rejects.toThrow('directory');
+    await expect(snapshotAsync([statePath(), ...original.getOutputFilePaths(INPUT)])).resolves.toEqual(
+      before
+    );
+    await changed.reconcileTypingsAsync({ inputFilePaths: [], stateFilePath: statePath() });
+    await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/a.d.ts/b.d.ts`)).resolves.toBe(false);
+  });
+
+  it('rejects differently cased declaration and companion paths owned by the same input', async () => {
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      getTypingsRelativePath: () => 'foo.d.ts',
+      getAdditionalOutputFiles: () => [`${BUILD_FOLDER}/out/FOO.d.ts`]
+    });
+    await expect(
+      generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() })
+    ).rejects.toThrow('both claim output');
+    await expect(FileSystem.existsAsync(statePath())).resolves.toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'rejects a case-aliased Windows companion map before generation (mappings=%s)',
+    async (mappings) => {
+      Object.defineProperty(process, 'platform', { ...PLATFORM_DESCRIPTOR, value: 'win32' });
+      const map: string = `${BUILD_FOLDER}/out/nested/DIAGRAM.SVG.D.TS.MAP`;
+      const generator: TypingsGenerator<false> = createGenerator('', {
+        secondaryGeneratedTsFolders: [],
+        getAdditionalOutputFiles: () => [map],
+        // eslint-disable-next-line @typescript-eslint/naming-convention
+        parseAndGenerateTypings: async () => {
+          await FileSystem.writeFileAsync(map, 'parser-owned map', { ensureFolderExists: true });
+          return mappings
+            ? {
+                typingsData: 'export {};',
+                declarationMappings: [
+                  { generatedLine: 0, generatedColumn: 0, sourcePosition: { line: 0, column: 0 } }
+                ]
+              }
+            : 'export {};';
+        }
+      });
+      const deletes: jest.SpyInstance = jest.spyOn(FileSystem, 'deleteFileAsync');
+      await expect(
+        generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() })
+      ).rejects.toThrow('both claim output');
+      await expect(FileSystem.existsAsync(map)).resolves.toBe(false);
+      expect(deletes).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['legacy', 'reconcile'])(
+    'preserves an explicit companion map when emitting mappings (%s)',
+    async (method) => {
+      const map: string = `${BUILD_FOLDER}/out/${INPUT}.sized.d.ts.map`;
+      const generator: TypingsGenerator<false> = createGenerator('.sized', {
+        secondaryGeneratedTsFolders: [],
+        getAdditionalOutputFiles: () => [map],
+        // eslint-disable-next-line @typescript-eslint/naming-convention
+        parseAndGenerateTypings: async () => {
+          await FileSystem.writeFileAsync(map, 'parser-owned map', { ensureFolderExists: true });
+          return {
+            typingsData: 'export {};',
+            declarationMappings: [
+              { generatedLine: 0, generatedColumn: 0, sourcePosition: { line: 0, column: 0 } }
+            ]
+          };
+        }
+      });
+      if (method === 'legacy') {
+        await generator.generateTypingsAsync([INPUT]);
+      } else {
+        await generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+      }
+
+      await expect(FileSystem.readFileAsync(map)).resolves.toBe('parser-owned map');
+      await expect(FileSystem.readFileAsync(`${BUILD_FOLDER}/out/${INPUT}.sized.d.ts`)).resolves.toContain(
+        '//# sourceMappingURL=diagram.svg.sized.d.ts.map'
+      );
+    }
+  );
+
+  it('leaves string parser content unchanged when a companion map is present', async () => {
+    const map: string = `${BUILD_FOLDER}/out/${INPUT}.d.ts.map`;
+    const content: string = 'export {}; //# sourceMappingURL=manual.map';
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      secondaryGeneratedTsFolders: [],
+      getAdditionalOutputFiles: () => [map],
+      // eslint-disable-next-line @typescript-eslint/naming-convention
+      parseAndGenerateTypings: async () => {
+        await FileSystem.writeFileAsync(map, 'parser-owned map', { ensureFolderExists: true });
+        return content;
+      }
+    });
+    await generator.generateTypingsAsync([INPUT]);
+    await expect(FileSystem.readFileAsync(`${BUILD_FOLDER}/out/${INPUT}.d.ts`)).resolves.toBe(
+      `// This file was generated by a tool. Modifying it will produce unexpected behavior${EOL}${EOL}${content}`
+    );
+  });
+
+  it('checks all registered maps before emitting any declaration', async () => {
+    const primaryMap: string = `${BUILD_FOLDER}/out/${INPUT}.d.ts.map`;
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      getAdditionalOutputFiles: () => [primaryMap, `${BUILD_FOLDER}/deep/secondary/${INPUT}.d.ts.map`],
+      // eslint-disable-next-line @typescript-eslint/naming-convention
+      parseAndGenerateTypings: async () => {
+        await FileSystem.writeFileAsync(primaryMap, 'parser-owned map', { ensureFolderExists: true });
+        return {
+          typingsData: 'export {};',
+          declarationMappings: [
+            { generatedLine: 0, generatedColumn: 0, sourcePosition: { line: 0, column: 0 } }
+          ]
+        };
+      }
+    });
+    await expect(
+      generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() })
+    ).rejects.toThrow('registered declaration map');
+    await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/${INPUT}.d.ts`)).resolves.toBe(false);
+    await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/deep/secondary/${INPUT}.d.ts`)).resolves.toBe(false);
+  });
+
+  it.each([false, true])(
+    'reprocesses a map-setting change with unchanged companion paths (cached=%s)',
+    async (cached) => {
+      const map: string = `${BUILD_FOLDER}/out/${INPUT}.d.ts.map`;
+      const parseAsync: IOptions['parseAndGenerateTypings'] = async () => {
+        calls.push(INPUT);
+        await FileSystem.writeFileAsync(map, 'parser-owned map', { ensureFolderExists: true });
+        return {
+          typingsData: 'export {};',
+          declarationMappings: [
+            { generatedLine: 0, generatedColumn: 0, sourcePosition: { line: 0, column: 0 } }
+          ]
+        };
+      };
+      const overrides: Partial<IOptions> = {
+        secondaryGeneratedTsFolders: [],
+        generateDeclarationMaps: false,
+        getAdditionalOutputFiles: () => [map],
+        parseAndGenerateTypings: parseAsync
+      };
+      await createGenerator('', overrides).reconcileTypingsAsync({
+        inputFilePaths: [INPUT],
+        stateFilePath: statePath()
+      });
+      calls = [];
+      const options = { inputFilePaths: [INPUT], changedFilePaths: [], stateFilePath: statePath() };
+      if (cached) {
+        await expect(
+          createGenerator('', {
+            ...overrides,
+            generateDeclarationMaps: true,
+            parseAndGenerateTypings: () => undefined
+          }).reconcileTypingsAsync(options)
+        ).rejects.toMatchObject({
+          errors: [
+            expect.objectContaining({ message: expect.stringContaining('invalidate the parser cache') })
+          ]
+        });
+      }
+
+      await createGenerator('', { ...overrides, generateDeclarationMaps: true }).reconcileTypingsAsync(
+        options
+      );
+      expect(calls).toEqual([INPUT]);
+      await expect(FileSystem.readFileAsync(map)).resolves.toBe('parser-owned map');
+      await expect(FileSystem.readFileAsync(`${BUILD_FOLDER}/out/${INPUT}.d.ts`)).resolves.toContain(
+        '//# sourceMappingURL=diagram.svg.d.ts.map'
+      );
+      await createGenerator('', overrides).reconcileTypingsAsync(options);
+      await expect(FileSystem.readFileAsync(`${BUILD_FOLDER}/out/${INPUT}.d.ts`)).resolves.not.toContain(
+        'sourceMappingURL'
+      );
+      await expect(FileSystem.readFileAsync(map)).resolves.toBe('parser-owned map');
+    }
+  );
+
+  it('includes failing input paths and causes in the aggregate message', async () => {
+    const cause: Error = new Error('Parser cannot decode this input');
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      parseAndGenerateTypings: () => {
+        throw cause;
+      }
+    });
+    const operation: Promise<void> = generator.reconcileTypingsAsync({
+      inputFilePaths: [INPUT, OTHER],
+      stateFilePath: statePath()
+    });
+    await expect(operation).rejects.toMatchObject({
+      message: expect.stringContaining(INPUT),
+      errors: expect.arrayContaining([
+        expect.objectContaining({ cause, message: expect.stringContaining(INPUT) }),
+        expect.objectContaining({ cause, message: expect.stringContaining(OTHER) })
+      ])
+    });
+    await expect(operation).rejects.toThrow(cause.message);
+  });
+
+  it.each([false, true])(
+    'validates mapped ownership in legacy batches (sequential=%s)',
+    async (sequential) => {
+      const generator: TypingsGenerator<false> = createGenerator('', {
+        getTypingsRelativePath: () => 'flat.d.ts',
+        getAdditionalOutputFiles: () => [],
+        secondaryGeneratedTsFolders: [],
+        generateDeclarationMaps: false
+      });
+      const output: string = `${BUILD_FOLDER}/out/flat.d.ts`;
+      if (sequential) {
+        await generator.generateTypingsAsync([INPUT]);
+        const before: unknown[] = await snapshotAsync([output]);
+        await expect(generator.generateTypingsAsync([OTHER])).rejects.toThrow('both claim output');
+        await expect(snapshotAsync([output])).resolves.toEqual(before);
+        expect(calls).toEqual([INPUT]);
+      } else {
+        await expect(generator.generateTypingsAsync([INPUT, OTHER])).rejects.toThrow('both claim output');
+        await expect(FileSystem.existsAsync(output)).resolves.toBe(false);
+        expect(calls).toEqual([]);
+      }
+    }
+  );
+
+  it.each(['throw', 'invalid', 'delete'])(
+    'logs and handles standalone unlink errors (%s)',
+    async (failure) => {
+      const generator: TypingsGenerator<false> = createGenerator('', {
+        getTypingsRelativePath: () => {
+          if (failure === 'throw') {
+            throw new Error('Mapping failed');
+          }
+
+          return failure === 'invalid' ? '../invalid.d.ts' : 'flat.d.ts';
+        },
+        getAdditionalOutputFiles: () => []
+      });
+      if (failure === 'delete') {
+        jest.spyOn(FileSystem, 'deleteFileAsync').mockRejectedValueOnce(new Error('Deletion failed'));
+      }
+
+      const errors: jest.SpyInstance = jest.spyOn(terminal, 'writeError');
+      const { watcher, operation } = await startWatcherAsync(generator);
+      try {
+        const unlink = watcher.listeners('unlink')[0] as (input: string) => Promise<void>;
+        await expect(unlink(INPUT)).resolves.toBeUndefined();
+        expect(errors).toHaveBeenCalledWith(expect.stringContaining(INPUT));
+      } finally {
+        await stopWatcherAsync(watcher, operation);
+      }
+    }
+  );
+
+  it('does not let an unprocessed mapped input unlink another legacy owner', async () => {
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      getTypingsRelativePath: () => 'flat.d.ts',
+      getAdditionalOutputFiles: () => [],
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false
+    });
+    await generator.generateTypingsAsync([INPUT]);
+    const output: string = `${BUILD_FOLDER}/out/flat.d.ts`;
+    const before: unknown[] = await snapshotAsync([output]);
+    const errors: jest.SpyInstance = jest.spyOn(terminal, 'writeError');
+    const { watcher, operation } = await startWatcherAsync(generator);
+    try {
+      const unlink = watcher.listeners('unlink')[0] as (input: string) => Promise<void>;
+      await expect(unlink(OTHER)).resolves.toBeUndefined();
+      await expect(snapshotAsync([output])).resolves.toEqual(before);
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining('both claim output'));
+    } finally {
+      await stopWatcherAsync(watcher, operation);
+    }
+  });
+
+  it('does not expire a virtual legacy owner that was never present on disk', async () => {
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      getTypingsRelativePath: () => 'flat.d.ts',
+      getAdditionalOutputFiles: () => [],
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      parseAndGenerateTypings: () => 'export {};'
+    });
+    await generator.generateTypingsAsync(['virtual/one.svg']);
+    const output: string = `${BUILD_FOLDER}/out/flat.d.ts`;
+    const before: unknown[] = await snapshotAsync([output]);
+    await expect(generator.generateTypingsAsync(['virtual/two.svg'])).rejects.toThrow('both claim output');
+    await expect(snapshotAsync([output])).resolves.toEqual(before);
+  });
+
+  it('allows a shared symlinked build root outside the source tree', async () => {
+    const physicalRoot: string = `${TEST_FOLDER}/physical`;
+    const aliasRoot: string = `${TEST_FOLDER}/alias`;
+    await FileSystem.ensureFolderAsync(physicalRoot);
+    await fs.symlink(physicalRoot, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    await createGenerator('.sized', {}, aliasRoot).reconcileTypingsAsync({
+      inputFilePaths: [INPUT],
+      stateFilePath: statePath('.sized', aliasRoot)
+    });
+    await expect(FileSystem.existsAsync(`${physicalRoot}/out/${INPUT}.sized.d.ts`)).resolves.toBe(true);
+  });
+
+  it('rejects an allowed namespace link that directs state and outputs into the source tree', async () => {
+    const sourceCopy: string = `${TEST_FOLDER}/source`;
+    const aliasRoot: string = `${TEST_FOLDER}/alias`;
+    await FileSystem.copyFilesAsync({ sourcePath: SOURCE_FOLDER, destinationPath: sourceCopy });
+    await fs.symlink(sourceCopy, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    const generator: TypingsGenerator<false> = createGenerator('', { srcFolder: sourceCopy }, aliasRoot);
+    await expect(
+      generator.reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath('', aliasRoot) })
+    ).rejects.toThrow('source');
+    await expect(FileSystem.existsAsync(`${sourceCopy}/state`)).resolves.toBe(false);
+  });
+
+  it('allows a recorded file to become a directory and recovers if the final state save fails', async () => {
+    const options = { inputFilePaths: [INPUT], changedFilePaths: [], stateFilePath: statePath() };
+    const overrides: Partial<IOptions> = {
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      getAdditionalOutputFiles: () => [],
+      parseAndGenerateTypings: () => 'export {};'
+    };
+    await createGenerator('', { ...overrides, getTypingsRelativePath: () => 'a.d.ts' }).reconcileTypingsAsync(
+      options
+    );
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      ...overrides,
+      getTypingsRelativePath: () => 'a.d.ts/b.d.ts'
+    });
+    const renameAsync: typeof fs.rename = fs.rename;
+    const rename: jest.SpyInstance = jest
+      .spyOn(fs, 'rename')
+      .mockImplementationOnce(renameAsync)
+      .mockImplementationOnce(renameAsync)
+      .mockRejectedValueOnce(new Error('Final state save failed'));
+    await expect(generator.reconcileTypingsAsync(options)).rejects.toThrow('Final state save failed');
+    rename.mockRestore();
+    await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/a.d.ts/b.d.ts`)).resolves.toBe(true);
+    await generator.reconcileTypingsAsync({ ...options, inputFilePaths: [] });
+    await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/a.d.ts/b.d.ts`)).resolves.toBe(false);
+  });
+
+  it('expires a missing legacy owner on rename and protects the replacement from a late unlink', async () => {
+    const sourceCopy: string = `${TEST_FOLDER}/source`;
+    await FileSystem.copyFilesAsync({ sourcePath: SOURCE_FOLDER, destinationPath: sourceCopy });
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      srcFolder: sourceCopy,
+      getTypingsRelativePath: () => 'flat.d.ts',
+      getAdditionalOutputFiles: () => [],
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      parseAndGenerateTypings: () => 'export {};'
+    });
+    await generator.generateTypingsAsync([INPUT]);
+    await FileSystem.deleteFileAsync(`${sourceCopy}/${INPUT}`);
+    await generator.generateTypingsAsync([RENAMED]);
+    const output: string = `${BUILD_FOLDER}/out/flat.d.ts`;
+    const before: unknown[] = await snapshotAsync([output]);
+    const { watcher, operation } = await startWatcherAsync(generator);
+    try {
+      const unlink = watcher.listeners('unlink')[0] as (input: string) => Promise<void>;
+      await expect(unlink(INPUT)).resolves.toBeUndefined();
+      await expect(snapshotAsync([output])).resolves.toEqual(before);
+    } finally {
+      await stopWatcherAsync(watcher, operation);
+    }
+  });
+
+  it('does not emit before the cleanup state commit succeeds and recovers on retry', async () => {
+    const parser: jest.Mock = jest.fn(() => 'export {};');
+    const overrides: Partial<IOptions> = {
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      getAdditionalOutputFiles: () => [],
+      parseAndGenerateTypings: parser
+    };
+    const options = { inputFilePaths: [INPUT], changedFilePaths: [], stateFilePath: statePath() };
+    await createGenerator('', { ...overrides, getTypingsRelativePath: () => 'a.d.ts' }).reconcileTypingsAsync(
+      options
+    );
+    parser.mockClear();
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      ...overrides,
+      getTypingsRelativePath: () => 'a.d.ts/b.d.ts'
+    });
+    const renameAsync: typeof fs.rename = fs.rename;
+    const rename: jest.SpyInstance = jest
+      .spyOn(fs, 'rename')
+      .mockImplementationOnce(renameAsync)
+      .mockRejectedValueOnce(new Error('Cleanup state save failed'));
+    await expect(generator.reconcileTypingsAsync(options)).rejects.toThrow('Cleanup state save failed');
+    expect(parser).not.toHaveBeenCalled();
+    rename.mockRestore();
+    await generator.reconcileTypingsAsync(options);
+    await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/a.d.ts/b.d.ts`)).resolves.toBe(true);
   });
 });

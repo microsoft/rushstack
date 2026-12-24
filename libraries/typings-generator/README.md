@@ -80,6 +80,10 @@ The default is `${relativePath}.d.ts`. The result must be a nonempty downward-re
 `.d.ts`; absolute paths and `..` segments are not allowed. The callback must be deterministic and must
 not read or modify files.
 
+Mapped legacy batches and standalone watching also validate output ownership. Full scans replace the
+in-memory input registry; partial batches can retire a conflicting owner whose real source file no
+longer exists. These checks do not provide cross-process ownership or legacy restart reconciliation.
+
 For example:
 
 ```TypeScript
@@ -96,11 +100,16 @@ are needed. Reads and parser arguments still refer to the real SVG, and declarat
 List companion files produced by the parser, such as JavaScript wrappers. This does not redirect the
 primary declaration or emit the companions. `getOutputFilePaths()` includes these files and the possible
 declaration outputs, including `.d.ts.map` files when `generateDeclarationMaps` is enabled.
+An explicitly registered companion map takes precedence over a built-in map at the **exact same path**.
+Case-variant aliases are rejected for portability, including aliases from the same input.
 
 ### `generateDeclarationMaps = true | false`
 
 When enabled, a parser can return `{ typingsData, declarationMappings }` instead of a string to emit a
 declaration map. Parsers returning strings or no mappings do not emit maps.
+When the parser supplies mappings and registers its own map, that map is preserved and referenced by
+the declaration instead of being overwritten. Every registered map required for emission must exist
+before any declaration is written. String parser results are not given additional map references.
 
 ### `fileExtensions = [...]`
 
@@ -185,11 +194,20 @@ async function runIncrementalAsync(): Promise<void> {
   layout; outputs must be on the same volume. Companion paths must be absolute, but can be outside
   the generated typings folders. No output may be under `srcFolder` or overwrite the state file or its
   `.tmp` sibling.
+- Existing output directories cannot become declaration files automatically. Such a transition is
+  rejected before replacing ownership; remove the obsolete empty directory explicitly or choose a
+  different mapping. A recorded file can become a directory when it is safely retired first.
+- Symbolic links strictly below the common ancestor of an output and its state folder, and links at
+  output/state/temp files themselves, are rejected before mutation. Shared namespace links at or
+  above that ancestor are allowed, but resolved source and state paths remain protected. Changes to
+  links made during a run are not detected; concurrent filesystem writers are unsupported.
 
 Ownership is saved atomically before generation, so outputs from failed or interrupted work can be
 retried or removed after a restart. Reconciliation waits for all started parsers before rejecting and
 preserves successful work. It is not a transaction: a failure can leave some files updated. Corrupt or
 unsupported state is an error, not a clean build.
+Parser failures include each input path and cause in the aggregate message, preserving the original
+error as the individual failure's `cause`.
 
 Returning `undefined` still means **skip emission**, not delete existing declarations. Existing confirmed
 outputs must remain present and applicable, and declarations must exist in every output folder or none.
