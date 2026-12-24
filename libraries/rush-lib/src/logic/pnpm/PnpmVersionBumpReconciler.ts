@@ -25,6 +25,7 @@ import {
   type IPnpmNativePackageSnapshot
 } from './PnpmLockfileEditor';
 import { PnpmShrinkwrapFile, parsePnpm9DependencyKey, parsePnpmDependencyKey } from './PnpmShrinkwrapFile';
+import { getLegacyInjectedDependenciesHash } from './LegacyInjectedDependenciesHash';
 
 const DEPENDENCY_FIELDS: readonly ['dependencies', 'devDependencies', 'optionalDependencies'] = [
   'dependencies',
@@ -45,6 +46,7 @@ interface ISubspaceSnapshot {
   statePath: string;
   stateContents: string;
   state: IRepoStateJson;
+  legacy: boolean;
 }
 
 interface IFileUpdate {
@@ -114,6 +116,11 @@ export class PnpmVersionBumpReconciler {
       const { repoStateJson, isValid } = parseRepoStateFile(stateContents, statePath);
       const state: IRepoStateJson = repoStateJson ?? {};
       const injectedHash: string | undefined = subspace.getPackageJsonInjectedDependenciesHash(this.#variant);
+      const legacy: boolean =
+        injectedHash !== state.packageJsonInjectedDependenciesHash &&
+        state.packageJsonInjectedDependenciesHash !== undefined &&
+        state.packageJsonInjectedDependenciesHash ===
+          getLegacyInjectedDependenciesHash(configuration, subspace, this.#variant);
 
       if (
         !isValid ||
@@ -124,7 +131,7 @@ export class PnpmVersionBumpReconciler {
         state.preferredVersionsHash !==
           subspace.getCommonVersions(this.#variant).getPreferredVersionsHash() ||
         state.pnpmCatalogsHash !== subspace.getPnpmCatalogsHash() ||
-        injectedHash !== state.packageJsonInjectedDependenciesHash
+        (injectedHash !== state.packageJsonInjectedDependenciesHash && !legacy)
       ) {
         throw this.#error(
           `The installation state for subspace "${subspace.subspaceName}" is already outdated.`
@@ -137,7 +144,8 @@ export class PnpmVersionBumpReconciler {
         lockfileContents,
         statePath,
         stateContents,
-        state
+        state,
+        legacy
       });
     }
   }
@@ -150,7 +158,7 @@ export class PnpmVersionBumpReconciler {
     this.#validateVersionChanges(configuration);
     const updates: IFileUpdate[] = [];
     for (const snapshot of this.#subspaces) {
-      const { subspace, lockfilePath, lockfileContents, statePath, stateContents, state } = snapshot;
+      const { subspace, lockfilePath, lockfileContents, statePath, stateContents, state, legacy } = snapshot;
       const updatedSubspace: Subspace = configuration.getSubspace(subspace.subspaceName);
       if (
         updatedSubspace.getCommonVersions(this.#variant).getPreferredVersionsHash() !==
@@ -197,7 +205,7 @@ export class PnpmVersionBumpReconciler {
                 .map(([, value]) => value)
             : [entry];
         if (entry.version !== undefined && entry.version !== project.packageJson.version) {
-          if (entry.version !== before.packageJson.version) {
+          if (entry.version !== before.packageJson.version && !legacy) {
             throw this.#error(`The local package "${packageId}" has unrelated version changes.`);
           }
           editor.updateScalar(['packages', packageId, 'version'], project.packageJson.version);
@@ -276,8 +284,8 @@ export class PnpmVersionBumpReconciler {
           if (newRequirement === undefined || (newRequirement === oldRequirement && !targetChanged)) {
             continue;
           }
-          if (!peerProject || oldRequirement !== beforeRequirement) {
-            if (newRequirement === beforeRequirement && !targetChanged) {
+          if (!peerProject || (oldRequirement !== beforeRequirement && !legacy)) {
+            if (newRequirement === beforeRequirement && !legacy && !targetChanged) {
               continue;
             }
             throw this.#error(
