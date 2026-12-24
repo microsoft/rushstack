@@ -81,8 +81,12 @@ The default is `${relativePath}.d.ts`. The result must be a nonempty downward-re
 not read or modify files.
 
 Mapped legacy batches and standalone watching also validate output ownership. Full scans replace the
-in-memory input registry; partial batches can retire a conflicting owner whose real source file no
-longer exists. These checks do not provide cross-process ownership or legacy restart reconciliation.
+in-memory input registry; partial batches can retire a conflicting owner whose previously observed real
+source file no longer exists. Virtual inputs that were never on disk retain their ownership.
+Standalone watching serializes batches with unlink cleanup, preserving other owners' shared paths
+while removing the deleted input's exclusive companions. Do not call generation methods concurrently
+with a running standalone watcher. These checks do not provide cross-process ownership or legacy
+restart reconciliation.
 
 For example:
 

@@ -26,6 +26,45 @@ interface IInputOutputPlan {
   additionalOutputFilePaths: ReadonlySet<string>;
 }
 
+interface IOutputIndex {
+  filePaths: ReadonlySet<string>;
+  folderPaths: ReadonlySet<string>;
+}
+
+function indexOutputPaths(filePaths: Iterable<string>): IOutputIndex {
+  const files: Set<string> = new Set();
+  const folders: Set<string> = new Set();
+  for (const file of filePaths) {
+    const key: string = file.toLowerCase();
+    files.add(key);
+    let parent: string = path.posix.dirname(key);
+    while (parent !== '.' && parent !== '/') {
+      folders.add(parent);
+      parent = path.posix.dirname(parent);
+    }
+  }
+
+  return { filePaths: files, folderPaths: folders };
+}
+
+function overlapsOutputPath(file: string, index: IOutputIndex): boolean {
+  const key: string = file.toLowerCase();
+  if (index.filePaths.has(key) || index.folderPaths.has(key)) {
+    return true;
+  }
+
+  let parent: string = path.posix.dirname(key);
+  while (parent !== '.' && parent !== '/') {
+    if (index.filePaths.has(parent)) {
+      return true;
+    }
+
+    parent = path.posix.dirname(parent);
+  }
+
+  return false;
+}
+
 function validateOutputPlans(plans: ReadonlyMap<string, IInputOutputPlan>): void {
   const owners: Map<string, { input: string; output: string }> = new Map();
   for (const [input, { outputFilePaths }] of plans) {
@@ -611,13 +650,20 @@ export class TypingsGenerator<TFileContents = string> {
       let timeout: NodeJS.Timeout | undefined;
       let processing: boolean = false;
       let flushAfterCompletion: boolean = false;
+      let operationQueue: Promise<void> = Promise.resolve();
+      const enqueueAsync = (operation: () => Promise<void>): Promise<void> => {
+        // Each operation reports its own failures; a failure must not stall later cleanup.
+        const result: Promise<void> = operationQueue.then(operation, operation);
+        operationQueue = result;
+        return result;
+      };
 
       const flushInternal: () => void = () => {
         processing = true;
 
         const toProcess: string[] = Array.from(queue);
         queue.clear();
-        this.#reprocessFilesAsync(toProcess, false)
+        enqueueAsync(() => this.#reprocessFilesAsync(toProcess, false))
           .then(() => {
             processing = false;
             // If the timeout was invoked again, immediately re-execute with the changed files.
@@ -642,7 +688,7 @@ export class TypingsGenerator<TFileContents = string> {
       };
 
       const onChange: (relativePath: string) => void = (relativePath: string) => {
-        queue.add(relativePath);
+        queue.add(Path.convertToSlashes(relativePath));
         if (timeout) {
           clearTimeout(timeout);
         }
@@ -654,24 +700,25 @@ export class TypingsGenerator<TFileContents = string> {
       watcher.on('change', onChange);
       watcher.on('unlink', async (relativePath) => {
         let input: string = Path.convertToSlashes(relativePath);
-        try {
-          if (this._options.getTypingsRelativePath) {
-            input = normalizeInputFilePath(input);
-          }
+        queue.delete(input);
+        await enqueueAsync(async () => {
+          try {
+            if (this._options.getTypingsRelativePath) {
+              input = normalizeInputFilePath(input);
+            }
 
-          const plans: ReadonlyMap<string, IInputOutputPlan> | undefined =
-            await this.#prepareLegacyOutputPlansAsync([input], false);
-          const outputs: string[] =
-            plans?.get(input)?.outputFilePaths ?? this.#getOutputFilePathsWithoutCheck(input);
-          for (const output of outputs) {
-            await FileSystem.deleteFileAsync(output);
+            await this.#removeLegacyOutputsAsync(input);
+          } catch (error) {
+            this.terminal.writeError(`Error removing typings for "${input}": ${error}`);
+          } finally {
+            this.#legacyOutputPlans.delete(input);
+            this.#legacySourcesSeen.delete(input);
+            const resolvedPath: string = path.resolve(this.sourceFolderPath, input);
+            this.#clearDependencies(resolvedPath);
+            this.#dependenciesOfFile.delete(resolvedPath);
+            this.#relativePaths.delete(resolvedPath);
           }
-        } catch (error) {
-          this.terminal.writeError(`Error removing typings for "${input}": ${error}`);
-        } finally {
-          this.#legacyOutputPlans.delete(input);
-          this.#legacySourcesSeen.delete(input);
-        }
+        });
       });
       watcher.on('error', reject);
     });
@@ -762,20 +809,14 @@ export class TypingsGenerator<TFileContents = string> {
     );
     const plans: Map<string, IInputOutputPlan> = fullScan ? new Map() : new Map(this.#legacyOutputPlans);
     const sourcesSeen: Set<string> = fullScan ? new Set() : new Set(this.#legacySourcesSeen);
-    const newOutputs: string[] = [...batch.values()].flatMap((plan) =>
-      plan.outputFilePaths.map((file) => file.toLowerCase())
+    const newOutputs: IOutputIndex = indexOutputPaths(
+      [...batch.values()].flatMap((plan) => plan.outputFilePaths)
     );
     for (const [input, plan] of plans) {
       if (
         !batch.has(input) &&
         sourcesSeen.has(input) &&
-        plan.outputFilePaths.some((file) =>
-          newOutputs.some(
-            (output) =>
-              Path.isUnderOrEqual(file.toLowerCase(), output) ||
-              Path.isUnderOrEqual(output, file.toLowerCase())
-          )
-        ) &&
+        plan.outputFilePaths.some((file) => overlapsOutputPath(file, newOutputs)) &&
         !(await FileSystem.existsAsync(`${this.sourceFolderPath}/${input}`))
       ) {
         plans.delete(input);
@@ -807,6 +848,31 @@ export class TypingsGenerator<TFileContents = string> {
     return batch;
   }
 
+  async #removeLegacyOutputsAsync(input: string): Promise<void> {
+    let outputs: string[];
+    if (this._options.getTypingsRelativePath) {
+      const plan: IInputOutputPlan = this.#legacyOutputPlans.get(input) ?? this.#createOutputPlan(input);
+      validateOutputPlans(new Map([[input, plan]]));
+      const protectedOutputs: IOutputIndex = indexOutputPaths(
+        [...this.#legacyOutputPlans]
+          .filter(([owner]) => owner !== input)
+          .flatMap(([, other]) => other.outputFilePaths)
+      );
+      outputs = plan.outputFilePaths.filter((output) => !overlapsOutputPath(output, protectedOutputs));
+      await validateOutputFileLocationsAsync(
+        path.resolve(this.sourceFolderPath),
+        path.resolve(this._options.generatedTsFolder),
+        outputs
+      );
+    } else {
+      outputs = this.#getOutputFilePathsWithoutCheck(input);
+    }
+
+    for (const output of outputs) {
+      await FileSystem.deleteFileAsync(output);
+    }
+  }
+
   async #reprocessFilesAsync(
     relativePaths: Iterable<string>,
     checkFilePaths: boolean,
@@ -827,12 +893,32 @@ export class TypingsGenerator<TFileContents = string> {
       toProcess.add(resolvedPath);
     }
 
+    const explicitFiles: Set<string> = new Set(toProcess);
     // Expand out all registered consumers, according to the current dependency graph
     for (const file of toProcess) {
       const consumers: Set<string> | undefined = this.#consumersOfFile.get(file);
       if (consumers) {
         for (const consumer of consumers) {
           toProcess.add(consumer);
+        }
+      }
+    }
+
+    if (this._options.getTypingsRelativePath) {
+      for (const file of toProcess) {
+        const input: string | undefined = this.#relativePaths.get(file);
+        if (
+          input !== undefined &&
+          !explicitFiles.has(file) &&
+          this.#legacySourcesSeen.has(input) &&
+          !(await FileSystem.existsAsync(file))
+        ) {
+          toProcess.delete(file);
+          this.#clearDependencies(file);
+          this.#dependenciesOfFile.delete(file);
+          this.#relativePaths.delete(file);
+          this.#legacyOutputPlans.delete(input);
+          this.#legacySourcesSeen.delete(input);
         }
       }
     }

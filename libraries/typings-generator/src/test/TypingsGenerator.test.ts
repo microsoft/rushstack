@@ -1100,7 +1100,7 @@ describe(TypingsGenerator.name, () => {
       const unlink = watcher.listeners('unlink')[0] as (input: string) => Promise<void>;
       await expect(unlink(OTHER)).resolves.toBeUndefined();
       await expect(snapshotAsync([output])).resolves.toEqual(before);
-      expect(errors).toHaveBeenCalledWith(expect.stringContaining('both claim output'));
+      expect(errors).not.toHaveBeenCalled();
     } finally {
       await stopWatcherAsync(watcher, operation);
     }
@@ -1227,4 +1227,129 @@ describe(TypingsGenerator.name, () => {
     await generator.reconcileTypingsAsync(options);
     await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/a.d.ts/b.d.ts`)).resolves.toBe(true);
   });
+
+  it('serializes a held unlink before the replacement watcher batch', async () => {
+    const sourceCopy: string = `${TEST_FOLDER}/source`;
+    await FileSystem.copyFilesAsync({ sourcePath: SOURCE_FOLDER, destinationPath: sourceCopy });
+    const parser: jest.Mock = jest.fn(() => 'export {};');
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      srcFolder: sourceCopy,
+      getTypingsRelativePath: () => 'flat.d.ts',
+      getAdditionalOutputFiles: () => [],
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      parseAndGenerateTypings: parser
+    });
+    await generator.generateTypingsAsync([INPUT]);
+    await FileSystem.deleteFileAsync(`${sourceCopy}/${INPUT}`);
+    parser.mockClear();
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    let release!: () => void;
+    let notifyDeletion!: () => void;
+    let notifyEmission!: () => void;
+    const gate: Promise<void> = new Promise((resolve) => {
+      release = resolve;
+    });
+    const deleting: Promise<void> = new Promise((resolve) => {
+      notifyDeletion = resolve;
+    });
+    const emitted: Promise<void> = new Promise((resolve) => {
+      notifyEmission = resolve;
+    });
+    const output: string = `${BUILD_FOLDER}/out/flat.d.ts`;
+    const deleteAsync: typeof FileSystem.deleteFileAsync = FileSystem.deleteFileAsync;
+    jest.spyOn(FileSystem, 'deleteFileAsync').mockImplementation(async (file, options) => {
+      notifyDeletion();
+      await gate;
+      await deleteAsync(file, options);
+    });
+    const writeAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync;
+    jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (file, contents, options) => {
+      await writeAsync(file, contents, options);
+      if (file === output) {
+        notifyEmission();
+      }
+    });
+    const { watcher, operation } = await startWatcherAsync(generator);
+    const unlink = watcher.listeners('unlink')[0] as (input: string) => Promise<void>;
+    const removal: Promise<void> = unlink(INPUT);
+    try {
+      await deleting;
+      watcher.emit('add', RENAMED);
+      await jest.advanceTimersByTimeAsync(100);
+      expect(parser).not.toHaveBeenCalled();
+      release();
+      await removal;
+      await emitted;
+      await expect(FileSystem.existsAsync(output)).resolves.toBe(true);
+      await expect(generator.generateTypingsAsync([OTHER])).rejects.toThrow('both claim output');
+    } finally {
+      release();
+      await removal;
+      await stopWatcherAsync(watcher, operation);
+      jest.useRealTimers();
+    }
+  });
+
+  it('unlinks exclusive companions without touching a shared replacement declaration', async () => {
+    const sourceCopy: string = `${TEST_FOLDER}/source`;
+    await FileSystem.copyFilesAsync({ sourcePath: SOURCE_FOLDER, destinationPath: sourceCopy });
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      srcFolder: sourceCopy,
+      getTypingsRelativePath: () => 'flat.d.ts',
+      getAdditionalOutputFiles: (input) => [companionPath(input, '')],
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      // eslint-disable-next-line @typescript-eslint/naming-convention
+      parseAndGenerateTypings: async (contents, file, input) => {
+        await FileSystem.writeFileAsync(companionPath(input, ''), 'companion', { ensureFolderExists: true });
+        return 'export {};';
+      }
+    });
+    await generator.generateTypingsAsync([INPUT]);
+    await FileSystem.deleteFileAsync(`${sourceCopy}/${INPUT}`);
+    await generator.generateTypingsAsync([RENAMED]);
+    const output: string = `${BUILD_FOLDER}/out/flat.d.ts`;
+    const before: unknown[] = await snapshotAsync([output, companionPath(RENAMED, '')]);
+    const errors: jest.SpyInstance = jest.spyOn(terminal, 'writeError');
+    const { watcher, operation } = await startWatcherAsync(generator);
+    try {
+      const unlink = watcher.listeners('unlink')[0] as (input: string) => Promise<void>;
+      await expect(unlink(INPUT)).resolves.toBeUndefined();
+      await expect(FileSystem.existsAsync(companionPath(INPUT, ''))).resolves.toBe(false);
+      await expect(snapshotAsync([output, companionPath(RENAMED, '')])).resolves.toEqual(before);
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      await stopWatcherAsync(watcher, operation);
+    }
+  });
+
+  it.each([false, true])(
+    'does not resurrect a removed mapped dependency consumer (full scan=%s)',
+    async (fullScan) => {
+      const sourceCopy: string = `${TEST_FOLDER}/source`;
+      await FileSystem.copyFilesAsync({ sourcePath: SOURCE_FOLDER, destinationPath: sourceCopy });
+      const generator: TypingsGenerator<false> = createGenerator('', {
+        srcFolder: sourceCopy,
+        getTypingsRelativePath: (input) => (input === OTHER ? 'dependency.d.ts' : 'flat.d.ts'),
+        getAdditionalOutputFiles: () => [],
+        secondaryGeneratedTsFolders: [],
+        generateDeclarationMaps: false,
+        parseAndGenerateTypings: (contents, file, input) => {
+          calls.push(input);
+          if (input === INPUT) {
+            generator.registerDependency(file, OTHER);
+          }
+
+          return 'export {};';
+        }
+      });
+      await generator.generateTypingsAsync([INPUT, OTHER]);
+      await FileSystem.deleteFileAsync(`${sourceCopy}/${INPUT}`);
+      calls = [];
+      await generator.generateTypingsAsync(fullScan ? undefined : [OTHER, RENAMED]);
+      expect(calls.sort()).toEqual([OTHER, RENAMED].sort());
+      await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/flat.d.ts`)).resolves.toBe(true);
+    }
+  );
 });
