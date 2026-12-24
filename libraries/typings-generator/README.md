@@ -27,33 +27,32 @@ const typingsGenerator: TypingsGenerator = new TypingsGenerator({
 });
 
 // To run once before a compilation:
-await typingsGenerator.generateTypings();
+await typingsGenerator.generateTypingsAsync();
 
 // To start a watcher:
-await typingsGenerator.runWatcher();
+await typingsGenerator.runWatcherAsync();
 ```
 
 ```TypeScript
 import { TypingsGenerator } from '@rushstack/typings-generator';
 
-const assetTypingsGenerator: TypingsGenerator = new TypingsGenerator({
+const assetTypingsGenerator: TypingsGenerator<false> = new TypingsGenerator<false>({
   srcFolder: '/repo/package/src',
   generatedTsFolder: '/repo/package/temp/generated-typings',
   fileExtensions: ['.jpg'],
   parseAndGenerateTypings: (fileContents: false, filePath: string) => {
-    const parsedFile = parseFile(fileContents);
     const typings: string = 'declare const path: string;\nexport default path;';
     return typings;
   },
   // Don't read files at all
-  readFile: (filePath: string, relativePath: string) => false
+  readFile: (filePath: string, relativePath: string): false => false
 });
 
 // To run once before a compilation:
-await typingsGenerator.generateTypings();
+await assetTypingsGenerator.generateTypingsAsync();
 
 // To start a watcher:
-await typingsGenerator.runWatcher();
+await assetTypingsGenerator.runWatcherAsync();
 ```
 
 ## Options
@@ -67,7 +66,13 @@ This property is used as the source root folder for discovery of files for which
 This property specifies the folder in which `.d.ts` files should be dropped. It is recommended
 that this be a folder parallel to the source folder, specified in addition to the source folder in the
 [`rootDirs` `tsconfig.json` option](https://www.typescriptlang.org/docs/handbook/compiler-options.html).
-**The folder specified by this option is emptied when the utility is invoked.**
+The generator does not empty this folder. Output paths should be exclusively owned by their generator;
+multiple generators may share a folder when their output paths do not overlap.
+
+### `secondaryGeneratedTsFolders = [...]`
+
+Optionally emit the same declarations into additional folders while preserving the source-relative layout.
+Declaration maps, when enabled, are rooted independently for each folder.
 
 ### `fileExtensions = [...]`
 
@@ -96,6 +101,19 @@ object for logging. If one isn't provided, logs will go to the console.
 
 Optionally, provide an array of globs matching files that should be ignored. These globs are evaluated
 under [`srcFolder`](#srcFolder--)
+
+## Existing batch and watch behavior
+
+`generateTypingsAsync()` discovers all matching inputs. Passing an empty array also performs a full scan;
+a nonempty array processes only the supplied paths, relative to `srcFolder`.
+Neither form infers removed inputs or deletes stale declarations.
+
+`runWatcherAsync()` owns a standalone watcher and removes enumerated outputs when it observes an unlink.
+Hosts that already own a watcher must handle removed inputs separately; invoking the batch method does
+not run the standalone unlink handler.
+
+A parser returning `undefined` skips emission and leaves existing declarations untouched. This is not
+a request to delete the input's outputs, and parsers that cache their own content should account for it.
 
 ## `StringValuesTypingsGenerator`
 
