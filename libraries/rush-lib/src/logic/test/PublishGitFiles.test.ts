@@ -60,6 +60,7 @@ describe('Generated version files', () => {
     await fs.writeFile(changePath, '{}\n');
     await fs.writeFile(path.join(root, 'unrelated.ts'), 'before\n');
     runGit('init', '--initial-branch', 'main');
+    runGit('config', 'diff.renames', 'true');
     runGit('add', '.');
     runGit('commit', '-m', 'Initial files');
     git = new Git(configuration);
@@ -92,9 +93,9 @@ describe('Generated version files', () => {
     const publishGit: PublishGit = new PublishGit(git, 'main');
     await publishGit.addFilesAsync([...changes.packageChanges, ...changes.changelogChanges], changes.gitRoot);
 
-    expect(runGit('diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean).sort()).toEqual(
-      [packagePath, ...changelogFiles].map(relative).sort()
-    );
+    expect(
+      runGit('diff', '--cached', '--no-renames', '--name-only', '-z').split('\0').filter(Boolean).sort()
+    ).toEqual([packagePath, ...changelogFiles].map(relative).sort());
     expect(runGit('diff', '--name-only')).toBe('unrelated.ts');
   });
 
