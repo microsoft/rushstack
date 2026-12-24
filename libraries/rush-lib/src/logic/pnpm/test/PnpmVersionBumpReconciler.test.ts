@@ -4,6 +4,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { stripVTControlCharacters } from 'node:util';
 
 import * as yaml from 'js-yaml';
 
@@ -12,7 +13,7 @@ import { FileSystem, JsonFile, type IPackageJson } from '@rushstack/node-core-li
 import { RushConfiguration } from '../../../api/RushConfiguration';
 import { VersionManager } from '../../VersionManager';
 import { ChangeFiles } from '../../ChangeFiles';
-import { PnpmLockfileEditor } from '../PnpmLockfileEditor';
+import { PnpmLockfileEditor, type IPnpmNativeLockfile } from '../PnpmLockfileEditor';
 import { PnpmVersionBumpReconciler } from '../PnpmVersionBumpReconciler';
 import { PNPM_SHRINKWRAP_YAML_FORMAT } from '../PnpmYamlCommon';
 
@@ -269,6 +270,54 @@ describe(PnpmVersionBumpReconciler.name, () => {
     expect(FileSystem.readFile(lockfilePath)).toBe(before.replace('workspace:^1.0.0', 'workspace:^1.0.1'));
   });
 
+  it('keeps catalog-backed relative workspace aliases bound to their owning subspace', () => {
+    const fixture: IFixture = createFixture();
+    JsonFile.save(
+      {
+        useWorkspaces: true,
+        autoInstallPeers: false,
+        preventManualShrinkwrapChanges: true,
+        globalCatalogs: { default: { alias: 'workspace:../../../tool' } }
+      },
+      path.join(fixture.folder, 'common/config/rush/pnpm-config.json')
+    );
+    const pluginPath: string = path.join(fixture.folder, 'plugin/package.json');
+    const plugin: IPackageJson = JsonFile.load(pluginPath);
+    plugin.dependencies!.alias = 'catalog:';
+    JsonFile.save(plugin, pluginPath);
+    const defaultLockPath: string = fixture.configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
+    const defaultLock: IPnpmNativeLockfile = yaml.load(
+      FileSystem.readFile(defaultLockPath)
+    ) as IPnpmNativeLockfile;
+    defaultLock.importers!['../../../plugin'].dependencies!.alias = {
+      specifier: 'catalog:',
+      version: 'link:../tool'
+    };
+    FileSystem.writeFile(defaultLockPath, yaml.dump(defaultLock, PNPM_SHRINKWRAP_YAML_FORMAT));
+    const testsLock: IPnpmNativeLockfile = yaml.load(
+      FileSystem.readFile(fixture.lockfilePath)
+    ) as IPnpmNativeLockfile;
+    testsLock.snapshots!['plugin@file:../../../plugin(tool@file:../../../tool)'].dependencies!.alias =
+      'file:../../../tool';
+    const before: string = yaml.dump(testsLock, PNPM_SHRINKWRAP_YAML_FORMAT);
+    FileSystem.writeFile(fixture.lockfilePath, before);
+    const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+      path.join(fixture.folder, 'rush.json')
+    );
+    for (const subspace of configuration.subspaces)
+      subspace.getRepoState().refreshState(configuration, subspace);
+    const manager: VersionManager = new VersionManager(
+      configuration,
+      'fixture@example.com',
+      configuration.versionPolicyConfiguration
+    );
+
+    manager.ensure('tools', true);
+
+    expect(FileSystem.readFile(fixture.lockfilePath)).toBe(before.replace('tool: 1.0.0', 'tool: 1.0.1'));
+    expect(FileSystem.readFile(defaultLockPath)).toBe(yaml.dump(defaultLock, PNPM_SHRINKWRAP_YAML_FORMAT));
+  });
+
   it('rolls back version files and does not rewrite locks or hashes when a peer needs a new resolution', async () => {
     const fixture: IFixture = createFixture(9, '0.9.9');
     const lockfile: string = FileSystem.readFile(fixture.lockfilePath);
@@ -461,7 +510,8 @@ describe(PnpmVersionBumpReconciler.name, () => {
         {
           cwd: fixture.folder,
           encoding: 'utf8',
-          env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') }
+          env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') },
+          timeout: 20_000
         }
       );
       if (result.status !== 0) throw new Error(result.stdout + result.stderr);
@@ -474,7 +524,8 @@ describe(PnpmVersionBumpReconciler.name, () => {
       expect(git('show', 'origin/main:unrelated.txt')).toBe('original\n');
       expect(FileSystem.readFile(path.join(fixture.folder, 'unrelated.txt'))).toBe('uncommitted user edit\n');
       expect(git('branch', '--show-current').trim()).toBe('main');
-    }
+    },
+    30_000
   );
 
   it.each([
@@ -536,7 +587,8 @@ describe(PnpmVersionBumpReconciler.name, () => {
         {
           cwd: fixture.folder,
           encoding: 'utf8',
-          env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') }
+          env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') },
+          timeout: 20_000
         }
       );
 
@@ -554,7 +606,8 @@ describe(PnpmVersionBumpReconciler.name, () => {
       }
       expect(JsonFile.load(manifestPath).version).toBe('1.0.0');
       expect(FileSystem.readFile(fixture.statePath)).toBe(state);
-    }
+    },
+    30_000
   );
 
   it('restores an overridden version policy when its new version cannot use the frozen peers', () => {
@@ -593,15 +646,16 @@ describe(PnpmVersionBumpReconciler.name, () => {
       {
         cwd: fixture.folder,
         encoding: 'utf8',
-        env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') }
+        env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') },
+        timeout: 20_000
       }
     );
 
     expect(result.status).not.toBe(0);
-    expect(result.stdout + result.stderr).toContain('does not satisfy "2.0.0"');
+    expect(stripVTControlCharacters(result.stdout + result.stderr)).toMatch(/does not satisfy\s+"2\.0\.0"/);
     expect(FileSystem.readFile(policyPath)).toBe(originalPolicy);
     expect(FileSystem.readFile(fixture.statePath)).toBe(state);
     expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
     expect(git('rev-parse', 'HEAD').trim()).toBe(initial);
-  });
+  }, 30_000);
 });

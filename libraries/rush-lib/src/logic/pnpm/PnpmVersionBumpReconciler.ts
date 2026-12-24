@@ -491,14 +491,21 @@ export class PnpmVersionBumpReconciler {
       }
     }
     if (version.startsWith('workspace:')) {
-      const target: RushConfigurationProject | undefined = tryGetProjectDependency(project, name, version);
+      const target: RushConfigurationProject | undefined = tryGetProjectDependency(
+        project,
+        name,
+        declaredVersion
+      );
       const entry: IProjectSnapshot | RushConfigurationProject | undefined =
         target && projects.get(target.packageName);
       if (!entry) {
         throw this.#error(`The workspace peer "${name}" of "${project.packageName}" cannot be found.`);
       }
-      const specifier: DependencySpecifier = getProjectDependencySpecifier(project, name, version);
+      const specifier: DependencySpecifier = getProjectDependencySpecifier(project, name, declaredVersion);
       const suffix: string = specifier.aliasTarget?.versionSpecifier ?? specifier.versionSpecifier;
+      if (suffix.startsWith('./') || suffix.startsWith('../')) {
+        return entry.packageJson.version;
+      }
       return ['*', '^', '~'].includes(suffix)
         ? (suffix === '*' ? '' : suffix) + entry.packageJson.version
         : suffix;
