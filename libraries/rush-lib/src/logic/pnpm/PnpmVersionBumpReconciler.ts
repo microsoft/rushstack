@@ -12,16 +12,22 @@ import type { RushConfigurationProject } from '../../api/RushConfigurationProjec
 import type { Subspace } from '../../api/Subspace';
 import { parseRepoStateFile, serializeRepoStateFile, type IRepoStateJson } from '../RepoStateFile';
 import { VersionFileSnapshot } from '../VersionFileSnapshot';
-import { DependencySpecifierType, type DependencySpecifier } from '../DependencySpecifier';
+import type { DependencySpecifier } from '../DependencySpecifier';
 import { cloneDeep } from '../../utilities/objectUtilities';
 import { getEffectivePnpmCatalogs, getEffectivePnpmOptions } from './EffectivePnpmOptions';
 import { tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
 import { getProjectDependencySpecifier, tryGetProjectDependency } from './ProjectDependencySpecifier';
 import { SubspacePnpmfileConfiguration } from './SubspacePnpmfileConfiguration';
-import type { ISubspacePnpmfileShimSettings } from './IPnpmfile';
+import { PnpmfileConfiguration } from './PnpmfileConfiguration';
+import type { IPnpmfileContext, ISubspacePnpmfileShimSettings } from './IPnpmfile';
+import * as subspacePnpmfile from './SubspaceGlobalPnpmfileShim';
+import * as pnpmfile from './PnpmfileShim';
+import { parsePnpmYaml } from './PnpmYamlUtilities';
+import { createObjectChecksumAsync, createObjectChecksumLegacy } from './PackageExtensionsChecksum';
 import {
   PnpmLockfileEditor,
   type IPnpmNativeImporter,
+  type IPnpmNativeLockfile,
   type IPnpmNativePackageSnapshot
 } from './PnpmLockfileEditor';
 import { PnpmShrinkwrapFile, parsePnpm9DependencyKey, parsePnpmDependencyKey } from './PnpmShrinkwrapFile';
@@ -47,6 +53,13 @@ interface ISubspaceSnapshot {
   stateContents: string;
   state: IRepoStateJson;
   legacy: boolean;
+  shrinkwrap: PnpmShrinkwrapFile;
+  importers: Map<string, Map<string, IImporterDependency>>;
+}
+
+interface IImporterDependency {
+  field: (typeof DEPENDENCY_FIELDS)[number];
+  specifier: string;
 }
 
 interface IFileUpdate {
@@ -64,6 +77,7 @@ export class PnpmVersionBumpReconciler {
   readonly #projects: Map<string, IProjectSnapshot> = new Map();
   readonly #subspaces: ISubspaceSnapshot[] = [];
   readonly #versionFiles: VersionFileSnapshot;
+  readonly #pnpmfiles: Map<string, PnpmfileConfiguration> = new Map();
 
   private constructor(configuration: RushConfiguration, versionFiles: VersionFileSnapshot, variant?: string) {
     this.#configuration = configuration;
@@ -88,11 +102,11 @@ export class PnpmVersionBumpReconciler {
       versionFiles,
       variant
     );
-    reconciler.#initialize();
+    await reconciler.#initializeAsync();
     return reconciler;
   }
 
-  #initialize(): void {
+  async #initializeAsync(): Promise<void> {
     const configuration: RushConfiguration = this.#configuration;
     if (!configuration.isPnpm) {
       return;
@@ -125,6 +139,8 @@ export class PnpmVersionBumpReconciler {
       if (
         !isValid ||
         stateContents === undefined ||
+        (getEffectivePnpmOptions(subspace, configuration).pnpmOptions.preventManualShrinkwrapChanges &&
+          state.pnpmShrinkwrapHash === undefined) ||
         (state.pnpmShrinkwrapHash !== undefined &&
           state.pnpmShrinkwrapHash !==
             lockfile.getShrinkwrapHash(configuration.experimentsConfiguration.configuration)) ||
@@ -138,15 +154,53 @@ export class PnpmVersionBumpReconciler {
         );
       }
 
-      this.#subspaces.push({
+      await this.#validatePnpmSettingsAsync(configuration, subspace, lockfile);
+      this.#pnpmfiles.set(
+        subspace.subspaceName,
+        await PnpmfileConfiguration.initializeAsync(configuration, subspace, this.#variant)
+      );
+      const snapshot: ISubspaceSnapshot = {
         subspace,
         lockfilePath,
         lockfileContents,
         statePath,
         stateContents,
         state,
-        legacy
-      });
+        legacy,
+        shrinkwrap: lockfile,
+        importers: new Map()
+      };
+      const native: IPnpmNativeLockfile = parsePnpmYaml(lockfileContents) as IPnpmNativeLockfile;
+      for (const project of subspace.getProjects()) {
+        const key: string = this.#getImporterKey(subspace, project);
+        const importer: IPnpmNativeImporter | undefined = native.importers?.[key];
+        if (!importer) {
+          throw this.#error(`The lockfile is missing the "${project.packageName}" importer.`);
+        }
+        const dependencies: Map<string, IImporterDependency> = this.#getImporterDependencies(
+          snapshot,
+          project,
+          project.packageJson,
+          importer
+        );
+        for (const field of DEPENDENCY_FIELDS) {
+          for (const [name, entry] of Object.entries(importer[field] ?? {})) {
+            const expected: IImporterDependency | undefined = dependencies.get(name);
+            const actual: string | undefined =
+              typeof entry === 'object' ? entry.specifier : importer.specifiers?.[name];
+            if (!expected || expected.field !== field || expected.specifier !== actual) {
+              throw this.#error(`The "${name}" importer of "${project.packageName}" is already outdated.`);
+            }
+          }
+        }
+        for (const [name, { field }] of dependencies) {
+          if (importer[field]?.[name] === undefined) {
+            throw this.#error(`The "${name}" importer of "${project.packageName}" is already outdated.`);
+          }
+        }
+        snapshot.importers.set(project.packageName, dependencies);
+      }
+      this.#subspaces.push(snapshot);
     }
   }
 
@@ -160,6 +214,11 @@ export class PnpmVersionBumpReconciler {
     for (const snapshot of this.#subspaces) {
       const { subspace, lockfilePath, lockfileContents, statePath, stateContents, state, legacy } = snapshot;
       const updatedSubspace: Subspace = configuration.getSubspace(subspace.subspaceName);
+      await this.#validatePnpmSettingsAsync(configuration, updatedSubspace, snapshot.shrinkwrap);
+      this.#pnpmfiles.set(
+        subspace.subspaceName,
+        await PnpmfileConfiguration.initializeAsync(configuration, updatedSubspace, this.#variant)
+      );
       if (
         updatedSubspace.getCommonVersions(this.#variant).getPreferredVersionsHash() !==
           state.preferredVersionsHash ||
@@ -247,7 +306,7 @@ export class PnpmVersionBumpReconciler {
                       name,
                       reference,
                       project,
-                      snapshot,
+                      snapshot.subspace.getSubspaceTempFolderPath(),
                       editor,
                       localPackages,
                       majorVersion
@@ -309,7 +368,7 @@ export class PnpmVersionBumpReconciler {
                     peerName,
                     reference,
                     project,
-                    snapshot,
+                    snapshot.subspace.getSubspaceTempFolderPath(),
                     editor,
                     localPackages,
                     majorVersion
@@ -378,91 +437,160 @@ export class PnpmVersionBumpReconciler {
     project: RushConfigurationProject,
     localPackages: ReadonlyMap<string, RushConfigurationProject>
   ): void {
-    const before: IProjectSnapshot = this.#projects.get(project.packageName)!;
-    const importerKey: string = path
-      .relative(snapshot.subspace.getSubspaceTempFolderPath(), project.projectFolder)
-      .split(path.sep)
-      .join('/');
+    const importerKey: string = this.#getImporterKey(snapshot.subspace, project);
     const importer: IPnpmNativeImporter | undefined = editor.data.importers?.[importerKey];
     if (!importer) {
       throw this.#error(`The lockfile is missing the "${project.packageName}" importer.`);
     }
-    const shimSettings: ISubspacePnpmfileShimSettings =
-      SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
-        project.rushConfiguration,
-        project.subspace,
-        this.#variant
+    const before: ReadonlyMap<string, IImporterDependency> = snapshot.importers.get(project.packageName)!;
+    const after: Map<string, IImporterDependency> = this.#getImporterDependencies(
+      snapshot,
+      project,
+      project.packageJson,
+      importer
+    );
+    if (!Objects.areDeepEqual([...before.keys()].sort(), [...after.keys()].sort())) {
+      throw this.#error(`The effective dependencies of "${project.packageName}" changed.`);
+    }
+    for (const [name, { field, specifier }] of after) {
+      const previous: IImporterDependency = before.get(name)!;
+      const declared: string =
+        project.packageJson.optionalDependencies?.[name] ??
+        project.packageJson.dependencies?.[name] ??
+        project.packageJson.devDependencies?.[name] ??
+        project.packageJson.peerDependencies?.[name]!;
+      const target: RushConfigurationProject | undefined = tryGetProjectDependency(project, name, declared);
+      const targetChanged: boolean =
+        !!target &&
+        !project.decoupledLocalDependencies.has(name) &&
+        this.#projects.get(target.packageName)!.packageJson.version !== target.packageJson.version;
+      if (specifier === previous.specifier && !targetChanged) {
+        continue;
+      }
+      if (field !== previous.field || !target || project.decoupledLocalDependencies.has(name)) {
+        throw this.#error(`"${project.packageName}" changes the external dependency "${name}".`);
+      }
+      const entry: string | { specifier: string; version: string } = importer[field]![name];
+      const reference: string = typeof entry === 'object' ? entry.version : entry;
+      const selected: string | undefined = this.#getResolvedVersion(
+        name,
+        reference,
+        project,
+        project.projectFolder,
+        editor,
+        localPackages,
+        Math.floor(Number(editor.data.lockfileVersion))
       );
-    for (const field of DEPENDENCY_FIELDS) {
-      for (const [name, version] of Object.entries(project.packageJson[field] ?? {})) {
-        const oldVersion: string | undefined = before.packageJson[field]?.[name];
-        if (
-          version === oldVersion ||
-          (field !== 'optionalDependencies' &&
-            project.packageJson.optionalDependencies?.[name] !== undefined) ||
-          (field === 'devDependencies' && project.packageJson.dependencies?.[name] !== undefined)
-        ) {
-          continue;
-        }
-        const target: RushConfigurationProject | undefined = tryGetProjectDependency(project, name, version);
-        if (!target || project.decoupledLocalDependencies.has(name)) {
-          throw this.#error(`"${project.packageName}" changes the external dependency "${name}".`);
-        }
-        const convert = (specifier: string): string => {
-          if (
-            getProjectDependencySpecifier(project, name, specifier).specifierType ===
-              DependencySpecifierType.Workspace &&
-            target.subspace.subspaceName !== project.subspace.subspaceName
-          ) {
-            const injected: boolean =
-              shimSettings.subspaceProjects[project.packageName]?.injectedDependencies.includes(name) ??
-              false;
-            return (
-              (injected ? 'file:' : 'link:') +
-              path.relative(project.projectFolder, target.projectFolder).split(path.sep).join('/')
+      const override: string | undefined = snapshot.shrinkwrap.overrides.get(name);
+      const requirement: string =
+        override && /^(file|link):/.test(override)
+          ? target.packageJson.version
+          : this.#getRequirement(
+              project,
+              name,
+              override ?? declared,
+              project.rushConfiguration.projectsByName
             );
-          }
-          return specifier;
-        };
-        const oldSpecifier: string = convert(oldVersion!);
-        const newSpecifier: string = convert(version);
-        const entry: string | { specifier: string; version: string } | undefined = importer[field]?.[name];
-        const actualSpecifier: string | undefined =
-          typeof entry === 'object' ? entry.specifier : importer.specifiers?.[name];
-        if (actualSpecifier !== oldSpecifier) {
-          throw this.#error(`The "${name}" importer of "${project.packageName}" is already outdated.`);
-        }
-        if (newSpecifier !== oldSpecifier) {
-          const reference: string | undefined = typeof entry === 'object' ? entry.version : entry;
-          const selected: string | undefined =
-            reference === undefined
-              ? undefined
-              : this.#getResolvedVersion(
-                  name,
-                  reference,
-                  project,
-                  snapshot,
-                  editor,
-                  localPackages,
-                  Math.floor(Number(editor.data.lockfileVersion))
-                );
-          const range: string = this.#getRequirement(
-            project,
-            name,
-            version,
-            project.rushConfiguration.projectsByName
+      if (!selected || !semver.validRange(requirement) || !semver.satisfies(selected, requirement)) {
+        throw this.#error(`The locked "${name}" dependency of "${project.packageName}" is incompatible.`);
+      }
+      if (specifier !== previous.specifier) {
+        editor.updateScalar(
+          typeof entry === 'object'
+            ? ['importers', importerKey, field, name, 'specifier']
+            : ['importers', importerKey, 'specifiers', name],
+          specifier
+        );
+      }
+    }
+  }
+
+  #getImporterKey(subspace: Subspace, project: RushConfigurationProject): string {
+    return path
+      .relative(subspace.getSubspaceTempFolderPath(), project.projectFolder)
+      .split(path.sep)
+      .join('/');
+  }
+
+  #getImporterDependencies(
+    snapshot: ISubspaceSnapshot,
+    project: RushConfigurationProject,
+    packageJson: IPackageJson,
+    importer: IPnpmNativeImporter
+  ): Map<string, IImporterDependency> {
+    let transformed: IPackageJson = cloneDeep(packageJson);
+    if (project.rushConfiguration.subspacesFeatureEnabled) {
+      subspacePnpmfile.reset();
+      const context: IPnpmfileContext & {
+        splitWorkspacePnpmfileShimSettings: ISubspacePnpmfileShimSettings;
+      } = {
+        log: () => {},
+        splitWorkspacePnpmfileShimSettings: SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
+          project.rushConfiguration,
+          project.subspace,
+          this.#variant
+        )
+      };
+      transformed = subspacePnpmfile.hooks.readPackage!(transformed, context);
+    }
+    pnpmfile.reset();
+    transformed = this.#pnpmfiles.get(project.subspace.subspaceName)!.transform(transformed);
+    const result: Map<string, IImporterDependency> = new Map();
+    for (const field of ['devDependencies', 'dependencies', 'optionalDependencies'] as const) {
+      for (const [name, specifier] of Object.entries(transformed[field] ?? {})) {
+        result.set(name, { field, specifier });
+      }
+    }
+    for (const [name, specifier] of Object.entries(transformed.peerDependencies ?? {})) {
+      if (!result.has(name) && importer.dependencies?.[name] !== undefined) {
+        result.set(name, { field: 'dependencies', specifier });
+      }
+    }
+    for (const [name, entry] of result) {
+      const override: string | undefined = snapshot.shrinkwrap.overrides.get(name);
+      if (override !== undefined) {
+        entry.specifier = override;
+        if (/^(file|link):/.test(override) && !path.isAbsolute(override.slice(5))) {
+          const target: string = path.resolve(
+            snapshot.subspace.getSubspaceTempFolderPath(),
+            override.slice(5)
           );
-          if (!selected || !semver.validRange(range) || !semver.satisfies(selected, range)) {
-            throw this.#error(`The locked "${name}" dependency of "${project.packageName}" is incompatible.`);
-          }
-          editor.updateScalar(
-            typeof entry === 'object'
-              ? ['importers', importerKey, field, name, 'specifier']
-              : ['importers', importerKey, 'specifiers', name],
-            newSpecifier
-          );
+          entry.specifier =
+            override.startsWith('file:') && snapshot.shrinkwrap.shrinkwrapFileMajorVersion === 6
+              ? `file:${target}`
+              : override.slice(0, 5) + path.relative(project.projectFolder, target).split(path.sep).join('/');
         }
       }
+    }
+    return result;
+  }
+
+  async #validatePnpmSettingsAsync(
+    configuration: RushConfiguration,
+    subspace: Subspace,
+    lockfile: PnpmShrinkwrapFile
+  ): Promise<void> {
+    const { globalOverrides = {}, globalPackageExtensions } = getEffectivePnpmOptions(
+      subspace,
+      configuration
+    ).pnpmOptions;
+    if (!Objects.areDeepEqual(globalOverrides, Object.fromEntries(lockfile.overrides))) {
+      throw this.#error(`The overrides for subspace "${subspace.subspaceName}" are already outdated.`);
+    }
+    const existing: string | undefined = lockfile.packageExtensionsChecksum;
+    if (existing?.includes('-') && !existing.startsWith('sha256-')) {
+      throw this.#error('The package extension checksum format is not supported.');
+    }
+    const expected: string | undefined =
+      globalPackageExtensions && Object.keys(globalPackageExtensions).length
+        ? existing?.startsWith('sha256-')
+          ? await createObjectChecksumAsync(globalPackageExtensions)
+          : createObjectChecksumLegacy(globalPackageExtensions)
+        : undefined;
+    if (existing !== expected) {
+      throw this.#error(
+        `The package extensions for subspace "${subspace.subspaceName}" are already outdated.`
+      );
     }
   }
 
@@ -524,7 +652,7 @@ export class PnpmVersionBumpReconciler {
     name: string,
     reference: string,
     owner: RushConfigurationProject,
-    snapshot: ISubspaceSnapshot,
+    referenceBaseFolder: string,
     editor: PnpmLockfileEditor,
     localPackages: ReadonlyMap<string, RushConfigurationProject>,
     majorVersion: number
@@ -542,7 +670,7 @@ export class PnpmVersionBumpReconciler {
       }
     }
     if (reference.startsWith('link:')) {
-      const target: string = path.resolve(owner.projectFolder, reference.slice('link:'.length));
+      const target: string = path.resolve(referenceBaseFolder, reference.slice('link:'.length));
       return owner.rushConfiguration.projects.find((project) => project.projectFolder === target)?.packageJson
         .version;
     }
