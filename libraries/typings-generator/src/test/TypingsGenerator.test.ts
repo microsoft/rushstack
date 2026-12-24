@@ -290,6 +290,64 @@ describe(TypingsGenerator.name, () => {
     await expect(FileSystem.existsAsync(addedDeclaration)).resolves.toBe(false);
   });
 
+  it.each(['folder', 'maps'])(
+    'rejects a cached skip after extending the declaration layout with %s and recovers after emission',
+    async (extension) => {
+      await createGenerator('', {
+        secondaryGeneratedTsFolders: [],
+        generateDeclarationMaps: false,
+        parseAndGenerateTypings: () => 'export {};'
+      }).reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+      const addedFolder: string = `${BUILD_FOLDER}/added`;
+      if (extension === 'folder') {
+        await FileSystem.writeFileAsync(`${addedFolder}/${INPUT}.d.ts`, 'stale declaration', {
+          ensureFolderExists: true
+        });
+      }
+
+      const overrides: Partial<IOptions> = {
+        secondaryGeneratedTsFolders: extension === 'folder' ? [addedFolder] : [],
+        generateDeclarationMaps: extension === 'maps'
+      };
+      const generator: TypingsGenerator<false> = createGenerator('', {
+        ...overrides,
+        parseAndGenerateTypings: () => undefined
+      });
+      const options = { inputFilePaths: [INPUT], changedFilePaths: [], stateFilePath: statePath() };
+      await expect(generator.reconcileTypingsAsync(options)).rejects.toMatchObject({
+        errors: [expect.objectContaining({ message: expect.stringContaining('invalidate the parser cache') })]
+      });
+      await createGenerator('', overrides).reconcileTypingsAsync(options);
+      if (extension === 'folder') {
+        await expect(FileSystem.readFileAsync(`${addedFolder}/${INPUT}.d.ts`)).resolves.toContain(
+          'declare const image: string'
+        );
+      } else {
+        await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/${INPUT}.d.ts.map`)).resolves.toBe(true);
+      }
+    }
+  );
+
+  it('allows a declaration-free input to keep skipping after its output layout grows', async () => {
+    const parser: jest.Mock = jest.fn(() => undefined);
+    await createGenerator('', {
+      secondaryGeneratedTsFolders: [],
+      generateDeclarationMaps: false,
+      getAdditionalOutputFiles: () => [],
+      parseAndGenerateTypings: parser
+    }).reconcileTypingsAsync({ inputFilePaths: [INPUT], stateFilePath: statePath() });
+    parser.mockClear();
+    const generator: TypingsGenerator<false> = createGenerator('', {
+      getAdditionalOutputFiles: () => [],
+      parseAndGenerateTypings: parser
+    });
+    const options = { inputFilePaths: [INPUT], changedFilePaths: [], stateFilePath: statePath() };
+    await generator.reconcileTypingsAsync(options);
+    await generator.reconcileTypingsAsync(options);
+    expect(parser).toHaveBeenCalledTimes(1);
+    await expect(FileSystem.existsAsync(`${BUILD_FOLDER}/out/${INPUT}.d.ts`)).resolves.toBe(false);
+  });
+
   it('short-circuits filesystem preflight checks when all inputs are explicitly selected', async () => {
     const exists: jest.SpyInstance = jest.spyOn(FileSystem, 'existsAsync');
     const generator: TypingsGenerator<false> = createGenerator('', {

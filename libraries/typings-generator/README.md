@@ -194,7 +194,9 @@ unsupported state is an error, not a clean build.
 Returning `undefined` still means **skip emission**, not delete existing declarations. Existing confirmed
 outputs must remain present and applicable, and declarations must exist in every output folder or none.
 If a skipped parser leaves incomplete outputs, reconciliation rejects with a request to invalidate the
-parser cache. Parsers that cache their own results must stage cache updates until reconciliation resolves
+parser cache. Inputs that previously emitted declarations must also emit after adding declaration folders
+or enabling built-in maps; a cached skip cannot approve newly planned declarations or maps.
+Parsers that cache their own results must stage cache updates until reconciliation resolves
 and roll them back if it rejects.
 
 ### Migration

@@ -544,9 +544,17 @@ export class TypingsGenerator<TFileContents = string> {
             }
           }
 
+          const previousLayout: readonly string[] = entry.plannedOutputs ?? entry.outputs;
+          const layoutRequiresEmission: boolean =
+            typingsFilePaths.some((file) => entry.outputs.includes(file)) &&
+            [
+              ...typingsFilePaths,
+              ...(this._options.generateDeclarationMaps ? typingsFilePaths.map((file) => `${file}.map`) : [])
+            ].some((file) => !previousLayout.includes(file));
           if (
             !emitted &&
-            (entry.outputs.some((output) => !outputFilePaths.includes(output) || !existing.has(output)) ||
+            (layoutRequiresEmission ||
+              entry.outputs.some((output) => !outputFilePaths.includes(output) || !existing.has(output)) ||
               (typingsFilePaths.some((file) => existing.has(file)) &&
                 !typingsFilePaths.every((file) => existing.has(file))))
           ) {
