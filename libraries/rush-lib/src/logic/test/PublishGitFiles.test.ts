@@ -63,6 +63,7 @@ describe('Generated version files', () => {
     await fs.writeFile(changePath, '{}\n');
     await fs.writeFile(path.join(root, 'unrelated.ts'), 'before\n');
     runGit('init', '--initial-branch', 'main');
+    runGit('config', 'core.autocrlf', 'false');
     runGit('config', 'diff.renames', 'true');
     runGit('add', '.');
     runGit('commit', '-m', 'Initial files');
