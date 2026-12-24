@@ -1,20 +1,14 @@
+parameters:
+  - name: ReleaseCommitSha
+    type: string
+
 steps:
-  - pwsh: |
-      $metadataDirectory = "$(Build.ArtifactStagingDirectory)/metadata"
-      New-Item -ItemType Directory -Path $metadataDirectory -Force | Out-Null
-      $metadataFile = "$metadataDirectory/artifact-metadata.json"
-
-      $metadata = @{
-        pipelineRunId = "$(Build.BuildId)"
-        pipelineRunNumber = "$(Build.BuildNumber)"
-        commitHash = "$(Build.SourceVersion)"
-        commitBranch = "$(Build.SourceBranch)"
-        timestamp = (Get-Date -AsUTC -Format "yyyy-MM-ddTHH:mm:ssZ")
-        pipelineUrl = "$(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)"
-      }
-
-      $metadata | ConvertTo-Json | Set-Content -Path $metadataFile
-
-      Write-Host "Created artifact metadata file:"
-      Get-Content $metadataFile
+  - script: >
+      node common/scripts/publish-release.js record-artifact-metadata
+      --commit-sha ${{ parameters.ReleaseCommitSha }}
+      --source-commit $(Build.SourceVersion)
+      --pipeline-run-id $(Build.BuildId)
+      --pipeline-definition-id $(System.DefinitionId)
+      --pipeline-project "$(System.TeamProject)"
+      --metadata-path "$(Build.ArtifactStagingDirectory)/metadata/artifact-metadata.json"
     displayName: 'Generate Artifact Metadata'

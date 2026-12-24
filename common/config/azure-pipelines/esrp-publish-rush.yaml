@@ -27,7 +27,7 @@ parameters:
     type: boolean
     default: false
   - name: CommitShaOverride
-    displayName: 'Commit SHA Override (for testing)'
+    displayName: 'Commit SHA override (recovery: exact built bump SHA)'
     type: string
     default: $(Build.SourceVersion)
   - name: BumpPipelineRunIdOverride
