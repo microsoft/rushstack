@@ -39,7 +39,7 @@ export class VersionFileSnapshot {
     await Async.forEachAsync(
       files,
       async (filePath) => {
-        snapshot.#files.set(filePath, await readOptionalVersionFileAsync(filePath));
+        snapshot.#files.set(path.resolve(filePath), await readOptionalVersionFileAsync(filePath));
       },
       { concurrency: 10 }
     );
@@ -47,11 +47,12 @@ export class VersionFileSnapshot {
   }
 
   public getFileContents(filePath: string): string | undefined {
-    return this.#files.get(filePath);
+    return this.#files.get(path.resolve(filePath));
   }
 
   public async restoreAsync(files: Iterable<string>): Promise<void> {
-    for (const filePath of files) {
+    for (const inputPath of files) {
+      const filePath: string = path.resolve(inputPath);
       if (this.#files.has(filePath)) {
         const contents: string | undefined = this.#files.get(filePath);
         if (contents === undefined) {
@@ -59,7 +60,7 @@ export class VersionFileSnapshot {
         } else {
           await FileSystem.writeFileAsync(filePath, contents);
         }
-      } else if (filePath.startsWith(this.#changesFolder + path.sep)) {
+      } else if (filePath.startsWith(path.resolve(this.#changesFolder) + path.sep)) {
         await FileSystem.deleteFileAsync(filePath, { throwIfNotExists: false });
       }
     }

@@ -37,7 +37,9 @@ describe(VersionFileSnapshot.name, () => {
     FileSystem.writeFile(newChange, '{}\n', { ensureFolderExists: true });
     FileSystem.writeFile(unrelated, 'keep this user edit\n');
 
-    await snapshot.restoreAsync([manifest, oldChange, newChange, unrelated]);
+    await snapshot.restoreAsync(
+      [manifest, oldChange, newChange, unrelated].map((filePath) => filePath.split(path.sep).join('/'))
+    );
 
     expect(JsonFile.load(manifest).version).toBe('1.0.0');
     expect(FileSystem.readFile(oldChange)).toBe(contents);
