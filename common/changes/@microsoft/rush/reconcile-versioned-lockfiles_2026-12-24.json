@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Keep PNPM workspace lockfiles and repo-state.json synchronized when applying version changes, without resolving or upgrading dependencies. Include generated files in automatic version/publish commits, and support migrating the injected-peer fingerprint used before Rush 5.183.0.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "iclanton@users.noreply.github.com"
+}

@@ -1,10 +1,13 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import { PublishUtilities } from './PublishUtilities';
 import { Utilities } from '../utilities/Utilities';
 import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import type { Git } from './Git';
+import type { RushConfiguration } from '../api/RushConfiguration';
 
 const DUMMY_BRANCH_NAME: string = '-branch-name-';
 
@@ -17,6 +20,38 @@ export class PublishGit {
     this.#targetBranch = targetBranch;
     this.#gitPath = git.getGitPathOrThrow();
     this.#gitTagSeparator = git.getTagSeparator();
+  }
+
+  public static async assertCleanVersionInputsAsync(
+    git: Git,
+    configuration: RushConfiguration,
+    variant?: string
+  ): Promise<void> {
+    const managed: Set<string> = new Set([configuration.rushJsonFile]);
+    for (const project of configuration.projects) {
+      for (const filename of ['package.json', 'CHANGELOG.json', 'CHANGELOG.md']) {
+        managed.add(path.join(project.projectFolder, filename));
+      }
+    }
+    for (const subspace of configuration.subspaces) {
+      managed.add(subspace.getCommittedShrinkwrapFilePath(variant));
+      managed.add(subspace.getRepoStateFilePath());
+    }
+    const configFolder: string = path.dirname(configuration.commonRushConfigFolder) + path.sep;
+    const gitRoot: string = git.getGitInfo()?.root ?? configuration.rushJsonFolder;
+    for (const filePath of await git.getUncommittedChangesAsync(true)) {
+      const absolute: string = path.resolve(gitRoot, filePath);
+      if (
+        managed.has(absolute) ||
+        absolute.startsWith(configFolder) ||
+        absolute.startsWith(configuration.changesFolder + path.sep)
+      ) {
+        throw new Error(
+          `Cannot automatically commit version changes with pre-existing edits to "${filePath}". ` +
+            'Commit or stash release inputs before using --target-branch.'
+        );
+      }
+    }
   }
 
   public async checkoutAsync(branchName: string | undefined, createBranch: boolean = false): Promise<void> {
@@ -95,7 +130,8 @@ export class PublishGit {
       shouldExecute: !!this.#targetBranch,
       command: this.#gitPath,
       args: ['add', files],
-      workingDirectory
+      workingDirectory,
+      useShell: false
     });
   }
 

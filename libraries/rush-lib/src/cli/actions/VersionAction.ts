@@ -1,9 +1,11 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import * as semver from 'semver';
 
-import { type IPackageJson, FileConstants, Enum } from '@rushstack/node-core-library';
+import { type IPackageJson, Enum, FileSystem } from '@rushstack/node-core-library';
 import type { CommandLineFlagParameter, CommandLineStringParameter } from '@rushstack/ts-command-line';
 
 import { BumpType, type LockStepVersionPolicy } from '../../api/VersionPolicy';
@@ -36,7 +38,11 @@ export class VersionAction extends BaseRushAction {
     super({
       actionName: 'version',
       summary: 'Manage package versions in the repo.',
-      documentation: 'use this "rush version" command to ensure version policies and bump versions.',
+      documentation:
+        'Use this command to ensure version policies and bump versions. Applied PNPM workspace changes ' +
+        'also reconcile local lockfile metadata and repo-state.json without selecting new dependency versions. ' +
+        'If the locked resolutions cannot satisfy the new requirements, the command fails instead of ' +
+        'running a dependency update.',
       parser
     });
 
@@ -107,6 +113,9 @@ export class VersionAction extends BaseRushAction {
     const userEmail: string = await git.getGitEmailAsync();
 
     this.#validateInput();
+    if (this.#targetBranch.value) {
+      await PublishGit.assertCleanVersionInputsAsync(git, this.rushConfiguration, currentlyInstalledVariant);
+    }
     const versionManagerModule: typeof VersionManagerType = await import(
       /* webpackChunkName: 'VersionManager' */
       '../../logic/VersionManager'
@@ -114,24 +123,38 @@ export class VersionAction extends BaseRushAction {
     const versionManager: VersionManagerType.VersionManager = new versionManagerModule.VersionManager(
       this.rushConfiguration,
       userEmail,
-      this.rushConfiguration.versionPolicyConfiguration
+      this.rushConfiguration.versionPolicyConfiguration,
+      currentlyInstalledVariant
     );
 
     if (this.#ensureVersionPolicy.value) {
-      this.#overwritePolicyVersionIfNeeded();
       const tempBranch: string = 'version/ensure-' + new Date().getTime();
-      versionManager.ensure(
-        this.#versionPolicy.value,
-        true,
-        !!this.#overrideVersion.value || !!this.#prereleaseIdentifier.value
-      );
+      const overridingPolicy: boolean = !!this.#overrideVersion.value || !!this.#prereleaseIdentifier.value;
+      const policyPath: string = this.rushConfiguration.versionPolicyConfigurationFilePath;
+      const originalPolicy: string | undefined =
+        overridingPolicy && FileSystem.exists(policyPath) ? FileSystem.readFile(policyPath) : undefined;
+      try {
+        this.#overwritePolicyVersionIfNeeded();
+        versionManager.ensure(this.#versionPolicy.value, true, overridingPolicy);
+      } catch (error) {
+        if (originalPolicy !== undefined) FileSystem.writeFile(policyPath, originalPolicy);
+        throw error;
+      }
 
       const updatedPackages: Map<string, IPackageJson> = versionManager.updatedProjects;
+      if (this.#overrideVersion.value || this.#prereleaseIdentifier.value) {
+        versionManager.updatedFiles.add(this.rushConfiguration.versionPolicyConfigurationFilePath);
+      }
       if (updatedPackages.size > 0) {
         // eslint-disable-next-line no-console
         console.log(`${updatedPackages.size} packages are getting updated.`);
-        await this.#gitProcessAsync(tempBranch, this.#targetBranch.value, currentlyInstalledVariant);
       }
+      await this.#gitProcessAsync(
+        tempBranch,
+        this.#targetBranch.value,
+        currentlyInstalledVariant,
+        versionManager.updatedFiles
+      );
     } else if (this.#bumpVersion.value) {
       const tempBranch: string = 'version/bump-' + new Date().getTime();
       await versionManager.bumpAsync(
@@ -141,7 +164,12 @@ export class VersionAction extends BaseRushAction {
         this.#prereleaseIdentifier.value,
         true
       );
-      await this.#gitProcessAsync(tempBranch, this.#targetBranch.value, currentlyInstalledVariant);
+      await this.#gitProcessAsync(
+        tempBranch,
+        this.#targetBranch.value,
+        currentlyInstalledVariant,
+        versionManager.updatedFiles
+      );
     }
   }
 
@@ -237,7 +265,8 @@ export class VersionAction extends BaseRushAction {
   async #gitProcessAsync(
     tempBranch: string,
     targetBranch: string | undefined,
-    variant: string | undefined
+    variant: string | undefined,
+    updatedFiles: ReadonlySet<string>
   ): Promise<void> {
     // Validate the result before commit.
     this.#validateResult(variant);
@@ -245,42 +274,46 @@ export class VersionAction extends BaseRushAction {
     const git: Git = new Git(this.rushConfiguration);
     const publishGit: PublishGit = new PublishGit(git, targetBranch);
 
-    // Make changes in temp branch.
+    const uncommittedChanges: ReadonlyArray<string> = await git.getUncommittedChangesAsync(true);
+    const root: string = git.getGitInfo()?.root ?? this.rushConfiguration.rushJsonFolder;
+    const releaseChanges: string[] = uncommittedChanges.filter((filePath) =>
+      updatedFiles.has(path.resolve(root, filePath))
+    );
+    if (releaseChanges.length === 0) {
+      return;
+    }
+
     await publishGit.checkoutAsync(tempBranch, true);
 
-    const uncommittedChanges: ReadonlyArray<string> = await git.getUncommittedChangesAsync();
+    const changelogChanges: string[] = releaseChanges.filter(
+      (filePath) =>
+        /^CHANGELOG\.(json|md)$/.test(path.basename(filePath)) ||
+        path.resolve(root, filePath).startsWith(this.rushConfiguration.changesFolder + path.sep)
+    );
+    const changelogSet: ReadonlySet<string> = new Set(changelogChanges);
+    const packageChanges: string[] = releaseChanges.filter((filePath) => !changelogSet.has(filePath));
 
-    // Stage, commit, and push the changes to remote temp branch.
-    // Need to commit the change log updates in its own commit
-    const changeLogUpdated: boolean = uncommittedChanges.some((changePath) => {
-      return changePath.indexOf('CHANGELOG.json') > 0;
-    });
-
-    if (changeLogUpdated) {
-      await publishGit.addChangesAsync('.', this.rushConfiguration.changesFolder);
-      await publishGit.addChangesAsync(':/**/CHANGELOG.json');
-      await publishGit.addChangesAsync(':/**/CHANGELOG.md');
+    if (changelogChanges.length > 0) {
+      for (const filePath of changelogChanges) {
+        await publishGit.addChangesAsync(`:(top,literal)${filePath}`, root);
+      }
       await publishGit.commitAsync(
         this.rushConfiguration.gitChangeLogUpdateCommitMessage || DEFAULT_CHANGELOG_UPDATE_MESSAGE,
         !this.#ignoreGitHooksParameter.value
       );
     }
 
-    // Commit the package.json and change files updates.
-    const packageJsonUpdated: boolean = uncommittedChanges.some((changePath) => {
-      return changePath.indexOf(FileConstants.PackageJson) > 0;
-    });
-
-    if (packageJsonUpdated) {
-      await publishGit.addChangesAsync(this.rushConfiguration.versionPolicyConfigurationFilePath);
-      await publishGit.addChangesAsync(':/**/package.json');
+    if (packageChanges.length > 0) {
+      for (const filePath of packageChanges) {
+        await publishGit.addChangesAsync(`:(top,literal)${filePath}`, root);
+      }
       await publishGit.commitAsync(
         this.rushConfiguration.gitVersionBumpCommitMessage || DEFAULT_PACKAGE_UPDATE_MESSAGE,
         !this.#ignoreGitHooksParameter.value
       );
     }
 
-    if (changeLogUpdated || packageJsonUpdated) {
+    if (changelogChanges.length > 0 || packageChanges.length > 0) {
       await publishGit.pushAsync(tempBranch, !this.#ignoreGitHooksParameter.value, false);
 
       // Now merge to target branch.

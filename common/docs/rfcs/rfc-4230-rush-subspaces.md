@@ -232,6 +232,9 @@ It illustrates how two PNPM workspaces could be configured to automatically perf
 
 ## Interaction with other Rush features
 
+For the implemented release-time lockfile and state reconciliation contract, see
+[Versioning without dependency updates](../versioning-and-publishing.md).
+
 Our experience with [Rush Stack PR #3481 (split workspace)](https://github.com/microsoft/rushstack/pull/3481) found that operational changes to `pnpm install` have relatively little impact on other Rush features. For example:
 
 - The `rush build` cache works with **PR #<!---->3481** and correctly calculates cache keys based on `node_modules` dependencies.

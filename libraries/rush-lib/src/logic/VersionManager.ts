@@ -18,22 +18,27 @@ import { PublishUtilities } from './PublishUtilities';
 import { ChangeManager } from './ChangeManager';
 import { DependencySpecifier } from './DependencySpecifier';
 import { cloneDeep } from '../utilities/objectUtilities';
+import { PnpmVersionBumpReconciler } from './pnpm/PnpmVersionBumpReconciler';
 
 export class VersionManager {
   #rushConfiguration: RushConfiguration;
   #userEmail: string;
   #versionPolicyConfiguration: VersionPolicyConfiguration;
+  readonly #variant: string | undefined;
 
   public readonly updatedProjects: Map<string, IPackageJson>;
   public readonly changeFiles: Map<string, ChangeFile>;
+  public readonly updatedFiles: Set<string> = new Set();
 
   public constructor(
     rushConfiguration: RushConfiguration,
     userEmail: string,
-    versionPolicyConfiguration: VersionPolicyConfiguration
+    versionPolicyConfiguration: VersionPolicyConfiguration,
+    variant?: string
   ) {
     this.#rushConfiguration = rushConfiguration;
     this.#userEmail = userEmail;
+    this.#variant = variant;
     this.#versionPolicyConfiguration = versionPolicyConfiguration
       ? versionPolicyConfiguration
       : this.#rushConfiguration.versionPolicyConfiguration;
@@ -52,7 +57,22 @@ export class VersionManager {
    * @param force -- update even when project version is higher than policy version.
    */
   public ensure(versionPolicyName?: string, shouldCommit?: boolean, force?: boolean): void {
-    this.#ensure(versionPolicyName, shouldCommit, force);
+    const reconciler: PnpmVersionBumpReconciler | undefined =
+      shouldCommit && this.#rushConfiguration.isPnpm
+        ? new PnpmVersionBumpReconciler(this.#rushConfiguration, this.#variant)
+        : undefined;
+    try {
+      this.#ensure(versionPolicyName, shouldCommit, force);
+      if (reconciler) {
+        this.#reloadConfiguration();
+        for (const filePath of reconciler.reconcile(this.#rushConfiguration)) {
+          this.updatedFiles.add(filePath);
+        }
+      }
+    } catch (error) {
+      reconciler?.restoreVersionFiles(this.updatedFiles);
+      throw error;
+    }
   }
 
   /**
@@ -72,35 +92,50 @@ export class VersionManager {
     identifier?: string,
     shouldCommit?: boolean
   ): Promise<void> {
-    // Bump all the lock step version policies.
-    this.#versionPolicyConfiguration.bump(lockStepVersionPolicyName, bumpType, identifier, shouldCommit);
+    const reconciler: PnpmVersionBumpReconciler | undefined =
+      shouldCommit && this.#rushConfiguration.isPnpm
+        ? new PnpmVersionBumpReconciler(this.#rushConfiguration, this.#variant)
+        : undefined;
+    let changeManager: ChangeManager | undefined;
+    try {
+      // Bump all the lock step version policies.
+      this.#versionPolicyConfiguration.bump(lockStepVersionPolicyName, bumpType, identifier, shouldCommit);
+      if (shouldCommit) {
+        this.updatedFiles.add(this.#rushConfiguration.versionPolicyConfigurationFilePath);
+      }
 
-    // Update packages and generate change files due to lock step bump.
-    this.#ensure(lockStepVersionPolicyName, shouldCommit);
+      // Update packages and generate change files due to lock step bump.
+      this.#ensure(lockStepVersionPolicyName, shouldCommit);
+      this.#reloadConfiguration();
 
-    // Refresh rush configuration since we may have modified the package.json versions
-    // when calling this._ensure(...)
-    this.#rushConfiguration = RushConfiguration.loadFromConfigurationFile(
-      this.#rushConfiguration.rushJsonFile
-    );
-
-    // Update projects based on individual policies
-    const changeManager: ChangeManager = new ChangeManager(
-      this.#rushConfiguration,
-      this.#getManuallyVersionedProjects()
-    );
-
-    await changeManager.loadAsync();
-    if (changeManager.hasChanges()) {
-      changeManager.validateChanges(this.#versionPolicyConfiguration);
-      changeManager.apply(!!shouldCommit)!.forEach((packageJson) => {
-        this.updatedProjects.set(packageJson.name, packageJson);
-      });
-      await changeManager.updateChangelogAsync(terminal, !!shouldCommit);
+      changeManager = new ChangeManager(this.#rushConfiguration, this.#getManuallyVersionedProjects());
+      await changeManager.loadAsync();
+      if (changeManager.hasChanges()) {
+        changeManager.validateChanges(this.#versionPolicyConfiguration);
+        changeManager.apply(!!shouldCommit, false)!.forEach((packageJson) => {
+          this.updatedProjects.set(packageJson.name, packageJson);
+        });
+        for (const filePath of changeManager.updatedFiles) this.updatedFiles.add(filePath);
+      }
+      if (reconciler) {
+        this.#reloadConfiguration();
+        for (const filePath of reconciler.reconcile(this.#rushConfiguration)) {
+          this.updatedFiles.add(filePath);
+        }
+      }
+      if (changeManager.hasChanges()) {
+        await changeManager.updateChangelogAsync(terminal, !!shouldCommit);
+        for (const filePath of changeManager.updatedFiles) this.updatedFiles.add(filePath);
+      }
+      this.#reloadConfiguration();
+    } catch (error) {
+      for (const filePath of changeManager?.updatedFiles ?? []) this.updatedFiles.add(filePath);
+      reconciler?.restoreVersionFiles(this.updatedFiles);
+      throw error;
     }
+  }
 
-    // Refresh rush configuration again, since we've further modified the package.json files
-    // by calling changeManager.apply(...)
+  #reloadConfiguration(): void {
     this.#rushConfiguration = RushConfiguration.loadFromConfigurationFile(
       this.#rushConfiguration.rushJsonFile
     );
@@ -120,7 +155,7 @@ export class VersionManager {
     if (shouldCommit) {
       this.#updatePackageJsonFiles();
       this.changeFiles.forEach((changeFile) => {
-        changeFile.writeSync();
+        this.updatedFiles.add(changeFile.writeSync());
       });
     }
   }
@@ -320,10 +355,7 @@ export class VersionManager {
     return updated;
   }
 
-  #shouldTrackDependencyChange(
-    rushProject: RushConfigurationProject,
-    dependencyName: string
-  ): boolean {
+  #shouldTrackDependencyChange(rushProject: RushConfigurationProject, dependencyName: string): boolean {
     const dependencyRushProject: RushConfigurationProject | undefined =
       this.#rushConfiguration.projectsByName.get(dependencyName);
 
@@ -396,14 +428,12 @@ export class VersionManager {
       if (rushProject) {
         const packagePath: string = path.join(rushProject.projectFolder, FileConstants.PackageJson);
         JsonFile.save(newPackageJson, packagePath, { updateExistingFile: true });
+        this.updatedFiles.add(packagePath);
       }
     });
   }
 
-  #createChangeInfo(
-    newPackageJson: IPackageJson,
-    rushProject: RushConfigurationProject
-  ): IChangeInfo {
+  #createChangeInfo(newPackageJson: IPackageJson, rushProject: RushConfigurationProject): IChangeInfo {
     return {
       changeType: ChangeType.none,
       newVersion: newPackageJson.version,
