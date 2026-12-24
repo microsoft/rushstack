@@ -19,7 +19,7 @@ import type { Subspace } from '../api/Subspace';
  *    "pnpmCatalogsHash": "..."
  *  }
  */
-interface IRepoStateJson {
+export interface IRepoStateJson {
   /**
    * A hash of the PNPM shrinkwrap file contents
    */
@@ -122,37 +122,8 @@ export class RepoStateFile {
       }
     }
 
-    let foundMergeConflictMarker: boolean = false;
-    let repoStateJson: IRepoStateJson | undefined = undefined;
-    if (fileContents) {
-      try {
-        repoStateJson = JsonFile.parseString(fileContents);
-      } catch (error) {
-        // Look for a Git merge conflict marker. PNPM gracefully handles merge conflicts in pnpm-lock.yaml,
-        // so a user should be able to just run "rush update" if they get conflicts in pnpm-lock.yaml
-        // and repo-state.json and have Rush update both.
-        for (
-          let nextNewlineIndex: number = 0;
-          nextNewlineIndex > -1;
-          nextNewlineIndex = fileContents.indexOf('\n', nextNewlineIndex + 1)
-        ) {
-          if (fileContents.substr(nextNewlineIndex + 1, 7) === '<<<<<<<') {
-            foundMergeConflictMarker = true;
-            repoStateJson = {
-              preferredVersionsHash: 'INVALID',
-              pnpmShrinkwrapHash: 'INVALID'
-            };
-            break;
-          }
-        }
-      }
-
-      if (repoStateJson) {
-        _jsonSchema.validateObject(repoStateJson, jsonFilename);
-      }
-    }
-
-    return new RepoStateFile(repoStateJson, !foundMergeConflictMarker, jsonFilename);
+    const { repoStateJson, isValid } = parseRepoStateFile(fileContents, jsonFilename);
+    return new RepoStateFile(repoStateJson, isValid, jsonFilename);
   }
 
   /**
@@ -257,9 +228,7 @@ export class RepoStateFile {
    */
   #saveIfModified(): boolean {
     if (this.#modified) {
-      const content: string =
-        '// DO NOT MODIFY THIS FILE MANUALLY BUT DO COMMIT IT. It is generated and used by Rush.' +
-        `${NewlineKind.Lf}${this.#serialize()}`;
+      const content: string = this.#serialize();
       FileSystem.writeFile(this.filePath, content);
       this.#modified = false;
       return true;
@@ -284,6 +253,47 @@ export class RepoStateFile {
       repoStateJson.pnpmCatalogsHash = this.#pnpmCatalogsHash;
     }
 
-    return JsonFile.stringify(repoStateJson, { newlineConversion: NewlineKind.Lf });
+    return serializeRepoStateFile(repoStateJson);
   }
+}
+
+export function parseRepoStateFile(
+  fileContents: string | undefined,
+  jsonFilename: string
+): { repoStateJson: IRepoStateJson | undefined; isValid: boolean } {
+  let foundMergeConflictMarker: boolean = false;
+  let repoStateJson: IRepoStateJson | undefined = undefined;
+  if (fileContents) {
+    try {
+      repoStateJson = JsonFile.parseString(fileContents);
+    } catch (error) {
+      // PNPM can recover from merge conflicts; keep the state invalid until "rush update" repairs it.
+      for (
+        let nextNewlineIndex: number = 0;
+        nextNewlineIndex > -1;
+        nextNewlineIndex = fileContents.indexOf('\n', nextNewlineIndex + 1)
+      ) {
+        if (fileContents.substr(nextNewlineIndex + 1, 7) === '<<<<<<<') {
+          foundMergeConflictMarker = true;
+          repoStateJson = {
+            preferredVersionsHash: 'INVALID',
+            pnpmShrinkwrapHash: 'INVALID'
+          };
+          break;
+        }
+      }
+    }
+
+    if (repoStateJson) {
+      _jsonSchema.validateObject(repoStateJson, jsonFilename);
+    }
+  }
+  return { repoStateJson, isValid: !foundMergeConflictMarker };
+}
+
+export function serializeRepoStateFile(repoStateJson: IRepoStateJson): string {
+  return (
+    '// DO NOT MODIFY THIS FILE MANUALLY BUT DO COMMIT IT. It is generated and used by Rush.' +
+    `${NewlineKind.Lf}${JsonFile.stringify(repoStateJson, { newlineConversion: NewlineKind.Lf })}`
+  );
 }
