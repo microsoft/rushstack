@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix watch mode so that an older inputs snapshot that completes late no longer replaces or aborts an iteration that was planned from a newer one.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "97141225+MAmmaadTehseen@users.noreply.github.com"
+}
