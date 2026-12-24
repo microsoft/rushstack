@@ -34,7 +34,7 @@ export function moveFileSystemObject(options: IFileSystemMoveOptions): void {
       retryFolderDeletion(() => {
         fs.rmSync(destinationPath, FS_RM_DEFAULT_OPTIONS);
       });
-    } else if (destinationStatistics && _tryGetStatisticsSync(destinationPath, true)) {
+    } else if (destinationStatistics) {
       throw new Error('dest already exists.');
     }
   }
@@ -62,13 +62,7 @@ export async function moveFileSystemObjectAsync(options: IFileSystemMoveOptions)
     if (overwrite) {
       await retryFolderDeletionAsync(() => fsPromises.rm(destinationPath, FS_RM_DEFAULT_OPTIONS));
     } else if (destinationStatistics) {
-      const targetStatistics: fs.BigIntStats | undefined = await _tryGetStatisticsAsync(
-        destinationPath,
-        true
-      );
-      if (targetStatistics) {
-        throw new Error('dest already exists.');
-      }
+      throw new Error('dest already exists.');
     }
   }
 
@@ -112,57 +106,6 @@ export async function retryFolderDeletionAsync(action: () => Promise<void>): Pro
 }
 
 function _moveAcrossDeviceSync(sourcePath: string, destinationPath: string, overwrite: boolean): void {
-  let destinationStatistics: fs.BigIntStats | undefined;
-  if (!overwrite) {
-    destinationStatistics = _tryGetStatisticsSync(destinationPath);
-    if (destinationStatistics) {
-      if (!destinationStatistics.isSymbolicLink() || _tryGetStatisticsSync(destinationPath, true)) {
-        throw new Error('dest already exists.');
-      }
-    }
-  }
-
-  if (destinationStatistics) {
-    _replaceDanglingDestinationSync(sourcePath, destinationPath, destinationStatistics);
-  } else {
-    _copyForMoveSync(sourcePath, destinationPath, overwrite);
-  }
-  retryFolderDeletion(() => {
-    fs.rmSync(sourcePath, FS_RM_DEFAULT_OPTIONS);
-  });
-}
-
-async function _moveAcrossDeviceAsync(
-  sourcePath: string,
-  destinationPath: string,
-  overwrite: boolean
-): Promise<void> {
-  let destinationStatistics: fs.BigIntStats | undefined;
-  if (!overwrite) {
-    destinationStatistics = await _tryGetStatisticsAsync(destinationPath);
-    if (destinationStatistics) {
-      if (!destinationStatistics.isSymbolicLink()) {
-        throw new Error('dest already exists.');
-      }
-      const targetStatistics: fs.BigIntStats | undefined = await _tryGetStatisticsAsync(
-        destinationPath,
-        true
-      );
-      if (targetStatistics) {
-        throw new Error('dest already exists.');
-      }
-    }
-  }
-
-  if (destinationStatistics) {
-    await _replaceDanglingDestinationAsync(sourcePath, destinationPath, destinationStatistics);
-  } else {
-    await _copyForMoveAsync(sourcePath, destinationPath, overwrite);
-  }
-  await retryFolderDeletionAsync(() => fsPromises.rm(sourcePath, FS_RM_DEFAULT_OPTIONS));
-}
-
-function _copyForMoveSync(sourcePath: string, destinationPath: string, overwrite: boolean): void {
   fs.cpSync(sourcePath, destinationPath, {
     recursive: true,
     force: overwrite,
@@ -170,9 +113,12 @@ function _copyForMoveSync(sourcePath: string, destinationPath: string, overwrite
     preserveTimestamps: true,
     verbatimSymlinks: true
   });
+  retryFolderDeletion(() => {
+    fs.rmSync(sourcePath, FS_RM_DEFAULT_OPTIONS);
+  });
 }
 
-async function _copyForMoveAsync(
+async function _moveAcrossDeviceAsync(
   sourcePath: string,
   destinationPath: string,
   overwrite: boolean
@@ -184,158 +130,7 @@ async function _copyForMoveAsync(
     preserveTimestamps: true,
     verbatimSymlinks: true
   });
-}
-
-function _replaceDanglingDestinationSync(
-  sourcePath: string,
-  destinationPath: string,
-  expectedStatistics: fs.BigIntStats
-): void {
-  const stagingPath: string = fs.mkdtempSync(`${_getDestinationParentPath(destinationPath)}/.rush-move-`);
-  const copiedPath: string = `${stagingPath}/copy`;
-  const backupPath: string = `${stagingPath}/previous`;
-  let destinationClaimed: boolean = false;
-  let preserveStaging: boolean = false;
-  try {
-    _copyForMoveSync(sourcePath, copiedPath, false);
-    const currentStatistics: fs.BigIntStats | undefined = _tryGetStatisticsSync(destinationPath);
-    if (
-      !currentStatistics ||
-      !_areIdenticalFileSystemObjects(expectedStatistics, currentStatistics) ||
-      _tryGetStatisticsSync(destinationPath, true)
-    ) {
-      throw new Error('Destination changed during the move.');
-    }
-
-    fs.renameSync(destinationPath, backupPath);
-    destinationClaimed = true;
-    const claimedStatistics: fs.BigIntStats = fs.lstatSync(backupPath, { bigint: true });
-    if (!_areIdenticalFileSystemObjects(expectedStatistics, claimedStatistics)) {
-      throw new Error('Destination changed during the move.');
-    }
-    const linkTarget: string = fs.readlinkSync(backupPath);
-    if (_tryGetStatisticsSync(_getLinkTargetPath(destinationPath, linkTarget), true)) {
-      throw new Error('dest already exists.');
-    }
-    _createExclusiveEntrySync(copiedPath, destinationPath);
-  } catch (error) {
-    if (destinationClaimed) {
-      try {
-        _createExclusiveEntrySync(backupPath, destinationPath);
-      } catch (restoreError) {
-        preserveStaging = true;
-        throw _createPreservedDestinationError(error, restoreError, backupPath);
-      }
-    }
-    throw error;
-  } finally {
-    if (!preserveStaging) {
-      retryFolderDeletion(() => fs.rmSync(stagingPath, FS_RM_DEFAULT_OPTIONS));
-    }
-  }
-}
-
-async function _replaceDanglingDestinationAsync(
-  sourcePath: string,
-  destinationPath: string,
-  expectedStatistics: fs.BigIntStats
-): Promise<void> {
-  const stagingPath: string = await fsPromises.mkdtemp(
-    `${_getDestinationParentPath(destinationPath)}/.rush-move-`
-  );
-  const copiedPath: string = `${stagingPath}/copy`;
-  const backupPath: string = `${stagingPath}/previous`;
-  let destinationClaimed: boolean = false;
-  let preserveStaging: boolean = false;
-  try {
-    await _copyForMoveAsync(sourcePath, copiedPath, false);
-    const currentStatistics: fs.BigIntStats | undefined = await _tryGetStatisticsAsync(destinationPath);
-    const targetStatistics: fs.BigIntStats | undefined = await _tryGetStatisticsAsync(destinationPath, true);
-    if (
-      !currentStatistics ||
-      !_areIdenticalFileSystemObjects(expectedStatistics, currentStatistics) ||
-      targetStatistics
-    ) {
-      throw new Error('Destination changed during the move.');
-    }
-
-    await fsPromises.rename(destinationPath, backupPath);
-    destinationClaimed = true;
-    const claimedStatistics: fs.BigIntStats = await fsPromises.lstat(backupPath, { bigint: true });
-    if (!_areIdenticalFileSystemObjects(expectedStatistics, claimedStatistics)) {
-      throw new Error('Destination changed during the move.');
-    }
-    const linkTarget: string = await fsPromises.readlink(backupPath);
-    const claimedTargetStatistics: fs.BigIntStats | undefined = await _tryGetStatisticsAsync(
-      _getLinkTargetPath(destinationPath, linkTarget),
-      true
-    );
-    if (claimedTargetStatistics) {
-      throw new Error('dest already exists.');
-    }
-    await _createExclusiveEntryAsync(copiedPath, destinationPath);
-  } catch (error) {
-    if (destinationClaimed) {
-      try {
-        await _createExclusiveEntryAsync(backupPath, destinationPath);
-      } catch (restoreError) {
-        preserveStaging = true;
-        throw _createPreservedDestinationError(error, restoreError, backupPath);
-      }
-    }
-    throw error;
-  } finally {
-    if (!preserveStaging) {
-      await retryFolderDeletionAsync(() => fsPromises.rm(stagingPath, FS_RM_DEFAULT_OPTIONS));
-    }
-  }
-}
-
-function _createExclusiveEntrySync(sourcePath: string, destinationPath: string): void {
-  // macOS link() follows source symlinks instead of linking the entry itself.
-  if (process.platform === 'darwin') {
-    const statistics: fs.Stats = FileSystem.getLinkStatistics(sourcePath);
-    if (statistics.isSymbolicLink()) {
-      fs.symlinkSync(FileSystem.readLink(sourcePath), destinationPath);
-      return;
-    }
-  }
-  fs.linkSync(sourcePath, destinationPath);
-}
-
-async function _createExclusiveEntryAsync(sourcePath: string, destinationPath: string): Promise<void> {
-  if (process.platform === 'darwin') {
-    const statistics: fs.Stats = await FileSystem.getLinkStatisticsAsync(sourcePath);
-    if (statistics.isSymbolicLink()) {
-      const linkTarget: string = await FileSystem.readLinkAsync(sourcePath);
-      await fsPromises.symlink(linkTarget, destinationPath);
-      return;
-    }
-  }
-  await fsPromises.link(sourcePath, destinationPath);
-}
-
-function _getDestinationParentPath(destinationPath: string): string {
-  return nodeJsPath.dirname(
-    process.platform === 'win32' ? nodeJsPath.resolve(destinationPath) : destinationPath
-  );
-}
-
-function _getLinkTargetPath(destinationPath: string, linkTarget: string): string {
-  return nodeJsPath.isAbsolute(linkTarget)
-    ? linkTarget
-    : `${_getDestinationParentPath(destinationPath)}/${linkTarget}`;
-}
-
-function _createPreservedDestinationError(
-  error: unknown,
-  restoreError: unknown,
-  backupPath: string
-): AggregateError {
-  return new AggregateError(
-    [error, restoreError],
-    `Move failed and the destination could not be restored. Its entry is preserved at '${backupPath}'.`
-  );
+  await retryFolderDeletionAsync(() => fsPromises.rm(sourcePath, FS_RM_DEFAULT_OPTIONS));
 }
 
 function _checkMovePathsSync(sourcePath: string, destinationPath: string): IMovePathInfo {
@@ -366,12 +161,11 @@ async function _checkMovePathsAsync(sourcePath: string, destinationPath: string)
   return { destinationStatistics, isChangingCase };
 }
 
-// Move guards compare bigint inode/device identities; the public statistics APIs return numbers.
-function _tryGetStatisticsSync(path: string, dereference: boolean = false): fs.BigIntStats | undefined {
+function _tryGetStatisticsSync(path: string): fs.BigIntStats | undefined {
   try {
-    return dereference ? fs.statSync(path, { bigint: true }) : fs.lstatSync(path, { bigint: true });
+    return fs.lstatSync(path, { bigint: true });
   } catch (error) {
-    if (!_isNotExistError(error, dereference)) {
+    if (!_isNotExistError(error)) {
       throw error;
     }
 
@@ -379,16 +173,11 @@ function _tryGetStatisticsSync(path: string, dereference: boolean = false): fs.B
   }
 }
 
-async function _tryGetStatisticsAsync(
-  path: string,
-  dereference: boolean = false
-): Promise<fs.BigIntStats | undefined> {
+async function _tryGetStatisticsAsync(path: string): Promise<fs.BigIntStats | undefined> {
   try {
-    return dereference
-      ? await fsPromises.stat(path, { bigint: true })
-      : await fsPromises.lstat(path, { bigint: true });
+    return await fsPromises.lstat(path, { bigint: true });
   } catch (error) {
-    if (!_isNotExistError(error, dereference)) {
+    if (!_isNotExistError(error)) {
       throw error;
     }
 
@@ -513,10 +302,8 @@ function _isSubdirectory(sourcePath: string, destinationPath: string): boolean {
   );
 }
 
-function _isNotExistError(error: unknown, includeNotDirectory: boolean = false): boolean {
-  return includeNotDirectory
-    ? FileSystem.isNotExistError(error as Error)
-    : FileSystem.isFileDoesNotExistError(error as Error);
+function _isNotExistError(error: unknown): boolean {
+  return FileSystem.isFileDoesNotExistError(error as Error);
 }
 
 export function isTransientFolderDeletionError(error: unknown): boolean {

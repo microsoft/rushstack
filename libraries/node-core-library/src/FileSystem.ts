@@ -550,12 +550,6 @@ export class FileSystem {
   /**
    * Moves a file. The folder must exist, unless the `ensureFolderExists` option is provided.
    * Uses a rename followed by a copy and removal when the source and destination are on different devices.
-   *
-   * @remarks
-   * Cross-device replacement of a dangling destination with `overwrite: false` stages the copy and
-   * publishes it exclusively using a hard link, or a new symlink for symbolic entries on macOS.
-   * If a concurrent writer prevents rollback, the move
-   * throws an `AggregateError` identifying the preserved destination entry's recovery path.
    */
   public static move(options: IFileSystemMoveOptions): void {
     _wrapException(() => {

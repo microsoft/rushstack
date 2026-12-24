@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/node-core-library",
-      "comment": "Restore invalid-path `FileSystem.existsAsync` results, fractional `Async.runWithRetriesAsync` limits, and `FileSystem.move` behavior for filesystem-root and dangling-link destinations. Preserve cross-device destination entries, including macOS symlinks and Windows drive-relative paths.",
+      "comment": "Restore invalid-path `FileSystem.existsAsync` results, fractional `Async.runWithRetriesAsync` limits, and `FileSystem.move` behavior for filesystem-root destinations.",
       "type": "patch"
     }
   ],
