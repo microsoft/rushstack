@@ -10,7 +10,7 @@ import type {
   CommandLineStringParameter,
   CommandLineChoiceParameter
 } from '@rushstack/ts-command-line';
-import { Async, FileSystem } from '@rushstack/node-core-library';
+import { FileSystem } from '@rushstack/node-core-library';
 import { Colorize } from '@rushstack/terminal';
 
 import { type IChangeInfo, ChangeType } from '../../api/ChangeManagement';
@@ -302,14 +302,11 @@ export class PublishAction extends BaseRushAction {
       const orderedChanges: IChangeInfo[] = changeManager.packageChanges;
       const tempBranchName: string = `publish-${Date.now()}`;
 
-      // Make changes in temp branch.
-      await publishGit.checkoutAsync(tempBranchName, true);
-
       try {
-        await this.#setDependenciesBeforePublishAsync();
+        await this.#setDependenciesBeforePublishAsync(changeManager.updatedFiles);
         await changeManager.applyAsync(this.#apply.value, false);
         await changeManager.updateChangelogAsync(this.terminal, this.#apply.value);
-        await this.#setDependenciesBeforeCommitAsync();
+        await this.#setDependenciesBeforeCommitAsync(changeManager.updatedFiles);
         if (reconciler) {
           for (const filePath of await reconciler.reconcileAsync(this.rushConfiguration)) {
             changeManager.updatedFiles.add(filePath);
@@ -328,6 +325,7 @@ export class PublishAction extends BaseRushAction {
       );
       const releaseChanges: string[] = [...packageChanges, ...changelogChanges];
       if (releaseChanges.length > 0) {
+        await publishGit.checkoutAsync(tempBranchName, true);
         // Stage, commit, and push the changes to remote temp branch.
         await publishGit.addFilesAsync(releaseChanges, gitRoot);
         await publishGit.commitAsync(
@@ -376,9 +374,6 @@ export class PublishAction extends BaseRushAction {
         await publishGit.mergeAsync(tempBranchName, !this.#ignoreGitHooksParameter.value);
         await publishGit.pushAsync(this.#targetBranch.value!, !this.#ignoreGitHooksParameter.value);
         await publishGit.deleteBranchAsync(tempBranchName, true, !this.#ignoreGitHooksParameter.value);
-      } else {
-        await publishGit.checkoutAsync(this.#targetBranch.value!);
-        await publishGit.deleteBranchAsync(tempBranchName, false, !this.#ignoreGitHooksParameter.value);
       }
     }
   }
@@ -596,30 +591,34 @@ export class PublishAction extends BaseRushAction {
     }
   }
 
-  async #setDependenciesBeforePublishAsync(): Promise<void> {
+  async #setDependenciesBeforePublishAsync(updatedFiles?: Set<string>): Promise<void> {
     const rushConfiguration: RushConfiguration = this.rushConfiguration;
-    await Async.forEachAsync(
-      rushConfiguration.projects,
-      async ({ versionPolicy, versionPolicyName, packageName }) => {
-        if (!this.#versionPolicy.value || this.#versionPolicy.value === versionPolicyName) {
-          await versionPolicy?.setDependenciesBeforePublishAsync(packageName, rushConfiguration);
-        }
-      },
-      { concurrency: 10 }
-    );
+    for (const {
+      versionPolicy,
+      versionPolicyName,
+      packageName,
+      projectFolder
+    } of rushConfiguration.projects) {
+      if (versionPolicy && (!this.#versionPolicy.value || this.#versionPolicy.value === versionPolicyName)) {
+        updatedFiles?.add(path.join(projectFolder, 'package.json'));
+        await versionPolicy.setDependenciesBeforePublishAsync(packageName, rushConfiguration);
+      }
+    }
   }
 
-  async #setDependenciesBeforeCommitAsync(): Promise<void> {
+  async #setDependenciesBeforeCommitAsync(updatedFiles?: Set<string>): Promise<void> {
     const rushConfiguration: RushConfiguration = this.rushConfiguration;
-    await Async.forEachAsync(
-      rushConfiguration.projects,
-      async ({ versionPolicy, versionPolicyName, packageName }) => {
-        if (!this.#versionPolicy.value || this.#versionPolicy.value === versionPolicyName) {
-          await versionPolicy?.setDependenciesBeforeCommitAsync(packageName, rushConfiguration);
-        }
-      },
-      { concurrency: 10 }
-    );
+    for (const {
+      versionPolicy,
+      versionPolicyName,
+      packageName,
+      projectFolder
+    } of rushConfiguration.projects) {
+      if (versionPolicy && (!this.#versionPolicy.value || this.#versionPolicy.value === versionPolicyName)) {
+        updatedFiles?.add(path.join(projectFolder, 'package.json'));
+        await versionPolicy.setDependenciesBeforeCommitAsync(packageName, rushConfiguration);
+      }
+    }
   }
 
   #addNpmPublishHome(supportEnvVarFallbackSyntax: boolean): void {

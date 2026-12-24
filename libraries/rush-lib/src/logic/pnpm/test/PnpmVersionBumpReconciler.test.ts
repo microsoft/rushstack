@@ -368,6 +368,26 @@ describe(PnpmVersionBumpReconciler.name, () => {
       lock.snapshots!['plugin@file:../../../plugin(tool@file:../../../tool)'].dependencies!.tool =
         'link:../../../tool';
     });
+
+    const configuration: RushConfiguration = refresh(fixture);
+    const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
+
+    await expect(reconciler.reconcileAsync(applyFixtureVersionBump(fixture))).resolves.toContain(
+      fixture.lockfilePath
+    );
+  });
+
+  it('preserves explicit dev dependencies that PNPM stores in the auto-installed peer bucket', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    updateFixturePackage(fixture, 'plugin', (manifest) => {
+      manifest.devDependencies!.tool = 'workspace:*';
+    });
+    editLock(fixture, 'default', (lock) => {
+      lock.importers!['../../../plugin'].dependencies!.tool = {
+        specifier: 'workspace:*',
+        version: 'link:../tool'
+      };
+    });
     const configuration: RushConfiguration = refresh(fixture);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
 

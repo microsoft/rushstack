@@ -547,6 +547,18 @@ export class PnpmVersionBumpReconciler {
       }
     }
     for (const [name, entry] of result) {
+      if (
+        entry.field === 'devDependencies' &&
+        transformed.peerDependencies?.[name] !== undefined &&
+        importer.devDependencies?.[name] === undefined &&
+        importer.dependencies?.[name] !== undefined
+      ) {
+        const installed: string | { specifier: string; version: string } = importer.dependencies[name];
+        entry.field = 'dependencies';
+        entry.specifier = typeof installed === 'object' ? installed.specifier : importer.specifiers![name];
+      }
+    }
+    for (const [name, entry] of result) {
       const override: string | undefined = snapshot.shrinkwrap.overrides.get(name);
       if (override !== undefined) {
         entry.specifier = override;

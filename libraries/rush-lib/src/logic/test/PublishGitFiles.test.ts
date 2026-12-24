@@ -17,6 +17,7 @@ describe('Generated version files', () => {
   let git: Git;
   let packagePath: string;
   let changePath: string;
+  const linkedRoots: string[] = [];
 
   function runGit(...args: string[]): string {
     return execFileSync(
@@ -67,6 +68,9 @@ describe('Generated version files', () => {
   });
 
   afterEach(async () => {
+    for (const linked of linkedRoots.splice(0)) {
+      runGit('worktree', 'remove', '--force', linked);
+    }
     await fs.rm(root, { recursive: true, force: true });
   });
 
@@ -117,5 +121,56 @@ describe('Generated version files', () => {
       'pre-existing staged edits'
     );
     expect(runGit('diff', '--cached', '--name-only')).toBe('unrelated.ts');
+  });
+
+  it('uses the linked worktree root and accepts normalized generated-file paths', async () => {
+    const linked: string = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'rush-publish-linked-'))
+    );
+    runGit('worktree', 'add', '--detach', linked, 'HEAD');
+    linkedRoots.push(linked);
+    const remap = (filePath: string): string => path.join(linked, path.relative(root, filePath));
+    const linkedConfiguration: RushConfiguration = {
+      ...configuration,
+      rushJsonFolder: remap(configuration.rushJsonFolder),
+      rushJsonFile: remap(configuration.rushJsonFile),
+      commonRushConfigFolder: remap(configuration.commonRushConfigFolder),
+      changesFolder: remap(configuration.changesFolder),
+      projects: configuration.projects.map((project) => ({ projectFolder: remap(project.projectFolder) }))
+    } as unknown as RushConfiguration;
+    const manifest: string = remap(packagePath);
+    await fs.writeFile(manifest, '{"version":"1.0.1"}\n');
+    const linkedGit: Git = new Git(linkedConfiguration);
+    const changes: IGeneratedVersionChanges = await PublishGit.getGeneratedChangesAsync(
+      linkedGit,
+      linkedConfiguration,
+      new Set([manifest.split(path.sep).join('/')])
+    );
+
+    expect(path.resolve(changes.gitRoot)).toBe(path.resolve(linked));
+    expect(changes.packageChanges).toEqual([path.relative(linked, manifest).split(path.sep).join('/')]);
+    await expect(PublishGit.assertCleanVersionInputsAsync(linkedGit, linkedConfiguration)).rejects.toThrow(
+      'pre-existing edits'
+    );
+  });
+
+  it('guards a split-workspace configuration folder outside common/config', async () => {
+    const configFolder: string = path.join(path.dirname(packagePath), 'config');
+    await fs.mkdir(configFolder, { recursive: true });
+    await fs.writeFile(path.join(configFolder, '.npmrc'), 'registry=https://registry.npmjs.org/\n');
+    const splitConfiguration: RushConfiguration = {
+      ...configuration,
+      subspaces: [
+        {
+          getSubspaceConfigFolderPath: () => configFolder,
+          getCommittedShrinkwrapFilePath: () => path.join(configFolder, 'pnpm-lock.yaml'),
+          getRepoStateFilePath: () => path.join(configFolder, 'repo-state.json')
+        }
+      ]
+    } as unknown as RushConfiguration;
+
+    await expect(
+      PublishGit.assertCleanVersionInputsAsync(new Git(splitConfiguration), splitConfiguration)
+    ).rejects.toThrow('pre-existing edits');
   });
 });
