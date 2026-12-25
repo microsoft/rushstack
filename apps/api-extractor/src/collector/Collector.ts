@@ -33,7 +33,7 @@ import type { MessageRouter } from './MessageRouter';
 import { AstReferenceResolver } from '../analyzer/AstReferenceResolver';
 import { ExtractorConfig } from '../api/ExtractorConfig';
 import { AstNamespaceImport } from '../analyzer/AstNamespaceImport';
-import { AstImport } from '../analyzer/AstImport';
+import { AstImport, AstImportKind } from '../analyzer/AstImport';
 import type { SourceMapper } from './SourceMapper';
 
 /**
@@ -571,22 +571,46 @@ export class Collector {
       // What name would we ideally want to emit it as?
       let idealNameForEmit: string;
 
-      // Prefer a single exported name if it can also serve as a local declaration name.
-      if (
-        entity.singleExportName !== undefined &&
-        entity.singleExportName !== ts.InternalSymbolName.Default &&
-        (entity.singleExportName === entity.astEntity.localName ||
-          SyntaxHelpers.canEmitAsIdentifier(entity.singleExportName, /* asBinding */ true))
-      ) {
-        idealNameForEmit = entity.singleExportName;
-      } else {
-        // otherwise use the local name
-        idealNameForEmit = entity.astEntity.localName;
-      }
+      const { astEntity, singleExportName } = entity;
+      const needsTypeSafeName: boolean =
+        astEntity instanceof AstImport ||
+        // eslint-disable-next-line no-bitwise
+        (astEntity instanceof AstSymbol && (astEntity.followedSymbol.flags & ts.SymbolFlags.Type) !== 0);
 
-      if (idealNameForEmit.includes('.')) {
-        // For an ImportType with a namespace chain, only the top namespace is imported.
-        idealNameForEmit = idealNameForEmit.split('.')[0];
+      // Preserve an existing declaration name, or prefer a single export that is safe as a new binding.
+      if (
+        singleExportName !== undefined &&
+        singleExportName !== ts.InternalSymbolName.Default &&
+        ((astEntity instanceof AstSymbol && singleExportName === astEntity.localName) ||
+          (SyntaxHelpers.canEmitAsIdentifier(singleExportName, /* asBinding */ true) &&
+            !(needsTypeSafeName && SyntaxHelpers.isTypeReferenceKeyword(singleExportName))))
+      ) {
+        idealNameForEmit = singleExportName;
+      } else {
+        entity.singleExportNameForApiModel =
+          singleExportName !== ts.InternalSymbolName.Default ? singleExportName : undefined;
+        idealNameForEmit = astEntity.localName;
+        if (astEntity instanceof AstImport) {
+          if (astEntity.importKind === AstImportKind.ImportType) {
+            // Only an import type's qualifier uses dots to separate namespaces.
+            idealNameForEmit = idealNameForEmit.split('.')[0];
+          } else if (
+            astEntity.importKind === AstImportKind.NamedImport &&
+            idealNameForEmit !== ts.InternalSymbolName.Default &&
+            (!SyntaxHelpers.canEmitAsIdentifier(idealNameForEmit, /* asBinding */ true) ||
+              SyntaxHelpers.isTypeReferenceKeyword(idealNameForEmit))
+          ) {
+            // An external re-export such as `export { "module.exports" } from "dep"` supplies no binding.
+            // Avoid type keywords as well: a bare type reference to one would be parsed differently.
+            idealNameForEmit = SyntaxHelpers.makeCamelCaseIdentifier(idealNameForEmit);
+            if (
+              !SyntaxHelpers.canEmitAsIdentifier(idealNameForEmit, /* asBinding */ true) ||
+              SyntaxHelpers.isTypeReferenceKeyword(idealNameForEmit)
+            ) {
+              idealNameForEmit = `_${idealNameForEmit}`;
+            }
+          }
+        }
       }
 
       // If the idealNameForEmit happens to be the same as one of the exports, then we're safe to use that...

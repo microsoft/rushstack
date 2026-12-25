@@ -4,6 +4,9 @@
 
 ```ts
 
+import { 'module.exports' as moduleExports } from 'api-extractor-lib2-test/lib/literalNames';
+import { 'number' as _number } from 'api-extractor-lib2-test/lib/literalNames';
+
 // @internal (undocumented)
 class A {
 }
@@ -15,12 +18,38 @@ export { A as B }
 export { A as C }
 
 // @public (undocumented)
+const directValue = 17;
+export { directValue as "direct.name" }
+
+// @public (undocumented)
 const foo = "bar";
 export { foo as "module.exports" }
 
 // @public (undocumented)
+export type FooValue = typeof foo;
+
+// @public (undocumented)
+const importedValue = 19;
+export { importedValue as "imported.name" }
+
+// @public (undocumented)
+class Local {
+}
+export { Local as string }
+
+export { moduleExports as "external.literal" }
+
+export { _number as symbol }
+
+// @public (undocumented)
+export const ordinaryBarrel = 23;
+
+// @public (undocumented)
 export class Public {
 }
+
+// @public (undocumented)
+export type PublicType = _number;
 
 // @public (undocumented)
 class X {

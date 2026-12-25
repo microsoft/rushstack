@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Preserve string literal names in named exports in declaration rollups and API reports.",
+      "comment": "Preserve string literal export names in declaration rollups, API reports, and API models.",
       "type": "patch",
       "packageName": "@microsoft/api-extractor"
     }

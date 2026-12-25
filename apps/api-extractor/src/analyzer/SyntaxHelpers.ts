@@ -37,6 +37,16 @@ export class SyntaxHelpers {
   }
 
   /**
+   * TypeScript treats these keywords as predefined types or type operators when used in a bare type
+   * reference. They may still name value declarations or appear on the exported side of an alias.
+   */
+  public static isTypeReferenceKeyword(name: string): boolean {
+    return /^(?:any|bigint|boolean|infer|intrinsic|keyof|never|number|object|readonly|string|symbol|undefined|unique|unknown|void)$/.test(
+      name
+    );
+  }
+
+  /**
    * Tests whether the input string is safe to use as an ECMAScript identifier without quotes.
    *
    * @remarks
