@@ -279,9 +279,6 @@ export class VersionAction extends BaseRushAction {
     updatedFiles: ReadonlySet<string>,
     changelogCommitFiles: ReadonlySet<string>
   ): Promise<void> {
-    // Validate the result before commit.
-    this.#validateResult(variant);
-
     const git: Git = new Git(this.rushConfiguration);
     const publishGit: PublishGit = new PublishGit(git, targetBranch);
 
@@ -295,6 +292,7 @@ export class VersionAction extends BaseRushAction {
       return;
     }
 
+    this.#validateResult(variant);
     await publishGit.checkoutAsync(tempBranch, true);
 
     if (changelogChanges.length > 0) {

@@ -8,7 +8,7 @@ import type { ITerminal } from '@rushstack/terminal';
 
 import type { IChangeInfo } from '../api/ChangeManagement';
 import type { IChangelog } from '../api/Changelog';
-import type { RushConfiguration } from '../api/RushConfiguration';
+import { RushConfiguration } from '../api/RushConfiguration';
 import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import type { VersionPolicyConfiguration } from '../api/VersionPolicyConfiguration';
 import { PublishUtilities, type IChangeRequests } from './PublishUtilities';
@@ -140,7 +140,10 @@ export class ChangeManager {
       );
 
       if (reconciler) {
-        for (const filePath of await reconciler.reconcileAsync(this.#rushConfiguration)) {
+        const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          this.#rushConfiguration.rushJsonFile
+        );
+        for (const filePath of await reconciler.reconcileAsync(configuration)) {
           this.updatedFiles.add(filePath);
         }
       }

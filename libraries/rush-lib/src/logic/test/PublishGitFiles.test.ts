@@ -6,6 +6,8 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import { Executable } from '@rushstack/node-core-library';
+
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import { ChangelogGenerator } from '../ChangelogGenerator';
 import { Git } from '../Git';
@@ -61,6 +63,7 @@ describe('Generated version files', () => {
     await fs.writeFile(changePath, '{}\n');
     await fs.writeFile(path.join(root, 'unrelated.ts'), 'before\n');
     runGit('init', '--initial-branch', 'main');
+    runGit('config', 'core.autocrlf', 'false');
     runGit('config', 'diff.renames', 'true');
     runGit('add', '.');
     runGit('commit', '-m', 'Initial files');
@@ -76,7 +79,7 @@ describe('Generated version files', () => {
 
   it('stages only owned files, including untracked nested paths and deletions, from the Git root', async () => {
     const { markdownFilePath } = ChangelogGenerator.getChangelogPaths(path.dirname(packagePath));
-    const newChangePath: string = path.join(configuration.changesFolder, 'new folder', 'new.json');
+    const newChangePath: string = path.join(configuration.changesFolder, 'new&folder', 'new.json');
     await fs.mkdir(path.dirname(newChangePath), { recursive: true });
     await fs.writeFile(newChangePath, '{}\n');
     await fs.writeFile(markdownFilePath, '# Changes\n');
@@ -172,5 +175,49 @@ describe('Generated version files', () => {
     await expect(
       PublishGit.assertCleanVersionInputsAsync(new Git(splitConfiguration), splitConfiguration)
     ).rejects.toThrow('pre-existing edits');
+  });
+
+  it('does not reject unrelated project source files beneath common/config', async () => {
+    const filePath: string = path.join(
+      configuration.rushJsonFolder,
+      'common',
+      'config',
+      'project',
+      'index.ts'
+    );
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, 'export {};\n');
+
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).resolves.toBeUndefined();
+  });
+
+  it('rejects a staged rename of a managed input even when its destination is unrelated', async () => {
+    await fs.mkdir(path.join(root, 'archive'));
+    runGit('mv', '--', changePath, path.join(root, 'archive', 'consumed.json'));
+
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'pre-existing staged edits'
+    );
+  });
+
+  it('stages large generated-file sets in bounded batches', async () => {
+    const files: string[] = [];
+    for (let index: number = 0; index < 80; index++) {
+      const filePath: string = path.join(root, `generated-${index}-${'x'.repeat(60)}.json`);
+      await fs.writeFile(filePath, '{}\n');
+      files.push(path.relative(root, filePath));
+    }
+    const spawn: jest.SpyInstance = jest.spyOn(Executable, 'spawn');
+    try {
+      await new PublishGit(git, 'main').addFilesAsync(files, root);
+
+      expect(spawn.mock.calls.length).toBeGreaterThan(1);
+      expect(spawn.mock.calls.length).toBeLessThan(files.length);
+      expect(
+        runGit('diff', '--cached', '--no-renames', '--name-only', '-z').split('\0').filter(Boolean).length
+      ).toBe(files.length);
+    } finally {
+      spawn.mockRestore();
+    }
   });
 });

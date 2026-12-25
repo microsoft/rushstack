@@ -2,6 +2,10 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import type { ChildProcess } from 'node:child_process';
+
+import { getRepoRoot } from '@rushstack/package-deps-hash';
+import { Executable } from '@rushstack/node-core-library';
 
 import { getRepoRoot } from '@rushstack/package-deps-hash';
 
@@ -48,7 +52,7 @@ export class PublishGit {
       managed.add(subspace.getRepoStateFilePath());
     }
     const configFolders: string[] = [
-      path.resolve(path.dirname(configuration.commonRushConfigFolder)) + path.sep,
+      path.resolve(configuration.commonRushConfigFolder) + path.sep,
       ...[...configuration.subspaces].map(
         (subspace) => path.resolve(subspace.getSubspaceConfigFolderPath()) + path.sep
       )
@@ -181,8 +185,36 @@ export class PublishGit {
   }
 
   public async addFilesAsync(files: Iterable<string>, gitRoot: string): Promise<void> {
+    let batch: string[] = [];
+    let batchLength: number = 0;
     for (const filePath of files) {
-      await this.addChangesAsync(`:(top,literal)${filePath}`, gitRoot);
+      const pathspec: string = `:(top,literal)${filePath}`;
+      if (batch.length > 0 && batchLength + pathspec.length > 4_000) {
+        await this.#addFileBatchAsync(batch, gitRoot);
+        batch = [];
+        batchLength = 0;
+      }
+      batch.push(pathspec);
+      batchLength += pathspec.length + 1;
+    }
+    if (batch.length > 0) {
+      await this.#addFileBatchAsync(batch, gitRoot);
+    }
+  }
+
+  async #addFileBatchAsync(pathspecs: string[], gitRoot: string): Promise<void> {
+    const args: string[] = ['add', '--', ...pathspecs];
+    // eslint-disable-next-line no-console
+    console.log(`\n* ${this.#targetBranch ? 'EXECUTING' : 'DRYRUN'}: ${this.#gitPath} ${args.join(' ')}`);
+    if (this.#targetBranch) {
+      const child: ChildProcess = Executable.spawn(this.#gitPath, args, {
+        currentWorkingDirectory: gitRoot,
+        stdio: 'inherit'
+      });
+      await Executable.waitForExitAsync(child, {
+        throwOnNonZeroExitCode: true,
+        throwOnSignal: true
+      });
     }
   }
 
