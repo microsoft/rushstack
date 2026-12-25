@@ -37,7 +37,7 @@ describe('Generated version files', () => {
         root,
         ...args
       ],
-      { encoding: 'utf8' }
+      { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }
     ).trim();
   }
 
