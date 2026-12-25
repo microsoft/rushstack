@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/mcp-server",
+      "comment": "Fix `rush_migrate_project` failing after moving the project folder when `targetProjectPath` or `targetSubspaceName` is omitted. A missing target now keeps the project's current folder or subspace.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/mcp-server",
+  "email": "50694844+dirgaydtm@users.noreply.github.com"
+}
