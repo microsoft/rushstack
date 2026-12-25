@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Fix an issue where an unnamed \"export default function\" or \"export default class\" was written to the .d.ts rollup and API report without a name, producing invalid declarations.",
+      "type": "patch",
+      "packageName": "@microsoft/api-extractor"
+    }
+  ],
+  "packageName": "@microsoft/api-extractor",
+  "email": "274848961+TejasDubey009@users.noreply.github.com"
+}

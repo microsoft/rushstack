@@ -345,6 +345,8 @@ function _modifySpan(
         // Otherwise just stick it in front of this span
         span.modification.prefix = replacedModifiers + span.modification.prefix;
       }
+
+      DtsEmitHelpers.addNameIfMissing(span, entity);
       break;
 
     case ts.SyntaxKind.SyntaxList:
