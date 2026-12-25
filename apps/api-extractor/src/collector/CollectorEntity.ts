@@ -25,6 +25,11 @@ export class CollectorEntity {
    */
   public readonly astEntity: AstEntity;
 
+  /**
+   * Set by the Collector when a single named export cannot be used as the declaration's local binding.
+   */
+  public singleExportNameForApiModel: string | undefined;
+
   #exportNames: Set<string> = new Set();
   #exportNamesSorted: boolean = false;
   #singleExportName: string | undefined = undefined;
@@ -51,11 +56,6 @@ export class CollectorEntity {
     this.#nameForEmit = value;
     this.#sortKey = undefined; // invalidate the cached value
   }
-
-  /**
-   * Set by the Collector when a single named export cannot be used as the declaration's local binding.
-   */
-  public singleExportNameForApiModel: string | undefined;
 
   /** The name used for both an API model item and references to it. */
   public get nameForApiModel(): string | undefined {
