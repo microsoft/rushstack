@@ -2,6 +2,10 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import type { ChildProcess } from 'node:child_process';
+
+import { getRepoRoot } from '@rushstack/package-deps-hash';
+import { Executable } from '@rushstack/node-core-library';
 
 import { PublishUtilities } from './PublishUtilities';
 import { Utilities } from '../utilities/Utilities';
@@ -45,8 +49,14 @@ export class PublishGit {
       managed.add(subspace.getCommittedShrinkwrapFilePath(variant));
       managed.add(subspace.getRepoStateFilePath());
     }
-    const configFolder: string = path.dirname(configuration.commonRushConfigFolder) + path.sep;
-    const gitRoot: string = git.getGitInfo()?.root ?? configuration.rushJsonFolder;
+    const configFolders: string[] = [
+      path.resolve(configuration.commonRushConfigFolder) + path.sep,
+      ...[...configuration.subspaces].map(
+        (subspace) => path.resolve(subspace.getSubspaceConfigFolderPath()) + path.sep
+      )
+    ];
+    const normalizedManaged: Set<string> = new Set([...managed].map((filePath) => path.resolve(filePath)));
+    const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
     for (const entry of await git.getGitStatusAsync(true)) {
       const filePath: string = entry.path;
       if ('stagedChangeType' in entry && entry.stagedChangeType !== undefined) {
@@ -57,9 +67,9 @@ export class PublishGit {
       }
       const absolute: string = path.resolve(gitRoot, filePath);
       if (
-        managed.has(absolute) ||
-        absolute.startsWith(configFolder) ||
-        absolute.startsWith(configuration.changesFolder + path.sep)
+        normalizedManaged.has(absolute) ||
+        configFolders.some((folder) => absolute.startsWith(folder)) ||
+        absolute.startsWith(path.resolve(configuration.changesFolder) + path.sep)
       ) {
         throw new Error(
           `Cannot automatically commit version changes with pre-existing edits to "${filePath}". ` +
@@ -75,13 +85,17 @@ export class PublishGit {
     updatedFiles: ReadonlySet<string>,
     changelogCommitFiles?: ReadonlySet<string>
   ): Promise<IGeneratedVersionChanges> {
-    const gitRoot: string = git.getGitInfo()?.root ?? configuration.rushJsonFolder;
+    const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
+    const normalizedFiles: Set<string> = new Set([...updatedFiles].map((filePath) => path.resolve(filePath)));
+    const normalizedChangelogs: Set<string> = new Set(
+      [...(changelogCommitFiles ?? [])].map((filePath) => path.resolve(filePath))
+    );
     const packageChanges: string[] = [];
     const changelogChanges: string[] = [];
     for (const filePath of await git.getUncommittedChangesAsync(true)) {
       const absolute: string = path.resolve(gitRoot, filePath);
-      if (updatedFiles.has(absolute)) {
-        (changelogCommitFiles?.has(absolute) ? changelogChanges : packageChanges).push(filePath);
+      if (normalizedFiles.has(absolute)) {
+        (normalizedChangelogs.has(absolute) ? changelogChanges : packageChanges).push(filePath);
       }
     }
     return { gitRoot, packageChanges, changelogChanges };
@@ -169,8 +183,36 @@ export class PublishGit {
   }
 
   public async addFilesAsync(files: Iterable<string>, gitRoot: string): Promise<void> {
+    let batch: string[] = [];
+    let batchLength: number = 0;
     for (const filePath of files) {
-      await this.addChangesAsync(`:(top,literal)${filePath}`, gitRoot);
+      const pathspec: string = `:(top,literal)${filePath}`;
+      if (batch.length > 0 && batchLength + pathspec.length > 4_000) {
+        await this.#addFileBatchAsync(batch, gitRoot);
+        batch = [];
+        batchLength = 0;
+      }
+      batch.push(pathspec);
+      batchLength += pathspec.length + 1;
+    }
+    if (batch.length > 0) {
+      await this.#addFileBatchAsync(batch, gitRoot);
+    }
+  }
+
+  async #addFileBatchAsync(pathspecs: string[], gitRoot: string): Promise<void> {
+    const args: string[] = ['add', '--', ...pathspecs];
+    // eslint-disable-next-line no-console
+    console.log(`\n* ${this.#targetBranch ? 'EXECUTING' : 'DRYRUN'}: ${this.#gitPath} ${args.join(' ')}`);
+    if (this.#targetBranch) {
+      const child: ChildProcess = Executable.spawn(this.#gitPath, args, {
+        currentWorkingDirectory: gitRoot,
+        stdio: 'inherit'
+      });
+      await Executable.waitForExitAsync(child, {
+        throwOnNonZeroExitCode: true,
+        throwOnSignal: true
+      });
     }
   }
 
