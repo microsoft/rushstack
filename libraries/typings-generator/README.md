@@ -78,11 +78,13 @@ Declaration maps, when enabled, are rooted independently for each folder.
 
 This property enumerates the file extensions that should be handled.
 
-### `parseAndGenerateTypings = (fileContents: TFileContents, filePath: string, relativePath: string) => string | Promise<string>`
+### `parseAndGenerateTypings = (fileContents: TFileContents, filePath: string, relativePath: string) => string | IGeneratedTypings | undefined | Promise<string | IGeneratedTypings | undefined>`
 
 This property is used to specify the function that should be called on every file for which typings
 are being generated. In watch mode, this is called on every file creation and file update. It should
 return TypeScript declarations for the file it is called with.
+It can also return an `IGeneratedTypings` object containing `typingsData` and optional `declarationMappings`
+for declaration maps, or `undefined` to skip emission. Any of these results may be returned asynchronously.
 
 ### `readFile = (filePath: string, relativePath: string) => TFileContents | Promise<TFileContents>`
 
@@ -102,7 +104,7 @@ object for logging. If one isn't provided, logs will go to the console.
 Optionally, provide an array of globs matching files that should be ignored. These globs are evaluated
 under [`srcFolder`](#srcFolder--)
 
-## Existing batch and watch behavior
+## Batch and watch behavior
 
 `generateTypingsAsync()` discovers all matching inputs. Passing an empty array also performs a full scan;
 a nonempty array processes only the supplied paths, relative to `srcFolder`.
