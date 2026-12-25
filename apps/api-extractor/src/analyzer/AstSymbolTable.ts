@@ -553,17 +553,25 @@ export class AstSymbolTable {
   #fetchAstSymbol(options: IFetchAstSymbolOptions): AstSymbol | undefined {
     const followedSymbol: ts.Symbol = options.followedSymbol;
 
+    // If a type parameter has the same name as a member, then the compiler merges them into a single symbol.
+    // In this example, the symbol for "T" has two declarations:
+    //
+    //   interface I<T> {
+    //     T: string;
+    //   }
+    //
+    // We don't care about the type parameter, but we do need to analyze the member.
+    const declarations: ts.Declaration[] = (followedSymbol.declarations || []).filter(
+      (declaration) => !ts.isTypeParameterDeclaration(declaration)
+    );
+
     // Filter out symbols representing constructs that we don't care about
-    const arbitraryDeclaration: ts.Declaration | undefined =
-      TypeScriptHelpers.tryGetADeclaration(followedSymbol);
+    const arbitraryDeclaration: ts.Declaration | undefined = declarations[0];
     if (!arbitraryDeclaration) {
       return undefined;
     }
 
-    if (
-      followedSymbol.flags &
-      (ts.SymbolFlags.TypeParameter | ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.Transient)
-    ) {
+    if (followedSymbol.flags & (ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.Transient)) {
       if (!TypeScriptInternals.isLateBoundSymbol(followedSymbol)) {
         return undefined;
       }
@@ -608,7 +616,7 @@ export class AstSymbolTable {
       let parentAstSymbol: AstSymbol | undefined = undefined;
 
       if (!nominalAnalysis) {
-        for (const declaration of followedSymbol.declarations || []) {
+        for (const declaration of declarations) {
           if (!AstDeclaration.isSupportedSyntaxKind(declaration.kind)) {
             throw new InternalError(
               `The "${followedSymbol.name}" symbol has a` +
@@ -669,7 +677,7 @@ export class AstSymbolTable {
 
       // Okay, now while creating the declarations we will wire them up to the
       // their corresponding parent declarations
-      for (const declaration of followedSymbol.declarations || []) {
+      for (const declaration of declarations) {
         let parentAstDeclaration: AstDeclaration | undefined = undefined;
         if (parentAstSymbol) {
           const parentDeclaration: ts.Node | undefined = this.#tryFindFirstAstDeclarationParent(declaration);

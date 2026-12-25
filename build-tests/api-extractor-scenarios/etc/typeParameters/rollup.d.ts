@@ -4,6 +4,13 @@ export declare class ClassWithGenericMethod {
 }
 
 /** @public */
+export declare class ClassWithMemberNamedLikeTypeParameter<T> {
+    /** @internal */
+    T: string;
+    other: T;
+}
+
+/** @public */
 export declare class GenericClass<T> {
 }
 
@@ -33,6 +40,12 @@ export declare interface InterfaceWithGenericCallSignature {
 /** @public */
 export declare interface InterfaceWithGenericConstructSignature {
     new <T>(): T;
+}
+
+/** @public */
+export declare interface InterfaceWithMemberNamedLikeTypeParameter<T> {
+    T: Extract<T, string>;
+    other: T;
 }
 
 export { }
