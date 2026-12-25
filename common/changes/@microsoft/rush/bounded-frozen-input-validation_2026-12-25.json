@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Validate frozen peer/link settings and importer metadata during versioning, and check retained local bindings against effective dependency requirements. Reject qualified overrides or package extensions that may affect workspace projects rather than partially reconciling them.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
