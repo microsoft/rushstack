@@ -289,6 +289,7 @@ export class WarmWorkerOperationRunner implements IOperationRunner {
   public readonly isNoOp: boolean = false;
 
   readonly #rushProject: RushConfigurationProject;
+  readonly #phaseName: string;
   readonly #initialCommand: string;
   readonly #initialIpcCommand: string | undefined;
   readonly #incrementalIpcCommand: string;
@@ -324,6 +325,7 @@ export class WarmWorkerOperationRunner implements IOperationRunner {
     this.warningsAreAllowed =
       EnvironmentConfiguration.allowWarningsInSuccessfulBuild || phase.allowWarningsOnSuccess || false;
     this.#rushProject = rushProject;
+    this.#phaseName = phase.name;
     this.#initialCommand = initialCommand;
     this.#initialIpcCommand = initialIpcCommand;
     this.#incrementalIpcCommand = incrementalIpcCommand;
@@ -401,7 +403,8 @@ export class WarmWorkerOperationRunner implements IOperationRunner {
             context,
             terminals,
             'incremental',
-            this.#incrementalIpcCommand
+            this.#incrementalIpcCommand,
+            `${this.#phaseName}:incremental:ipc`
           );
           status = workerStatus;
           if (status === OperationStatus.Success || status === OperationStatus.SuccessWithWarning) {
@@ -511,7 +514,15 @@ export class WarmWorkerOperationRunner implements IOperationRunner {
     terminals: ICommandTerminals
   ): Promise<OperationStatus> {
     if (this.#initialIpcCommand !== undefined) {
-      return (await this.#runOnWorkerAsync(context, terminals, 'initial', this.#initialIpcCommand)).status;
+      return (
+        await this.#runOnWorkerAsync(
+          context,
+          terminals,
+          'initial',
+          this.#initialIpcCommand,
+          `${this.#phaseName}:ipc`
+        )
+      ).status;
     }
     setCommandExecution(context, { kind: 'initial', hasIncrementalCommand: true });
     return await ShellOperationRunner.invokeCommandAsync(
@@ -519,7 +530,8 @@ export class WarmWorkerOperationRunner implements IOperationRunner {
       terminals,
       this.#rushProject,
       'initial',
-      this.#initialCommand
+      this.#initialCommand,
+      this.#phaseName
     );
   }
 
@@ -527,7 +539,8 @@ export class WarmWorkerOperationRunner implements IOperationRunner {
     context: IOperationRunnerContext,
     { terminal, terminalProvider }: ICommandTerminals,
     kind: ICommandExecution['kind'],
-    command: string
+    command: string,
+    lifecycleEvent: string
   ): Promise<IWorkerCommandResult> {
     // Recorded before the command starts, so that outputs of a command that fails or is aborted are attributed to it.
     setCommandExecution(context, { kind, hasIncrementalCommand: true, watchesInputs: true });
@@ -553,7 +566,7 @@ export class WarmWorkerOperationRunner implements IOperationRunner {
     const wasWorkerReused: boolean = worker !== undefined && worker.runCount > 0;
     if (!worker) {
       terminal.writeLine('Starting a warm worker for it.');
-      worker = this.#startWorker(context, command);
+      worker = this.#startWorker(context, command, lifecycleEvent);
     } else {
       if (!wasRunRequested) {
         terminal.writeVerboseLine(
@@ -576,7 +589,7 @@ export class WarmWorkerOperationRunner implements IOperationRunner {
     };
   }
 
-  #startWorker(context: IOperationRunnerContext, command: string): WarmWorker {
+  #startWorker(context: IOperationRunnerContext, command: string, lifecycleEvent: string): WarmWorker {
     const { rushConfiguration, projectFolder } = this.#rushProject;
     const environment: IEnvironment | undefined = context.environment;
     const additionalEnvironment: IEnvironment | undefined =
@@ -588,6 +601,7 @@ export class WarmWorkerOperationRunner implements IOperationRunner {
       workingDirectory: projectFolder,
       initCwd: rushConfiguration.commonTempFolder,
       handleOutput: true,
+      lifecycleEvent,
       environmentPathOptions: {
         includeProjectBin: true
       },

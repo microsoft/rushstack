@@ -108,6 +108,12 @@ export interface ILifecycleCommandOptions {
   initialEnvironment?: IEnvironment;
 
   /**
+   * If specified, the `npm_lifecycle_event` environment variable is set to this value, which is
+   * the name of the package.json script being run.
+   */
+  lifecycleEvent?: string;
+
+  /**
    * Options for what should be added to the PATH variable
    */
   environmentPathOptions: IEnvironmentPathOptions;
@@ -192,6 +198,11 @@ interface ICreateEnvironmentForRushCommandOptions {
    * an existing environment to copy instead of process.env
    */
   initialEnvironment?: IEnvironment;
+
+  /**
+   * The value of the `npm_lifecycle_event` environment variable
+   */
+  lifecycleEvent?: string;
 
   /**
    * Options for what should be added to the PATH variable
@@ -734,6 +745,7 @@ function _executeLifecycleCommandInternal<TCommandResult>(
   const {
     initCwd,
     initialEnvironment,
+    lifecycleEvent,
     environmentPathOptions,
     rushConfiguration,
     workingDirectory,
@@ -746,6 +758,7 @@ function _executeLifecycleCommandInternal<TCommandResult>(
   const environment: IEnvironment = _createEnvironmentForRushCommand({
     initCwd,
     initialEnvironment,
+    lifecycleEvent,
     pathOptions: {
       ...environmentPathOptions,
       rushJsonFolder: rushConfiguration?.rushJsonFolder,
@@ -835,6 +848,13 @@ function _createEnvironmentForRushCommand(options: ICreateEnvironmentForRushComm
       continue;
     }
 
+    // If Rush itself was invoked inside a lifecycle script, these describe that parent script and its package.json,
+    // not the command that Rush is running, and tools such as wireit combine them. A command that is a package.json
+    // script gets `npm_lifecycle_event` set explicitly below; others see no value rather than a misleading one.
+    if (/^npm_(lifecycle|package)_/i.test(normalizedKey)) {
+      continue;
+    }
+
     // RUSH_DAEMON* variables only route a client to the daemon and configure the daemon host. Project
     // tooling never reads them, and a Rush release that predates the daemon rejects them as unknown
     // RUSH_* variables, which breaks tools that start their own copy of Rush.
@@ -856,6 +876,10 @@ function _createEnvironmentForRushCommand(options: ICreateEnvironmentForRushComm
   // More about this feature: https://github.com/npm/npm/pull/12356
   if (options.initCwd) {
     environment['INIT_CWD'] = options.initCwd; // eslint-disable-line dot-notation
+  }
+
+  if (options.lifecycleEvent !== undefined) {
+    environment[IS_WINDOWS ? 'NPM_LIFECYCLE_EVENT' : 'npm_lifecycle_event'] = options.lifecycleEvent;
   }
 
   if (options.pathOptions) {
