@@ -97,7 +97,7 @@ describe('Version-file ownership and rollback', () => {
       const remove: typeof FileSystem.deleteFileAsync = FileSystem.deleteFileAsync.bind(FileSystem);
       jest.spyOn(FileSystem, 'deleteFileAsync').mockImplementation(async (filePath, options) => {
         await remove(filePath, options);
-        if (filePath === changePaths[1]) {
+        if (path.resolve(filePath) === path.resolve(changePaths[1])) {
           throw new Error('Partial deletion');
         }
       });
@@ -114,6 +114,89 @@ describe('Version-file ownership and rollback', () => {
     expect(FileSystem.exists(markdownFilePath)).toBe(false);
     expect(JsonFile.load(path.join(fixture.folder, 'plugin/package.json')).version).toBe('1.0.0');
   });
+
+  it('attempts the remaining restorations and reports the original failure when rollback also fails', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const toolPath: string = path.join(fixture.folder, 'tool/package.json');
+    const pluginPath: string = path.join(fixture.folder, 'plugin/package.json');
+    const save: typeof JsonFile.save = JsonFile.save.bind(JsonFile);
+    const write: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
+    jest.spyOn(JsonFile, 'save').mockImplementation((object, filename, options) => {
+      const result: boolean = save(object, filename, options);
+      if (filename === pluginPath) {
+        throw new Error('Partial write');
+      }
+      return result;
+    });
+    jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (filename, contents, options) => {
+      if (filename === toolPath) {
+        throw new Error('Cannot restore tool');
+      }
+      await write(filename, contents, options);
+    });
+    const manager: VersionManager = new VersionManager(
+      fixture.configuration,
+      'fixture@example.com',
+      fixture.configuration.versionPolicyConfiguration
+    );
+
+    await expect(manager.ensureAsync('tools', true)).rejects.toThrow(
+      'Partial write; restoring version files also failed'
+    );
+    expect(JsonFile.load(pluginPath).peerDependencies.tool).toBe('1.0.0');
+    expect(JsonFile.load(toolPath).version).toBe('1.0.1');
+  });
+
+  it('restores generated release files when a post-checkout hook rejects the publishing branch', () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const changePath: string = addChange(fixture, 'checkout.json');
+    const manifestPath: string = path.join(fixture.folder, 'plugin/package.json');
+    const manifest: string = FileSystem.readFile(manifestPath);
+    const change: string = FileSystem.readFile(changePath);
+    const state: string = FileSystem.readFile(fixture.statePath);
+    const git = (...args: string[]): string =>
+      execFileSync('git', args, {
+        cwd: fixture.folder,
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+    git('init', '--initial-branch=main');
+    git('config', 'user.name', 'Release fixture');
+    git('config', 'user.email', 'fixture@example.com');
+    git('config', 'core.hooksPath', '.git/no-hooks');
+    git('add', '.');
+    git('commit', '-m', 'Initial checkout fixture');
+    const originalHead: string = git('rev-parse', 'HEAD').trim();
+    const hook: string = path.join(fixture.folder, '.git/hooks/post-checkout');
+    FileSystem.writeFile(hook, '#!/bin/sh\nprintf "forced post-checkout failure\\n" >&2\nexit 1\n');
+    fs.chmodSync(hook, 0o755);
+    git('config', 'core.hooksPath', '.git/hooks');
+
+    const result: SpawnSyncReturns<string> = spawnSync(
+      process.execPath,
+      [
+        path.resolve(__dirname, '../../../lib-commonjs/start.js'),
+        'publish',
+        '--apply',
+        '--target-branch',
+        'main'
+      ],
+      {
+        cwd: fixture.folder,
+        encoding: 'utf8',
+        timeout: 20_000,
+        env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') }
+      }
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain('forced post-checkout failure');
+    expect(FileSystem.readFile(manifestPath)).toBe(manifest);
+    expect(FileSystem.readFile(changePath)).toBe(change);
+    expect(FileSystem.readFile(fixture.statePath)).toBe(state);
+    expect(git('rev-parse', 'HEAD').trim()).toBe(originalHead);
+    expect(git('diff', '--name-only').trim()).toBe('');
+  }, 30_000);
 
   it.each([false, true])(
     'tracks policy-hook manifests and preserves the branch on reconciliation failure (%s)',

@@ -301,6 +301,11 @@ export class PublishAction extends BaseRushAction {
       }
       const variant: string | undefined = await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
       if (this.#targetBranch.value) {
+        await PublishGit.assertTargetBranchAvailableAsync(
+          git,
+          this.rushConfiguration,
+          this.#targetBranch.value
+        );
         await PublishGit.assertCleanVersionInputsAsync(git, this.rushConfiguration, variant);
       }
       const reconciler: PnpmVersionBumpReconciler | undefined = this.rushConfiguration.isPnpm
@@ -322,7 +327,7 @@ export class PublishAction extends BaseRushAction {
           }
         }
       } catch (error) {
-        await reconciler?.restoreVersionFilesAsync(changeManager.updatedFiles);
+        await reconciler?.restoreVersionFilesAsync(changeManager.updatedFiles, error);
         throw error;
       }
 
@@ -338,12 +343,11 @@ export class PublishAction extends BaseRushAction {
         try {
           await publishGit.checkoutAsync(tempBranchName, true);
         } catch (error) {
-          await reconciler?.restoreVersionFilesAsync(changeManager.updatedFiles);
+          await reconciler?.restoreVersionFilesAsync(changeManager.updatedFiles, error);
           throw error;
         }
       }
       if (releaseChanges.length > 0) {
-        await publishGit.checkoutAsync(tempBranchName, true);
         // Stage, commit, and push the changes to remote temp branch.
         await publishGit.addFilesAsync(releaseChanges, gitRoot);
         await publishGit.commitAsync(

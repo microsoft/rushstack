@@ -5,9 +5,7 @@ import * as path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 
 import { getRepoRoot } from '@rushstack/package-deps-hash';
-import { Executable } from '@rushstack/node-core-library';
-
-import { getRepoRoot } from '@rushstack/package-deps-hash';
+import { Executable, type IWaitForExitResult } from '@rushstack/node-core-library';
 
 import { PublishUtilities } from './PublishUtilities';
 import { Utilities } from '../utilities/Utilities';
@@ -33,6 +31,40 @@ export class PublishGit {
     this.#targetBranch = targetBranch;
     this.#gitPath = git.getGitPathOrThrow();
     this.#gitTagSeparator = git.getTagSeparator();
+  }
+
+  public static async assertTargetBranchAvailableAsync(
+    git: Git,
+    configuration: RushConfiguration,
+    targetBranch: string
+  ): Promise<void> {
+    const gitPath: string = git.getGitPathOrThrow();
+    const read = async (args: string[], allowDetached: boolean = false): Promise<string> => {
+      const child: ChildProcess = Executable.spawn(gitPath, args, {
+        currentWorkingDirectory: configuration.rushJsonFolder,
+        stdio: 'pipe'
+      });
+      const result: IWaitForExitResult<string> = await Executable.waitForExitAsync(child, {
+        encoding: 'utf8',
+        throwOnNonZeroExitCode: !allowDetached,
+        throwOnSignal: true
+      });
+      if (allowDetached && result.exitCode !== 0 && result.exitCode !== 1) {
+        throw new Error('Cannot determine the current Git branch before committing version changes.');
+      }
+      return result.stdout.trim();
+    };
+    const targetRef: string = `refs/heads/${targetBranch}`;
+    const worktrees: string = await read(['worktree', 'list', '--porcelain']);
+    if (worktrees.split(/\r?\n/).includes(`branch ${targetRef}`)) {
+      const currentRef: string = await read(['symbolic-ref', '--quiet', 'HEAD'], true);
+      if (currentRef !== targetRef) {
+        throw new Error(
+          `The target branch "${targetBranch}" is checked out in another Git worktree. ` +
+            'Run the release operation from its owning worktree.'
+        );
+      }
+    }
   }
 
   public static async assertCleanVersionInputsAsync(

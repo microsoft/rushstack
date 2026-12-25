@@ -404,6 +404,35 @@ describe(PnpmVersionBumpReconciler.name, () => {
     );
   });
 
+  it('updates a changing explicit dev range in the peer-backed dependency bucket', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    updateFixturePackage(fixture, 'plugin', (manifest) => {
+      manifest.devDependencies!.tool = 'workspace:^1.0.0';
+    });
+    editLock(fixture, 'default', (lock) => {
+      lock.importers!['../../../plugin'].dependencies!.tool = {
+        specifier: 'workspace:^1.0.0',
+        version: 'link:../tool'
+      };
+    });
+    const configuration: RushConfiguration = refresh(fixture);
+    const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
+    updateFixturePackage(fixture, 'plugin', (manifest) => {
+      manifest.devDependencies!.tool = 'workspace:^1.0.1';
+    });
+
+    await reconciler.reconcileAsync(applyFixtureVersionBump(fixture));
+
+    const lock: IPnpmNativeLockfile = parsePnpmYaml(
+      FileSystem.readFile(configuration.defaultSubspace.getCommittedShrinkwrapFilePath())
+    ) as IPnpmNativeLockfile;
+    expect(lock.importers!['../../../plugin'].dependencies!.tool).toEqual({
+      specifier: 'workspace:^1.0.1',
+      version: 'link:../tool'
+    });
+    expect(lock.importers!['../../../plugin'].devDependencies!.tool).toBeUndefined();
+  });
+
   it('honors effective overrides instead of rejecting a valid importer specifier', async () => {
     const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
     editOptions(fixture, { globalOverrides: { bootstrap: '1.0.1' } });

@@ -75,7 +75,7 @@ export class VersionManager {
         }
       }
     } catch (error) {
-      await reconciler?.restoreVersionFilesAsync(this.updatedFiles);
+      await reconciler?.restoreVersionFilesAsync(this.updatedFiles, error);
       throw error;
     }
   }
@@ -137,7 +137,7 @@ export class VersionManager {
       if (changeManager) {
         this.#trackUpdatedFiles(changeManager);
       }
-      await reconciler?.restoreVersionFilesAsync(this.updatedFiles);
+      await reconciler?.restoreVersionFilesAsync(this.updatedFiles, error);
       throw error;
     }
   }

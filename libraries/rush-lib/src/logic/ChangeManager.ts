@@ -150,7 +150,7 @@ export class ChangeManager {
 
       return updatedPackages;
     } catch (error) {
-      await reconciler?.restoreVersionFilesAsync(this.updatedFiles);
+      await reconciler?.restoreVersionFilesAsync(this.updatedFiles, error);
       throw error;
     }
   }

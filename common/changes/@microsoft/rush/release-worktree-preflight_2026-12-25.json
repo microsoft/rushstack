@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Reject automatic releases targeting a branch checked out in another Git worktree before modifying version files. Preserve changing dev/peer importer ranges, restore version files after publishing-branch checkout failures, and report rollback failures without abandoning other restorations.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

@@ -523,8 +523,18 @@ export class PnpmVersionBumpReconciler {
     return new Set(updates.map(({ filePath }) => filePath));
   }
 
-  public async restoreVersionFilesAsync(files: Iterable<string>): Promise<void> {
-    await this.#versionFiles.restoreAsync(files);
+  public async restoreVersionFilesAsync(files: Iterable<string>, originalError?: unknown): Promise<void> {
+    try {
+      await this.#versionFiles.restoreAsync(files);
+    } catch (rollbackError) {
+      if (originalError !== undefined) {
+        throw new AggregateError(
+          [originalError, rollbackError],
+          `${String(originalError)}; restoring version files also failed.`
+        );
+      }
+      throw rollbackError;
+    }
   }
 
   #updateImporter(

@@ -24,6 +24,73 @@ describe('Versioned lockfile commands', () => {
     }
   });
 
+  it('keeps a no-op policy check from validating unrelated pre-existing version mismatches', () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const rushPath: string = path.join(fixture.folder, 'rush.json');
+    JsonFile.save(
+      { ensureConsistentVersions: true },
+      fixture.configuration.defaultSubspace.getCommonVersionsFilePath(),
+      { ensureFolderExists: true }
+    );
+    const policies: Array<Record<string, unknown>> = JsonFile.load(
+      fixture.configuration.versionPolicyConfigurationFilePath
+    );
+    policies[0].version = '1.0.0';
+    JsonFile.save(policies, fixture.configuration.versionPolicyConfigurationFilePath);
+    const bootstrapPath: string = path.join(fixture.folder, 'bootstrap/package.json');
+    const bootstrap: IPackageJson = JsonFile.load(bootstrapPath);
+    bootstrap.dependencies!.external = '^3.0.0';
+    JsonFile.save(bootstrap, bootstrapPath);
+    const lockPath: string = fixture.configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
+    const lock: IPnpmNativeLockfile = parsePnpmYaml(FileSystem.readFile(lockPath)) as IPnpmNativeLockfile;
+    lock.importers!['../../../bootstrap'].dependencies!.external = { specifier: '^3.0.0', version: '3.0.1' };
+    lock.packages!['external@3.0.1'] = structuredClone(lock.packages!['external@2.0.1']);
+    lock.snapshots!['external@3.0.1'] = {};
+    FileSystem.writeFile(lockPath, serializePnpmYaml(lock));
+    const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushPath);
+    for (const subspace of configuration.subspaces) {
+      subspace.getRepoState().refreshState(configuration, subspace);
+    }
+    const git = (...args: string[]): string =>
+      execFileSync('git', args, {
+        cwd: fixture.folder,
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+    git('init', '--initial-branch=main');
+    git('config', 'user.name', 'Release fixture');
+    git('config', 'user.email', 'fixture@example.com');
+    git('config', 'core.hooksPath', '.git/no-hooks');
+    git('add', '.');
+    git('commit', '-m', 'Initial no-op fixture');
+
+    const result: SpawnSyncReturns<string> = spawnSync(
+      process.execPath,
+      [
+        path.resolve(__dirname, '../../../../lib-commonjs/start.js'),
+        'version',
+        '--ensure-version-policy',
+        '--version-policy',
+        'tools',
+        '--target-branch',
+        'main',
+        '--ignore-git-hooks'
+      ],
+      {
+        cwd: fixture.folder,
+        encoding: 'utf8',
+        timeout: 20_000,
+        env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') }
+      }
+    );
+    if (result.status !== 0) {
+      throw new Error(result.stdout + result.stderr);
+    }
+
+    expect(git('branch', '--show-current').trim()).toBe('main');
+    expect(git('diff', '--name-only').trim()).toBe('');
+  }, 30_000);
+
   it.each([false, true])(
     'does not rewrite pending inputs without --apply (publish=%s)',
     (publish) => {
