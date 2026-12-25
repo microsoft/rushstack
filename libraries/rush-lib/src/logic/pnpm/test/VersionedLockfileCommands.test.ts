@@ -10,6 +10,9 @@ import { FileSystem, JsonFile, type IPackageJson } from '@rushstack/node-core-li
 
 import { VersionManager } from '../../VersionManager';
 import { ChangeFiles } from '../../ChangeFiles';
+import { RushConfiguration } from '../../../api/RushConfiguration';
+import { parsePnpmYaml, serializePnpmYaml } from '../PnpmYamlUtilities';
+import type { IPnpmNativeLockfile } from '../PnpmLockfileEditor';
 import { createVersionBumpFixture, type IVersionBumpFixture } from './PnpmVersionBumpTestRepo';
 
 describe('Versioned lockfile commands', () => {
@@ -20,6 +23,151 @@ describe('Versioned lockfile commands', () => {
       FileSystem.deleteFolder(folder);
     }
   });
+
+  it.each([false, true])(
+    'does not rewrite pending inputs without --apply (publish=%s)',
+    (publish) => {
+      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      const policyPath: string = fixture.configuration.versionPolicyConfigurationFilePath;
+      const policies: Array<Record<string, unknown>> = JsonFile.load(policyPath);
+      policies[0].dependencies = { versionFormatForPublish: 'exact', versionFormatForCommit: 'original' };
+      JsonFile.save(policies, policyPath);
+      const toolPath: string = path.join(fixture.folder, 'tool/package.json');
+      const tool: IPackageJson = JsonFile.load(toolPath);
+      tool.dependencies = { bootstrap: 'workspace:^1.0.0' };
+      tool.description = 'user edit to preserve';
+      JsonFile.save(tool, toolPath);
+      JsonFile.save(
+        {
+          packageName: 'plugin',
+          changes: [{ packageName: 'plugin', type: 'patch', comment: 'Update plugin' }]
+        },
+        path.join(fixture.configuration.changesFolder, 'plugin', 'preview.json'),
+        { ensureFolderExists: true }
+      );
+      const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        path.join(fixture.folder, 'rush.json')
+      );
+      for (const subspace of configuration.subspaces) {
+        subspace.getRepoState().refreshState(configuration, subspace);
+      }
+      const git = (...args: string[]): string =>
+        execFileSync('git', args, {
+          cwd: fixture.folder,
+          encoding: 'utf8',
+          stdio: ['pipe', 'pipe', 'pipe']
+        });
+      git('init', '--initial-branch=main');
+      git('config', 'user.name', 'Release fixture');
+      git('config', 'user.email', 'fixture@example.com');
+      git('config', 'core.hooksPath', '.git/no-hooks');
+      git('add', '.');
+      git('commit', '-m', 'Initial preview fixture');
+      const original: string = FileSystem.readFile(toolPath);
+      const head: string = git('rev-parse', 'HEAD').trim();
+
+      const result: SpawnSyncReturns<string> = spawnSync(
+        process.execPath,
+        [
+          path.resolve(__dirname, '../../../../lib-commonjs/start.js'),
+          'publish',
+          '--target-branch',
+          'main',
+          ...(publish ? ['--publish'] : []),
+          '--ignore-git-hooks'
+        ],
+        {
+          cwd: fixture.folder,
+          encoding: 'utf8',
+          timeout: 20_000,
+          env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') }
+        }
+      );
+
+      if (publish) {
+        expect(result.status).not.toBe(0);
+        expect(stripVTControlCharacters(result.stdout + result.stderr)).toMatch(/requires\s+--apply/);
+      } else if (result.status !== 0) {
+        throw new Error(result.stdout + result.stderr);
+      }
+      expect(FileSystem.readFile(toolPath)).toBe(original);
+      expect(git('rev-parse', 'HEAD').trim()).toBe(head);
+      expect(git('branch', '--show-current').trim()).toBe('main');
+      expect(git('diff', '--name-only').trim()).toBe('');
+    },
+    30_000
+  );
+
+  it('does not let policy editors overwrite bumped versions with cached manifest data', () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const policies: Array<Record<string, unknown>> = JsonFile.load(
+      fixture.configuration.versionPolicyConfigurationFilePath
+    );
+    policies[0].version = '1.0.0';
+    policies[0].dependencies = { versionFormatForPublish: 'exact', versionFormatForCommit: 'wildcard' };
+    JsonFile.save(policies, fixture.configuration.versionPolicyConfigurationFilePath);
+    const toolPath: string = path.join(fixture.folder, 'tool/package.json');
+    JsonFile.save({ ...JsonFile.load(toolPath), dependencies: { bootstrap: 'workspace:^1.0.0' } }, toolPath);
+    const pluginPath: string = path.join(fixture.folder, 'plugin/package.json');
+    const plugin: IPackageJson = JsonFile.load(pluginPath);
+    plugin.peerDependencies!.tool = '^1.0.0';
+    JsonFile.save(plugin, pluginPath);
+    for (const name of ['default', 'tests']) {
+      const filePath: string = fixture.configuration.getSubspace(name).getCommittedShrinkwrapFilePath();
+      const lock: IPnpmNativeLockfile = parsePnpmYaml(FileSystem.readFile(filePath)) as IPnpmNativeLockfile;
+      if (name === 'default') {
+        lock.importers!['../../../tool'].dependencies = {
+          bootstrap: { specifier: 'workspace:^1.0.0', version: 'link:../bootstrap' }
+        };
+      } else {
+        lock.packages!['plugin@file:../../../plugin'].peerDependencies!.tool = '^1.0.0';
+        lock.packages!['bootstrap@file:../../../bootstrap'] = {
+          resolution: { directory: '../../../bootstrap' }
+        };
+        lock.snapshots!['bootstrap@file:../../../bootstrap'] = { dependencies: { tool: '0.9.9' } };
+        lock.snapshots!['tool@file:../../../tool'].dependencies = { bootstrap: 'file:../../../bootstrap' };
+      }
+      FileSystem.writeFile(filePath, serializePnpmYaml(lock));
+    }
+    const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+      path.join(fixture.folder, 'rush.json')
+    );
+    for (const subspace of configuration.subspaces) {
+      subspace.getRepoState().refreshState(configuration, subspace);
+    }
+    JsonFile.save(
+      { packageName: 'tool', changes: [{ packageName: 'tool', type: 'patch', comment: 'Update tool' }] },
+      path.join(fixture.configuration.changesFolder, 'tool', 'change.json'),
+      { ensureFolderExists: true }
+    );
+    const git = (...args: string[]): string =>
+      execFileSync('git', args, { cwd: fixture.folder, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+    git('init', '--initial-branch=main');
+    git('config', 'user.name', 'Release fixture');
+    git('config', 'user.email', 'fixture@example.com');
+
+    const result: SpawnSyncReturns<string> = spawnSync(
+      process.execPath,
+      [
+        path.resolve(__dirname, '../../../../lib-commonjs/start.js'),
+        'publish',
+        '--apply',
+        '--ignore-git-hooks'
+      ],
+      {
+        cwd: fixture.folder,
+        encoding: 'utf8',
+        timeout: 20_000,
+        env: { ...process.env, RUSH_TEMP_FOLDER: path.join(fixture.folder, 'common/temp') }
+      }
+    );
+    if (result.status !== 0) {
+      throw new Error(result.stdout + result.stderr);
+    }
+
+    expect(JsonFile.load(toolPath).version).toBe('1.0.1');
+    expect(JsonFile.load(toolPath).dependencies.bootstrap).toBe('*');
+  }, 30_000);
 
   it.each([5, 6, 9])('integrates applied version policies with native lockfile format %s', async (format) => {
     const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, format);
