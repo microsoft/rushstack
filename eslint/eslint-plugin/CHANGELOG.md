@@ -1,6 +1,17 @@
 # Change Log - @rushstack/eslint-plugin
 
-This log was last generated on Wed, 14 Oct 2026 00:20:26 GMT and should not be manually modified.
+This log was last generated on Fri, 25 Dec 2026 01:20:36 GMT and should not be manually modified.
+
+## 0.25.0
+Fri, 25 Dec 2026 01:20:36 GMT
+
+### Minor changes
+
+- Add opt-in typedef-var checks for local variables, function-initialized variables and parameters, preserving existing defaults and Promise executor inference. Add no-parameter-destructuring so function-body bindings explicitly choose const or let, with an opt-in expression-bodied arrow exemption.
+
+### Patches
+
+- Allow `as const satisfies ...` initializers without an explicit variable type annotation in the `@rushstack/typedef-var` rule.
 
 ## 0.24.0
 Wed, 14 Oct 2026 00:20:26 GMT

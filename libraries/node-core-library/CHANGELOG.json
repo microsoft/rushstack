@@ -2,6 +2,24 @@
   "name": "@rushstack/node-core-library",
   "entries": [
     {
+      "version": "5.26.1",
+      "tag": "@rushstack/node-core-library_v5.26.1",
+      "date": "Fri, 25 Dec 2026 01:20:36 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fix `FileSystem.copyFiles` and `FileSystem.copyFilesAsync` failing when `dereferenceSymlinks` is enabled."
+          },
+          {
+            "comment": "Fix an issue where `Text.readLinesFromIterable()` and `Text.readLinesFromIterableAsync()` returned an extra empty line when a \"\\r\\n\" newline was split across two chunks."
+          },
+          {
+            "comment": "Fix an issue where `Async.runWithTimeoutAsync` never timed out."
+          }
+        ]
+      }
+    },
+    {
       "version": "5.26.0",
       "tag": "@rushstack/node-core-library_v5.26.0",
       "date": "Mon, 21 Dec 2026 01:01:45 GMT",

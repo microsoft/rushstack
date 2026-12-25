@@ -1,6 +1,11 @@
 # Change Log - @rushstack/heft-storybook-plugin
 
-This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+This log was last generated on Fri, 25 Dec 2026 01:20:36 GMT and should not be manually modified.
+
+## 1.7.2
+Fri, 25 Dec 2026 01:20:36 GMT
+
+_Version update only_
 
 ## 1.7.1
 Mon, 21 Dec 2026 01:01:45 GMT

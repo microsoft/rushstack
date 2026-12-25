@@ -1,6 +1,11 @@
 # Change Log - @rushstack/eslint-config
 
-This log was last generated on Wed, 14 Oct 2026 00:20:26 GMT and should not be manually modified.
+This log was last generated on Fri, 25 Dec 2026 01:20:36 GMT and should not be manually modified.
+
+## 4.9.1
+Fri, 25 Dec 2026 01:20:36 GMT
+
+_Version update only_
 
 ## 4.9.0
 Wed, 14 Oct 2026 00:20:26 GMT
