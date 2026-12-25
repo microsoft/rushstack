@@ -123,6 +123,7 @@ export class VersionManager {
         }
         this.#trackUpdatedFiles(changeManager);
       }
+      this.#reloadConfiguration();
       if (reconciler) {
         for (const filePath of await reconciler.reconcileAsync(this.#rushConfiguration)) {
           this.updatedFiles.add(filePath);
@@ -132,7 +133,6 @@ export class VersionManager {
         await changeManager.updateChangelogAsync(terminal, !!shouldCommit);
         this.#trackUpdatedFiles(changeManager);
       }
-      this.#reloadConfiguration();
     } catch (error) {
       if (changeManager) {
         this.#trackUpdatedFiles(changeManager);

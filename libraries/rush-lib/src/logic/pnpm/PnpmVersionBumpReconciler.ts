@@ -12,7 +12,7 @@ import type { RushConfigurationProject } from '../../api/RushConfigurationProjec
 import type { Subspace } from '../../api/Subspace';
 import { parseRepoStateFile, serializeRepoStateFile, type IRepoStateJson } from '../RepoStateFile';
 import { VersionFileSnapshot } from '../VersionFileSnapshot';
-import type { DependencySpecifier } from '../DependencySpecifier';
+import { DependencySpecifierType, type DependencySpecifier } from '../DependencySpecifier';
 import { cloneDeep } from '../../utilities/objectUtilities';
 import { getEffectivePnpmCatalogs, getEffectivePnpmOptions } from './EffectivePnpmOptions';
 import { tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
@@ -70,6 +70,8 @@ interface IFileUpdate {
 
 /**
  * Keeps version-induced lockfile edits separate from dependency resolution.
+ * Multiple existing variant lockfiles and registry peer contexts linked to workspace projects
+ * are refused before versioning rather than partially reconciled.
  */
 export class PnpmVersionBumpReconciler {
   readonly #configuration: RushConfiguration;
@@ -119,7 +121,58 @@ export class PnpmVersionBumpReconciler {
       const lockfilePath: string = subspace.getCommittedShrinkwrapFilePath(this.#variant);
       const lockfileContents: string | undefined = this.#versionFiles.getFileContents(lockfilePath);
       if (lockfileContents === undefined) {
+        if (
+          subspace
+            .getProjects()
+            .some((project) =>
+              [...DEPENDENCY_FIELDS, 'peerDependencies' as const].some(
+                (field) => Object.keys(project.packageJson[field] ?? {}).length > 0
+              )
+            )
+        ) {
+          throw this.#error(
+            `Subspace "${subspace.subspaceName}" has dependencies but no committed lockfile.`
+          );
+        }
         continue;
+      }
+      for (const variant of [undefined, ...configuration.variants]) {
+        if (
+          variant !== this.#variant &&
+          (await FileSystem.existsAsync(subspace.getCommittedShrinkwrapFilePath(variant)))
+        ) {
+          throw this.#unsupported(
+            'Version reconciliation does not support multiple existing variant lockfiles.'
+          );
+        }
+      }
+      const native: IPnpmNativeLockfile = parsePnpmYaml(lockfileContents) as IPnpmNativeLockfile;
+      for (const [id, entry] of Object.entries(native.packages ?? {})) {
+        if (entry.resolution?.directory !== undefined) {
+          continue;
+        }
+        for (const peer of Object.keys(entry.peerDependencies ?? {})) {
+          if (!configuration.projectsByName.has(peer)) {
+            continue;
+          }
+          const contexts: IPnpmNativePackageSnapshot[] =
+            Math.floor(Number(native.lockfileVersion)) >= 9
+              ? Object.entries(native.snapshots ?? {})
+                  .filter(([key]) => key === id || key.startsWith(`${id}(`))
+                  .map(([, value]) => value)
+              : [entry];
+          if (
+            contexts.some((context) => {
+              const reference: string | undefined =
+                context.dependencies?.[peer] ?? context.optionalDependencies?.[peer];
+              return reference !== undefined && /(^|@)(file|link):/.test(reference);
+            })
+          ) {
+            throw this.#unsupported(
+              'Version reconciliation does not support registry peer contexts bound to workspace projects.'
+            );
+          }
+        }
       }
 
       const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(lockfileContents, {
@@ -170,7 +223,6 @@ export class PnpmVersionBumpReconciler {
         shrinkwrap: lockfile,
         importers: new Map()
       };
-      const native: IPnpmNativeLockfile = parsePnpmYaml(lockfileContents) as IPnpmNativeLockfile;
       for (const project of subspace.getProjects()) {
         const key: string = this.#getImporterKey(subspace, project);
         const importer: IPnpmNativeImporter | undefined = native.importers?.[key];
@@ -340,11 +392,14 @@ export class PnpmVersionBumpReconciler {
             peerProject !== undefined &&
             this.#projects.get(peerProject.packageName)!.packageJson.version !==
               peerProject.packageJson.version;
-          if (newRequirement === undefined || (newRequirement === oldRequirement && !targetChanged)) {
+          if (
+            newRequirement === undefined ||
+            (newRequirement === oldRequirement && !targetChanged && !legacy)
+          ) {
             continue;
           }
           if (!peerProject || (oldRequirement !== beforeRequirement && !legacy)) {
-            if (newRequirement === beforeRequirement && !legacy && !targetChanged) {
+            if (newRequirement === beforeRequirement && !targetChanged && (!legacy || !peerProject)) {
               continue;
             }
             throw this.#error(
@@ -415,12 +470,23 @@ export class PnpmVersionBumpReconciler {
     }
     try {
       for (const update of updates) {
-        await FileSystem.writeFileAsync(update.filePath, update.after);
         written.push(update);
+        await FileSystem.writeFileAsync(update.filePath, update.after);
       }
     } catch (error) {
+      const rollbackErrors: unknown[] = [];
       for (const update of written.reverse()) {
-        await FileSystem.writeFileAsync(update.filePath, update.before!);
+        try {
+          await FileSystem.writeFileAsync(update.filePath, update.before!);
+        } catch (rollbackError) {
+          rollbackErrors.push(rollbackError);
+        }
+      }
+      if (rollbackErrors.length > 0) {
+        throw new AggregateError(
+          [error, ...rollbackErrors],
+          `${String(error)}; restoring lockfile metadata also failed.`
+        );
       }
       throw error;
     }
@@ -727,6 +793,20 @@ export class PnpmVersionBumpReconciler {
               name,
               version
             );
+            const previousSpecifier: DependencySpecifier = getProjectDependencySpecifier(
+              before.project,
+              name,
+              previous[name]
+            );
+            const nextSpecifier: DependencySpecifier = getProjectDependencySpecifier(project, name, version);
+            if (
+              (previousSpecifier.specifierType === DependencySpecifierType.Alias &&
+                nextSpecifier.specifierType === DependencySpecifierType.Workspace) ||
+              (previousSpecifier.specifierType === DependencySpecifierType.Workspace &&
+                nextSpecifier.specifierType === DependencySpecifierType.Alias)
+            ) {
+              throw this.#error(`"${project.packageName}" switches the dependency protocol of "${name}".`);
+            }
             if (
               !previousTarget ||
               !nextTarget ||
@@ -745,6 +825,12 @@ export class PnpmVersionBumpReconciler {
     return new Error(
       `${message} Cannot reconcile version changes without resolving dependencies. ` +
         'Run "rush update" explicitly as a separate dependency-maintenance operation.'
+    );
+  }
+
+  #unsupported(message: string): Error {
+    return new Error(
+      `${message} This operation will not resolve dependencies or partially update that configuration.`
     );
   }
 }

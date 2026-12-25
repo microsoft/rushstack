@@ -128,11 +128,13 @@ export class PnpmLockfileEditor {
     }
 
     if (node.value === value) {
+      this.#edits.delete(node.start);
+      parent[propertyPath[propertyPath.length - 1]] = value;
       return;
     }
 
     const original: string = this.#contents.slice(node.start, node.end);
-    const leading: string = original.match(/^\s*/)?.[0] ?? '';
+    const leading: string = this.#getLeadingTrivia(original);
     const trailing: string = original.match(/\s*$/)?.[0] ?? '';
     const scalar: string = original.slice(leading.length, original.length - trailing.length);
     if (/^[&*!]/.test(scalar)) {
@@ -181,6 +183,11 @@ export class PnpmLockfileEditor {
   }
 
   #hasAnchor(node: IYamlNode): boolean {
-    return /^[&*!]/.test(this.#contents.slice(node.start, node.end).trimStart());
+    const contents: string = this.#contents.slice(node.start, node.end);
+    return /^[&*!]/.test(contents.slice(this.#getLeadingTrivia(contents).length));
+  }
+
+  #getLeadingTrivia(contents: string): string {
+    return contents.match(/^(?:\s|#[^\r\n]*(?:\r\n|\r|\n|$))*/)?.[0] ?? '';
   }
 }

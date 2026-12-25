@@ -411,4 +411,98 @@ describe(PnpmVersionBumpReconciler.name, () => {
 
     expect(FileSystem.readFile(configuration.defaultSubspace.getCommittedShrinkwrapFilePath())).toBe(before);
   });
+
+  it('refuses dependent subspaces without a committed frozen baseline', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    FileSystem.deleteFile(fixture.lockfilePath);
+
+    await expect(PnpmVersionBumpReconciler.createAsync(fixture.configuration)).rejects.toThrow(
+      'no committed lockfile'
+    );
+    expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
+  });
+
+  it('refuses multiple existing variant lockfiles before applying any version edits', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const configPath: string = path.join(fixture.folder, 'rush.json');
+    JsonFile.save(
+      { ...JsonFile.load(configPath), variants: [{ variantName: 'other', description: 'Other variant' }] },
+      configPath
+    );
+    const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(configPath);
+    FileSystem.writeFile(
+      configuration.getSubspace('tests').getCommittedShrinkwrapFilePath('other'),
+      FileSystem.readFile(fixture.lockfilePath),
+      { ensureFolderExists: true }
+    );
+
+    await expect(PnpmVersionBumpReconciler.createAsync(configuration)).rejects.toThrow(
+      'multiple existing variant lockfiles'
+    );
+    expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
+  });
+
+  it('refuses unsupported registry peer contexts linked to workspace projects', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const lock: IPnpmNativeLockfile = parsePnpmYaml(
+      FileSystem.readFile(fixture.lockfilePath)
+    ) as IPnpmNativeLockfile;
+    lock.packages!['registry@2.0.0'] = { peerDependencies: { tool: '^1.0.0' } };
+    lock.snapshots!['registry@2.0.0(tool@file:../../../tool)'] = {
+      dependencies: { tool: 'file:../../../tool' }
+    };
+    FileSystem.writeFile(fixture.lockfilePath, serializePnpmYaml(lock));
+
+    await expect(PnpmVersionBumpReconciler.createAsync(fixture.configuration)).rejects.toThrow(
+      'registry peer contexts'
+    );
+  });
+
+  it('rejects workspace/registry alias protocol switches without modifying frozen files', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    updateFixturePackage(fixture, 'plugin', (manifest) => {
+      manifest.devDependencies!.bootstrap = 'npm:bootstrap@^1.0.0';
+    });
+    const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+      path.join(fixture.folder, 'rush.json')
+    );
+    for (const subspace of configuration.subspaces) {
+      subspace.getRepoState().refreshState(configuration, subspace);
+    }
+    const before: string = FileSystem.readFile(fixture.lockfilePath);
+    const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
+    updateFixturePackage(fixture, 'plugin', (manifest) => {
+      manifest.devDependencies!.bootstrap = 'workspace:bootstrap@^1.0.0';
+    });
+
+    await expect(
+      reconciler.reconcileAsync(
+        RushConfiguration.loadFromConfigurationFile(path.join(fixture.folder, 'rush.json'))
+      )
+    ).rejects.toThrow('dependency protocol');
+    expect(FileSystem.readFile(fixture.lockfilePath)).toBe(before);
+  });
+
+  it('restores every attempted metadata write even if one rollback also reports failure', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const lockfile: string = FileSystem.readFile(fixture.lockfilePath);
+    const state: string = FileSystem.readFile(fixture.statePath);
+    const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
+      fixture.configuration
+    );
+    const configuration: RushConfiguration = applyFixtureVersionBump(fixture);
+    const write: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
+    jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (filePath, contents, options) => {
+      await write(filePath, contents, options);
+      if (filePath === fixture.statePath) {
+        throw new Error('Partially written state');
+      }
+    });
+
+    await expect(reconciler.reconcileAsync(configuration)).rejects.toThrow(
+      'restoring lockfile metadata also failed'
+    );
+    expect(FileSystem.readFile(fixture.lockfilePath)).toBe(lockfile);
+    expect(FileSystem.readFile(fixture.statePath)).toBe(state);
+  });
 });

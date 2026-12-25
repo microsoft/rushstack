@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Keep pending-change publish previews read-only and reject --publish without --apply instead of silently skipping publication. Use --apply --publish for pending changes or --include-all --publish for versions already prepared on disk. Refresh manifest and dependency caches before frozen version reconciliation.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
