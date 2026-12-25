@@ -21,4 +21,6 @@ steps:
       node common/scripts/publish-cohort.js filter-packages
       --cohort ${{ parameters.PackageCohort }}
       --packages-path $(Build.ArtifactStagingDirectory)/packages
+      --manifest-path $(Build.ArtifactStagingDirectory)/package-versions/released-packages.json
+      --packaging-run-id $(Build.BuildId)
     displayName: 'Filter unpublished ${{ parameters.PackageCohort }} packages'

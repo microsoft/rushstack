@@ -95,6 +95,7 @@ stages:
             displayName: 'Download package versions'
 
           - bash: |
+              # Keep the exact filtered-tarball manifest alongside the full package version map.
               cp "$(Agent.TempDirectory)/package-versions"/*.json "$(Build.ArtifactStagingDirectory)/published-versions/"
             condition: eq(variables['FindBumpRun.IsVersionBumpMerge'], 'true')
             displayName: 'Stage published versions artifact'

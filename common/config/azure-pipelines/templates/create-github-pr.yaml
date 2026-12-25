@@ -15,18 +15,24 @@ parameters:
   - name: WorkingDirectory
     type: string
     default: '$(Build.SourcesDirectory)'
+  - name: ReconcileWhenUnchanged
+    type: boolean
+    default: false
+  - name: IgnoreDiffPattern
+    type: string
+    default: ''
 
 steps:
   - bash: |
-      set -e
+      set -euo pipefail
 
       REPO_SLUG=$(git remote get-url origin | sed -E 's#.*github\.com[:/](.+/[^.]+)(\.git)?$#\1#')
       echo "Repository: ${REPO_SLUG}"
       OWNER=$(echo "${REPO_SLUG}" | cut -d/ -f1)
 
       # Reuse the credentials from the persistCredentials checkout without putting them in process arguments.
-      AUTH_HEADER=$(git config --get-regexp 'http\..*\.extraheader' | head -1 | sed 's/^[^ ]* //')
-      if [ -z "$AUTH_HEADER" ]; then
+      if ! AUTH_HEADER=$(git config --get-regexp 'http\..*\.extraheader' | sed -n '1s/^[^ ]* //p') ||
+        [ -z "$AUTH_HEADER" ]; then
         echo "##[error]Could not extract authorization header from git config. Ensure persistCredentials is enabled on the checkout step."
         exit 1
       fi
@@ -40,12 +46,19 @@ steps:
 
       github_api() {
         local RESPONSE HTTP_CODE BODY
-        RESPONSE=$(curl -s -w "\n%{http_code}" -K "$CURL_CONFIG" "$@")
+        if ! RESPONSE=$(curl -sS -w "\n%{http_code}" -K "$CURL_CONFIG" "$@"); then
+          echo "##[error]GitHub API request failed." >&2
+          return 1
+        fi
         HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
         BODY=$(echo "$RESPONSE" | sed '$d')
 
         if [[ "$HTTP_CODE" -ge 200 && "$HTTP_CODE" -lt 300 ]]; then
           echo "$BODY"
+        elif [ "$HTTP_CODE" = 422 ] && [ "$RECONCILE_PR" = true ] &&
+          echo "$BODY" | jq -e 'any(.errors[]?; (.message // "") | startswith("A pull request already exists"))' > /dev/null; then
+          echo "A concurrent run created the PR. Rechecking the existing PR." >&2
+          return 22
         else
           echo "##[error]GitHub API returned HTTP ${HTTP_CODE}:" >&2
           echo "$BODY" >&2
@@ -53,29 +66,86 @@ steps:
         fi
       }
 
-      EXISTING_PR=$(github_api \
-        "${API_BASE}/pulls?head=${OWNER}:${{ parameters.BranchName }}&state=open" \
-        | jq '.[0].number // empty')
+      for attempt in 1 2 3 4 5; do
+        if [ "$RECONCILE_PR" = true ]; then
+          observed_head=$(git ls-remote origin "refs/heads/${{ parameters.BranchName }}" | cut -f1)
+          if [ -z "$observed_head" ]; then
+            echo "##[error]The API update branch is missing after its successful push."
+            exit 1
+          fi
+          git fetch origin "${{ parameters.TargetBranch }}"
+          target_head=$(git rev-parse FETCH_HEAD)
+          git fetch origin "$observed_head"
+          if git diff --quiet "--ignore-matching-lines=$IGNORE_DIFF_PATTERN" "${target_head}...${observed_head}"; then
+            PR_HAS_CHANGES=false
+          else
+            result=$?
+            if [ "$result" -ne 1 ]; then
+              echo "##[error]Unable to compare the current PR branch."
+              exit "$result"
+            fi
+            PR_HAS_CHANGES=true
+          fi
+        fi
 
-      if [ -n "$EXISTING_PR" ]; then
-        echo "Updating existing PR #${EXISTING_PR}"
-        github_api -X PATCH \
-          "${API_BASE}/pulls/${EXISTING_PR}" \
-          -d "$(jq -n --arg body "$PR_BODY" '{body: $body}')" > /dev/null
-      else
-        echo "Creating new PR"
-        github_api -X POST \
-          "${API_BASE}/pulls" \
-          -d "$(jq -n \
-            --arg title "$PR_TITLE" \
-            --arg body "$PR_BODY" \
-            --arg head "${{ parameters.BranchName }}" \
-            --arg base "${{ parameters.TargetBranch }}" \
-            '{title: $title, body: $body, head: $head, base: $base}')" > /dev/null
-      fi
+        EXISTING_PR=$(github_api \
+          "${API_BASE}/pulls?head=${OWNER}:${{ parameters.BranchName }}&state=open" \
+          | jq '.[0].number // empty')
+
+        if [ "$PR_HAS_CHANGES" = false ]; then
+          if [ -n "$EXISTING_PR" ]; then
+            echo "Closing obsolete PR #${EXISTING_PR}"
+            github_api -X PATCH \
+              "${API_BASE}/pulls/${EXISTING_PR}" \
+              -d '{"state":"closed"}' > /dev/null
+          else
+            echo "No documentation changes or open PR to reconcile."
+          fi
+        elif [ "$PR_HAS_CHANGES" != true ]; then
+          echo "##[error]Invalid PR change detection result."
+          exit 1
+        elif [ -n "$EXISTING_PR" ]; then
+          echo "Updating existing PR #${EXISTING_PR}"
+          github_api -X PATCH \
+            "${API_BASE}/pulls/${EXISTING_PR}" \
+            -d "$(jq -n --arg body "$PR_BODY" '{body: $body}')" > /dev/null
+        else
+          echo "Creating new PR"
+          if github_api -X POST \
+            "${API_BASE}/pulls" \
+            -d "$(jq -n \
+              --arg title "$PR_TITLE" \
+              --arg body "$PR_BODY" \
+              --arg head "${{ parameters.BranchName }}" \
+              --arg base "${{ parameters.TargetBranch }}" \
+              '{title: $title, body: $body, head: $head, base: $base}')" > /dev/null; then
+            :
+          else
+            result=$?
+            if [ "$result" -ne 22 ]; then
+              exit "$result"
+            fi
+            continue
+          fi
+        fi
+
+        if [ "$RECONCILE_PR" != true ] ||
+          [ "$(git ls-remote origin "refs/heads/${{ parameters.BranchName }}" | cut -f1)" = "$observed_head" ]; then
+          exit 0
+        fi
+        echo "The PR branch changed during reconciliation. Checking its latest snapshot."
+      done
+      echo "##[error]The PR branch changed during all five reconciliation attempts."
+      exit 1
     displayName: 'Create or update GitHub PR'
-    condition: and(succeeded(), eq(variables['${{ parameters.HasChangesVariableName }}'], 'true'))
+    condition: and(succeeded(), or(eq(variables['${{ parameters.HasChangesVariableName }}'], 'true'), ${{ parameters.ReconcileWhenUnchanged }}))
     workingDirectory: ${{ parameters.WorkingDirectory }}
     env:
       PR_TITLE: ${{ parameters.PrTitle }}
       PR_BODY: ${{ parameters.PrDescription }}
+      PR_HAS_CHANGES: $(${{ parameters.HasChangesVariableName }})
+      IGNORE_DIFF_PATTERN: ${{ parameters.IgnoreDiffPattern }}
+      ${{ if parameters.ReconcileWhenUnchanged }}:
+        RECONCILE_PR: 'true'
+      ${{ else }}:
+        RECONCILE_PR: 'false'

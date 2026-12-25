@@ -11,6 +11,8 @@ function parseArguments() {
     options: {
       'backup-path': { type: 'string' },
       cohort: { type: 'string' },
+      'manifest-path': { type: 'string' },
+      'packaging-run-id': { type: 'string' },
       'packages-path': { type: 'string' },
       'repo-path': { type: 'string' }
     }
@@ -193,7 +195,14 @@ function packageIsPublished(packageName, version, repoPath, registryUrl) {
   throw new Error(`Unable to determine whether ${packageName}@${version} is published.`);
 }
 
-function filterPackages(repoPath, packagesPath, cohort) {
+function filterPackages(repoPath, packagesPath, cohort, manifestPath, packagingRunId) {
+  if (
+    manifestPath &&
+    (!/^[1-9][0-9]*$/.test(packagingRunId || '') || !Number.isSafeInteger(Number(packagingRunId)))
+  ) {
+    throw new Error('A positive --packaging-run-id is required when writing a release manifest.');
+  }
+
   const projects = loadProjects(repoPath);
   const npmrcPublish = fs.readFileSync(path.join(repoPath, 'common/config/rush/.npmrc-publish'), 'utf8');
   const registryMatch = npmrcPublish.match(/^registry=(.+)$/m);
@@ -202,6 +211,7 @@ function filterPackages(repoPath, packagesPath, cohort) {
   }
   const registryUrl = registryMatch[1].trim();
   let retainedPackageCount = 0;
+  const retainedPackages = new Map();
 
   forEachFileRecursive(packagesPath, '.tgz', (tarballPath) => {
     const packageJson = readPackageJsonFromTarball(tarballPath);
@@ -216,12 +226,28 @@ function filterPackages(repoPath, packagesPath, cohort) {
       !packageIsPublished(packageJson.name, packageJson.version, repoPath, registryUrl);
 
     if (retainPackage) {
+      if (
+        typeof packageJson.version !== 'string' ||
+        !packageJson.version ||
+        retainedPackages.has(packageJson.name)
+      ) {
+        throw new Error(`Invalid or duplicate retained package in ${tarballPath}.`);
+      }
+
+      retainedPackages.set(packageJson.name, packageJson.version);
       retainedPackageCount++;
       console.log(`Retaining ${packageJson.name}@${packageJson.version}`);
     } else {
       fs.rmSync(tarballPath);
     }
   });
+
+  if (manifestPath) {
+    writeJson(manifestPath, {
+      sourceRunId: Number(packagingRunId),
+      packages: Object.fromEntries([...retainedPackages].sort())
+    });
+  }
 
   console.log(`Retained ${retainedPackageCount} unpublished ${cohort} package(s).`);
   console.log(
@@ -248,7 +274,9 @@ function main() {
       filterPackages(
         repoPath,
         path.resolve(getRequiredOption(options, 'packages-path')),
-        getRequiredOption(options, 'cohort')
+        getRequiredOption(options, 'cohort'),
+        options['manifest-path'] && path.resolve(options['manifest-path']),
+        options['packaging-run-id']
       );
       break;
     default:

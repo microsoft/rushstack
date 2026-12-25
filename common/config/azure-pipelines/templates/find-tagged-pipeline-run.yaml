@@ -72,11 +72,11 @@ steps:
           exit 1
         fi
 
-        BUILD=$(echo "$RESPONSE" | jq -c '.value[0] // null')
-        if [ "$BUILD" = "null" ]; then
+        if echo "$RESPONSE" | jq -e '.value | length == 0' > /dev/null; then
           echo "No pipeline run found for tag ${BUILD_TAG}."
           exit 0
         fi
+        BUILD=$(echo "$RESPONSE" | jq -c '.value[0]')
       fi
 
       if ! echo "$BUILD" | jq -e --argjson definition "$PIPELINE_ID" --arg run "$RUN_ID" '

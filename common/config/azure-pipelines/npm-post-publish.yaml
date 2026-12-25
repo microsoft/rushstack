@@ -10,8 +10,8 @@ variables:
   - name: FORCE_COLOR
     value: 1
 
-# This pipeline is triggered only by pipeline resources (esrp publish pipelines),
-# not by CI pushes or PR builds.
+# Resource triggers drive API updates; manual runs may still update dependencies.
+# This pipeline is not triggered by CI pushes or PR builds.
 trigger: none
 pr: none
 
@@ -196,6 +196,7 @@ extends:
         jobs:
           - job: CheckApiPublish
             displayName: 'Check whether the triggering run published packages'
+            condition: and(succeeded(), eq(variables['Build.Reason'], 'ResourceTrigger'))
             pool:
               name: publish-rushstack
               os: linux
@@ -245,19 +246,18 @@ extends:
             variables:
               PublishingDefinitionId: $[ dependencies.CheckApiPublish.outputs['SelectPipeline.PipelineDefinitionId'] ]
               PublishingRunId: $[ dependencies.CheckApiPublish.outputs['CheckPublish.RunId'] ]
+              WebsitePath: $(Pipeline.Workspace)/s/rushstack-websites
               BROWSERSLIST_IGNORE_OLD_DATA: 1
             pool:
               name: publish-rushstack
               os: linux
             steps:
-              - checkout: rushstackWebsites
-                persistCredentials: true
+              - checkout: self
+                path: s/rushstack
 
-              - bash: |
-                  set -euo pipefail
-                  git ls-remote origin "refs/heads/$(BranchName)" |
-                    cut -f1 > "$(Agent.TempDirectory)/api-docs-branch-head"
-                displayName: 'Observe the shared API update branch'
+              - checkout: rushstackWebsites
+                path: s/rushstack-websites
+                persistCredentials: true
 
               - template: /common/config/azure-pipelines/templates/install-node.yaml@self
                 parameters:
@@ -267,6 +267,7 @@ extends:
                 parameters:
                   Arguments: 'install'
                   DisplayName: 'Rush Install (rushstack-websites)'
+                  RepoPath: $(WebsitePath)
                   # rushstack-websites doesn't have an `install-run-rush` lockfile checked in
                   DisableInstallRunRushLockfile: true
 
@@ -277,6 +278,7 @@ extends:
                     --to-except api.rushstack.io
                     --verbose
                   DisplayName: 'Rush Build to-except api.rushstack.io (rushstack-websites)'
+                  RepoPath: $(WebsitePath)
                   # rushstack-websites doesn't have an `install-run-rush` lockfile checked in
                   DisableInstallRunRushLockfile: true
 
@@ -291,47 +293,34 @@ extends:
                   artifactName: api
                   targetPath: $(Pipeline.Workspace)/api
 
+              - task: DownloadPipelineArtifact@2
+                displayName: 'Download the exact released package manifest'
+                inputs:
+                  buildType: specific
+                  project: GitHubProjectsPublish
+                  definition: $(PublishingDefinitionId)
+                  pipelineId: $(PublishingRunId)
+                  buildVersionToDownload: specific
+                  artifactName: published-versions
+                  targetPath: $(Pipeline.Workspace)/published-versions
+
               - script: >
-                  node ../../common/scripts/install-run-rushx.js update-api-docs
+                  node "$(Pipeline.Workspace)/s/rushstack/common/scripts/update-published-api-docs.js"
+                  --repo-path "$(WebsitePath)"
                   --api-json-folder "$(Pipeline.Workspace)/api"
-                displayName: 'Generate API documentation'
-                workingDirectory: websites/api.rushstack.io
-
-              - template: /common/config/azure-pipelines/templates/install-run-rush.yaml@self
-                parameters:
-                  Arguments: 'build --to api.rushstack.io --verbose'
-                  DisplayName: 'Build generated API documentation'
-                  DisableInstallRunRushLockfile: true
-
-              - bash: |
-                  set -euo pipefail
-
-                  git config --local user.email rushbot@users.noreply.github.com
-                  git config --local user.name Rushbot
-
-                  git add -- websites/api.rushstack.io/docs/pages websites/api.rushstack.io/data/api_nav.json
-                  if ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
-                    echo "##[error]API generation changed files outside the generated pages and navigation."
-                    exit 1
-                  fi
-
-                  if git diff --cached --quiet; then
-                    echo "No API documentation changes detected."
-                    echo "##vso[task.setvariable variable=HasChanges]false"
-                    exit 0
-                  fi
-
-                  echo "##vso[task.setvariable variable=HasChanges]true"
-
-                  git checkout -B $(BranchName)
-                  git commit -m "$(CommitMessage)"
-                  expected_head=$(cat "$(Agent.TempDirectory)/api-docs-branch-head")
-                  git push origin "HEAD:refs/heads/$(BranchName)" \
-                    "--force-with-lease=refs/heads/$(BranchName):${expected_head}"
-                displayName: 'Update API docs and commit'
+                  --manifest-path "$(Pipeline.Workspace)/published-versions/released-packages.json"
+                  --branch-name "$(BranchName)"
+                  --run-id "$(PublishingRunId)"
+                  --definition-id "$(PublishingDefinitionId)"
+                  --commit-message "$(CommitMessage)"
+                displayName: 'Generate, reconcile, build, and push published API documentation'
+                workingDirectory: $(WebsitePath)
 
               - template: /common/config/azure-pipelines/templates/create-github-pr.yaml@self
                 parameters:
                   BranchName: $(BranchName)
                   PrTitle: $(CommitMessage)
-                  PrDescription: 'Automated API documentation update from publishing run $(PublishingRunId).'
+                  PrDescription: 'Automated API documentation update from verified published package snapshots.'
+                  WorkingDirectory: $(WebsitePath)
+                  ReconcileWhenUnchanged: true
+                  IgnoreDiffPattern: '^<!-- api-docs-publications:.*-->$'
