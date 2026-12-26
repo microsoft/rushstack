@@ -116,7 +116,7 @@ export class ApiModelGenerator {
       // we are including forgotten exports, then process everything.
       if (entity.exportedFromEntryPoint || this.#collector.extractorConfig.docModelIncludeForgottenExports) {
         this.#processAstEntity(entity.astEntity, {
-          name: entity.nameForEmit!,
+          name: entity.nameForApiModel!,
           isExported: entity.exportedFromEntryPoint,
           parentApiItem: apiEntryPoint
         });

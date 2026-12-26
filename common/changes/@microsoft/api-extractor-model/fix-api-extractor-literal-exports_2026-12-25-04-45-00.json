@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Preserve literal export names in canonical references for API items.",
+      "type": "patch",
+      "packageName": "@microsoft/api-extractor-model"
+    }
+  ],
+  "packageName": "@microsoft/api-extractor-model",
+  "email": "144600900+Jiayze@users.noreply.github.com"
+}

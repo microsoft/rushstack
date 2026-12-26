@@ -189,6 +189,208 @@
       "preserveMemberOrder": false,
       "members": [
         {
+          "kind": "Variable",
+          "canonicalReference": "api-extractor-scenarios!\"direct.name\":var",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "directValue = "
+            },
+            {
+              "kind": "Content",
+              "text": "17"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/literalNames.ts",
+          "initializerTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          },
+          "isReadonly": true,
+          "releaseTag": "Public",
+          "name": "direct.name",
+          "variableTypeTokenRange": {
+            "startIndex": 0,
+            "endIndex": 0
+          }
+        },
+        {
+          "kind": "TypeAlias",
+          "canonicalReference": "api-extractor-scenarios!FooValue:type",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "export type FooValue = "
+            },
+            {
+              "kind": "Content",
+              "text": "typeof "
+            },
+            {
+              "kind": "Reference",
+              "text": "foo",
+              "canonicalReference": "api-extractor-scenarios!\"module.exports\":var"
+            },
+            {
+              "kind": "Content",
+              "text": ";"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "Public",
+          "name": "FooValue",
+          "typeTokenRange": {
+            "startIndex": 1,
+            "endIndex": 3
+          }
+        },
+        {
+          "kind": "Variable",
+          "canonicalReference": "api-extractor-scenarios!\"imported.name\":var",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "importedValue = "
+            },
+            {
+              "kind": "Content",
+              "text": "19"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/literalNames.ts",
+          "initializerTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          },
+          "isReadonly": true,
+          "releaseTag": "Public",
+          "name": "imported.name",
+          "variableTypeTokenRange": {
+            "startIndex": 0,
+            "endIndex": 0
+          }
+        },
+        {
+          "kind": "Variable",
+          "canonicalReference": "api-extractor-scenarios!\"module.exports\":var",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "foo = "
+            },
+            {
+              "kind": "Content",
+              "text": "\"bar\""
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "initializerTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          },
+          "isReadonly": true,
+          "releaseTag": "Public",
+          "name": "module.exports",
+          "variableTypeTokenRange": {
+            "startIndex": 0,
+            "endIndex": 0
+          }
+        },
+        {
+          "kind": "Variable",
+          "canonicalReference": "api-extractor-scenarios!ordinaryBarrel:var",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "ordinaryBarrel = "
+            },
+            {
+              "kind": "Content",
+              "text": "23"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/literalNames.ts",
+          "initializerTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          },
+          "isReadonly": true,
+          "releaseTag": "Public",
+          "name": "ordinaryBarrel",
+          "variableTypeTokenRange": {
+            "startIndex": 0,
+            "endIndex": 0
+          }
+        },
+        {
+          "kind": "Class",
+          "canonicalReference": "api-extractor-scenarios!Public:class",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "declare class Internal "
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "Public",
+          "isAbstract": false,
+          "name": "Public",
+          "preserveMemberOrder": false,
+          "members": [],
+          "implementsTokenRanges": []
+        },
+        {
+          "kind": "TypeAlias",
+          "canonicalReference": "api-extractor-scenarios!PublicType:type",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "export type PublicType = "
+            },
+            {
+              "kind": "Reference",
+              "text": "Thing",
+              "canonicalReference": "api-extractor-lib2-test!ExternalClass:class"
+            },
+            {
+              "kind": "Content",
+              "text": ";"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "Public",
+          "name": "PublicType",
+          "typeTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          }
+        },
+        {
+          "kind": "Class",
+          "canonicalReference": "api-extractor-scenarios!string:class",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "declare class Local "
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "Public",
+          "isAbstract": false,
+          "name": "string",
+          "preserveMemberOrder": false,
+          "members": [],
+          "implementsTokenRanges": []
+        },
+        {
           "kind": "Class",
           "canonicalReference": "api-extractor-scenarios!X:class",
           "docComment": "/**\n * @public\n */\n",
