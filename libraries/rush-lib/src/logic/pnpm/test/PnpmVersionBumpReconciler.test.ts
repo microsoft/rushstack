@@ -538,13 +538,13 @@ describe(PnpmVersionBumpReconciler.name, () => {
     );
   });
 
-  it('preserves explicit dev dependencies that PNPM stores in the auto-installed peer bucket', async () => {
+  it('preserves explicit dev dependencies over an overlapping peer requirement', async () => {
     const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.devDependencies!.tool = 'workspace:*';
     });
     editLock(fixture, 'default', (lock) => {
-      lock.importers!['../../../plugin'].dependencies!.tool = {
+      lock.importers!['../../../plugin'].devDependencies!.tool = {
         specifier: 'workspace:*',
         version: 'link:../tool'
       };
@@ -557,13 +557,13 @@ describe(PnpmVersionBumpReconciler.name, () => {
     );
   });
 
-  it('updates a changing explicit dev range in the peer-backed dependency bucket', async () => {
+  it('updates explicit dev ranges without moving them into the peer-only bucket', async () => {
     const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.devDependencies!.tool = 'workspace:^1.0.0';
     });
     editLock(fixture, 'default', (lock) => {
-      lock.importers!['../../../plugin'].dependencies!.tool = {
+      lock.importers!['../../../plugin'].devDependencies!.tool = {
         specifier: 'workspace:^1.0.0',
         version: 'link:../tool'
       };
@@ -579,11 +579,11 @@ describe(PnpmVersionBumpReconciler.name, () => {
     const lock: IPnpmNativeLockfile = parsePnpmYaml(
       FileSystem.readFile(configuration.defaultSubspace.getCommittedShrinkwrapFilePath())
     ) as IPnpmNativeLockfile;
-    expect(lock.importers!['../../../plugin'].dependencies!.tool).toEqual({
+    expect(lock.importers!['../../../plugin'].devDependencies!.tool).toEqual({
       specifier: 'workspace:^1.0.1',
       version: 'link:../tool'
     });
-    expect(lock.importers!['../../../plugin'].devDependencies!.tool).toBeUndefined();
+    expect(lock.importers!['../../../plugin'].dependencies!.tool).toBeUndefined();
   });
 
   it('honors effective overrides instead of rejecting a valid importer specifier', async () => {

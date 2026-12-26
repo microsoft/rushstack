@@ -121,16 +121,20 @@ describe('Version-file ownership and rollback', () => {
     const pluginPath: string = path.join(fixture.folder, 'plugin/package.json');
     const save: typeof JsonFile.save = JsonFile.save.bind(JsonFile);
     const write: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
+    const originalError: Error = new Error('Partial write');
     jest.spyOn(JsonFile, 'save').mockImplementation((object, filename, options) => {
       const result: boolean = save(object, filename, options);
       if (filename === pluginPath) {
-        throw new Error('Partial write');
+        throw originalError;
       }
       return result;
     });
     jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (filename, contents, options) => {
       if (filename === toolPath) {
-        throw new Error('Cannot restore tool');
+        throw new AggregateError(
+          [new Error(`Cannot restore "${toolPath}"`), new Error('Repair directory permissions')],
+          'Cannot restore tool'
+        );
       }
       await write(filename, contents, options);
     });
@@ -140,9 +144,13 @@ describe('Version-file ownership and rollback', () => {
       fixture.configuration.versionPolicyConfiguration
     );
 
-    await expect(manager.ensureAsync('tools', true)).rejects.toThrow(
-      'Partial write; restoring version files also failed'
-    );
+    const result: Promise<void> = manager.ensureAsync('tools', true);
+    await expect(result).rejects.toThrow('Partial write; restoring version files also failed');
+    await expect(result).rejects.toMatchObject({
+      message: expect.stringContaining(`Cannot restore "${toolPath}"`),
+      errors: [originalError, expect.any(AggregateError)]
+    });
+    await expect(result).rejects.toThrow('Repair directory permissions');
     expect(JsonFile.load(pluginPath).peerDependencies.tool).toBe('1.0.0');
     expect(JsonFile.load(toolPath).version).toBe('1.0.1');
   });
@@ -209,12 +217,24 @@ describe('Version-file ownership and rollback', () => {
       updateFixturePackage(fixture, 'tool', (manifest) => {
         manifest.dependencies = { bootstrap: 'workspace:^1.0.0' };
       });
+      if (fail) {
+        FileSystem.writeFile(
+          fixture.configuration.defaultSubspace.getPnpmfilePath(),
+          `module.exports = { hooks: { readPackage(pkg) {
+            if (pkg.name === 'tool' && pkg.dependencies?.bootstrap === '*') {
+              pkg.dependencies.bootstrap = 'workspace:bootstrap@^2.0.0';
+            }
+            return pkg;
+          } } };`,
+          { ensureFolderExists: true }
+        );
+      }
       for (const name of ['default', 'tests']) {
         const filePath: string = fixture.configuration.getSubspace(name).getCommittedShrinkwrapFilePath();
         const lock: IPnpmNativeLockfile = parsePnpmYaml(FileSystem.readFile(filePath)) as IPnpmNativeLockfile;
         if (name === 'default') {
           lock.importers!['../../../tool'].dependencies = {
-            bootstrap: { specifier: 'workspace:^1.0.0', version: fail ? 'missing' : 'link:../bootstrap' }
+            bootstrap: { specifier: 'workspace:^1.0.0', version: 'link:../bootstrap' }
           };
         } else {
           lock.packages!['bootstrap@file:../../../bootstrap'] = {

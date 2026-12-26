@@ -159,18 +159,6 @@ export class ChangeManager {
     // Do not update changelog or delete the change files for prerelease.
     // Save them for the official release.
     if (!this.#prereleaseToken.hasValue) {
-      if (shouldCommit) {
-        for (const packageName of this.#allChanges.packageChanges.keys()) {
-          const project: RushConfigurationProject | undefined = this.#allPackages.get(packageName);
-          if (project) {
-            for (const filePath of Object.values(
-              ChangelogGenerator.getChangelogPaths(project.projectFolder)
-            )) {
-              this.#recordChangelogFile(filePath);
-            }
-          }
-        }
-      }
       // Update changelogs.
       const updatedChangelogs: IChangelog[] = ChangelogGenerator.updateChangelogs(
         this.#allChanges,
@@ -179,6 +167,14 @@ export class ChangeManager {
         shouldCommit,
         shouldCommit ? this.updatedFiles : undefined
       );
+      if (shouldCommit) {
+        for (const changelog of updatedChangelogs) {
+          const project: RushConfigurationProject = this.#allPackages.get(changelog.name)!;
+          for (const filePath of Object.values(ChangelogGenerator.getChangelogPaths(project.projectFolder))) {
+            this.#recordChangelogFile(filePath);
+          }
+        }
+      }
 
       // Remove the change request files only if "-a" was provided.
       try {
