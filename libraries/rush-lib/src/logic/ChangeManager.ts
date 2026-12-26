@@ -111,16 +111,24 @@ export class ChangeManager {
     try {
       // Update all the changed version policies
       this.#allChanges.versionPolicyChanges.forEach((versionPolicyChange, versionPolicyName) => {
+        if (shouldCommit) {
+          this.updatedFiles.add(this.#rushConfiguration.versionPolicyConfigurationFilePath);
+        }
         this.#rushConfiguration.versionPolicyConfiguration.update(
           versionPolicyName,
           versionPolicyChange.newVersion,
           shouldCommit
         );
-        if (shouldCommit) {
-          this.updatedFiles.add(this.#rushConfiguration.versionPolicyConfigurationFilePath);
-        }
       });
 
+      if (shouldCommit) {
+        for (const packageName of this.#allChanges.packageChanges.keys()) {
+          const project: RushConfigurationProject | undefined = this.#allPackages.get(packageName);
+          if (project) {
+            this.updatedFiles.add(path.join(project.projectFolder, 'package.json'));
+          }
+        }
+      }
       // Apply all changes to package.json files.
       const updatedPackages: Map<string, IPackageJson> = PublishUtilities.updatePackages(
         this.#allChanges,
@@ -131,11 +139,6 @@ export class ChangeManager {
         this.#projectsToExclude
       );
 
-      if (shouldCommit) {
-        for (const packageName of updatedPackages.keys()) {
-          this.updatedFiles.add(path.join(this.#allPackages.get(packageName)!.projectFolder, 'package.json'));
-        }
-      }
       if (reconciler) {
         const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
           this.#rushConfiguration.rushJsonFile
@@ -147,7 +150,7 @@ export class ChangeManager {
 
       return updatedPackages;
     } catch (error) {
-      await reconciler?.restoreVersionFilesAsync(this.updatedFiles);
+      await reconciler?.restoreVersionFilesAsync(this.updatedFiles, error);
       throw error;
     }
   }
@@ -164,7 +167,6 @@ export class ChangeManager {
         shouldCommit,
         shouldCommit ? this.updatedFiles : undefined
       );
-
       if (shouldCommit) {
         for (const changelog of updatedChangelogs) {
           const project: RushConfigurationProject = this.#allPackages.get(changelog.name)!;
@@ -175,9 +177,12 @@ export class ChangeManager {
       }
 
       // Remove the change request files only if "-a" was provided.
-      await this.#changeFiles.deleteAllAsync(terminal, shouldCommit, updatedChangelogs);
-      for (const filePath of this.#changeFiles.deletedFiles) {
-        this.#recordChangelogFile(filePath);
+      try {
+        await this.#changeFiles.deleteAllAsync(terminal, shouldCommit, updatedChangelogs);
+      } finally {
+        for (const filePath of this.#changeFiles.deletedFiles) {
+          this.#recordChangelogFile(filePath);
+        }
       }
     }
   }

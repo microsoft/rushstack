@@ -17,11 +17,16 @@ import { Git } from '../logic/Git';
 export class ChangeFile {
   #changeFileData: IChangeFile;
   #rushConfiguration: RushConfiguration;
+  readonly #onBeforeWrite: ((filePath: string) => void) | undefined;
 
   /**
    * @internal
    */
-  public constructor(changeFileData: IChangeFile, rushConfiguration: RushConfiguration) {
+  public constructor(
+    changeFileData: IChangeFile,
+    rushConfiguration: RushConfiguration,
+    onBeforeWrite?: (filePath: string) => void
+  ) {
     if (!changeFileData) {
       throw new Error(`changeFileData does not have a value`);
     }
@@ -32,6 +37,7 @@ export class ChangeFile {
 
     this.#changeFileData = changeFileData;
     this.#rushConfiguration = rushConfiguration;
+    this.#onBeforeWrite = onBeforeWrite;
   }
 
   /**
@@ -63,6 +69,7 @@ export class ChangeFile {
    */
   public writeSync(): string {
     const filePath: string = this.generatePath();
+    this.#onBeforeWrite?.(filePath);
     JsonFile.save(this.#changeFileData, filePath, {
       ensureFolderExists: true
     });

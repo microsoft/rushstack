@@ -220,4 +220,19 @@ describe('Generated version files', () => {
       spawn.mockRestore();
     }
   });
+
+  it('rejects a target branch owned by another worktree before release side effects', async () => {
+    const linked: string = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'rush-target-owner-')));
+    runGit('worktree', 'add', '-b', 'release-target', linked, 'HEAD');
+    linkedRoots.push(linked);
+
+    await expect(
+      PublishGit.assertTargetBranchAvailableAsync(git, configuration, 'main')
+    ).resolves.toBeUndefined();
+    await expect(
+      PublishGit.assertTargetBranchAvailableAsync(git, configuration, 'release-target')
+    ).rejects.toThrow('checked out in another Git worktree');
+    expect(runGit('branch', '--show-current')).toBe('main');
+    expect(runGit('diff', '--name-only')).toBe('');
+  });
 });

@@ -247,17 +247,13 @@ export class ChangeFiles {
         `\n* ${shouldDelete ? 'DELETING:' : 'DRYRUN: Deleting'} ${files.length} change file(s).`
       );
 
-      await Async.forEachAsync(
-        files.sort(),
-        async (filePath) => {
-          terminal.writeLine(` - ${filePath}`);
-          if (shouldDelete) {
-            await FileSystem.deleteFileAsync(filePath);
-            this.deletedFiles.add(filePath);
-          }
-        },
-        { concurrency: 5 }
-      );
+      for (const filePath of files.sort()) {
+        terminal.writeLine(` - ${filePath}`);
+        if (shouldDelete) {
+          this.deletedFiles.add(filePath);
+          await FileSystem.deleteFileAsync(filePath);
+        }
+      }
     }
 
     return files.length;

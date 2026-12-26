@@ -75,7 +75,7 @@ export class VersionManager {
         }
       }
     } catch (error) {
-      await reconciler?.restoreVersionFilesAsync(this.updatedFiles);
+      await reconciler?.restoreVersionFilesAsync(this.updatedFiles, error);
       throw error;
     }
   }
@@ -104,10 +104,10 @@ export class VersionManager {
     let changeManager: ChangeManager | undefined;
     try {
       // Bump all the lock step version policies.
-      this.#versionPolicyConfiguration.bump(lockStepVersionPolicyName, bumpType, identifier, shouldCommit);
       if (shouldCommit) {
         this.updatedFiles.add(this.#rushConfiguration.versionPolicyConfigurationFilePath);
       }
+      this.#versionPolicyConfiguration.bump(lockStepVersionPolicyName, bumpType, identifier, shouldCommit);
 
       // The policy path writes cloned manifests, so refresh before processing individual policies.
       this.#ensure(lockStepVersionPolicyName, shouldCommit);
@@ -137,7 +137,7 @@ export class VersionManager {
       if (changeManager) {
         this.#trackUpdatedFiles(changeManager);
       }
-      await reconciler?.restoreVersionFilesAsync(this.updatedFiles);
+      await reconciler?.restoreVersionFilesAsync(this.updatedFiles, error);
       throw error;
     }
   }
@@ -242,7 +242,11 @@ export class VersionManager {
           packageName: packageName,
           email: this.#userEmail
         },
-        this.#rushConfiguration
+        this.#rushConfiguration,
+        (filePath) => {
+          this.updatedFiles.add(filePath);
+          this.changelogCommitFiles.add(filePath);
+        }
       );
       this.changeFiles.set(packageName, changeFile);
     }
@@ -445,8 +449,8 @@ export class VersionManager {
       // Update package.json
       if (rushProject) {
         const packagePath: string = path.join(rushProject.projectFolder, FileConstants.PackageJson);
-        JsonFile.save(newPackageJson, packagePath, { updateExistingFile: true });
         this.updatedFiles.add(packagePath);
+        JsonFile.save(newPackageJson, packagePath, { updateExistingFile: true });
       }
     });
   }

@@ -624,7 +624,8 @@ export class PnpmVersionBumpReconciler {
       if (rollbackErrors.length > 0) {
         throw new AggregateError(
           [error, ...rollbackErrors],
-          `${String(error)}; restoring lockfile metadata also failed.`
+          `${String(error)}; restoring lockfile metadata also failed.\n` +
+            rollbackErrors.map((failure) => this.#formatRollbackError(failure)).join('\n')
         );
       }
       throw error;
@@ -632,8 +633,26 @@ export class PnpmVersionBumpReconciler {
     return new Set(updates.map(({ filePath }) => filePath));
   }
 
-  public async restoreVersionFilesAsync(files: Iterable<string>): Promise<void> {
-    await this.#versionFiles.restoreAsync(files);
+  public async restoreVersionFilesAsync(files: Iterable<string>, originalError?: unknown): Promise<void> {
+    try {
+      await this.#versionFiles.restoreAsync(files);
+    } catch (rollbackError) {
+      if (originalError !== undefined) {
+        throw new AggregateError(
+          [originalError, rollbackError],
+          `${String(originalError)}; restoring version files also failed.\n` +
+            this.#formatRollbackError(rollbackError)
+        );
+      }
+      throw rollbackError;
+    }
+  }
+
+  #formatRollbackError(error: unknown): string {
+    const message: string = error instanceof Error ? error.message : String(error);
+    return error instanceof AggregateError
+      ? [message, ...error.errors.map((nested: unknown) => this.#formatRollbackError(nested))].join('\n')
+      : message;
   }
 
   #satisfiesPeer(version: string, requirement: string): boolean {

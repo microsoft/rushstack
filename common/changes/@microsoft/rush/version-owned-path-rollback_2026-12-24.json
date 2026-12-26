@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Preserve generated release files in linked Git worktrees and with mixed path separators. Include policy-hook manifest edits and restore partial version/changelog/change-file operations without switching branches on reconciliation failure.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
