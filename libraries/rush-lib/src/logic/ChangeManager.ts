@@ -161,7 +161,8 @@ export class ChangeManager {
         this.#allChanges,
         this.#allPackages,
         this.#rushConfiguration,
-        shouldCommit
+        shouldCommit,
+        shouldCommit ? this.updatedFiles : undefined
       );
 
       if (shouldCommit) {
