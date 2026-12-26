@@ -23,7 +23,7 @@
   },
   "dependencies": {
     "@rushstack/node-core-library": "workspace:*",
-    "semver": "~7.7.4"
+    "semver": "~7.8.6"
   },
   "devDependencies": {
     "@microsoft/api-extractor": "workspace:*",

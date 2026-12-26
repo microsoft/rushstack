@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/trace-import",
+      "comment": "Update semver to a version that includes the security fix for GHSA-rfgr-cjwv-66j6.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/trace-import"
+}
