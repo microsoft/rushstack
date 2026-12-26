@@ -428,7 +428,7 @@ export class FileSystem {
   public static async existsAsync(path: string): Promise<boolean> {
     return await _wrapExceptionAsync(() => {
       return new Promise<boolean>((resolve: (result: boolean) => void) => {
-        fs.access(path, (error) => resolve(error === null));
+        fs.exists(path, resolve);
       });
     });
   }
@@ -1666,7 +1666,7 @@ export class FileSystem {
     // Don't check for `path` because the syscall may not have a path.
     // For example, when invoked with a file descriptor.
     return (
-      typeof typedError.code === 'string' &&
+      typeof typedError?.code === 'string' &&
       typeof typedError.errno === 'number' &&
       typeof typedError.syscall === 'string'
     );

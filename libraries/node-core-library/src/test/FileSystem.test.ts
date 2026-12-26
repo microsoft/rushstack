@@ -17,6 +17,7 @@ import { PosixModeBits } from '../PosixModeBits';
 
 // Use a deterministic path inside the project's output folder for temp files
 const testTempFolder: string = `${__dirname}/temp`;
+const testFileSymlinks: jest.It = process.platform === 'win32' ? test.skip : test;
 
 const copyFileOperations: ReadonlyArray<{
   operationName: string;
@@ -84,7 +85,35 @@ function createDeletionError(code: string): NodeJS.ErrnoException {
   });
 }
 
+function mockCrossDeviceRename(
+  isAsync: boolean,
+  sourcePath: string,
+  destinationPath: string,
+  beforeError?: () => void
+): void {
+  const error: NodeJS.ErrnoException = Object.assign(new Error('cross-device rename'), {
+    code: 'EXDEV',
+    errno: -1,
+    syscall: 'rename',
+    path: sourcePath,
+    dest: destinationPath
+  });
+  const failRename: () => never = () => {
+    beforeError?.();
+    throw error;
+  };
+  if (isAsync) {
+    jest.spyOn(fsPromises, 'rename').mockImplementationOnce(async () => failRename());
+  } else {
+    jest.spyOn(fs, 'renameSync').mockImplementationOnce(failRename);
+  }
+}
+
 describe(FileSystem.name, () => {
+  test('existsAsync returns false for a path containing a null byte', async () => {
+    await expect(FileSystem.existsAsync('\0')).resolves.toBe(false);
+  });
+
   test(FileSystem.formatPosixModeBits.name, () => {
     // The PosixModeBits are intended to be used with bitwise operations.
     /* eslint-disable no-bitwise */
@@ -106,6 +135,13 @@ describe(FileSystem.name, () => {
   });
 
   describe(FileSystem.isErrnoException.name, () => {
+    test.each([undefined, null, false, 0, 'not an error'])(
+      'missing-path checks return false for %s without throwing',
+      (error: unknown) => {
+        expect(FileSystem.isNotExistError(error as Error)).toBe(false);
+      }
+    );
+
     test('Should return false for a non-ErrnoException', () => {
       const error: Error = new Error('Test error');
       expect(FileSystem.isErrnoException(error)).toBe(false);
@@ -312,6 +348,7 @@ describe(FileSystem.name, () => {
 
   describe.each(moveOperations)('$operationName', ({ operationName, isAsync, runAsync }) => {
     const tempDir: string = `${testTempFolder}/${operationName}`;
+    const fixturePath: string = `${__dirname}/test-data/example-package/package.json`;
 
     beforeEach(() => {
       FileSystem.ensureFolder(tempDir);
@@ -358,6 +395,80 @@ describe(FileSystem.name, () => {
       expect(FileSystem.readFile(destinationPath)).toBe('old');
     });
 
+    testFileSymlinks.each([false, true])(
+      'rejects an existing dangling destination without deleting it, target parent is a file=%s',
+      async (nonDirectoryParent) => {
+        const sourcePath: string = `${tempDir}/source.json`;
+        const destinationPath: string = `${tempDir}/destination`;
+        const linkTarget: string = nonDirectoryParent ? 'not-directory/missing.json' : 'missing.json';
+        FileSystem.copyFile({ sourcePath: fixturePath, destinationPath: sourcePath });
+        if (nonDirectoryParent) {
+          FileSystem.copyFile({
+            sourcePath: fixturePath,
+            destinationPath: `${tempDir}/not-directory`
+          });
+        }
+        fs.symlinkSync(linkTarget, destinationPath);
+
+        await expect(runAsync({ sourcePath, destinationPath, overwrite: false })).rejects.toThrow();
+
+        expect(FileSystem.readLink(destinationPath)).toBe(linkTarget);
+        expect(FileSystem.readFile(sourcePath)).toBe(FileSystem.readFile(fixturePath));
+        expect(FileSystem.exists(`${tempDir}/${linkTarget}`)).toBe(false);
+      }
+    );
+
+    testFileSymlinks(
+      'rejects a dangling destination created before the cross-device fallback without deleting it',
+      async () => {
+        const sourcePath: string = `${tempDir}/source.json`;
+        const destinationPath: string = `${tempDir}/destination`;
+        FileSystem.copyFile({ sourcePath: fixturePath, destinationPath: sourcePath });
+        mockCrossDeviceRename(isAsync, sourcePath, destinationPath, () => {
+          fs.symlinkSync('missing.json', destinationPath);
+        });
+
+        await expect(runAsync({ sourcePath, destinationPath, overwrite: false })).rejects.toThrow();
+
+        expect(FileSystem.readLink(destinationPath)).toBe('missing.json');
+        expect(FileSystem.readFile(sourcePath)).toBe(FileSystem.readFile(fixturePath));
+        expect(FileSystem.readFolderItemNames(tempDir).sort()).toEqual(['destination', 'source.json']);
+      }
+    );
+
+    test('does not recreate the filesystem root before moving into it', async () => {
+      const sourcePath: string = `${tempDir}/source.json`;
+      const destinationPath: string = path.join(
+        path.parse(path.resolve(tempDir)).root,
+        '.rushstack-node-core-library-move-root-fixture.json'
+      );
+      const redirectedPath: string = `${tempDir}/root-destination.json`;
+      const error: NodeJS.ErrnoException = Object.assign(new Error('Cannot create filesystem root'), {
+        code: 'EPERM'
+      });
+      FileSystem.copyFile({ sourcePath: fixturePath, destinationPath: sourcePath });
+      if (isAsync) {
+        const renameAsync: typeof fsPromises.rename = fsPromises.rename;
+        jest.spyOn(fsPromises, 'mkdir').mockRejectedValue(error);
+        jest.spyOn(fsPromises, 'rename').mockImplementation(async (source) => {
+          await renameAsync(source, redirectedPath);
+        });
+      } else {
+        const rename: typeof fs.renameSync = fs.renameSync;
+        jest.spyOn(fs, 'mkdirSync').mockImplementation(() => {
+          throw error;
+        });
+        jest.spyOn(fs, 'renameSync').mockImplementation((source) => {
+          rename(source, redirectedPath);
+        });
+      }
+
+      await expect(runAsync({ sourcePath, destinationPath, overwrite: false })).resolves.toBeUndefined();
+
+      expect(FileSystem.exists(sourcePath)).toBe(false);
+      expect(FileSystem.readFile(redirectedPath)).toBe(FileSystem.readFile(fixturePath));
+    });
+
     test('rejects moving to the same path', async () => {
       const sourcePath: string = `${tempDir}/source.txt`;
       FileSystem.writeFile(sourcePath, 'contents');
@@ -373,20 +484,7 @@ describe(FileSystem.name, () => {
       const sourcePath: string = `${tempDir}/source`;
       const destinationPath: string = `${tempDir}/destination`;
       FileSystem.writeFile(`${sourcePath}/child.txt`, 'contents', { ensureFolderExists: true });
-      const error: NodeJS.ErrnoException = Object.assign(new Error('cross-device rename'), {
-        code: 'EXDEV',
-        errno: -1,
-        syscall: 'rename',
-        path: sourcePath,
-        dest: destinationPath
-      });
-      if (isAsync) {
-        jest.spyOn(fsPromises, 'rename').mockRejectedValueOnce(error);
-      } else {
-        jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
-          throw error;
-        });
-      }
+      mockCrossDeviceRename(isAsync, sourcePath, destinationPath);
 
       await expect(runAsync({ sourcePath, destinationPath })).resolves.toBeUndefined();
 
