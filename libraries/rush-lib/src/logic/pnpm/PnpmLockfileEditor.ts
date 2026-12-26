@@ -39,7 +39,12 @@ export interface IPnpmNativeImporter {
 
 export interface IPnpmNativeLockfile {
   lockfileVersion: string | number;
-  settings?: { autoInstallPeers?: boolean; excludeLinksFromLockfile?: boolean };
+  settings?: {
+    autoInstallPeers?: boolean;
+    excludeLinksFromLockfile?: boolean;
+    injectWorkspacePackages?: boolean;
+  };
+  ignoredOptionalDependencies?: string[];
   importers?: Record<string, IPnpmNativeImporter>;
   packages?: Record<string, IPnpmNativePackageSnapshot>;
   snapshots?: Record<string, IPnpmNativePackageSnapshot>;
