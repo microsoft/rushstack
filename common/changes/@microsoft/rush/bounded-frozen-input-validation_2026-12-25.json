@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Validate frozen peer/link settings, importer metadata, and consuming-subspace transforms during versioning, and check retained local bindings against effective dependency requirements. Reject qualified overrides or package extensions affecting workspace projects, ignored optional dependencies, omitted links, automatic workspace injection, environment-driven link settings, and PNPM 12 rather than partially reconciling them.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

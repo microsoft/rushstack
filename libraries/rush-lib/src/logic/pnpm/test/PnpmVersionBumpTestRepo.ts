@@ -90,6 +90,7 @@ export function createVersionBumpFixture(
     importers: {
       '.': {},
       '../../../consumer': {
+        dependenciesMeta: { plugin: { injected: true }, tool: { injected: true } },
         ...(lockfileVersion < 6 ? { specifiers: { plugin: 'file:../plugin', tool: 'file:../tool' } } : {}),
         dependencies: {
           plugin: dependency(
@@ -123,6 +124,7 @@ export function createVersionBumpFixture(
   };
   const defaultLockfile: Record<string, unknown> = {
     lockfileVersion: String(lockfileVersion) + '.0',
+    settings: { autoInstallPeers: false, excludeLinksFromLockfile: false },
     importers: {
       '.': {},
       '../../../tool': {},
