@@ -77,6 +77,15 @@ function packageNodes(snapshot) {
   return nodes;
 }
 
+function validateApiCoverage(snapshot, missingApiPackages) {
+  const documentedPackages = packageNodes(snapshot);
+  for (const name of missingApiPackages) {
+    if (documentedPackages.has(name)) {
+      throw new Error(`The published API input is missing a released documented package: ${name}`);
+    }
+  }
+}
+
 function readSnapshot(repoPath) {
   const navigationText = fs.readFileSync(path.join(repoPath, NAVIGATION_PATH), 'utf8');
   const navigation = JSON.parse(navigationText);
@@ -202,7 +211,7 @@ function linkedPage(id, url) {
   return targetId.startsWith('pages/') ? targetId : undefined;
 }
 
-function mergeSnapshots(previous, incoming, candidates, versions, markdown) {
+function mergeSnapshots(previous, incoming, candidates, versions, markdown, publishedSnapshot = false) {
   const publications = readPublications(previous.pages.get('pages/index'));
   const previousPackages = packageNodes(previous);
   const incomingPackages = packageNodes(incoming);
@@ -280,7 +289,9 @@ function mergeSnapshots(previous, incoming, candidates, versions, markdown) {
     for (const link of markdownLinks(content, markdown)) {
       const targetId = linkedPage(id, link.url);
       if (!targetId || pages.has(targetId)) continue;
-      if (previous.pages.has(targetId)) {
+      if (publishedSnapshot && incoming.pages.has(targetId)) {
+        pages.set(targetId, incoming.pages.get(targetId));
+      } else if (previous.pages.has(targetId)) {
         pages.set(targetId, previous.pages.get(targetId));
       } else if (promotedPages.has(id) && incoming.pages.has(targetId)) {
         replacements.push(link);
@@ -395,12 +406,11 @@ function updateBranch({
       .filter((name) => name.endsWith('.api.json'))
       .map((name) => readJson(path.join(apiJsonFolder, name)).name)
   );
-  const initialPackages = packageNodes(initial);
-  for (const name of Object.keys(manifest.packages)) {
-    if (initialPackages.has(name) && !inputPackages.has(name)) {
-      throw new Error(`The published API input is missing a released documented package: ${name}`);
-    }
-  }
+  const releasedPackages = Object.keys(manifest.packages);
+  validateApiCoverage(
+    initial,
+    releasedPackages.filter((name) => !inputPackages.has(name))
+  );
   let generated;
   try {
     if (inputPackages.size) {
@@ -423,6 +433,9 @@ function updateBranch({
     writeSnapshot(repoPath, initial);
   }
   const generatedPackages = packageNodes(generated);
+  const missingApiPackages = releasedPackages.filter(
+    (name) => !inputPackages.has(name) || !generatedPackages.has(name)
+  );
   const candidates = Object.fromEntries(
     Object.entries(manifest.packages)
       .filter(([name]) => inputPackages.has(name) && generatedPackages.has(name))
@@ -438,10 +451,28 @@ function updateBranch({
       ])
   );
   Object.values(candidates).forEach(validatePublication);
-  return reconcileBranch({ repoPath, branchName, commitMessage, generated, candidates, versions, markdown });
+  return reconcileBranch({
+    repoPath,
+    branchName,
+    commitMessage,
+    generated,
+    candidates,
+    versions,
+    markdown,
+    missingApiPackages
+  });
 }
 
-function reconcileBranch({ repoPath, branchName, commitMessage, generated, candidates, versions, markdown }) {
+function reconcileBranch({
+  repoPath,
+  branchName,
+  commitMessage,
+  generated,
+  candidates,
+  versions,
+  markdown,
+  missingApiPackages = []
+}) {
   const git = (...args) =>
     execFileSync('git', args, {
       cwd: repoPath,
@@ -462,15 +493,19 @@ function reconcileBranch({ repoPath, branchName, commitMessage, generated, candi
     // Rush's installation marker reuses unchanged inputs and refreshes changed dependencies.
     runRush(repoPath, ['install'], 'Installing dependencies for the reconciled API documentation failed.');
     const main = readSnapshot(repoPath);
+    validateApiCoverage(main, missingApiPackages);
     let snapshot = main;
     if (expectedHead) {
       git('checkout', '--detach', expectedHead);
       const pending = readSnapshot(repoPath);
       const pendingPublications = readPublications(pending.pages.get('pages/index'));
-      if (!Object.keys(pendingPublications).length) {
+      const publishedSnapshot = Object.keys(pendingPublications).length > 0;
+      if (publishedSnapshot) {
+        validateApiCoverage(pending, missingApiPackages);
+      } else {
         console.log('Rebuilding the unverified legacy API branch from main.');
       }
-      snapshot = mergeSnapshots(main, pending, pendingPublications, versions, markdown);
+      snapshot = mergeSnapshots(main, pending, pendingPublications, versions, markdown, publishedSnapshot);
     }
     if (generated) snapshot = mergeSnapshots(snapshot, generated, candidates, versions, markdown);
     git('checkout', '--detach', expectedMain);
