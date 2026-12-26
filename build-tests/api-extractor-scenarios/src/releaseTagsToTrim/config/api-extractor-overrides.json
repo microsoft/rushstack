@@ -1,0 +1,7 @@
+{
+  "docModel": {
+    "enabled": true,
+    "apiJsonFilePath": "<projectFolder>/temp/etc/releaseTagsToTrim/<unscopedPackageName>.api.json",
+    "releaseTagsToTrim": []
+  }
+}
