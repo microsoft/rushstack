@@ -1,6 +1,10 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
+import type { GitRepoInfo } from 'git-repo-info';
+
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import { Git } from '../Git';
 import type { IGitStatusEntry } from '../GitStatusParser';
@@ -32,6 +36,18 @@ describe(Git.name, () => {
       expect(Git.normalizeGitUrlForComparison('file:///path/to/repo.git/')).toEqual('file:///path/to/repo');
       expect(Git.normalizeGitUrlForComparison('C:\\Windows\\Path.txt')).toEqual('C:\\Windows\\Path.txt');
       expect(Git.normalizeGitUrlForComparison('c:/windows/path.git')).toEqual('c:/windows/path');
+    });
+  });
+
+  describe(Git.prototype.getHooksFolder.name, () => {
+    it('returns the hooks folder of the common Git dir in a linked worktree', () => {
+      const gitInstance: Git = new Git({ rushJsonFolder: '/repo/worktree' } as RushConfiguration);
+      jest.spyOn(gitInstance, 'getGitInfo').mockReturnValue({
+        worktreeGitDir: '/repo/bare/worktrees/worktree',
+        commonGitDir: '/repo/bare'
+      } as Readonly<GitRepoInfo>);
+
+      expect(gitInstance.getHooksFolder()).toEqual(path.join('/repo/bare', 'hooks'));
     });
   });
 

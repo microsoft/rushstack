@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix an issue where Git hooks installed by \"rush install\" or \"rush update\" in a linked Git worktree were written to the per-worktree folder, which Git never reads. Hooks are now installed in the common Git folder and run the scripts from the worktree that is committing.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "140942235+Ultranmus@users.noreply.github.com"
+}

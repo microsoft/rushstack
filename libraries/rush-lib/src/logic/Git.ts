@@ -143,8 +143,8 @@ export class Git {
    */
   public getHooksFolder(): string | undefined {
     const repoInfo: gitInfo.GitRepoInfo | undefined = this.getGitInfo();
-    if (repoInfo && repoInfo.worktreeGitDir) {
-      return path.join(repoInfo.worktreeGitDir, 'hooks');
+    if (repoInfo && repoInfo.commonGitDir) {
+      return path.join(repoInfo.commonGitDir, 'hooks');
     }
     return undefined;
   }
