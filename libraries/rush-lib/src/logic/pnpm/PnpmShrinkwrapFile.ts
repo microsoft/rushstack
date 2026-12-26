@@ -38,7 +38,8 @@ import { PnpmfileConfiguration } from './PnpmfileConfiguration';
 import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
-import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
+import { getEffectivePnpmOptions, type PnpmCatalogs } from './EffectivePnpmOptions';
+import { tryGetPnpmCatalogVersion } from './PnpmCatalogReference';
 import type { IPnpmfile, IPnpmfileContext } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
@@ -510,6 +511,18 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return false;
   }
 
+  public hasOutdatedCatalogs(catalogs: PnpmCatalogs | undefined): boolean {
+    // PNPM only records the catalog entries it used, not unused or overridden entries.
+    for (const [catalogName, entries] of Object.entries(this.#shrinkwrapJson.catalogs ?? {})) {
+      for (const [packageName, { specifier }] of Object.entries(entries)) {
+        if (specifier !== tryGetPnpmCatalogVersion(catalogs, catalogName, packageName)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   public override validateShrinkwrapAfterUpdate(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
@@ -520,6 +533,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       rushConfiguration
     ).pnpmOptions;
     const { pnpmLockfilePolicies } = pnpmOptions;
+
+    if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
+      throw new Error(
+        `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}". ` +
+          'Make sure lockfile generation is enabled and run "rush update" again.'
+      );
+    }
 
     let invalidPoliciesCount: number = 0;
 

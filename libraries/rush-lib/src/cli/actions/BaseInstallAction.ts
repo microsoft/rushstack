@@ -235,6 +235,7 @@ export abstract class BaseInstallAction extends BaseRushAction {
     try {
       if (selectedSubspaces) {
         // Run the install for each affected subspace
+        let remainingSubspaces: number = selectedSubspaces.size;
         for (const subspace of selectedSubspaces) {
           const subspaceInstallationData: ISubspaceInstallationData | undefined =
             subspaceInstallationDataBySubspace.get(subspace);
@@ -269,6 +270,8 @@ export abstract class BaseInstallAction extends BaseRushAction {
             };
           }
 
+          // The repo-wide variant must not change if a later subspace fails validation.
+          installManagerOptionsForInstall.skipVariantUpdate = --remainingSubspaces > 0;
           await this.#doInstallAsync(
             installManagerFactoryModule,
             purgeManager,
