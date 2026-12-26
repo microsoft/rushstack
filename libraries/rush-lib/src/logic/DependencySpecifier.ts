@@ -161,6 +161,13 @@ export class DependencySpecifier {
     this.packageName = packageName;
     this.versionSpecifier = versionSpecifier;
 
+    // npm-package-arg does not recognize PNPM's explicit directory links.
+    if (versionSpecifier.startsWith('link:')) {
+      this.specifierType = DependencySpecifierType.Directory;
+      this.aliasTarget = undefined;
+      return;
+    }
+
     // Catalog protocol is a feature from PNPM for centralized version management
     const catalogSpecResult: CatalogSpec | undefined = CatalogSpec.tryParse(versionSpecifier);
     if (catalogSpecResult) {

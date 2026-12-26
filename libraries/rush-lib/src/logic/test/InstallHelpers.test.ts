@@ -945,6 +945,70 @@ describe(InstallHelpers.name, () => {
       }
     });
 
+    it.each(['9.15.0', '12.24.0'])(
+      'resolves PNPM %s catalog-valued overrides for lockfile comparison only',
+      (version) => {
+        const rushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`
+        );
+        Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: version });
+        const subspace = rushConfiguration.defaultSubspace;
+        const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
+        const selector = version === '12.24.0' ? 'app@1>typescript:prod' : 'app@1>typescript@>=5';
+        const overrides = { [selector]: 'catalog:tools', 'react@18': 'catalog:' };
+        Object.defineProperty(pnpmOptions, 'globalOverrides', { value: overrides });
+        const settings = InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          subspace,
+          new Terminal(new StringBufferTerminalProvider())
+        );
+        expect(settings?.configuredOverrides).toEqual({
+          [selector]: '~5.3.0',
+          'react@18': '^18.0.0'
+        });
+        expect(settings?.workspaceFile.overrides ?? settings?.packageJsonPnpmSection?.overrides).toEqual(
+          overrides
+        );
+      }
+    );
+
+    it.each([
+      ['9.5.0', '2.1.3', 'catalog:tools'],
+      ['9.6.0', '2.1.3', '2.1.3'],
+      ['10.27.0', 'link:./local', undefined],
+      ['10.27.0', 'file:./local', undefined],
+      ['11.25.0', 'workspace:*', undefined],
+      ['11.26.0', 'workspace:*', 'workspace:*'],
+      ['11.29.0', 'link:./local', undefined],
+      ['12.1.0', 'workspace:*', undefined],
+      ['12.2.0', 'workspace:*', 'workspace:*'],
+      ['12.5.0', 'file:./local', undefined],
+      ['12.6.0', 'file:./local', 'file:./local'],
+      ['12.24.0', 'link:./local', 'link:./local'],
+      ['12.24.0', 'catalog:tools', undefined],
+      ['12.24.0', undefined, undefined]
+    ] as const)('checks PNPM %s catalog override resolving to %s', (version, entry, expected) => {
+      const rushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`
+      );
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: version });
+      const subspace = rushConfiguration.defaultSubspace;
+      const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
+      Object.defineProperty(pnpmOptions, 'globalOverrides', { value: { 'ms@2': 'catalog:tools' } });
+      Object.defineProperty(pnpmOptions, 'globalCatalogs', { value: { tools: entry ? { ms: entry } : {} } });
+      const resolve = (): Record<string, string> | undefined =>
+        InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          subspace,
+          new Terminal(new StringBufferTerminalProvider())
+        )?.configuredOverrides;
+      if (expected === undefined) {
+        expect(resolve).toThrow('cannot resolve "catalog:tools" in globalOverrides for "ms@2"');
+      } else {
+        expect(resolve()).toEqual({ 'ms@2': expected });
+      }
+    });
+
     it('writes the same catalogs that the repo-state.json catalog hash is computed from', () => {
       const RUSH_JSON_FILENAME: string = `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`;
       const rushConfiguration: RushConfiguration =

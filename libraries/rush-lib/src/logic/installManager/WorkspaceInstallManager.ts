@@ -40,6 +40,8 @@ import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import { BaseProjectShrinkwrapFile } from '../base/BaseProjectShrinkwrapFile';
 import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../api/CustomTipsConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
+import { PnpmOverrides } from '../pnpm/PnpmOverrides';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
@@ -144,7 +146,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    */
   protected override async prepareCommonTempAsync(
     subspace: Subspace,
-    shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined
+    shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined,
+    npmrcText?: string
   ): Promise<{
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
@@ -296,7 +299,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // To generate the workspace file, we will add each project to the file as we loop through and
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
-    const { workspaceFile, configuredOverrides, configuredPackageExtensions } = pnpmSettings;
+    const { workspaceFile, configuredOverrides, configuredOverrideEntries, configuredPackageExtensions } =
+      pnpmSettings;
 
     // For pnpm package manager, we need to handle dependenciesMeta changes in package.json. See more: https://pnpm.io/package_json#dependenciesmeta
     // If dependenciesMeta settings is different between package.json and pnpm-lock.yaml, then shrinkwrapIsUpToDate return false.
@@ -330,6 +334,30 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         }
 
         const dependencySpecifier: DependencySpecifier = DependencySpecifier.parseWithCache(name, version);
+
+        // Rush's project graph only follows "workspace:" references to other Rush projects.
+        if (
+          dependencySpecifier.specifierType === DependencySpecifierType.Directory &&
+          version.startsWith('link:')
+        ) {
+          const target: string = path.resolve(rushProject.projectFolder, version.slice('link:'.length));
+          const linkedProject: RushConfigurationProject | undefined = this.rushConfiguration.projects.find(
+            (project) => Path.isEqual(project.projectFolder, target)
+          );
+          if (linkedProject) {
+            // eslint-disable-next-line no-console
+            console.log();
+            // eslint-disable-next-line no-console
+            console.log(
+              Colorize.red(
+                `"${rushProject.packageName}" links to the Rush project "${linkedProject.packageName}" ` +
+                  `(${version}). Use the "workspace:" protocol so that Rush can order builds and ` +
+                  'select dependent projects.'
+              )
+            );
+            throw new AlreadyReportedError();
+          }
+        }
 
         // Is there a locally built Rush project that could satisfy this dependency?
         let referencedLocalProject: RushConfigurationProject | undefined =
@@ -432,14 +460,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
               'notation. The package.json has been modified and must be committed to source control.'
           )
         );
-      }
-
-      // Now validate that the shrinkwrap file matches what is in the package.json
-      if (await shrinkwrapFile?.isWorkspaceProjectModifiedAsync(rushProject, subspace, variant)) {
-        shrinkwrapWarnings.push(
-          `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
-        );
-        shrinkwrapIsUpToDate = false;
       }
 
       const dependencyMetaList: ReadonlyArray<PackageJsonDependencyMeta> = packageJson.dependencyMetaList;
@@ -566,6 +586,43 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // workspace packages were added in the loop above. Save the generated workspace file. Don't
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
+
+    if (shrinkwrapFile) {
+      const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+        this.rushConfiguration,
+        subspace,
+        npmrcText ?? '',
+        this._terminal
+      );
+      if (shrinkwrapFile.isLinkExclusionModified(linkExclusion)) {
+        shrinkwrapWarnings.push(
+          'The excludeLinksFromLockfile setting does not match the current shrinkwrap.'
+        );
+        shrinkwrapIsUpToDate = false;
+      }
+
+      // Overlapping selectors can change precedence even when only their declaration order changed.
+      const overrides: PnpmOverrides = new PnpmOverrides(
+        configuredOverrideEntries,
+        this.rushConfiguration.packageManagerToolVersion
+      );
+      for (const rushProject of subspace.getProjects()) {
+        if (
+          await shrinkwrapFile.isWorkspaceProjectModifiedAsync(
+            rushProject,
+            subspace,
+            variant,
+            overrides,
+            shrinkwrapFile.getEffectiveLinkExclusion(linkExclusion)
+          )
+        ) {
+          shrinkwrapWarnings.push(
+            `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
+          );
+          shrinkwrapIsUpToDate = false;
+        }
+      }
+    }
 
     this.#validatedEnvironment = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;

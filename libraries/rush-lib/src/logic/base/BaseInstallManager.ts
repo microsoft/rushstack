@@ -429,7 +429,8 @@ export abstract class BaseInstallManager {
 
   protected abstract prepareCommonTempAsync(
     subspace: Subspace,
-    shrinkwrapFile: BaseShrinkwrapFile | undefined
+    shrinkwrapFile: BaseShrinkwrapFile | undefined,
+    npmrcText?: string
   ): Promise<{
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
@@ -699,7 +700,7 @@ export abstract class BaseInstallManager {
 
     const [preparation, projectImpactGraphIsUpToDate = true] = await Promise.all([
       // Allow for package managers to do their own preparation and check that the shrinkwrap is up to date
-      this.prepareCommonTempAsync(subspace, shrinkwrapFile),
+      this.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText),
       projectImpactGraphGenerator?.validateAsync()
     ]);
     const { shrinkwrapWarnings, validateAfterHookAsync } = preparation;
@@ -1387,17 +1388,21 @@ ${gitLfsHookHandling}
       return true;
     }
 
-    // A filtered install can prune unrelated entries. Only compare the selected projects and
-    // their dependency graphs, including workspace links that PNPM may have replaced with copies.
+    // A filter can prune unrelated projects, but configuration dependencies apply to every project.
     const options: ILoadFromStringOptions = { subspaceHasNoProjects: subspace.getProjects().length === 0 };
     const installed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(tempShrinkwrapContent, options);
     const committed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
       committedShrinkwrapContent,
       options
     );
-    if (!installed.isWorkspaceCompatible || !committed.isWorkspaceCompatible) {
+    if (
+      !installed.isWorkspaceCompatible ||
+      !committed.isWorkspaceCompatible ||
+      installed.hasEnvironmentLockfileChanges(committed)
+    ) {
       return true;
     }
+    // Compare the selected dependency graphs, including workspace links PNPM may have replaced with copies.
     for (const project of selectedProjects) {
       if (installed.getProjectShrinkwrap(project).hasChanges(committed.getProjectShrinkwrap(project))) {
         return true;
