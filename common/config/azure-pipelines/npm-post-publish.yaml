@@ -3,6 +3,17 @@ parameters:
     displayName: 'Minutes to wait for packages to propagate through CFS'
     type: number
     default: 1440
+  - name: apiPublishRunId
+    displayName: 'Exact publishing run to replay API updates for (0 uses the resource trigger)'
+    type: number
+    default: 0
+  - name: apiPublishCohort
+    displayName: 'Publishing cohort for an API-only replay'
+    type: string
+    default: rushstack
+    values:
+      - rushstack
+      - rush
 
 name: 'Post-publish $(Date:yyyyMMdd).$(Rev:r) (triggered by $(resources.triggeringAlias))'
 
@@ -10,8 +21,8 @@ variables:
   - name: FORCE_COLOR
     value: 1
 
-# This pipeline is triggered only by pipeline resources (esrp publish pipelines),
-# not by CI pushes or PR builds.
+# Resource triggers drive API updates; manual runs may still update dependencies.
+# This pipeline is not triggered by CI pushes or PR builds.
 trigger: none
 pr: none
 
@@ -64,6 +75,7 @@ extends:
       # ──────────────────────────────────────────────────────────────────────────
       - stage: WaitForPropagation
         displayName: 'Wait for CFS package propagation'
+        condition: eq(${{ parameters.apiPublishRunId }}, 0)
         jobs:
           - job:
             displayName: 'Delay'
@@ -81,6 +93,7 @@ extends:
       - stage: BumpDecoupledDeps
         displayName: 'Bump decoupled local dependencies'
         dependsOn: WaitForPropagation
+        condition: and(succeeded(), eq(${{ parameters.apiPublishRunId }}, 0))
         variables:
           BranchName: 'automated/bump-decoupled-deps'
           CommitMessage: 'chore: bump decoupled local dependencies'
@@ -193,14 +206,108 @@ extends:
         variables:
           BranchName: 'automated/update-api-docs'
           CommitMessage: 'docs: update API documentation'
+          WebsitePath: $(Pipeline.Workspace)/s/rushstack-websites
         jobs:
-          - job:
-            displayName: 'Update API docs and create PR'
+          - job: CheckApiPublish
+            displayName: 'Check whether the triggering run published packages'
+            condition: and(succeeded(), or(eq(variables['Build.Reason'], 'ResourceTrigger'), ne(${{ parameters.apiPublishRunId }}, 0)))
             pool:
               name: publish-rushstack
               os: linux
             steps:
               - checkout: rushstackWebsites
+                path: s/rushstack-websites
+
+              - bash: |
+                  set -euo pipefail
+                  if [ "$REPLAY_RUN_ID" != 0 ]; then
+                    alias="$REPLAY_COHORT"
+                    run_id="$REPLAY_RUN_ID"
+                  else
+                    alias="$TRIGGERING_ALIAS"
+                  fi
+                  case "$alias" in
+                    rushstack)
+                      definition_id="$RUSHSTACK_DEFINITION"
+                      ;;
+                    rush)
+                      definition_id="$RUSH_DEFINITION"
+                      ;;
+                    esrpPublishRushstack)
+                      definition_id="$RUSHSTACK_DEFINITION"
+                      run_id="$RUSHSTACK_RUN"
+                      alias=rushstack
+                      ;;
+                    esrpPublishRush)
+                      definition_id="$RUSH_DEFINITION"
+                      run_id="$RUSH_RUN"
+                      alias=rush
+                      ;;
+                    *)
+                      echo "##[error]Unsupported API documentation trigger: $TRIGGERING_ALIAS"
+                      exit 1
+                      ;;
+                  esac
+
+                  echo "##vso[task.setvariable variable=PipelineDefinitionId;isOutput=true]${definition_id}"
+                  echo "##vso[task.setvariable variable=PipelineRunId;isOutput=true]${run_id}"
+                  echo "##vso[task.setvariable variable=PublishingCohort;isOutput=true]${alias}"
+                name: SelectPipeline
+                displayName: 'Select the exact published API input'
+                env:
+                  TRIGGERING_ALIAS: $(resources.triggeringAlias)
+                  REPLAY_RUN_ID: ${{ parameters.apiPublishRunId }}
+                  REPLAY_COHORT: ${{ parameters.apiPublishCohort }}
+                  RUSHSTACK_DEFINITION: $(resources.pipeline.esrpPublishRushstack.pipelineID)
+                  RUSHSTACK_RUN: $(resources.pipeline.esrpPublishRushstack.runID)
+                  RUSH_DEFINITION: $(resources.pipeline.esrpPublishRush.pipelineID)
+                  RUSH_RUN: $(resources.pipeline.esrpPublishRush.runID)
+
+              - template: /common/config/azure-pipelines/templates/find-tagged-pipeline-run.yaml@self
+                parameters:
+                  PipelineId: $(SelectPipeline.PipelineDefinitionId)
+                  RunId: $(SelectPipeline.PipelineRunId)
+                  TeamProject: GitHubProjectsPublish
+                  BuildTag: api-docs-ready
+                  Name: CheckPublish
+
+              - bash: |
+                  set -euo pipefail
+                  # The companion declares this export once staged generation and rollback are available.
+                  if [ -f "$GENERATOR_PATH" ] &&
+                    tr '\n' ' ' < "$GENERATOR_PATH" |
+                      grep -E 'module\.exports[[:space:]]*=[[:space:]]*\{[[:space:]]*updateApiDocs([[:space:]]*,|[[:space:]]*\})' > /dev/null; then
+                    echo "##vso[task.setvariable variable=WebsiteReady;isOutput=true]true"
+                  else
+                    echo "Website API generation is not ready. Skipping API updates."
+                    echo "After the companion merges, replay with apiPublishRunId=$RUN_ID and apiPublishCohort=$COHORT."
+                    echo "##vso[task.setvariable variable=WebsiteReady;isOutput=true]false"
+                  fi
+                name: CheckWebsite
+                displayName: 'Check website API generation readiness'
+                condition: and(succeeded(), eq(variables['CheckPublish.Found'], 'true'))
+                env:
+                  GENERATOR_PATH: $(WebsitePath)/websites/api.rushstack.io/scripts/update-api-docs.js
+                  RUN_ID: $(SelectPipeline.PipelineRunId)
+                  COHORT: $(SelectPipeline.PublishingCohort)
+
+          - job: UpdateApiDocs
+            displayName: 'Update API docs and create PR'
+            dependsOn: CheckApiPublish
+            condition: and(succeeded(), eq(dependencies.CheckApiPublish.outputs['CheckPublish.Found'], 'true'), eq(dependencies.CheckApiPublish.outputs['CheckWebsite.WebsiteReady'], 'true'))
+            variables:
+              PublishingDefinitionId: $[ dependencies.CheckApiPublish.outputs['SelectPipeline.PipelineDefinitionId'] ]
+              PublishingRunId: $[ dependencies.CheckApiPublish.outputs['CheckPublish.RunId'] ]
+              BROWSERSLIST_IGNORE_OLD_DATA: 1
+            pool:
+              name: publish-rushstack
+              os: linux
+            steps:
+              - checkout: self
+                path: s/rushstack
+
+              - checkout: rushstackWebsites
+                path: s/rushstack-websites
                 persistCredentials: true
 
               - template: /common/config/azure-pipelines/templates/install-node.yaml@self
@@ -211,6 +318,7 @@ extends:
                 parameters:
                   Arguments: 'install'
                   DisplayName: 'Rush Install (rushstack-websites)'
+                  RepoPath: $(WebsitePath)
                   # rushstack-websites doesn't have an `install-run-rush` lockfile checked in
                   DisableInstallRunRushLockfile: true
 
@@ -221,59 +329,50 @@ extends:
                     --to-except api.rushstack.io
                     --verbose
                   DisplayName: 'Rush Build to-except api.rushstack.io (rushstack-websites)'
+                  RepoPath: $(WebsitePath)
                   # rushstack-websites doesn't have an `install-run-rush` lockfile checked in
                   DisableInstallRunRushLockfile: true
 
-              # Download the api artifact from the triggering publish pipeline.
-              # AzDO automatically resolves which pipeline resource triggered this run.
               - task: DownloadPipelineArtifact@2
                 displayName: 'Download API review files'
                 inputs:
-                  source: specific
+                  buildType: specific
                   project: GitHubProjectsPublish
-                  pipeline: 'rushstack-esrp-publish'
-                  preferTriggeringPipeline: true
-                  runVersion: latest
-                  artifact: api
-                  path: $(Pipeline.Workspace)/api
+                  definition: $(PublishingDefinitionId)
+                  pipelineId: $(PublishingRunId)
+                  buildVersionToDownload: specific
+                  artifactName: api
+                  targetPath: $(Pipeline.Workspace)/api
 
-              # Run api-documenter with the Docusaurus plugin from the
-              # api.rushstack.io project directory so it picks up
-              # config/api-documenter.json.
+              - task: DownloadPipelineArtifact@2
+                displayName: 'Download the exact released package manifest'
+                inputs:
+                  buildType: specific
+                  project: GitHubProjectsPublish
+                  definition: $(PublishingDefinitionId)
+                  pipelineId: $(PublishingRunId)
+                  buildVersionToDownload: specific
+                  artifactName: published-versions
+                  targetPath: $(Pipeline.Workspace)/published-versions
+
               - script: >
-                  npx @microsoft/api-documenter@latest
-                  generate
-                  --input-folder $(Pipeline.Workspace)/api
-                  --output-folder ./docs/pages
-                displayName: 'Generate API documentation'
-                workingDirectory: websites/api.rushstack.io
+                  node "$(Pipeline.Workspace)/s/rushstack/common/scripts/update-published-api-docs.js"
+                  --repo-path "$(WebsitePath)"
+                  --api-json-folder "$(Pipeline.Workspace)/api"
+                  --manifest-path "$(Pipeline.Workspace)/published-versions/released-packages.json"
+                  --branch-name "$(BranchName)"
+                  --run-id "$(PublishingRunId)"
+                  --definition-id "$(PublishingDefinitionId)"
+                  --commit-message "$(CommitMessage)"
+                displayName: 'Generate, reconcile, build, and push published API documentation'
+                workingDirectory: $(WebsitePath)
 
-              # Update the API docs folder in rushstack-websites and commit.
-              - bash: |
-                  set -e
-
-                  git config --local user.email rushbot@users.noreply.github.com
-                  git config --local user.name Rushbot
-
-                  # Move the generated nav data file to the expected location.
-                  mv websites/api.rushstack.io/docs/api_nav.json websites/api.rushstack.io/data/api_nav.json
-
-                  # Check for changes (tracked and untracked)
-                  if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
-                    echo "No API documentation changes detected."
-                    echo "##vso[task.setvariable variable=HasChanges]false"
-                    exit 0
-                  fi
-
-                  echo "##vso[task.setvariable variable=HasChanges]true"
-
-                  git checkout -B $(BranchName)
-                  git add --all
-                  git commit -m "$(CommitMessage)"
-                displayName: 'Update API docs and commit'
-
-              - template: /common/config/azure-pipelines/templates/push-and-create-github-pr.yaml@self
+              - template: /common/config/azure-pipelines/templates/create-github-pr.yaml@self
                 parameters:
                   BranchName: $(BranchName)
                   PrTitle: $(CommitMessage)
-                  PrDescription: 'Automated PR to update API reference documentation from the latest published packages.'
+                  PrDescription: 'Automated API documentation update from verified published package snapshots.'
+                  WorkingDirectory: $(WebsitePath)
+                  ReconcileWhenUnchanged: true
+                  IgnoreDiffPattern: '^<!-- api-docs-publications:.*-->$'
+                  ApiDocsScriptPath: $(Pipeline.Workspace)/s/rushstack/common/scripts/update-published-api-docs.js

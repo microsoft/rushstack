@@ -95,9 +95,34 @@ stages:
             displayName: 'Download package versions'
 
           - bash: |
+              # Keep the exact filtered-tarball manifest alongside the full package version map.
               cp "$(Agent.TempDirectory)/package-versions"/*.json "$(Build.ArtifactStagingDirectory)/published-versions/"
             condition: eq(variables['FindBumpRun.IsVersionBumpMerge'], 'true')
             displayName: 'Stage published versions artifact'
+
+          - bash: |
+              set -euo pipefail
+              manifest="$(Build.ArtifactStagingDirectory)/published-versions/released-packages.json"
+              if [ ! -f "$manifest" ]; then
+                echo "Legacy packaging input has no release manifest. Publishing without API updates."
+                echo "##vso[task.setvariable variable=ApiDocsReady;isOutput=true]false"
+                exit 0
+              fi
+              if ! jq -e '
+                type == "object" and
+                (.sourceRunId | type == "number") and .sourceRunId > 0 and
+                (.sourceRunId | floor) == .sourceRunId and
+                (.packages | type == "object") and
+                all(.packages[]; type == "string" and length > 0)
+              ' "$manifest" > /dev/null; then
+                echo "##[error]Invalid released package manifest."
+                exit 1
+              fi
+              ready=$(jq '.packages | length > 0' "$manifest")
+              echo "##vso[task.setvariable variable=ApiDocsReady;isOutput=true]${ready}"
+            name: CheckApiManifest
+            condition: eq(variables['FindBumpRun.IsVersionBumpMerge'], 'true')
+            displayName: 'Check API publication eligibility'
 
           - task: DownloadPipelineArtifact@2
             condition: eq(variables['FindBumpRun.IsVersionBumpMerge'], 'true')
@@ -140,6 +165,8 @@ stages:
                 value: $[ stageDependencies.Prepare${{ parameters.StageNameSuffix }}.PrepareNpmPublish.outputs['FindBumpRun.BumpPipelineRunId'] ]
               - name: BumpPipelineDefinitionId
                 value: $[ stageDependencies.Prepare${{ parameters.StageNameSuffix }}.PrepareNpmPublish.outputs['FindBumpRun.BumpPipelineDefinitionId'] ]
+              - name: ApiDocsReady
+                value: $[ stageDependencies.Prepare${{ parameters.StageNameSuffix }}.PrepareNpmPublish.outputs['CheckApiManifest.ApiDocsReady'] ]
             templateContext:
               type: releaseJob
               isProduction: true
@@ -168,3 +195,8 @@ stages:
                   packagesPath: $(PackagesPath)
                   npmTag: ${{ parameters.NpmTag }}
                   dryRun: ${{ parameters.DryRun }}
+
+              - ${{ if eq(parameters.DryRun, false) }}:
+                  - bash: echo "##vso[build.addbuildtag]api-docs-ready"
+                    displayName: 'Mark published API documentation as ready'
+                    condition: and(succeeded(), eq(variables['ApiDocsReady'], 'true'))
