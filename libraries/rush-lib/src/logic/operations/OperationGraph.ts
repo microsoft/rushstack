@@ -308,6 +308,10 @@ export class OperationGraph implements IOperationGraph {
   #graphStateChangeScheduled: boolean = false;
   #status: OperationStatus = OperationStatus.Ready;
   #nextIterationId: number = 1;
+  /** Numbers the inputs snapshots that the graph takes, in the order that they were started. */
+  #lastSnapshotNumber: number = 0;
+  /** The number of the newest inputs snapshot that an iteration has been planned from. */
+  #lastPlannedSnapshotNumber: number = 0;
 
   public constructor(operations: Set<Operation>, options: IOperationGraphOptions) {
     const {
@@ -857,6 +861,11 @@ export class OperationGraph implements IOperationGraph {
 
   /** Executes the prepared iteration, after awaiting cancellation of any current iteration. */
   public async executeScheduledIterationAsync(): Promise<boolean> {
+    if (!this.#scheduledIteration) {
+      // There is nothing to replace the current iteration with, so let it finish.
+      return false;
+    }
+
     await this.abortCurrentIterationAsync();
 
     const iteration: IExecutionIterationContext | undefined = this.#scheduledIteration;
@@ -960,12 +969,22 @@ export class OperationGraph implements IOperationGraph {
 
     const {
       startTime = performance.now(),
-      inputsSnapshot = await getInputsSnapshotAsync?.(),
       getOperationEnvironment,
       isIncrementalBuildAllowed,
       getOperationRequestId,
       holdUnneededOperations
     } = iterationOptions;
+    let { inputsSnapshot } = iterationOptions;
+    let snapshotNumber: number | undefined;
+    if (!inputsSnapshot) {
+      snapshotNumber = ++this.#lastSnapshotNumber;
+      inputsSnapshot = await getInputsSnapshotAsync?.();
+      if (snapshotNumber < this.#lastPlannedSnapshotNumber) {
+        // Snapshots can complete out of order. A newer one was already used to plan an iteration, which covers
+        // this request too. Planning from the older one would replace or abort that iteration.
+        return this.#scheduledIteration;
+      }
+    }
     const iterationOptionsForCallbacks: IOperationGraphIterationOptions = {
       startTime,
       inputsSnapshot,
@@ -1080,6 +1099,10 @@ export class OperationGraph implements IOperationGraph {
         // Only count non-silent operations
         iterationContext.totalOperations++;
       }
+    }
+
+    if (snapshotNumber !== undefined) {
+      this.#lastPlannedSnapshotNumber = snapshotNumber;
     }
 
     if (iterationContext.totalOperations === 0) {
