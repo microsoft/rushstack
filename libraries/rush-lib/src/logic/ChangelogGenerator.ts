@@ -48,7 +48,8 @@ export class ChangelogGenerator {
     allChanges: IChangeRequests,
     allProjects: ReadonlyMap<string, RushConfigurationProject>,
     rushConfiguration: RushConfiguration,
-    shouldCommit: boolean
+    shouldCommit: boolean,
+    updatedFiles?: Set<string>
   ): IChangelog[] {
     const updatedChangeLogs: IChangelog[] = [];
 
@@ -62,7 +63,8 @@ export class ChangelogGenerator {
           shouldCommit,
           rushConfiguration,
           project.versionPolicy && project.versionPolicy.isLockstepped,
-          project.isMainProject
+          project.isMainProject,
+          updatedFiles
         );
 
         if (changeLog) {
@@ -107,7 +109,8 @@ export class ChangelogGenerator {
     shouldCommit: boolean,
     rushConfiguration: RushConfiguration,
     isLockstepped: boolean = false,
-    isMain: boolean = true
+    isMain: boolean = true,
+    updatedFiles?: Set<string>
   ): IChangelog | undefined {
     if (isLockstepped && !isMain) {
       // Early return if the project is lockstepped and does not host change logs
@@ -166,8 +169,10 @@ export class ChangelogGenerator {
 
       if (shouldCommit) {
         // Write markdown transform.
+        updatedFiles?.add(jsonFilePath);
         JsonFile.save(changelog, jsonFilePath);
 
+        updatedFiles?.add(markdownFilePath);
         FileSystem.writeFile(markdownFilePath, _translateToMarkdown(changelog, rushConfiguration));
       }
       return changelog;

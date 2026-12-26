@@ -8,13 +8,14 @@ import type { ITerminal } from '@rushstack/terminal';
 
 import type { IChangeInfo } from '../api/ChangeManagement';
 import type { IChangelog } from '../api/Changelog';
-import type { RushConfiguration } from '../api/RushConfiguration';
+import { RushConfiguration } from '../api/RushConfiguration';
 import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import type { VersionPolicyConfiguration } from '../api/VersionPolicyConfiguration';
 import { PublishUtilities, type IChangeRequests } from './PublishUtilities';
 import { ChangeFiles } from './ChangeFiles';
 import { PrereleaseToken } from './PrereleaseToken';
 import { ChangelogGenerator } from './ChangelogGenerator';
+import { PnpmVersionBumpReconciler } from './pnpm/PnpmVersionBumpReconciler';
 
 /**
  * The class manages change files and controls how changes logged by change files
@@ -94,40 +95,61 @@ export class ChangeManager {
    * @param shouldCommit - If the value is true, package.json will be updated.
    * If the value is false, package.json and change logs will not be updated. It will only do a dry-run.
    */
-  public apply(shouldCommit: boolean): Map<string, IPackageJson> | undefined {
+  public async applyAsync(
+    shouldCommit: boolean,
+    reconcileLockfiles: boolean = true,
+    variant?: string
+  ): Promise<Map<string, IPackageJson> | undefined> {
     if (!this.hasChanges()) {
       return;
     }
 
-    // Update all the changed version policies
-    this.#allChanges.versionPolicyChanges.forEach((versionPolicyChange, versionPolicyName) => {
-      this.#rushConfiguration.versionPolicyConfiguration.update(
-        versionPolicyName,
-        versionPolicyChange.newVersion,
-        shouldCommit
+    const reconciler: PnpmVersionBumpReconciler | undefined =
+      shouldCommit && reconcileLockfiles && this.#rushConfiguration.isPnpm
+        ? await PnpmVersionBumpReconciler.createAsync(this.#rushConfiguration, variant)
+        : undefined;
+    try {
+      // Update all the changed version policies
+      this.#allChanges.versionPolicyChanges.forEach((versionPolicyChange, versionPolicyName) => {
+        this.#rushConfiguration.versionPolicyConfiguration.update(
+          versionPolicyName,
+          versionPolicyChange.newVersion,
+          shouldCommit
+        );
+        if (shouldCommit) {
+          this.updatedFiles.add(this.#rushConfiguration.versionPolicyConfigurationFilePath);
+        }
+      });
+
+      // Apply all changes to package.json files.
+      const updatedPackages: Map<string, IPackageJson> = PublishUtilities.updatePackages(
+        this.#allChanges,
+        this.#allPackages,
+        this.#rushConfiguration,
+        shouldCommit,
+        this.#prereleaseToken,
+        this.#projectsToExclude
       );
+
       if (shouldCommit) {
-        this.updatedFiles.add(this.#rushConfiguration.versionPolicyConfigurationFilePath);
+        for (const packageName of updatedPackages.keys()) {
+          this.updatedFiles.add(path.join(this.#allPackages.get(packageName)!.projectFolder, 'package.json'));
+        }
       }
-    });
-
-    // Apply all changes to package.json files.
-    const updatedPackages: Map<string, IPackageJson> = PublishUtilities.updatePackages(
-      this.#allChanges,
-      this.#allPackages,
-      this.#rushConfiguration,
-      shouldCommit,
-      this.#prereleaseToken,
-      this.#projectsToExclude
-    );
-
-    if (shouldCommit) {
-      for (const packageName of updatedPackages.keys()) {
-        this.updatedFiles.add(path.join(this.#allPackages.get(packageName)!.projectFolder, 'package.json'));
+      if (reconciler) {
+        const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          this.#rushConfiguration.rushJsonFile
+        );
+        for (const filePath of await reconciler.reconcileAsync(configuration)) {
+          this.updatedFiles.add(filePath);
+        }
       }
+
+      return updatedPackages;
+    } catch (error) {
+      await reconciler?.restoreVersionFilesAsync(this.updatedFiles);
+      throw error;
     }
-
-    return updatedPackages;
   }
 
   public async updateChangelogAsync(terminal: ITerminal, shouldCommit: boolean): Promise<void> {
@@ -139,7 +161,8 @@ export class ChangeManager {
         this.#allChanges,
         this.#allPackages,
         this.#rushConfiguration,
-        shouldCommit
+        shouldCommit,
+        shouldCommit ? this.updatedFiles : undefined
       );
 
       if (shouldCommit) {

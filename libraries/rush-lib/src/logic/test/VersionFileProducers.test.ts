@@ -102,7 +102,7 @@ describe('Version-file producer tracking', () => {
     );
 
     if (operation === 'ensure') {
-      manager.ensure('tools', apply);
+      await manager.ensureAsync('tools', apply);
     } else {
       await manager.bumpAsync(
         new Terminal(new StringBufferTerminalProvider()),
@@ -157,7 +157,7 @@ describe('Version-file producer tracking', () => {
       });
       const manager: ChangeManager = new ChangeManager(configuration);
       await manager.loadAsync(mode === 'prerelease' ? new PrereleaseToken('dev') : new PrereleaseToken());
-      manager.apply(mode !== 'dry-run');
+      await manager.applyAsync(mode !== 'dry-run');
 
       await manager.updateChangelogAsync(
         new Terminal(new StringBufferTerminalProvider()),
