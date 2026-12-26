@@ -101,9 +101,7 @@ describe('SubspaceGlobalPnpmfileShim', () => {
       settings.catalogsBySubspaceName!.default.default.archive = 'file:./tarballs/archive.tgz';
       const pkg: IPackageJson = getPackageJson('catalog-provider');
       pkg.dependencies!.archive = 'catalog:';
-      expect(readPackage(pkg).dependencies!.archive).toBe(
-        'file:../common/temp/default/tarballs/archive.tgz'
-      );
+      expect(readPackage(pkg).dependencies!.archive).toBe('file:../common/temp/default/tarballs/archive.tgz');
     });
 
     it('injects workspace aliases resolved from a catalog', () => {
@@ -153,8 +151,7 @@ describe('SubspaceGlobalPnpmfileShim', () => {
       consumer.dependencies!.alias = 'catalog:';
       expect(readPackage(consumer).dependencies!.alias).toBe('file:../catalog-provider');
 
-      settings.catalogsBySubspaceName!.default.default.other =
-        'workspace:../../../transitive-provider';
+      settings.catalogsBySubspaceName!.default.default.other = 'workspace:../../../transitive-provider';
       settings.workspaceProjects['catalog-provider'].injectedDependencies.push('other');
       const provider: IPackageJson = getPackageJson('catalog-provider');
       provider.dependencies!.other = 'catalog:';
@@ -166,9 +163,7 @@ describe('SubspaceGlobalPnpmfileShim', () => {
         'workspace:../../../missing-project';
       const provider: IPackageJson = getPackageJson('catalog-provider');
       provider.dependencies!['transitive-provider'] = 'catalog:';
-      expect(readPackage(provider).dependencies!['transitive-provider']).toBe(
-        'workspace:../missing-project'
-      );
+      expect(readPackage(provider).dependencies!['transitive-provider']).toBe('workspace:../missing-project');
     });
   });
 });

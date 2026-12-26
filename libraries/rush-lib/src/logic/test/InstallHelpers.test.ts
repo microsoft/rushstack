@@ -220,9 +220,12 @@ describe(InstallHelpers.name, () => {
       Object.defineProperty(rushConfiguration.pnpmOptions, 'environmentVariables', { value: configured });
       const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
       try {
-        const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
-          debug
-        });
+        const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
+          rushConfiguration,
+          {
+            debug
+          }
+        );
         const logs: string = logSpy.mock.calls.flat().join('\n');
         for (const setting of settings) {
           expect(environment[`PNPM_CONFIG_//registry.example/Team/:${setting}`]).toBe(
@@ -242,63 +245,69 @@ describe(InstallHelpers.name, () => {
       }
     });
 
-    it.each([false, true])('redacts generic secrets and authenticated URLs with debug %s', (debug: boolean) => {
-      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
-        `${__dirname}/pnpmWorkspaceSettings/rush.json`
-      );
-      const inherited: NodeJS.ProcessEnv = {
-        HTTPS_PROXY: 'https://old-user:old-password@proxy.example/',
-        NPM_CONFIG_REGISTRY: 'https://old-registry-user:old-registry-password@registry.example/',
-        NPM_TOKEN: 'old-token-placeholder',
-        SERVICE_SECRET: 'old-secret-placeholder',
-        AUTHORIZATION: 'old-auth-placeholder',
-        API_KEY: 'old-key-placeholder',
-        SERVICE_URL: 'https://service.example/path/old-path-placeholder'
-      };
-      const configured: Record<string, { value: string; override: boolean }> = {
-        HTTPS_PROXY: { value: 'https://new-user:new-password@proxy.example/', override: true },
-        PNPM_CONFIG_REGISTRY: {
-          value: 'https://new-registry-user:new-registry-password@registry.example/',
-          override: true
-        },
-        NPM_TOKEN: { value: 'new-token-placeholder', override: true },
-        SERVICE_SECRET: { value: 'new-secret-placeholder', override: true },
-        AUTHORIZATION: { value: 'new-auth-placeholder', override: true },
-        API_KEY: { value: 'new-key-placeholder', override: true },
-        SERVICE_URL: { value: 'https://service.example/?token=new-query-placeholder', override: true },
-        PNPM_CONFIG_HTTPS_PROXY: {
-          value: 'https://single-user:single-password@proxy.example/',
-          override: true
-        },
-        PLAIN_VALUE: { value: 'useful-diagnostic', override: true }
-      };
-      const environmentSpy = jest.replaceProperty(process, 'env', inherited);
-      Object.defineProperty(rushConfiguration.pnpmOptions, 'environmentVariables', { value: configured });
-      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-      try {
-        const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
-          debug
-        });
-        const logs: string = logSpy.mock.calls.flat().join('\n');
-        const values: (string | undefined)[] = [
-          ...Object.values(inherited),
-          ...Object.values(configured).map((item) => item.value)
-        ];
-        for (const value of values) {
-          if (value !== 'useful-diagnostic') {
-            expect(logs).not.toContain(value);
+    it.each([false, true])(
+      'redacts generic secrets and authenticated URLs with debug %s',
+      (debug: boolean) => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          `${__dirname}/pnpmWorkspaceSettings/rush.json`
+        );
+        const inherited: NodeJS.ProcessEnv = {
+          HTTPS_PROXY: 'https://old-user:old-password@proxy.example/',
+          NPM_CONFIG_REGISTRY: 'https://old-registry-user:old-registry-password@registry.example/',
+          NPM_TOKEN: 'old-token-placeholder',
+          SERVICE_SECRET: 'old-secret-placeholder',
+          AUTHORIZATION: 'old-auth-placeholder',
+          API_KEY: 'old-key-placeholder',
+          SERVICE_URL: 'https://service.example/path/old-path-placeholder'
+        };
+        const configured: Record<string, { value: string; override: boolean }> = {
+          HTTPS_PROXY: { value: 'https://new-user:new-password@proxy.example/', override: true },
+          PNPM_CONFIG_REGISTRY: {
+            value: 'https://new-registry-user:new-registry-password@registry.example/',
+            override: true
+          },
+          NPM_TOKEN: { value: 'new-token-placeholder', override: true },
+          SERVICE_SECRET: { value: 'new-secret-placeholder', override: true },
+          AUTHORIZATION: { value: 'new-auth-placeholder', override: true },
+          API_KEY: { value: 'new-key-placeholder', override: true },
+          SERVICE_URL: { value: 'https://service.example/?token=new-query-placeholder', override: true },
+          PNPM_CONFIG_HTTPS_PROXY: {
+            value: 'https://single-user:single-password@proxy.example/',
+            override: true
+          },
+          PLAIN_VALUE: { value: 'useful-diagnostic', override: true }
+        };
+        const environmentSpy = jest.replaceProperty(process, 'env', inherited);
+        Object.defineProperty(rushConfiguration.pnpmOptions, 'environmentVariables', { value: configured });
+        const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+          const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
+            rushConfiguration,
+            {
+              debug
+            }
+          );
+          const logs: string = logSpy.mock.calls.flat().join('\n');
+          const values: (string | undefined)[] = [
+            ...Object.values(inherited),
+            ...Object.values(configured).map((item) => item.value)
+          ];
+          for (const value of values) {
+            if (value !== 'useful-diagnostic') {
+              expect(logs).not.toContain(value);
+            }
           }
+          expect(environment.NPM_TOKEN).toBe('new-token-placeholder');
+          expect(environment.PNPM_CONFIG_REGISTRY).toBe(configured.PNPM_CONFIG_REGISTRY.value);
+          if (debug) {
+            expect(logs).toContain('useful-diagnostic');
+          }
+        } finally {
+          environmentSpy.restore();
+          logSpy.mockRestore();
         }
-        expect(environment.NPM_TOKEN).toBe('new-token-placeholder');
-        expect(environment.PNPM_CONFIG_REGISTRY).toBe(configured.PNPM_CONFIG_REGISTRY.value);
-        if (debug) {
-          expect(logs).toContain('useful-diagnostic');
-        }
-      } finally {
-        environmentSpy.restore();
-        logSpy.mockRestore();
       }
-    });
+    );
 
     (process.platform === 'win32' ? it : it.skip).each([false, true])(
       'honors Windows credential aliases with override %s',
@@ -310,15 +319,20 @@ describe(InstallHelpers.name, () => {
         const normalizedInheritedKey: string = 'PNPM_CONFIG_//registry.example/Team/:_AUTHTOKEN';
         const configuredKey: string = 'pnpm_config_//registry.example/Team/:_authToken';
         const normalizedConfiguredKey: string = 'PNPM_CONFIG_//registry.example/Team/:_authToken';
-        const environmentSpy = jest.replaceProperty(process, 'env', { [inheritedKey]: 'inherited-placeholder' });
+        const environmentSpy = jest.replaceProperty(process, 'env', {
+          [inheritedKey]: 'inherited-placeholder'
+        });
         Object.defineProperty(rushConfiguration.pnpmOptions, 'environmentVariables', {
           value: { [configuredKey]: { value: 'configured-placeholder', override } }
         });
         const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
         try {
-          const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
-            debug: true
-          });
+          const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
+            rushConfiguration,
+            {
+              debug: true
+            }
+          );
           const matchingKeys: string[] = Object.keys(environment).filter(
             (key) => key.toUpperCase() === normalizedInheritedKey.toUpperCase()
           );
@@ -348,7 +362,8 @@ describe(InstallHelpers.name, () => {
           ['pnpm_config_//registry.example/Team/:_authToken']: 'native-placeholder'
         });
         try {
-          const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration);
+          const environment: NodeJS.ProcessEnv =
+            InstallHelpers.getPackageManagerEnvironment(rushConfiguration);
           const matchingKeys: string[] = Object.keys(environment).filter(
             (key) => key.toUpperCase() === nativeKey.toUpperCase()
           );
@@ -748,7 +763,10 @@ describe(InstallHelpers.name, () => {
             '"block-exotic-subdeps", "ignore-scripts", "verify-store-integrity"'
           );
 
-          const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+          const { pnpmOptions } = getEffectivePnpmOptions(
+            rushConfiguration.defaultSubspace,
+            rushConfiguration
+          );
           Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', {
             value: { ignoreScripts: true, verifyStoreIntegrity: true, blockExoticSubdeps: true }
           });
