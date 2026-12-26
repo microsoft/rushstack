@@ -25,6 +25,10 @@ describe('Version-file producer tracking', () => {
     }
   });
 
+  function normalizePaths(files: Iterable<string>): Set<string> {
+    return new Set([...files].map((filePath) => path.resolve(filePath)));
+  }
+
   function createFixture(publishTool: boolean = true): RushConfiguration {
     const folder: string = fs.realpathSync.native(
       fs.mkdtempSync(path.join(__dirname, 'version-file-producers-'))
@@ -112,15 +116,17 @@ describe('Version-file producer tracking', () => {
     if (apply) {
       expect(createdChanges.length).toBeGreaterThan(0);
       const delegated: string[] = operation === 'bump' ? changelogs : [];
-      expect(manager.updatedFiles).toEqual(
-        new Set([
+      expect(normalizePaths(manager.updatedFiles)).toEqual(
+        normalizePaths([
           ...manifests,
           ...createdChanges,
           ...delegated,
           ...(operation === 'bump' ? [policyPath] : [])
         ])
       );
-      expect(manager.changelogCommitFiles).toEqual(new Set([...createdChanges, ...delegated]));
+      expect(normalizePaths(manager.changelogCommitFiles)).toEqual(
+        normalizePaths([...createdChanges, ...delegated])
+      );
       for (const filePath of delegated) {
         expect(FileSystem.exists(filePath)).toBe(true);
       }
@@ -157,28 +163,30 @@ describe('Version-file producer tracking', () => {
         new Terminal(new StringBufferTerminalProvider()),
         mode !== 'dry-run'
       );
+      const updatedFiles: Set<string> = normalizePaths(manager.updatedFiles);
+      const changelogCommitFiles: Set<string> = normalizePaths(manager.changelogCommitFiles);
 
       if (mode === 'apply') {
         expect(FileSystem.exists(changePaths[0])).toBe(false);
-        expect(manager.updatedFiles).toContain(changePaths[0]);
-        expect(manager.changelogCommitFiles).toContain(changePaths[0]);
+        expect(updatedFiles).toContain(path.resolve(changePaths[0]));
+        expect(changelogCommitFiles).toContain(path.resolve(changePaths[0]));
         for (const filePath of Object.values(
           ChangelogGenerator.getChangelogPaths(configuration.getProjectByName('plugin')!.projectFolder)
         )) {
-          expect(manager.updatedFiles).toContain(filePath);
-          expect(manager.changelogCommitFiles).toContain(filePath);
+          expect(updatedFiles).toContain(path.resolve(filePath));
+          expect(changelogCommitFiles).toContain(path.resolve(filePath));
         }
       } else {
         expect(FileSystem.exists(changePaths[0])).toBe(true);
-        expect(manager.updatedFiles).not.toContain(changePaths[0]);
+        expect(updatedFiles).not.toContain(path.resolve(changePaths[0]));
         expect(manager.changelogCommitFiles).toEqual(new Set());
         if (mode === 'dry-run') {
           expect(manager.updatedFiles).toEqual(new Set());
         }
       }
       expect(FileSystem.exists(changePaths[1])).toBe(true);
-      expect(manager.updatedFiles).not.toContain(changePaths[1]);
-      expect(manager.changelogCommitFiles).not.toContain(changePaths[1]);
+      expect(updatedFiles).not.toContain(path.resolve(changePaths[1]));
+      expect(changelogCommitFiles).not.toContain(path.resolve(changePaths[1]));
     }
   );
 });
