@@ -80,6 +80,7 @@ export interface ITypingsGeneratorBaseOptions {
     srcFolder: string;
     // (undocumented)
     terminal?: ITerminal;
+    typingsFileSuffix?: string;
 }
 
 // @public (undocumented)
