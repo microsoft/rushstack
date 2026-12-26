@@ -44,6 +44,28 @@ describe(PnpmLockfileEditor.name, () => {
     expect(editor.serialize()).toBe(contents.replace('workspace:^1.0.0', 'workspace:^1.0.1'));
   });
 
+  it('preserves an initial BOM when updating a scalar', () => {
+    const contents: string =
+      "\uFEFFlockfileVersion: '9.0'\npackages:\n  local:\n    peerDependencies: {tool: '^1.0.0'}\n";
+    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+
+    editor.updateScalar(['packages', 'local', 'peerDependencies', 'tool'], '^1.0.1');
+
+    expect(editor.serialize()).toBe(contents.replace("'^1.0.0'", "'^1.0.1'"));
+  });
+
+  it.each(['|-', '>-'])('rejects editing block-style scalars with header %s', (header: string) => {
+    const contents: string =
+      "lockfileVersion: '9.0'\npackages:\n  local:\n    peerDependencies:\n" +
+      `      tool: ${header} # keep this comment\n        ^1.0.0\n`;
+    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+
+    expect(() => editor.updateScalar(['packages', 'local', 'peerDependencies', 'tool'], '^1.0.1')).toThrow(
+      'Cannot safely edit a block-style lockfile scalar'
+    );
+    expect(editor.serialize()).toBe(contents);
+  });
+
   it('rejects shared anchors rather than changing another dependency through an alias', () => {
     const editor: PnpmLockfileEditor = new PnpmLockfileEditor(
       "lockfileVersion: '9.0'\npackages:\n  local:\n    peerDependencies: &peers {tool: ^1.0.0}\n" +
