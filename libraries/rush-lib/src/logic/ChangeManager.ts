@@ -176,7 +176,8 @@ export class ChangeManager {
         this.#allChanges,
         this.#allPackages,
         this.#rushConfiguration,
-        shouldCommit
+        shouldCommit,
+        shouldCommit ? this.updatedFiles : undefined
       );
 
       // Remove the change request files only if "-a" was provided.

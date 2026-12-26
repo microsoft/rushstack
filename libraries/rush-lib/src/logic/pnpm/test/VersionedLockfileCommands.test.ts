@@ -7,10 +7,13 @@ import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_proce
 import { stripVTControlCharacters } from 'node:util';
 
 import { FileSystem, JsonFile, type IPackageJson } from '@rushstack/node-core-library';
+import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { VersionManager } from '../../VersionManager';
 import { ChangeFiles } from '../../ChangeFiles';
+import { ChangelogGenerator } from '../../ChangelogGenerator';
 import { RushConfiguration } from '../../../api/RushConfiguration';
+import { BumpType } from '../../../api/VersionPolicy';
 import { parsePnpmYaml, serializePnpmYaml } from '../PnpmYamlUtilities';
 import type { IPnpmNativeLockfile } from '../PnpmLockfileEditor';
 import { createVersionBumpFixture, type IVersionBumpFixture } from './PnpmVersionBumpTestRepo';
@@ -19,6 +22,7 @@ describe('Versioned lockfile commands', () => {
   const folders: string[] = [];
 
   afterEach(() => {
+    jest.restoreAllMocks();
     for (const folder of folders.splice(0)) {
       FileSystem.deleteFolder(folder);
     }
@@ -288,6 +292,58 @@ describe('Versioned lockfile commands', () => {
     expect(JsonFile.load(path.join(fixture.folder, 'plugin/package.json')).peerDependencies.tool).toBe(
       '1.0.0'
     );
+    expect(await new ChangeFiles(fixture.configuration).getAllChangeFilesAsync()).toEqual([]);
+  });
+
+  it('restores earlier changelogs when a later changelog write fails', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const before: Map<string, string> = new Map(
+      [
+        fixture.lockfilePath,
+        fixture.statePath,
+        fixture.configuration.versionPolicyConfigurationFilePath,
+        path.join(fixture.folder, 'tool/package.json'),
+        path.join(fixture.folder, 'plugin/package.json')
+      ].map((filePath) => [filePath, FileSystem.readFile(filePath)])
+    );
+    const changelogPaths = fixture.configuration.projects.map((project) =>
+      ChangelogGenerator.getChangelogPaths(project.projectFolder)
+    );
+    const markdownFiles: Set<string> = new Set(
+      changelogPaths.map(({ markdownFilePath }) => markdownFilePath)
+    );
+    let markdownAttempts: number = 0;
+    const write: typeof FileSystem.writeFile = FileSystem.writeFile.bind(FileSystem);
+    jest.spyOn(FileSystem, 'writeFile').mockImplementation((filePath, contents, options) => {
+      if (markdownFiles.has(filePath) && ++markdownAttempts === 2) {
+        throw new Error('Cannot write second changelog');
+      }
+      write(filePath, contents, options);
+    });
+    const manager: VersionManager = new VersionManager(
+      fixture.configuration,
+      'fixture@example.com',
+      fixture.configuration.versionPolicyConfiguration
+    );
+
+    await expect(
+      manager.bumpAsync(
+        new Terminal(new StringBufferTerminalProvider()),
+        'tools',
+        BumpType.patch,
+        undefined,
+        true
+      )
+    ).rejects.toThrow('Cannot write second changelog');
+
+    expect(markdownAttempts).toBe(2);
+    for (const [filePath, contents] of before) {
+      expect(FileSystem.readFile(filePath)).toBe(contents);
+    }
+    for (const { jsonFilePath, markdownFilePath } of changelogPaths) {
+      expect(FileSystem.exists(jsonFilePath)).toBe(false);
+      expect(FileSystem.exists(markdownFilePath)).toBe(false);
+    }
     expect(await new ChangeFiles(fixture.configuration).getAllChangeFilesAsync()).toEqual([]);
   });
 

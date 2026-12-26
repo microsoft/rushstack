@@ -75,6 +75,31 @@ describe('Legacy injected fingerprint migration', () => {
     expect(FileSystem.readFile(fixture.statePath)).toBe(state);
   });
 
+  it('rejects an injected alias even when its target is already an injected root', async () => {
+    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const state: Record<string, string> = JsonFile.load(fixture.statePath);
+    state.packageJsonInjectedDependenciesHash = getLegacyInjectedDependenciesHash(
+      fixture.configuration,
+      fixture.configuration.getSubspace('tests')
+    )!;
+    JsonFile.save(state, fixture.statePath, { updateExistingFile: true });
+    updateFixturePackage(fixture, 'consumer', (manifest) => {
+      manifest.dependencies!['plugin-alias'] = 'workspace:plugin@*';
+      manifest.dependenciesMeta!['plugin-alias'] = { injected: true };
+    });
+    const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+      path.join(fixture.folder, 'rush.json')
+    );
+    const before: string = FileSystem.readFile(fixture.lockfilePath);
+    const beforeState: string = FileSystem.readFile(fixture.statePath);
+
+    await expect(PnpmVersionBumpReconciler.createAsync(configuration)).rejects.toThrow('already outdated');
+
+    expect(FileSystem.readFile(fixture.lockfilePath)).toBe(before);
+    expect(FileSystem.readFile(fixture.statePath)).toBe(beforeState);
+    expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
+  });
+
   it('declines historical matching for catalog-backed fingerprint inputs', () => {
     const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
