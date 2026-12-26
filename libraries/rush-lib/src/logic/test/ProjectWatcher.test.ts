@@ -63,6 +63,7 @@ jest.mock('../operations/ProjectLogWritable', () => {
   };
 });
 
+import { watch } from 'node:fs';
 import { setTimeout as sleepAsync } from 'node:timers/promises';
 
 import { AnsiEscape, MockWritable, StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
@@ -70,7 +71,7 @@ import { AnsiEscape, MockWritable, StringBufferTerminalProvider, Terminal } from
 import type { IPhase } from '../../api/CommandLineConfiguration';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
-import type { IInputsSnapshot } from '../incremental/InputsSnapshot';
+import type { IInputsSnapshot, IRushConfigurationProjectForSnapshot } from '../incremental/InputsSnapshot';
 import type { IOperationRunner, IOperationRunnerContext } from '../operations/IOperationRunner';
 import type { IOperationExecutionResult } from '../operations/IOperationExecutionResult';
 import { Operation } from '../operations/Operation';
@@ -200,6 +201,7 @@ interface IMockInputsSnapshots {
 
 interface IWatchSessionOptions {
   debounceMs?: number;
+  initialSnapshot?: IInputsSnapshot;
   /**
    * Whether the graph and the watcher take inputs snapshots, as they do in a Git repository.
    */
@@ -232,7 +234,7 @@ function editInputs(session: IWatchSession, operation: Operation): void {
 }
 
 function createWatchSession(operations: Operation[], options: IWatchSessionOptions = {}): IWatchSession {
-  const { debounceMs = DEBOUNCE_MS, hasInputsSnapshots = false } = options;
+  const { debounceMs = DEBOUNCE_MS, hasInputsSnapshots = false, initialSnapshot } = options;
   const inputVersions: Map<Operation, number> = new Map(operations.map((operation) => [operation, 0]));
   const snapshots: IMockInputsSnapshots = {
     inputVersions,
@@ -298,7 +300,7 @@ function createWatchSession(operations: Operation[], options: IWatchSessionOptio
     } as unknown as RushConfiguration,
     terminal: new Terminal(session.terminalProvider),
     renderStatusInPlace: false,
-    initialSnapshot: createInputsSnapshot(inputVersions),
+    initialSnapshot: initialSnapshot ?? createInputsSnapshot(inputVersions),
     getInputsSnapshotAsync: hasInputsSnapshots
       ? () => {
           snapshots.watcherSnapshotCount++;
@@ -372,6 +374,52 @@ describe(ProjectWatcher.name, () => {
       session.abortController.abort();
     }
     mockFsListeners.clear();
+  });
+
+  it('enumerates each project once when setting up nonrecursive watchers', () => {
+    const a: ITestOperation = createOperation('a');
+    const b: ITestOperation = createOperation('b');
+    const projectA: RushConfigurationProject = a.operation.associatedProject;
+    const projectB: RushConfigurationProject = b.operation.associatedProject;
+    const secondPhase: Operation = new Operation({
+      runner: new TestRunner('a-second'),
+      phase: { ...mockPhase, name: 'second' },
+      project: projectA,
+      logFilenameIdentifier: 'second'
+    });
+    const getTrackedFileHashesForOperation = jest.fn((project: IRushConfigurationProjectForSnapshot) =>
+      project === projectA
+        ? new Map([['a/src/nested/index.ts', 'hash']])
+        : new Map([['b/lib/index.ts', 'hash']])
+    );
+    const initialSnapshot: IInputsSnapshot = {
+      ...createInputsSnapshot(new Map()),
+      getTrackedFileHashesForOperation
+    };
+    const session: IWatchSession = createWatchSession([a.operation, secondPhase, b.operation], {
+      initialSnapshot
+    });
+    const mockWatch = jest.mocked(watch);
+    mockWatch.mockClear();
+
+    const platform = jest.spyOn(jest.requireActual<typeof import('node:os')>('node:os'), 'platform');
+    platform.mockReturnValue('linux');
+    try {
+      session.graph.hooks.onIdle.call();
+    } finally {
+      platform.mockRestore();
+    }
+
+    expect(mockWatch.mock.calls.map(([folder]) => folder).sort()).toEqual([
+      '/repo',
+      '/repo/a',
+      '/repo/a/src',
+      '/repo/a/src/nested',
+      '/repo/b',
+      '/repo/b/lib',
+      '/repo/common/config/rush'
+    ]);
+    expect(getTrackedFileHashesForOperation.mock.calls).toEqual([[projectA], [projectB]]);
   });
 
   it('queues an iteration when an operation requests a run while the graph is idle', async () => {
