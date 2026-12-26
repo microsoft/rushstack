@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Update semver in Rush and rush-lib to a version that includes the security fix for GHSA-rfgr-cjwv-66j6.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

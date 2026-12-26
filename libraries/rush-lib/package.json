@@ -76,7 +76,7 @@
     "pnpm-sync-lib": "0.3.4",
     "read-package-tree": "~5.1.5",
     "rxjs": "~6.6.7",
-    "semver": "~7.7.4",
+    "semver": "~7.8.6",
     "ssri": "~8.0.0",
     "strict-uri-encode": "~2.0.0",
     "tapable": "2.2.1",
