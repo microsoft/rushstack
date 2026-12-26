@@ -959,14 +959,12 @@ ${gitLfsHookHandling}
           args.push('--no-frozen-lockfile', '--prefer-frozen-lockfile');
         } else {
           args.push('--frozen-lockfile');
-        }
 
-        if (
-          pnpmFilterArgumentValues.length > 0 &&
-          Number.parseInt(this.rushConfiguration.packageManagerToolVersion, 10) >= 8 // PNPM Major version 8+
-        ) {
-          // On pnpm@8, disable the "dedupe-peer-dependents" feature when doing a filtered CI install so that filters take effect.
-          args.push('--config.dedupe-peer-dependents=false');
+          if (pnpmFilterArgumentValues.length > 0 && Number.parseInt(pnpmVersion, 10) >= 8) {
+            // PNPM 8 can ignore filters with peer deduplication enabled. Only override it on frozen
+            // installs: otherwise PNPM can re-resolve injected dependencies with different peers.
+            args.push('--config.dedupe-peer-dependents=false');
+          }
         }
       } else if (experiments.usePnpmPreferFrozenLockfileForRushUpdate) {
         // In workspaces, we want to avoid unnecessary lockfile churn
