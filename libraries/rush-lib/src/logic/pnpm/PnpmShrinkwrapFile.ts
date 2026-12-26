@@ -29,7 +29,7 @@ import { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier } from '../DependencySpecifier';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { IShrinkwrapFilePolicyValidatorOptions } from '../policy/ShrinkwrapFilePolicy';
-import { PNPM_SHRINKWRAP_YAML_FORMAT } from './PnpmYamlCommon';
+import { parsePnpmYaml, serializePnpmYaml } from './PnpmYamlUtilities';
 import { RushConstants } from '../RushConstants';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
 import { DependencyType, type PackageJsonDependency, PackageJsonEditor } from '../../api/PackageJsonEditor';
@@ -44,7 +44,6 @@ import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
 import { convertLockfileV9ToLockfileObject } from './PnpmShrinkWrapFileConverters';
 
-const yamlModule: typeof import('js-yaml') = Import.lazy('js-yaml', require);
 const pnpmKitV8: typeof import('@rushstack/rush-pnpm-kit-v8') = Import.lazy(
   '@rushstack/rush-pnpm-kit-v8',
   require
@@ -426,7 +425,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     }
 
     const { subspaceHasNoProjects } = options;
-    const shrinkwrapJson: IPnpmShrinkwrapYaml = yamlModule.load(shrinkwrapContent) as IPnpmShrinkwrapYaml;
+    const shrinkwrapJson: IPnpmShrinkwrapYaml = parsePnpmYaml(shrinkwrapContent) as IPnpmShrinkwrapYaml;
     const shrinkwrapFileMajorVersion: number = parseInt(String(shrinkwrapJson.lockfileVersion), 10);
     // PNPM can omit snapshots when the lockfile contains only workspace links.
     if (shrinkwrapFileMajorVersion >= ShrinkwrapFileMajorVersion.V9) {
@@ -1408,6 +1407,6 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       }
     }
 
-    return yamlModule.dump(shrinkwrapToSerialize, PNPM_SHRINKWRAP_YAML_FORMAT);
+    return serializePnpmYaml(shrinkwrapToSerialize);
   }
 }
