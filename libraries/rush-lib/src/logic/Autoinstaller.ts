@@ -23,6 +23,7 @@ import { getNpmrcEnvironmentVariables, normalizePnpmEnvironmentVariables } from 
 import type { RushConfiguration } from '../api/RushConfiguration';
 import { PackageJsonEditor } from '../api/PackageJsonEditor';
 import { InstallHelpers } from './installManager/InstallHelpers';
+import { clearPhasedCommandEnvironment } from './operations/PhasedCommandLock';
 import type { RushGlobalFolder } from '../api/RushGlobalFolder';
 import { RushConstants } from './RushConstants';
 import { LastInstallFlag } from '../api/LastInstallFlag';
@@ -535,14 +536,15 @@ export class Autoinstaller {
   }
 
   /**
-   * Returns the environment to invoke the package manager with, or `undefined` to inherit this
-   * process's environment. See the `provideNpmrcCredentialsViaEnvironment` experiment.
+   * Returns the environment to invoke the package manager with.
+   * See the `provideNpmrcCredentialsViaEnvironment` experiment.
    */
-  #getPackageManagerEnvironment(npmrcFolder: string): NodeJS.ProcessEnv | undefined {
-    const environment: NodeJS.ProcessEnv | undefined =
+  #getPackageManagerEnvironment(npmrcFolder: string): NodeJS.ProcessEnv {
+    const environment: NodeJS.ProcessEnv =
       this.#rushConfiguration.isPnpm && parseInt(this.#rushConfiguration.packageManagerToolVersion, 10) >= 11
         ? normalizePnpmEnvironmentVariables(process.env)
-        : undefined;
+        : { ...process.env };
+    clearPhasedCommandEnvironment(environment);
     if (!InstallHelpers.shouldProvideNpmrcCredentialsViaEnvironment(this.#rushConfiguration)) {
       return environment;
     }
@@ -552,8 +554,6 @@ export class Autoinstaller {
       supportEnvVarFallbackSyntax: this.#rushConfiguration.isPnpm
     });
 
-    return npmrcEnvironmentVariables
-      ? { ...(environment ?? process.env), ...npmrcEnvironmentVariables }
-      : environment;
+    return npmrcEnvironmentVariables ? { ...environment, ...npmrcEnvironmentVariables } : environment;
   }
 }

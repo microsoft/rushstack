@@ -8,6 +8,7 @@ import { BaseRushAction } from './BaseRushAction';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import { PurgeManager } from '../../logic/PurgeManager';
+import { withRushPnpmLockAsync } from '../../logic/pnpm/RushPnpmSyncState';
 import { UnlinkManager } from '../../logic/UnlinkManager';
 import { PURGE_ACTION_NAME } from '../../utilities/actionNameConstants';
 
@@ -35,11 +36,16 @@ export class PurgeAction extends BaseRushAction {
   }
 
   protected async runAsync(): Promise<void> {
+    await withRushPnpmLockAsync(this.rushConfiguration.commonTempFolder, () => this.#purgeAsync());
+  }
+
+  async #purgeAsync(): Promise<void> {
     const stopwatch: Stopwatch = Stopwatch.start();
 
     const unlinkManager: UnlinkManager = new UnlinkManager(this.rushConfiguration);
     const purgeManager: PurgeManager = new PurgeManager(this.rushConfiguration, this.rushGlobalFolder);
 
+    purgeManager.checkNoInterruptedCommands();
     await unlinkManager.unlinkAsync(/*force:*/ true);
 
     if (this.#unsafeParameter.value!) {

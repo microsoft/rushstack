@@ -3,6 +3,7 @@
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
+import { merge } from '../../utilities/objectUtilities';
 import { RushConstants } from '../RushConstants';
 import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 
@@ -64,6 +65,38 @@ export function getEffectivePnpmCatalogs(
   }
 
   return globalCatalogs;
+}
+
+/** PNPM 11+ reads the workspace file, but older versions read the merged package.json. */
+export function getEffectivePatchedDependencies(
+  {
+    globalPatchedDependencies,
+    unsupportedPackageJsonSettings
+  }: Pick<PnpmOptionsConfiguration, 'globalPatchedDependencies' | 'unsupportedPackageJsonSettings'>,
+  pnpmMajor: number
+): Record<string, string> | undefined {
+  if (pnpmMajor >= 11 || !unsupportedPackageJsonSettings) return globalPatchedDependencies;
+  const manifest: { pnpm: { patchedDependencies?: Record<string, string> } } = {
+    pnpm: { patchedDependencies: globalPatchedDependencies && { ...globalPatchedDependencies } }
+  };
+  merge(manifest, unsupportedPackageJsonSettings);
+  return manifest.pnpm?.patchedDependencies;
+}
+
+/** PNPM 11 replaces the two legacy build lists with per-package decisions. */
+export function getEffectiveAllowBuilds({
+  globalAllowBuilds,
+  globalOnlyBuiltDependencies,
+  globalNeverBuiltDependencies
+}: PnpmOptionsConfiguration): Record<string, boolean> | undefined {
+  if (globalAllowBuilds || (!globalOnlyBuiltDependencies && !globalNeverBuiltDependencies)) {
+    return globalAllowBuilds;
+  }
+  // A legacy denial wins if the package is in both lists.
+  return Object.fromEntries([
+    ...(globalOnlyBuiltDependencies ?? []).map((pkg) => [pkg, true]),
+    ...(globalNeverBuiltDependencies ?? []).map((pkg) => [pkg, false])
+  ]);
 }
 
 /**

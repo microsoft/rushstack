@@ -3,7 +3,7 @@
 
 import type { ITerminal } from '@rushstack/terminal';
 
-import type { RushConfiguration } from '../../api/RushConfiguration';
+import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { BaseInstallManager } from '../base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
@@ -12,6 +12,8 @@ import { SetupChecks } from '../SetupChecks';
 import { PurgeManager } from '../PurgeManager';
 import { VersionMismatchFinder } from '../versionMismatch/VersionMismatchFinder';
 import type { Subspace } from '../../api/Subspace';
+import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
+import { withRushPnpmLockAsync } from '../pnpm/RushPnpmSyncState';
 
 export interface IRunInstallOptions {
   afterInstallAsync?: IInstallManagerOptions['afterInstallAsync'];
@@ -19,12 +21,57 @@ export interface IRunInstallOptions {
   rushConfiguration: RushConfiguration;
   rushGlobalFolder: RushGlobalFolder;
   isDebug: boolean;
+  /** The command runs without the repository lock, alongside other Rush commands. */
+  isUnlocked: boolean;
   terminal: ITerminal;
   variant: string | undefined;
+  /** The variant is the one that was installed when the command started, rather than one that it requested. */
+  usesInstalledVariant?: boolean;
   subspace: Subspace;
 }
 
 export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<void> {
+  const { rushConfiguration, isUnlocked, terminal } = options;
+  await withRushPnpmLockAsync(
+    rushConfiguration.commonTempFolder,
+    () => _doBasicInstallAsync(options),
+    isUnlocked ? terminal : undefined
+  );
+}
+
+// The package manager, the projects, their dependencies and the PNPM settings, including catalogs, that select
+// and install them.
+function _getInstallInputs(rushConfiguration: RushConfiguration): string {
+  // JSON.stringify omits getters backed by private fields, including all build decisions.
+  const getPnpmOptions = (options: PnpmOptionsConfiguration | undefined): unknown[] | undefined =>
+    options && [
+      options,
+      options.globalCatalogs,
+      options.globalPatchedDependencies,
+      options.globalAllowBuilds,
+      options.globalOnlyBuiltDependencies,
+      options.globalNeverBuiltDependencies,
+      options.pnpmWorkspaceSettings
+    ];
+  return JSON.stringify({
+    packageManager: [rushConfiguration.packageManager, rushConfiguration.packageManagerToolVersion],
+    projects: rushConfiguration.projects.map((project) => [
+      project.packageName,
+      project.projectRelativeFolder,
+      project.subspace.subspaceName,
+      [...project.decoupledLocalDependencies].sort(),
+      project.packageJson
+    ]),
+    pnpmOptions: rushConfiguration.isPnpm
+      ? [
+          getPnpmOptions(rushConfiguration.pnpmOptions),
+          ...rushConfiguration.subspaces.map((subspace) => getPnpmOptions(subspace.getPnpmOptions()))
+        ]
+      : undefined
+  });
+}
+
+async function _doBasicInstallAsync(options: IRunInstallOptions): Promise<void> {
   const {
     rushConfiguration,
     rushGlobalFolder,
@@ -35,6 +82,25 @@ export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<
     afterInstallAsync,
     subspace
   } = options;
+
+  if (options.isUnlocked) {
+    // rush-pnpm may have saved new settings after this command selected its projects.
+    const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+      rushConfiguration.rushJsonFile
+    );
+    if (_getInstallInputs(current) !== _getInstallInputs(rushConfiguration)) {
+      throw new Error(
+        'The Rush configuration changed after this command started, for example because "rush-pnpm"' +
+          ' saved new settings. Run the command again.'
+      );
+    }
+    // Installing the variant that this command read would undo another install of a different one.
+    if (options.usesInstalledVariant && (await current.getCurrentlyInstalledVariantAsync()) !== variant) {
+      throw new Error(
+        'Another Rush command installed a different variant after this command started. Run the command again.'
+      );
+    }
+  }
 
   VersionMismatchFinder.ensureConsistentVersions(rushConfiguration, terminal, {
     variant,
@@ -50,6 +116,7 @@ export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<
     purgeManager,
     {
       debug: isDebug,
+      rushPnpmContext: options.isUnlocked ? 'unlocked' : undefined,
       allowShrinkwrapUpdates: false,
       checkOnly: false,
       bypassPolicy: false,

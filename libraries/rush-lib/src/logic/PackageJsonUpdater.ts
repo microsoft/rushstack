@@ -42,6 +42,7 @@ import {
 } from './pnpm/PnpmCatalogReference';
 import type { PnpmCatalogs } from './pnpm/EffectivePnpmOptions';
 import { PendingPnpmCatalogUpdates } from './pnpm/PendingPnpmCatalogUpdates';
+import { withRushPnpmLockAsync } from './pnpm/RushPnpmSyncState';
 
 /**
  * Options for adding a dependency to a particular project.
@@ -153,6 +154,10 @@ export class PackageJsonUpdater {
    * Like `pnpm update`, a dependency referenced through a PNPM catalog is upgraded by updating the catalog entry.
    */
   public async doRushUpgradeAsync(options: IPackageJsonUpdaterRushUpgradeOptions): Promise<void> {
+    await this.#withInstallLockAsync(() => this.#doRushUpgradeAsync(options));
+  }
+
+  async #doRushUpgradeAsync(options: IPackageJsonUpdaterRushUpgradeOptions): Promise<void> {
     const { projects, packagesToAdd, updateOtherPackages, variant } = options;
     const { DependencyAnalyzer } = await import(
       /* webpackChunkName: 'DependencyAnalyzer' */
@@ -342,6 +347,16 @@ export class PackageJsonUpdater {
   }
 
   public async doRushUpdateAsync(options: IPackageJsonUpdaterRushBaseUpdateOptions): Promise<void> {
+    await this.#withInstallLockAsync(() => this.#doRushUpdateAsync(options));
+  }
+
+  // Automatic installs can run without the repository lock. They take this lock instead, so they cannot
+  // prepare the package manager, change the same files or install them while this command does.
+  async #withInstallLockAsync(action: () => Promise<void>): Promise<void> {
+    await withRushPnpmLockAsync(this.#rushConfiguration.commonTempFolder, action);
+  }
+
+  async #doRushUpdateAsync(options: IPackageJsonUpdaterRushBaseUpdateOptions): Promise<void> {
     const pendingCatalogUpdates: PendingPnpmCatalogUpdates = new PendingPnpmCatalogUpdates(
       this.#rushConfiguration
     );

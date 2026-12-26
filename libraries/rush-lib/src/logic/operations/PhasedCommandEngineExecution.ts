@@ -1,11 +1,12 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { LockFile } from '@rushstack/node-core-library';
+import { Async, LockFile } from '@rushstack/node-core-library';
 
 import type { IPhasedCommandEngine } from '../../api/PhasedCommandEngine';
 import { PhasedCommandEngineBusyError } from '../../api/PhasedCommandEngineBusyError';
 import { NATIVE_COMMAND_INVALIDATION_REASON } from './IncrementalExecutionState';
+import { beginPhasedExecutionAsync } from './PhasedCommandLock';
 
 /**
  * Owns the native process lock only while a host is reconciling or executing one graph iteration.
@@ -31,25 +32,18 @@ export class PhasedCommandEngineExecution implements AsyncDisposable {
 
     const lock: LockFile | undefined = LockFile.tryAcquire(this.#lockFolder, 'rush');
     if (!lock) throw new PhasedCommandEngineBusyError();
-    try {
-      // Native CLI actions leave their process lock file behind on exit. Their work may have
-      // changed ignored outputs, so do not trust the previous in-memory success records.
-      if (lock.dirtyWhenAcquired) {
-        this.#engine.operationGraph.invalidateOperations(undefined, NATIVE_COMMAND_INVALIDATION_REASON);
-      }
-    } catch (error) {
-      lock.release();
-      throw error;
-    }
 
-    let completeLease: () => void = () => undefined;
-    this.#activeLeaseCompletion = new Promise<void>((resolve) => {
-      completeLease = resolve;
-    });
-    let releasePromise: Promise<void> | undefined;
+    // Disposal must wait for a pending acquisition as well as a granted lease.
+    const [leaseCompletion, completeLease] = Async.getSignal();
+    this.#activeLeaseCompletion = leaseCompletion;
+    let endPhasedExecution: (() => void) | undefined;
     const releaseAsync: () => Promise<void> = async () => {
       try {
-        lock.release();
+        try {
+          endPhasedExecution?.();
+        } finally {
+          lock.release();
+        }
       } catch (error) {
         this.#releaseError = error;
         throw error;
@@ -58,6 +52,20 @@ export class PhasedCommandEngineExecution implements AsyncDisposable {
         completeLease();
       }
     };
+
+    try {
+      // Native CLI actions leave their process lock file behind on exit. Their work may have
+      // changed ignored outputs, so do not trust the previous in-memory success records.
+      if (lock.dirtyWhenAcquired) {
+        this.#engine.operationGraph.invalidateOperations(undefined, NATIVE_COMMAND_INVALIDATION_REASON);
+      }
+      endPhasedExecution = await beginPhasedExecutionAsync(this.#engine.operationGraph, this.#lockFolder);
+    } catch (error) {
+      await releaseAsync();
+      throw error;
+    }
+
+    let releasePromise: Promise<void> | undefined;
     return { [Symbol.asyncDispose]: () => (releasePromise ??= releaseAsync()) };
   }
 

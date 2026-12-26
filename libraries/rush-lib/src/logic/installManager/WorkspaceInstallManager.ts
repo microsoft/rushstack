@@ -54,7 +54,15 @@ import {
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
-import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
+import {
+  getPnpmPatchRefreshFlag,
+  PNPM_PATCH_EDITS_FOLDER_NAME,
+  publishRegeneratedInputsAsync,
+  recoverPendingBuildsBeforeInstallAsync,
+  restorePendingBuildsBeforeInstallAsync,
+  RUSH_PNPM_ROLLBACK_FILENAME
+} from '../pnpm/RushPnpmSyncState';
+import { getEffectivePatchedDependencies, getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -128,6 +136,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
   #filteredInstallAsync: (() => Promise<void>) | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
+  #pendingPatchRefresh: FlagFile | undefined;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -142,7 +151,45 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       throw new AlreadyReportedError();
     }
 
+    if (
+      this.options.rushPnpmContext === 'unlocked' &&
+      (await FileSystem.existsAsync(
+        `${this.options.subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`
+      ))
+    ) {
+      throw new Error(
+        'A rush-pnpm command is running or was interrupted. Wait for it to finish, then run "rush install".'
+      );
+    }
+
     await super.doInstallAsync();
+    // Only an update that saved this variant's lockfile completes its pending patch refresh.
+    if (this.options.allowShrinkwrapUpdates && !this.options.checkOnly && !this.options.resolutionOnly) {
+      await this.#pendingPatchRefresh?.clearAsync();
+    }
+  }
+
+  // Only a locked install that will run PNPM may take over an interrupted rush-pnpm command's state.
+  get #recoversInterruptedCommand(): boolean {
+    const { checkOnly, resolutionOnly, onlyShrinkwrap, rushPnpmContext } = this.options;
+    return !checkOnly && !resolutionOnly && !onlyShrinkwrap && !rushPnpmContext;
+  }
+
+  protected override async restoreInterruptedCommandStateAsync(subspace: Subspace): Promise<void> {
+    if (!this.#recoversInterruptedCommand) return;
+    // Reading the installed layout parses PNPM's metadata, which an interrupted command may have left
+    // incomplete. Copying and checking the configured patches reads files that PNPM may have deleted, and
+    // that an interrupted publication may have left partially written.
+    const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
+    await restorePendingBuildsBeforeInstallAsync(
+      subspace,
+      pnpmOptions,
+      getEffectivePatchedDependencies(
+        pnpmOptions,
+        semver.major(this.rushConfiguration.packageManagerToolVersion)
+      ),
+      this._terminal
+    );
   }
 
   /**
@@ -169,8 +216,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     const { fullUpgrade, allowShrinkwrapUpdates, variant } = this.options;
-
+    const { rushPnpmContext } = this.options;
     const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
+
     let previousLayout: IInstalledLayout | undefined;
     if (
       this.rushConfiguration.isPnpm &&
@@ -240,12 +288,25 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     // Check inputs that can change without changing the dependency specifiers in package.json.
+    const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
+    const patchRefresh: FlagFile = getPnpmPatchRefreshFlag(subspace.getSubspaceTempFolderPath(), variant);
+    this.#pendingPatchRefresh = (await FileSystem.existsAsync(patchRefresh.path)) ? patchRefresh : undefined;
+    // A local retry marker can be missing in a new checkout or left behind after a branch switch.
+    // For v9 lockfiles the selected lockfile itself is authoritative.
+    const patchesChanged: boolean =
+      pnpmMajor >= 9 && shrinkwrapFile
+        ? shrinkwrapFile.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions)
+        : !!this.#pendingPatchRefresh;
+    if (patchesChanged) {
+      shrinkwrapWarnings.push('The lockfile still needs to be refreshed after a PNPM patch change.');
+      shrinkwrapIsUpToDate = false;
+    }
     const repoState: RepoStateFile = subspace.getRepoState();
     const catalogsHash: string | undefined = subspace.getPnpmCatalogsHash();
     // Variants share repo-state.json, but each has its own lockfile.
     const catalogsChanged: boolean =
       repoState.pnpmCatalogsHash !== catalogsHash ||
-      !!shrinkwrapFile?.hasOutdatedCatalogs(getEffectivePnpmCatalogs(subspace, this.rushConfiguration));
+      !!shrinkwrapFile?.hasOutdatedCatalogs(pnpmOptions.globalCatalogs);
     if (!repoState.isValid) {
       shrinkwrapWarnings.push(
         `The ${RushConstants.repoStateFilename} file is invalid. There may be a merge conflict marker in the file.`
@@ -571,9 +632,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       shrinkwrapIsUpToDate = false;
     }
 
-    // Write the common package.json using the "pnpm" field derived above.
-    await InstallHelpers.generateCommonPackageJsonAsync(subspace, undefined, pnpmSettings);
-
     if (EnvironmentConfiguration.enablePnpmGlobalVirtualStore) {
       const globalVirtualStoreWarning: string | undefined = validateGlobalVirtualStoreOptionsAndGetWarning({
         pnpmVersion: this.rushConfiguration.packageManagerToolVersion,
@@ -590,10 +648,27 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       workspaceFile.enableGlobalVirtualStore = true;
     }
 
-    // The pnpm-workspace.yaml settings were already populated by resolvePnpmSettings, and the
-    // workspace packages were added in the loop above. Save the generated workspace file. Don't
-    // update the file timestamp unless the content has changed, since "rush install" considers it.
-    await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
+    // Write the common package.json using the "pnpm" field derived above.
+    const writeInputsAsync = async (getFilePath: (name: string) => string): Promise<void> => {
+      await InstallHelpers.generateCommonPackageJsonAsync(
+        subspace,
+        undefined,
+        pnpmSettings,
+        getFilePath(FileConstants.PackageJson)
+      );
+      // The pnpm-workspace.yaml settings were already populated by resolvePnpmSettings, and the
+      // workspace packages were added in the loop above. Save the generated workspace file. Don't
+      // update the file timestamp unless the content has changed, since "rush install" considers it.
+      await pnpmSettings.workspaceFile.saveAsync(getFilePath(RushConstants.pnpmWorkspaceFileName), {
+        onlyIfChanged: true
+      });
+    };
+    if (rushPnpmContext) {
+      // A rush-pnpm command owns its own record, and an unlocked install refuses to run with one.
+      await writeInputsAsync((name) => `${subspace.getSubspaceTempFolderPath()}/${name}`);
+    } else {
+      await publishRegeneratedInputsAsync(subspace.getSubspaceTempFolderPath(), writeInputsAsync);
+    }
 
     if (shrinkwrapFile) {
       const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
@@ -632,6 +707,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
     }
 
+    if (this.#recoversInterruptedCommand) {
+      await recoverPendingBuildsBeforeInstallAsync(subspace, pnpmOptions);
+    }
+
     this.#validatedEnvironment = undefined;
     this.#filteredInstallAsync = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
@@ -639,7 +718,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (
       allowShrinkwrapUpdates &&
       pnpmMajor >= 9 &&
-      (catalogsChanged ||
+      (patchesChanged ||
+        catalogsChanged ||
         injectedInputsChanged ||
         // Every stale update needs PNPM to rewrite the lockfile. Otherwise, the temporary copy of the
         // committed lockfile passes the missing-output check and Rush keeps the stale lockfile.
@@ -788,6 +868,25 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     return Utilities.isFileTimestampCurrentAsync(lastModifiedDate, potentiallyChangedFiles);
   }
 
+  #recycleNodeModulesFolder(folder: string): void {
+    // A clean install must not discard unsaved "rush-pnpm patch" edits, which PNPM keeps here.
+    if (FileSystem.exists(`${folder}/${PNPM_PATCH_EDITS_FOLDER_NAME}`)) {
+      Utilities.createFolderWithRetry(this.installRecycler.recyclerFolder);
+      Utilities.retryUntilTimeout(
+        () => this.installRecycler.moveAllItemsInFolder(folder, [PNPM_PATCH_EDITS_FOLDER_NAME]),
+        7 * 1000,
+        (e) =>
+          new Error(
+            `Error: ${e}\nOften this is caused by a file lock from a process like the virus scanner.`
+          ),
+        'recycleFolder'
+      );
+    } else {
+      this.installRecycler.moveFolder(folder);
+      Utilities.createFolderWithRetry(folder);
+    }
+  }
+
   async #preparePnpmInstallAsync(
     options: IInstallManagerOptions,
     packageManagerEnv: NodeJS.ProcessEnv
@@ -892,13 +991,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             checkLockfile?.();
             if (this.rushConfiguration.isPnpm && recycleOnRetry) {
               this._terminal.writeWarningLine(`Deleting the "node_modules" folder`);
-              this.installRecycler.moveFolder(commonNodeModulesFolder);
-
               // Leave the pnpm-store as is for the retry. This ensures that packages that have already
               // been downloaded need not be downloaded again, thereby potentially increasing the chances
               // of a subsequent successful install.
-
-              Utilities.createFolderWithRetry(commonNodeModulesFolder);
+              this.#recycleNodeModulesFolder(commonNodeModulesFolder);
             }
           }
         );
@@ -969,8 +1065,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (cleanInstall && FileSystem.exists(commonNodeModulesFolder)) {
       // eslint-disable-next-line no-console
       console.log('Deleting files from ' + commonNodeModulesFolder);
-      this.installRecycler.moveFolder(commonNodeModulesFolder);
-      Utilities.createFolderWithRetry(commonNodeModulesFolder);
+      this.#recycleNodeModulesFolder(commonNodeModulesFolder);
     }
 
     await installAsync();
