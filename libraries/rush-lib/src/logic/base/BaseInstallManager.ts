@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, unlink } from 'node:fs/promises';
+import { copyFile, readFile, rename, stat, unlink, utimes } from 'node:fs/promises';
 
 import * as semver from 'semver';
 import {
@@ -73,6 +73,8 @@ const pnpmStateDirParameter: string = '--config.stateDir';
 
 const gitLfsHooks: ReadonlySet<string> = new Set(['post-checkout', 'post-commit', 'post-merge', 'pre-push']);
 
+export type InstallValidator = (restoredFlag: Partial<ILastInstallFlagJson> | undefined) => Promise<void>;
+
 /**
  * PNPM 12 writes the same lockfile for the same dependency graph, and it leaves an up-to-date lockfile
  * unchanged unless it resolves dependencies again. When it changes the lockfile, the resolution changed.
@@ -98,6 +100,7 @@ export abstract class BaseInstallManager {
   readonly #commonTempLinkFlag: FlagFile;
   #npmSetupValidated: boolean = false;
   #syncNpmrcAlreadyCalled: boolean = false;
+  #previousPnpmfileSettings: Buffer | undefined;
 
   protected readonly _terminal: ITerminal;
 
@@ -182,7 +185,8 @@ export abstract class BaseInstallManager {
       npmrcHash,
       projectImpactGraphIsUpToDate,
       variantIsUpToDate,
-      finishPreparationAsync
+      validateBeforeInstallAsync,
+      hasShrinkwrap
     } = await this.prepareAsync(subspace, variant, projectImpactGraphGenerator);
 
     if (this.options.checkOnly) {
@@ -201,8 +205,9 @@ export abstract class BaseInstallManager {
       // Older Rush versions marked installs current even when PNPM resolved different peer variants.
       ...(isPnpmLockfileDeterministic(this.rushConfiguration) && { pnpmLockfileTrackingVersion: '1' })
     });
-    if (this.rushConfiguration.subspacesFeatureEnabled && this.rushConfiguration.variants.size > 0) {
-      // A partial or interrupted install can leave different variants installed in different subspaces.
+    if (this.rushConfiguration.subspacesFeatureEnabled) {
+      // Even after the last variant is removed, an unselected subspace may still have a legacy
+      // flag from a named install. Only an explicit null identifies a default installation.
       commonTempInstallFlag.mergeFromObject({ variant: variant ?? null });
     }
     if (isFilteredInstall && selectedProjects) {
@@ -227,10 +232,6 @@ export abstract class BaseInstallManager {
     }));
 
     const hotlinkManager: HotlinkManager = HotlinkManager.loadFromRushConfiguration(this.rushConfiguration);
-    const wasNodeModulesModifiedOutsideInstallation: boolean = await hotlinkManager.purgeLinksAsync(
-      this._terminal,
-      subspace.subspaceName
-    );
 
     // Allow us to defer the file read until we need it
     const canSkipInstallAsync: () => Promise<boolean> = async () => {
@@ -243,7 +244,7 @@ export abstract class BaseInstallManager {
     if (
       resolutionOnly ||
       cleanInstall ||
-      wasNodeModulesModifiedOutsideInstallation ||
+      hotlinkManager.hasAnyHotlinksInSubspace(subspace.subspaceName) ||
       !variantIsUpToDate ||
       !shrinkwrapIsUpToDate ||
       !(await canSkipInstallAsync()) ||
@@ -270,33 +271,67 @@ export abstract class BaseInstallManager {
         }
       }
 
-      if (finishPreparationAsync) {
-        // A plugin can change the package manager configuration. Recheck it before replacing any
-        // lockfiles, switching the installed variant, or clearing the previous install marker.
-        await this.options.beforeInstallAsync?.(subspace);
-        await finishPreparationAsync();
+      const { beforeInstallAsync } = this.options;
+      const validateAsync: InstallValidator | undefined = resolutionOnly
+        ? () => this.installAsync(false, subspace)
+        : validateBeforeInstallAsync;
+      const bridgedFolders: ReadonlyMap<string, string | undefined> | undefined =
+        validateAsync && beforeInstallAsync && !resolutionOnly
+          ? hotlinkManager.captureBridgedFolders(subspace.subspaceName)
+          : undefined;
+      if (validateAsync) {
+        // The hook and PNPM must see the requested lockfiles, but only a real installation
+        // that passes validation may keep them.
+        await this.#withProvisionalShrinkwrapsAsync(
+          subspace,
+          hasShrinkwrap,
+          commonTempInstallFlag,
+          validateAsync
+        );
+        if (resolutionOnly) {
+          return;
+        }
+      } else {
+        // A failed sync must not leave a success flag for an incomplete installation.
+        await this.#clearFlagsAsync(commonTempInstallFlag);
+        this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
+      }
+      if (validateAsync || (cleanInstall && this.rushConfiguration.isPnpm)) {
+        // Discard only our backups, including any left by an interrupted diagnostic.
+        await Promise.all(
+          this.#getProvisionalFiles(subspace, commonTempInstallFlag).map((file) =>
+            FileSystem.deleteFileAsync(`${file}.rush-backup`)
+          )
+        );
+      }
+      await this.#publishInstallStateAsync(subspace, hasShrinkwrap);
+
+      // A preflight must accept the installation before Rush purges hotlinks. Without one, purge
+      // before the hook so that it can restore packages at the same paths.
+      await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName, bridgedFolders);
+      if (!validateAsync && beforeInstallAsync) {
+        try {
+          await beforeInstallAsync(subspace);
+          if (!hasShrinkwrap && this.rushConfiguration.isPnpm) {
+            // A full update must resolve from scratch, even if the hook restored cached lockfiles.
+            FileSystem.deleteFile(subspace.getTempShrinkwrapFilename());
+            this.#deleteInstalledPnpmLockfile(subspace);
+          }
+        } finally {
+          await this.#clearFlagsAsync(commonTempInstallFlag);
+        }
       }
 
-      if (!resolutionOnly) {
-        // Delete the successful install file to indicate the install transaction has started
-        await commonTempInstallFlag.clearAsync();
-
-        // Since we're going to be tampering with common/node_modules, delete the "rush link" flag file if it exists;
-        // this ensures that a full "rush link" is required next time
-        await this.#commonTempLinkFlag.clearAsync();
-      }
-
-      // Give plugins an opportunity to act before invoking the installation process
-      if (!finishPreparationAsync && this.options.beforeInstallAsync !== undefined) {
-        await this.options.beforeInstallAsync(subspace);
-      }
-
-      await Promise.all([
-        // Perform the actual install
+      // A failed graph write must not release the repository lock while PNPM is still running.
+      const results: PromiseSettledResult<void>[] = await Promise.allSettled([
         this.installAsync(cleanInstall, subspace),
-        // If allowed, generate the project impact graph
         allowShrinkwrapUpdates ? projectImpactGraphGenerator?.generateAsync() : undefined
       ]);
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          throw result.reason;
+        }
+      }
 
       shouldCreateInstallFlag = await this.saveShrinkwrapAfterInstallAsync(
         subspace,
@@ -316,10 +351,29 @@ export abstract class BaseInstallManager {
         }
       }
     } else {
+      this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
+      await this.#publishInstallStateAsync(subspace, hasShrinkwrap);
       // eslint-disable-next-line no-console
       console.log('Installation is already up-to-date.');
     }
 
+    await this.#preparePnpmSyncAsync(subspace);
+    await this.postInstallAsync(subspace);
+
+    if (shouldCreateInstallFlag) {
+      await commonTempInstallFlag.createAsync();
+    }
+
+    // Give plugins an opportunity to act after a successful install
+    if (this.options.afterInstallAsync !== undefined) {
+      await this.options.afterInstallAsync(subspace);
+    }
+
+    // eslint-disable-next-line no-console
+    console.log('');
+  }
+
+  async #preparePnpmSyncAsync(subspace: Subspace): Promise<void> {
     const { configuration: experiments } = this.rushConfiguration.experimentsConfiguration;
     // if usePnpmSyncForInjectedDependencies is true
     // the pnpm-sync will generate the pnpm-sync.json based on lockfile
@@ -409,22 +463,6 @@ export abstract class BaseInstallManager {
         }
       }
     }
-
-    // Perform any post-install work the install manager requires
-    await this.postInstallAsync(subspace);
-
-    if (!resolutionOnly && shouldCreateInstallFlag) {
-      // Create the marker file to indicate a successful install
-      await commonTempInstallFlag.createAsync();
-    }
-
-    // Give plugins an opportunity to act after a successful install
-    if (this.options.afterInstallAsync !== undefined) {
-      await this.options.afterInstallAsync(subspace);
-    }
-
-    // eslint-disable-next-line no-console
-    console.log('');
   }
 
   protected abstract prepareCommonTempAsync(
@@ -434,7 +472,7 @@ export abstract class BaseInstallManager {
   ): Promise<{
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
-    validateAfterHookAsync?: () => Promise<void>;
+    validateBeforeInstallAsync?: InstallValidator;
   }>;
 
   protected abstract installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void>;
@@ -489,7 +527,8 @@ export abstract class BaseInstallManager {
     npmrcHash: string | undefined;
     projectImpactGraphIsUpToDate: boolean;
     variantIsUpToDate: boolean;
-    finishPreparationAsync?: () => Promise<void>;
+    validateBeforeInstallAsync?: InstallValidator;
+    hasShrinkwrap: boolean;
   }> {
     const terminal: ITerminal = this._terminal;
     const { allowShrinkwrapUpdates } = this.options;
@@ -682,6 +721,15 @@ export abstract class BaseInstallManager {
     // Shim support for pnpmfile in.
     // Additionally when in workspaces, the shim implements support for common versions.
     if (this.rushConfiguration.isPnpm) {
+      // A rollback must not leave the requested variant's preferred versions and pnpmfile for rush-pnpm.
+      try {
+        this.#previousPnpmfileSettings = await readFile(this.#getPnpmfileSettingsPath(subspace));
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
+        }
+      }
+
       await PnpmfileConfiguration.writeCommonTempPnpmfileShimAsync(
         this.rushConfiguration,
         subspace.getSubspaceTempFolderPath(),
@@ -703,7 +751,7 @@ export abstract class BaseInstallManager {
       this.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText),
       projectImpactGraphGenerator?.validateAsync()
     ]);
-    const { shrinkwrapWarnings, validateAfterHookAsync } = preparation;
+    const { shrinkwrapWarnings, validateBeforeInstallAsync } = preparation;
     const shrinkwrapIsUpToDate: boolean = preparation.shrinkwrapIsUpToDate && !this.options.recheckShrinkwrap;
 
     // Write out the reported warnings
@@ -748,55 +796,54 @@ export abstract class BaseInstallManager {
       throw new AlreadyReportedError();
     }
 
-    let variantIsUpToDate: boolean = false;
-    let finishPreparationAsync: (() => Promise<void>) | undefined;
-    if (!this.options.checkOnly) {
-      if (validateAfterHookAsync) {
-        // A stale lockfile already requires installation, regardless of the current variant.
-        finishPreparationAsync = async () => {
-          await validateAfterHookAsync();
-          await this.#syncInstallStateAsync(subspace, variant, shrinkwrapFile);
-        };
-      } else {
-        variantIsUpToDate = await this.#syncInstallStateAsync(subspace, variant, shrinkwrapFile);
-      }
-    }
-
     return {
       shrinkwrapIsUpToDate,
       npmrcHash,
       projectImpactGraphIsUpToDate,
-      variantIsUpToDate,
-      finishPreparationAsync
+      variantIsUpToDate: !this.options.checkOnly && (await this.#isInstalledVariantCurrentAsync(variant)),
+      validateBeforeInstallAsync,
+      hasShrinkwrap: !!shrinkwrapFile
     };
   }
 
-  async #syncInstallStateAsync(
-    subspace: Subspace,
-    variant: string | undefined,
-    shrinkwrapFile: BaseShrinkwrapFile | undefined
-  ): Promise<boolean> {
-    this.#syncTempShrinkwrap(subspace, variant, shrinkwrapFile);
+  async #isInstalledVariantCurrentAsync(variant: string | undefined): Promise<boolean> {
     if (this.options.skipVariantUpdate) {
       // The subspace's last-install flag checks its own variant.
       return true;
     }
+    try {
+      const { variant: installedVariant }: ICurrentVariantJson = await JsonFile.loadAsync(
+        this.rushConfiguration.currentVariantJsonFilePath
+      );
+      return installedVariant === (variant ?? null);
+    } catch {
+      return false;
+    }
+  }
+
+  async #publishInstallStateAsync(subspace: Subspace, hasShrinkwrap: boolean): Promise<void> {
+    if (!hasShrinkwrap && this.rushConfiguration.isPnpm) {
+      // Only remove it once validation has passed.
+      this.#deleteInstalledPnpmLockfile(subspace);
+    }
+    if (this.options.skipVariantUpdate) {
+      return;
+    }
 
     // Bulk scripts use this file to select the installed lockfile.
+    const { variant } = this.options;
     const currentVariantJson: ICurrentVariantJson = { variant: variant ?? null };
-    const variantIsUpToDate: boolean = !(await JsonFile.saveAsync(
+    const variantChanged: boolean = await JsonFile.saveAsync(
       currentVariantJson,
       this.rushConfiguration.currentVariantJsonFilePath,
       { onlyIfChanged: true }
-    ));
+    );
     this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
 
-    if (!variantIsUpToDate && !variant && this.rushConfiguration.variants.size > 0) {
+    if (variantChanged && !variant && this.rushConfiguration.variants.size > 0) {
       this._terminal.writeLine();
       this._terminal.writeLine(Colorize.bold('Using the default variant for installation.'));
     }
-
-    return variantIsUpToDate;
   }
 
   /**
@@ -1411,32 +1458,119 @@ ${gitLfsHookHandling}
     return false;
   }
 
-  #syncTempShrinkwrap(
-    subspace: Subspace,
-    variant: string | undefined,
-    shrinkwrapFile: BaseShrinkwrapFile | undefined
-  ): void {
-    const committedShrinkwrapFileName: string = subspace.getCommittedShrinkwrapFilePath(variant);
-    if (shrinkwrapFile) {
+  #syncTempShrinkwrap(subspace: Subspace, hasShrinkwrap: boolean): void {
+    if (hasShrinkwrap) {
+      const committedShrinkwrapFileName: string = subspace.getCommittedShrinkwrapFilePath(
+        this.options.variant
+      );
       Utilities.syncFile(committedShrinkwrapFileName, subspace.getTempShrinkwrapFilename());
-      Utilities.syncFile(committedShrinkwrapFileName, subspace.getTempShrinkwrapPreinstallFilename());
+      Utilities.syncFile(committedShrinkwrapFileName, subspace.getTempShrinkwrapPreinstallFilePath());
     } else {
-      // Otherwise delete the temporary file
       FileSystem.deleteFile(subspace.getTempShrinkwrapFilename());
+    }
+  }
 
-      if (this.rushConfiguration.isPnpm) {
-        // Workaround for https://github.com/pnpm/pnpm/issues/1890
-        //
-        // When "rush update --full" is run, Rush deletes "common/temp/pnpm-lock.yaml"
-        // so that a new lockfile will be generated. However "pnpm install" by design will try to recover
-        // "pnpm-lock.yaml" from "common/temp/node_modules/.pnpm/lock.yaml", which may prevent a full upgrade.
-        // Deleting both files ensures that a new lockfile will always be generated.
-        const pnpmPackageManager: PnpmPackageManager = this.rushConfiguration
-          .packageManagerWrapper as PnpmPackageManager;
+  async #clearFlagsAsync(installFlag: LastInstallFlag): Promise<void> {
+    await installFlag.clearAsync();
+    await this.#commonTempLinkFlag.clearAsync();
+  }
 
-        FileSystem.deleteFile(
-          path.join(subspace.getSubspaceTempFolderPath(), pnpmPackageManager.internalShrinkwrapRelativePath)
-        );
+  #getPnpmfileSettingsPath(subspace: Subspace): string {
+    return path.join(subspace.getSubspaceTempFolderPath(), 'pnpmfileSettings.json');
+  }
+
+  #deleteInstalledPnpmLockfile(subspace: Subspace): void {
+    // PNPM may recover a missing wanted lockfile from the installed one, defeating `update --full`.
+    // See https://github.com/pnpm/pnpm/issues/1890.
+    const pnpmPackageManager: PnpmPackageManager = this.rushConfiguration
+      .packageManagerWrapper as PnpmPackageManager;
+    FileSystem.deleteFile(
+      path.join(subspace.getSubspaceTempFolderPath(), pnpmPackageManager.internalShrinkwrapRelativePath)
+    );
+  }
+
+  #getProvisionalFiles(subspace: Subspace, installFlag: LastInstallFlag): string[] {
+    // Invalidate success first. A crash or failed rollback must not let a later install skip
+    // or "rush link" compute fingerprints from the diagnostic variant's lockfile.
+    return [
+      installFlag.path,
+      this.#commonTempLinkFlag.path,
+      subspace.getTempShrinkwrapFilename(),
+      subspace.getTempShrinkwrapPreinstallFilePath()
+    ];
+  }
+
+  async #withProvisionalShrinkwrapsAsync(
+    subspace: Subspace,
+    hasShrinkwrap: boolean,
+    installFlag: LastInstallFlag,
+    validateAsync: InstallValidator
+  ): Promise<void> {
+    const backups: Map<string, string | undefined> = new Map();
+    let keepChanges: boolean = false;
+    let hookStarted: boolean = false;
+    try {
+      const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
+      for (const file of this.#getProvisionalFiles(subspace, installFlag)) {
+        // Preserve the exact content and timestamp, even after a filtered install.
+        const backup: string = `${file}.rush-backup`;
+        try {
+          if (!hasShrinkwrap && file === preinstall) {
+            // A full update keeps the previous preinstall lockfile, so the hook must still see it.
+            const { atime, mtime } = await stat(file);
+            await copyFile(file, backup);
+            await utimes(backup, atime, mtime);
+          } else {
+            await rename(file, backup);
+          }
+          backups.set(file, backup);
+        } catch (error) {
+          if (!FileSystem.isNotExistError(error)) {
+            throw error;
+          }
+          backups.set(file, undefined);
+        }
+      }
+      this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
+      let restoredFlag: Partial<ILastInstallFlagJson> | undefined;
+      if (this.options.beforeInstallAsync) {
+        hookStarted = true;
+        try {
+          await this.options.beforeInstallAsync(subspace);
+          if (!hasShrinkwrap) {
+            // A full update must resolve from scratch, even if the hook restored a cached lockfile.
+            await FileSystem.deleteFileAsync(subspace.getTempShrinkwrapFilename());
+          }
+          // PNPM 10 and early PNPM 11 releases record the global store setting only in Rush's install flag.
+          restoredFlag = await installFlag.tryLoadStateAsync();
+        } finally {
+          await this.#clearFlagsAsync(installFlag);
+        }
+      }
+      await validateAsync(restoredFlag);
+      keepChanges = !this.options.resolutionOnly;
+    } finally {
+      if (!keepChanges) {
+        // Without a previous installation, there are no shim settings to restore.
+        if (this.#previousPnpmfileSettings) {
+          await FileSystem.writeFileAsync(
+            this.#getPnpmfileSettingsPath(subspace),
+            this.#previousPnpmfileSettings
+          );
+        }
+        // Restore in reverse order so neither flag is published until both files are back.
+        for (const [file, backup] of Array.from(backups).reverse()) {
+          if (!backup) {
+            await FileSystem.deleteFileAsync(file);
+            continue;
+          }
+          // A hook can edit a nested package without changing any parent directory's timestamp.
+          if (hookStarted && (file === installFlag.path || file === this.#commonTempLinkFlag.path)) {
+            await FileSystem.deleteFileAsync(backup);
+            continue;
+          }
+          await rename(backup, file);
+        }
       }
     }
   }

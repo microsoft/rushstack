@@ -2,7 +2,9 @@
 // See LICENSE in the project root for license information.
 
 import type { CommandLineFlagParameter } from '@rushstack/ts-command-line';
+import { FileSystem } from '@rushstack/node-core-library';
 
+import { LastInstallFlag } from '../../api/LastInstallFlag';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
 import type { BaseLinkManager } from '../../logic/base/BaseLinkManager';
 import { BaseRushAction } from './BaseRushAction';
@@ -32,6 +34,15 @@ export class LinkAction extends BaseRushAction {
   }
 
   protected async runAsync(): Promise<void> {
+    const { isPnpm, pnpmOptions, defaultSubspace } = this.rushConfiguration;
+    if (isPnpm && !pnpmOptions.useWorkspaces) {
+      // Only standalone linking needs this check. During installation the link manager runs
+      // before Rush can record success, but already has the newly installed lockfile.
+      const flag: LastInstallFlag = new LastInstallFlag(defaultSubspace.getSubspaceTempFolderPath());
+      if (!(await FileSystem.existsAsync(flag.path))) {
+        throw new Error('Cannot link without a completed PNPM installation. Run "rush install" first.');
+      }
+    }
     const linkManagerFactoryModule: typeof import('../../logic/LinkManagerFactory') = await import(
       /* webpackChunkName: 'LinkManagerFactory' */
       '../../logic/LinkManagerFactory'

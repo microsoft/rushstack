@@ -5,7 +5,11 @@ import * as path from 'node:path';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
-import { checkExternalVirtualStoreLayoutAsync } from '../checkExternalVirtualStoreLayout';
+import type { ILastInstallFlagJson } from '../../../api/LastInstallFlag';
+import {
+  checkExternalVirtualStoreLayoutAsync,
+  readIsolatedPnpmLayoutAsync
+} from '../checkExternalVirtualStoreLayout';
 
 describe(checkExternalVirtualStoreLayoutAsync.name, () => {
   const root: string = path.resolve(__dirname, '../../../../temp/test/external-virtual-store');
@@ -87,6 +91,65 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
     await JsonFile.saveAsync({ settings: { enableGlobalVirtualStore: false } }, workspaceState);
     await expect(checkAsync(120, '../external')).rejects.toThrow(/virtualStoreDirMaxLength from 60 to 120/);
   });
+
+  it.each(['9.15.9', '10.11.0', '11.0.5', '12.24.0'])(
+    'recognizes a private store at the default global links path on PNPM %s',
+    async (version) => {
+      await JsonFile.saveAsync(
+        {
+          nodeLinker: 'isolated',
+          packageManager: `pnpm@${version}`,
+          storeDir: '../../external',
+          virtualStoreDir: '../../external/links',
+          virtualStoreDirMaxLength: 60
+        },
+        manifest
+      );
+      if (version === '11.0.5' || version === '12.24.0') {
+        // PNPM 12 omits enableGlobalVirtualStore when it is off, and early PNPM 11 releases always omit it.
+        await JsonFile.saveAsync({ settings: {} }, workspaceState);
+      }
+      await FileSystem.ensureFolderAsync(path.join(store, 'links', 'old-package'));
+      await expect(checkAsync(120, '../external/links')).rejects.toThrow(/virtualStoreDirMaxLength/);
+    }
+  );
+
+  it.each<[string, string, Record<string, unknown>, boolean]>([
+    ['10.27.0', 'a matching global', {}, true],
+    ['10.27.0', 'a matching private', { pnpmGlobalVirtualStore: false }, false],
+    ['10.27.0', 'another package manager', { packageManager: 'npm' }, false],
+    ['10.27.0', 'another PNPM version', { packageManagerVersion: '10.26.0' }, false],
+    ['10.27.0', 'a non-string version', { packageManagerVersion: 10 }, false],
+    // Early PNPM 11 releases omit enableGlobalVirtualStore from their workspace state.
+    ['11.0.5', 'a matching global', {}, true],
+    ['11.0.5', 'a matching private', { pnpmGlobalVirtualStore: false }, false]
+  ])(
+    'classifies a PNPM %s virtual store in the default global location using %s install flag',
+    async (version, description, overrides, isGlobal) => {
+      await JsonFile.saveAsync(
+        {
+          nodeLinker: 'isolated',
+          packageManager: `pnpm@${version}`,
+          storeDir: '../../external',
+          virtualStoreDir: '../../external/links',
+          virtualStoreDirMaxLength: 60
+        },
+        manifest
+      );
+      await JsonFile.saveAsync({ settings: {} }, workspaceState);
+      const layout = await readIsolatedPnpmLayoutAsync(workspace, {
+        packageManager: 'pnpm',
+        packageManagerVersion: version,
+        pnpmGlobalVirtualStore: true,
+        ...overrides
+      } as Partial<ILastInstallFlagJson>);
+      if (isGlobal) {
+        expect(layout).toBeUndefined();
+      } else {
+        expect(layout).toMatchObject({ virtualStoreDir: path.join(store, 'links'), isExternal: true });
+      }
+    }
+  );
 
   it('recognizes the fixed PNPM 8 limit without guessing for an unknown installation', async () => {
     const layout = { nodeLinker: 'isolated', virtualStoreDir: '../../external' };

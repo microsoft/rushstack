@@ -100,8 +100,9 @@ export class InstallAction extends BaseInstallAction {
         (await this._selectionParameters?.getPnpmFilterArgumentValuesAsync(this.terminal)) ?? [],
       checkOnly: this.#checkOnlyParameter.value,
       resolutionOnly: this.#resolutionOnlyParameter?.value,
-      beforeInstallAsync: (subspace: Subspace) =>
-        this.rushSession.hooks.beforeInstall.promise(this, subspace, variant),
+      beforeInstallAsync: this.rushSession.hooks.beforeInstall.isUsed()
+        ? (subspace: Subspace) => this.rushSession.hooks.beforeInstall.promise(this, subspace, variant)
+        : undefined,
       afterInstallAsync: (subspace: Subspace) =>
         this.rushSession.hooks.afterInstall.promise(this, subspace, variant),
       terminal: this.terminal

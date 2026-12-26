@@ -75,17 +75,15 @@ class LifecycleInstallManager extends WorkspaceInstallManager {
   public cleanInstalls: boolean[] = [];
   public nextShrinkwrap: string = '';
 
-  protected override async prepareAsync(subspace: Subspace): Promise<{
+  protected override async prepareAsync(): Promise<{
     shrinkwrapIsUpToDate: boolean;
     npmrcHash: string | undefined;
     projectImpactGraphIsUpToDate: boolean;
     variantIsUpToDate: boolean;
+    hasShrinkwrap: boolean;
   }> {
-    await FileSystem.copyFileAsync({
-      sourcePath: subspace.getCommittedShrinkwrapFilePath(undefined),
-      destinationPath: subspace.getTempShrinkwrapFilename()
-    });
     return {
+      hasShrinkwrap: true,
       shrinkwrapIsUpToDate: true,
       npmrcHash: undefined,
       projectImpactGraphIsUpToDate: true,
@@ -805,9 +803,13 @@ importers:
     'validates the new lockfile rather than the old lockfile when the new lockfile is insecure=%s',
     async (newIsInsecure) => {
       jest.restoreAllMocks();
-      const insecure: string = await FileSystem.readFileAsync(
-        `${__dirname}/../pnpm/test/yamlFiles/pnpm-lock-v9/sha1-integrity-non-exempted-package.yaml`
-      );
+      const insecure: string = `lockfileVersion: '9.0'
+packages:
+  graphql@16.13.1:
+    resolution: {integrity: sha1-KQzv7h3EqVCA2u7BOFut5Vqbl5o=}
+snapshots:
+  graphql@16.13.1: {}
+`;
       const secure: string = insecure.replace(/sha1-/g, 'sha512-');
       const operation: Promise<{ committedShrinkwrap: string; output: string; warnings: string }> =
         saveShrinkwrapAsync({
@@ -838,13 +840,15 @@ importers:
       injected?: boolean;
       closure?: boolean;
       pnpmVersion?: string;
+      resolutionOnly?: boolean;
     }
 
     function createManager({
       frozen = false,
       injected = false,
       closure = false,
-      pnpmVersion = '12.15.0'
+      pnpmVersion = '12.15.0',
+      resolutionOnly = false
     }: IFilteredInstallOptions = {}): TestWorkspaceInstallManager {
       const projects = ['app', 'lib'].map((name) => ({ packageName: name, projectFolder: name }));
       for (const { packageName } of projects) {
@@ -897,7 +901,8 @@ importers:
           networkConcurrency: undefined,
           collectLogFile: false,
           variant: undefined,
-          maxInstallAttempts: 2
+          maxInstallAttempts: 2,
+          resolutionOnly
         }
       );
     }
@@ -952,23 +957,31 @@ importers:
 
     it.each([
       { retried: 'validation', recycled: false },
-      { retried: 'installation', recycled: true }
-    ])('recycles node_modules only to retry the $retried', async ({ retried, recycled }) => {
-      jest.spyOn(console, 'error').mockImplementation(() => undefined);
-      const manager: TestWorkspaceInstallManager = createManager();
-      const installed: string = `${path.dirname(TEMP_SHRINKWRAP_PATH)}/node_modules/.modules.yaml`;
-      FileSystem.writeFile(installed, '{}', { ensureFolderExists: true });
-      let failed: boolean = false;
-      const run = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async ({ args }) => {
-        if (!failed && args.includes('--lockfile-only') === (retried === 'validation')) {
-          failed = true;
-          throw new Error('transient failure');
-        }
-      });
-      await manager.runAsync();
-      expect(run).toHaveBeenCalledTimes(3);
-      expect(FileSystem.exists(installed)).toBe(!recycled);
-    });
+      { retried: 'installation', recycled: true },
+      { retried: 'resolution', recycled: false, resolutionOnly: true, pnpmVersion: '10.27.0' }
+    ])(
+      'recycles node_modules only to retry the $retried',
+      async ({ retried, recycled, resolutionOnly, pnpmVersion }) => {
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const manager: TestWorkspaceInstallManager = createManager({ resolutionOnly, pnpmVersion });
+        const installed: string = `${path.dirname(TEMP_SHRINKWRAP_PATH)}/node_modules/.modules.yaml`;
+        FileSystem.writeFile(installed, '{}', { ensureFolderExists: true });
+        let failed: boolean = false;
+        const run = jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(async ({ args }) => {
+          if (!failed && args.includes('--lockfile-only') === (retried === 'validation')) {
+            failed = true;
+            throw new Error('transient failure');
+          }
+        });
+        await manager.runAsync();
+        // Only PNPM 12.15 and newer validate filtered installs separately.
+        expect(run).toHaveBeenCalledTimes(resolutionOnly ? 2 : 3);
+        expect(run.mock.calls.some(([{ args }]) => args.includes('--resolution-only'))).toBe(
+          !!resolutionOnly
+        );
+        expect(FileSystem.exists(installed)).toBe(!recycled);
+      }
+    );
 
     it.each([false, true])(
       'refuses lockfile drift before materialization or retry (retry=%s)',
@@ -994,7 +1007,24 @@ importers:
       description: 'full install marked current by a Rush version that did not check lockfile drift',
       installLockfile: RESOLVED_SHRINKWRAP,
       filtered: false,
-      legacyMarker: true,
+      legacyMarker: 'before lockfile tracking',
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'legacy subspace install after the last named variant was removed',
+      installLockfile: COMMITTED_SHRINKWRAP,
+      filtered: false,
+      legacyMarker: 'before variant tracking',
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'legacy subspace install and resolution-only checks',
+      installLockfile: COMMITTED_SHRINKWRAP,
+      filtered: false,
+      legacyMarker: 'before variant tracking',
+      resolutionOnly: true,
       markerExists: true,
       reruns: true
     },
@@ -1067,6 +1097,7 @@ importers:
       installLockfile,
       filtered,
       legacyMarker,
+      resolutionOnly,
       markerExists,
       reruns,
       installedVariant,
@@ -1084,12 +1115,14 @@ importers:
       await FileSystem.writeFileAsync(`${TEST_FOLDER}/common/config/rush/pnpm-config.json`, '{}');
       await FileSystem.writeFileAsync(`${path.dirname(TEMP_SHRINKWRAP_PATH)}/pnpm-workspace.yaml`, '');
       jest.spyOn(HotlinkManager, 'loadFromRushConfiguration').mockReturnValue({
+        hasAnyHotlinksInSubspace: () => false,
         purgeLinksAsync: () => Promise.resolve(false)
       } as unknown as HotlinkManager);
       const subspace: Subspace = {
         subspaceName: 'default',
         getSubspaceTempFolderPath: () => path.dirname(TEMP_SHRINKWRAP_PATH),
         getTempShrinkwrapFilename: () => TEMP_SHRINKWRAP_PATH,
+        getTempShrinkwrapPreinstallFilePath: () => `${TEST_FOLDER}/common/temp/pnpm-lock-preinstall.yaml`,
         getCommittedShrinkwrapFilePath: () => COMMITTED_SHRINKWRAP_PATH,
         getProjects: () => [{ projectFolder }],
         getCommonVersionsFilePath: () => `${TEST_FOLDER}/common/config/rush/common-versions.json`,
@@ -1106,9 +1139,14 @@ importers:
         commonRushConfigFolder: `${TEST_FOLDER}/common/config/rush`,
         rushConfigurationJson: { suppressRushIsPublicVersionCheck: true },
         experimentsConfiguration: { configuration: {} },
-        subspacesFeatureEnabled: !!(installedVariant || nextVariant),
+        subspacesFeatureEnabled: !!(
+          installedVariant ||
+          nextVariant ||
+          legacyMarker === 'before variant tracking'
+        ),
         subspaces: [subspace],
-        variants: new Set(['canary']),
+        currentVariantJsonFilePath: `${TEST_FOLDER}/common/temp/current-variants.json`,
+        variants: new Set(legacyMarker ? [] : ['canary']),
         shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)'
       } as unknown as RushConfiguration;
       const commonOptions = {
@@ -1128,7 +1166,11 @@ importers:
           { packageName: 'project', projectFolder, subspace } as RushConfigurationProject
         ])
       };
-      const createManager = (allowShrinkwrapUpdates: boolean, isFiltered: boolean): LifecycleInstallManager =>
+      const createManager = (
+        allowShrinkwrapUpdates: boolean,
+        isFiltered: boolean,
+        isResolutionOnly: boolean = false
+      ): LifecycleInstallManager =>
         new LifecycleInstallManager(
           rushConfiguration,
           {} as RushGlobalFolder,
@@ -1136,22 +1178,37 @@ importers:
           {
             ...commonOptions,
             allowShrinkwrapUpdates,
+            resolutionOnly: isResolutionOnly,
             variant: allowShrinkwrapUpdates ? nextVariant : installedVariant,
             pnpmFilterArgumentValues: isFiltered ? ['project'] : []
           }
         );
       if (legacyMarker) {
         await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, installLockfile);
-        await getCommonTempFlag(rushConfiguration, subspace, { npmrcHash: '<NO NPMRC>' }).createAsync();
+        await getCommonTempFlag(rushConfiguration, subspace, {
+          npmrcHash: '<NO NPMRC>',
+          ...(legacyMarker === 'before variant tracking' && { pnpmLockfileTrackingVersion: '1' })
+        }).createAsync();
       } else {
         const install: LifecycleInstallManager = createManager(false, filtered);
         install.nextShrinkwrap = installLockfile;
         await install.doInstallAsync();
         expect(install.installCount).toBe(1);
       }
-      expect(await FileSystem.existsAsync(`${path.dirname(TEMP_SHRINKWRAP_PATH)}/last-install.flag`)).toBe(
-        markerExists
-      );
+      const flagPath: string = `${path.dirname(TEMP_SHRINKWRAP_PATH)}/last-install.flag`;
+      expect(await FileSystem.existsAsync(flagPath)).toBe(markerExists);
+
+      if (resolutionOnly) {
+        // Resolution doesn't install packages, so it must keep them and leave the marker to a real install.
+        const flag: string = await FileSystem.readFileAsync(flagPath);
+        for (let i: number = 0; i < 2; i++) {
+          const check: LifecycleInstallManager = createManager(false, false, true);
+          check.nextShrinkwrap = installLockfile;
+          await check.doInstallAsync();
+          expect(check.cleanInstalls).toEqual([false]);
+        }
+        expect(await FileSystem.readFileAsync(flagPath)).toEqual(flag);
+      }
 
       const update: LifecycleInstallManager = createManager(true, false);
       update.nextShrinkwrap = RESOLVED_SHRINKWRAP;

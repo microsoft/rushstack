@@ -35,9 +35,7 @@ import { IS_WINDOWS } from '../../utilities/executionUtilities';
 const DEBUG: boolean = false;
 
 export class PnpmLinkManager extends BaseLinkManager {
-  readonly #pnpmVersion: semver.SemVer = new semver.SemVer(
-    this._rushConfiguration.packageManagerToolVersion
-  );
+  readonly #pnpmVersion: semver.SemVer = new semver.SemVer(this._rushConfiguration.packageManagerToolVersion);
 
   public override async createSymlinksForProjectsAsync(force: boolean): Promise<void> {
     const useWorkspaces: boolean =
@@ -122,8 +120,13 @@ export class PnpmLinkManager extends BaseLinkManager {
       unscopedTempProjectName
     );
 
+    // Link the dependencies that PNPM installed. A diagnostic run can rewrite the staged manifest
+    // while keeping the previous installation.
+    const installedPackageJsonFilename: string = path.join(installFolderName, FileConstants.PackageJson);
     const commonPackage: BasePackage = BasePackage.createVirtualTempPackage(
-      packageJsonFilename,
+      (await FileSystem.existsAsync(installedPackageJsonFilename))
+        ? installedPackageJsonFilename
+        : packageJsonFilename,
       installFolderName
     );
 
