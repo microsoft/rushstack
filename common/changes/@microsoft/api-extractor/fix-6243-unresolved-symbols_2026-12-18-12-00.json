@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/api-extractor",
+      "comment": "Report a new `ae-unresolved-name` message when a type refers to a name that the compiler cannot find, such as `NodeJS.Platform` when `@types/node` is missing from the \"types\" compiler option, instead of failing with \"Internal Error: Unable to follow symbol\".",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@microsoft/api-extractor",
+  "email": "226082140+benjibunbun@users.noreply.github.com"
+}
