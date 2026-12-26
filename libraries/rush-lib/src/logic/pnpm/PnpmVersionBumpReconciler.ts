@@ -133,16 +133,21 @@ export class PnpmVersionBumpReconciler {
         }
       }
       const native: IPnpmNativeLockfile = parsePnpmYaml(lockfileContents) as IPnpmNativeLockfile;
+      const majorVersion: number = Math.floor(Number(native.lockfileVersion));
+      const workspaceReferences: string[] = configuration.projects.flatMap((project) => {
+        const directory: string = path
+          .relative(subspace.getSubspaceTempFolderPath(), project.projectFolder)
+          .split(path.sep)
+          .join('/');
+        return [`file:${directory}`, `link:${directory}`];
+      });
       for (const [id, entry] of Object.entries(native.packages ?? {})) {
         if (entry.resolution?.directory !== undefined) {
           continue;
         }
         for (const peer of Object.keys(entry.peerDependencies ?? {})) {
-          if (!configuration.projectsByName.has(peer)) {
-            continue;
-          }
           const contexts: IPnpmNativePackageSnapshot[] =
-            Math.floor(Number(native.lockfileVersion)) >= 9
+            majorVersion >= 9
               ? Object.entries(native.snapshots ?? {})
                   .filter(([key]) => key === id || key.startsWith(`${id}(`))
                   .map(([, value]) => value)
@@ -151,7 +156,16 @@ export class PnpmVersionBumpReconciler {
             contexts.some((context) => {
               const reference: string | undefined =
                 context.dependencies?.[peer] ?? context.optionalDependencies?.[peer];
-              return reference !== undefined && /(^|@)(file|link):/.test(reference);
+              const target: string | undefined = reference?.replace(/^[^:]+@(?=(file|link):)/, '');
+              return (
+                target !== undefined &&
+                workspaceReferences.some(
+                  (candidate) =>
+                    target === candidate ||
+                    target.startsWith(`${candidate}(`) ||
+                    (majorVersion < 6 && target.startsWith(`${candidate}_`))
+                )
+              );
             })
           ) {
             throw this.#unsupported(
@@ -361,7 +375,7 @@ export class PnpmVersionBumpReconciler {
                     localPackages,
                     majorVersion
                   );
-            if (!version || !semver.satisfies(version, newRequirement)) {
+            if (!version || !this.#satisfiesPeer(version, newRequirement)) {
               throw this.#error(
                 `The locked "${peerName}" peer of "${packageId}" does not satisfy "${newRequirement}".`
               );
@@ -396,9 +410,14 @@ export class PnpmVersionBumpReconciler {
     }
 
     const written: IFileUpdate[] = [];
-    for (const update of updates) {
-      if ((await FileSystem.readFileAsync(update.filePath)) !== update.before) {
-        throw this.#error(`"${update.filePath}" changed while versions were being updated.`);
+    for (const snapshot of this.#subspaces) {
+      for (const [filePath, contents] of [
+        [snapshot.lockfilePath, snapshot.lockfileContents],
+        [snapshot.statePath, snapshot.stateContents]
+      ]) {
+        if ((await FileSystem.readFileAsync(filePath)) !== contents) {
+          throw this.#error(`"${filePath}" changed while versions were being updated.`);
+        }
       }
     }
     try {
@@ -428,6 +447,25 @@ export class PnpmVersionBumpReconciler {
 
   public async restoreVersionFilesAsync(files: Iterable<string>): Promise<void> {
     await this.#versionFiles.restoreAsync(files);
+  }
+
+  #satisfiesPeer(version: string, requirement: string): boolean {
+    const range: semver.Range = new semver.Range(requirement, { includePrerelease: true, loose: true });
+    const selected: semver.SemVer | null = semver.parse(version, range.options);
+    if (!selected) {
+      return false;
+    }
+    if (range.test(selected)) {
+      return true;
+    }
+    // PNPM retries peer comparisons using release-only version and comparator tuples.
+    const release: string = `${selected.major}.${selected.minor}.${selected.patch}`;
+    return range.set.some((comparators) =>
+      comparators.every(
+        ({ operator, semver: target }) =>
+          !target.version || semver.cmp(release, operator, `${target.major}.${target.minor}.${target.patch}`)
+      )
+    );
   }
 
   #updateImporter(
