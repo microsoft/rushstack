@@ -57,6 +57,7 @@
     "local-node-rig": "workspace:*"
   },
   "dependencies": {
+    "@jridgewell/sourcemap-codec": "~1.5.5",
     "@rushstack/lookup-by-path": "workspace:*",
     "@rushstack/node-core-library": "workspace:*",
     "@swc/core": "1.7.10",

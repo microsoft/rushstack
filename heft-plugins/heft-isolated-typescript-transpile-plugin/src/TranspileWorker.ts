@@ -10,15 +10,7 @@ import { transformFile } from '@swc/core/binding';
 import { Async } from '@rushstack/node-core-library/lib/Async';
 
 import type { IWorkerResult, ITransformTask, ITransformModulesRequestMessage } from './types';
-
-interface ISourceMap {
-  version: 3;
-  sources: string[];
-  sourcesContent?: string[];
-  sourceRoot?: string;
-  names: string[];
-  mappings: string;
-}
+import { rewriteSourceMap } from './rewriteSourceMap';
 
 const [buildFolderPath, concurrency] = process.argv.slice(-2);
 
@@ -81,9 +73,7 @@ const handleMessageAsync = async (message: ITransformModulesRequestMessage | fal
 
         if (mapFilePath && map) {
           code += `\n//# sourceMappingURL=./${basename(mapFilePath)}`;
-          const parsedMap: ISourceMap = JSON.parse(map);
-          parsedMap.sources[0] = relativeSrcFilePath;
-          map = JSON.stringify(parsedMap);
+          map = rewriteSourceMap(map, srcFilePath, relativeSrcFilePath);
           writeFileSync(`${buildFolderPath}/${mapFilePath}`, map, 'utf8');
         }
 

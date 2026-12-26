@@ -3327,6 +3327,9 @@ importers:
 
   ../../../heft-plugins/heft-isolated-typescript-transpile-plugin:
     dependencies:
+      '@jridgewell/sourcemap-codec':
+        specifier: ~1.5.5
+        version: 1.5.5
       '@rushstack/lookup-by-path':
         specifier: workspace:*
         version: link:../../libraries/lookup-by-path
