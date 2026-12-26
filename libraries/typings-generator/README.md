@@ -79,7 +79,9 @@ A separate generator can still emit `nested/diagram.svg.d.ts` for the ordinary U
 This supports file-specific import variants such as `./nested/diagram.svg.sized` without virtual input
 filenames or wildcard module declarations. Reads and parser arguments still refer to the real source,
 and declaration maps point back to it. The suffix must not contain path separators or characters
-that are invalid in Windows filenames. This option does not change discovery, batch or watch behavior.
+that are invalid in Windows filenames, including control characters. Unicode line separators U+2028
+and U+2029 are also rejected because they would break a declaration map's `sourceMappingURL` comment.
+This option does not change discovery, batch or watch behavior.
 
 ### `fileExtensions = [...]`
 

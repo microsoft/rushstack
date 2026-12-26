@@ -94,7 +94,7 @@ describe('TypingsGenerator filename suffix', () => {
     );
   });
 
-  it.each(['../escape', '\\other', '?sized', ':sized', '\n'])(
+  it.each(['../escape', '\\other', '?sized', ':sized', '\n', '\u2028.sized', '\u2029.sized'])(
     'rejects nonportable filename suffix %j before emission',
     (typingsFileSuffix) => {
       expect(

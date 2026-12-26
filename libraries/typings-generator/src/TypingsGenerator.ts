@@ -45,7 +45,7 @@ export interface ITypingsGeneratorBaseOptions {
    * Optional suffix appended to the source-relative input filename before `.d.ts`.
    * For example, `.sized` emits `nested/image.svg.sized.d.ts` for `nested/image.svg`.
    * The source-relative folder layout is unchanged. Path separators and characters that
-   * are invalid in Windows filenames are not allowed.
+   * are invalid in Windows filenames are not allowed, nor are Unicode line separators.
    *
    * @defaultValue An empty string.
    */
@@ -192,10 +192,12 @@ export class TypingsGenerator<TFileContents = string> {
     }
 
     if (
-      /[<>:"/\\|?*]/.test(typingsFileSuffix) ||
+      /[<>:"/\\|?*\u2028\u2029]/.test(typingsFileSuffix) ||
       [...typingsFileSuffix].some((char) => char.charCodeAt(0) < 32)
     ) {
-      throw new Error('typingsFileSuffix must not contain path separators or invalid filename characters');
+      throw new Error(
+        'typingsFileSuffix must not contain path separators, invalid filename characters, or line separators'
+      );
     }
 
     this.ignoredFileGlobs = globsToIgnore;
