@@ -55,6 +55,8 @@ export class PnpmLockfileEditor {
 
   public constructor(contents: string) {
     this.#contents = contents;
+    // js-yaml excludes an initial BOM from its listener positions.
+    const positionOffset: number = contents.startsWith('\uFEFF') ? 1 : 0;
     const stack: IYamlNode[] = [];
     let root: IYamlNode | undefined;
 
@@ -62,15 +64,15 @@ export class PnpmLockfileEditor {
       listener: (event, state) => {
         if (event === 'open') {
           stack.push({
-            start: state.position,
-            end: state.position,
+            start: state.position + positionOffset,
+            end: state.position + positionOffset,
             kind: undefined,
             value: undefined,
             children: []
           });
         } else {
           const node: IYamlNode = stack.pop()!;
-          node.end = state.position;
+          node.end = state.position + positionOffset;
           node.kind = state.kind ?? undefined;
           node.value = state.result;
           if (stack.length > 0) {
@@ -139,6 +141,9 @@ export class PnpmLockfileEditor {
     const scalar: string = original.slice(leading.length, original.length - trailing.length);
     if (/^[&*!]/.test(scalar)) {
       throw new Error(`Cannot safely edit an anchored or tagged lockfile scalar.`);
+    }
+    if (/^[>|]/.test(scalar)) {
+      throw new Error('Cannot safely edit a block-style lockfile scalar.');
     }
 
     const quote: "'" | '"' | undefined = scalar.startsWith("'")
