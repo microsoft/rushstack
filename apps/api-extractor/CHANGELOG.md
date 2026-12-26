@@ -1,6 +1,11 @@
 # Change Log - @microsoft/api-extractor
 
-This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+This log was last generated on Fri, 25 Dec 2026 01:20:36 GMT and should not be manually modified.
+
+## 7.61.3
+Fri, 25 Dec 2026 01:20:36 GMT
+
+_Version update only_
 
 ## 7.61.2
 Mon, 21 Dec 2026 01:01:45 GMT

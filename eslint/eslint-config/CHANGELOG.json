@@ -2,6 +2,18 @@
   "name": "@rushstack/eslint-config",
   "entries": [
     {
+      "version": "4.9.1",
+      "tag": "@rushstack/eslint-config_v4.9.1",
+      "date": "Fri, 25 Dec 2026 01:20:36 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/eslint-plugin\" to `0.25.0`"
+          }
+        ]
+      }
+    },
+    {
       "version": "4.9.0",
       "tag": "@rushstack/eslint-config_v4.9.0",
       "date": "Wed, 14 Oct 2026 00:20:26 GMT",

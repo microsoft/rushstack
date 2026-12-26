@@ -2,6 +2,26 @@
   "name": "@rushstack/credential-cache",
   "entries": [
     {
+      "version": "0.2.37",
+      "tag": "@rushstack/credential-cache_v0.2.37",
+      "date": "Fri, 25 Dec 2026 01:20:36 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fix an issue where a credential saved by another process could be lost if this process was waiting for the lock at the time."
+          }
+        ],
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.1`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.4`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.2.36",
       "tag": "@rushstack/credential-cache_v0.2.36",
       "date": "Mon, 21 Dec 2026 01:01:45 GMT",

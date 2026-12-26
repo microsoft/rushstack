@@ -2,6 +2,23 @@
   "name": "@rushstack/eslint-plugin",
   "entries": [
     {
+      "version": "0.25.0",
+      "tag": "@rushstack/eslint-plugin_v0.25.0",
+      "date": "Fri, 25 Dec 2026 01:20:36 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Allow `as const satisfies ...` initializers without an explicit variable type annotation in the `@rushstack/typedef-var` rule."
+          }
+        ],
+        "minor": [
+          {
+            "comment": "Add opt-in typedef-var checks for local variables, function-initialized variables and parameters, preserving existing defaults and Promise executor inference. Add no-parameter-destructuring so function-body bindings explicitly choose const or let, with an opt-in expression-bodied arrow exemption."
+          }
+        ]
+      }
+    },
+    {
       "version": "0.24.0",
       "tag": "@rushstack/eslint-plugin_v0.24.0",
       "date": "Wed, 14 Oct 2026 00:20:26 GMT",

@@ -1,6 +1,11 @@
 # Change Log - @rushstack/package-deps-hash
 
-This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+This log was last generated on Fri, 25 Dec 2026 01:20:36 GMT and should not be manually modified.
+
+## 4.8.7
+Fri, 25 Dec 2026 01:20:36 GMT
+
+_Version update only_
 
 ## 4.8.6
 Mon, 21 Dec 2026 01:01:45 GMT
