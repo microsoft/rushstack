@@ -3,7 +3,7 @@
 
 import * as path from 'node:path';
 
-import { JsonFile, Path } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { RushConfiguration } from '../RushConfiguration';
 import type { ApprovedPackagesPolicy } from '../ApprovedPackagesPolicy';
 import { RushConfigurationProject } from '../RushConfigurationProject';
@@ -55,6 +55,26 @@ describe(RushConfiguration.name, () => {
     expect(() => {
       RushConfiguration.loadFromConfigurationFile(rushFilename);
     }).toThrow('Unable to load rush-too-new.json because its RushVersion is 99.0.0');
+  });
+
+  it('loads when a staged PNPM approval disappears between listing and inspecting the config folder', () => {
+    const rushFilename: string = path.resolve(__dirname, 'repo', 'rush-pnpm.json');
+    const configFolder: string = path.resolve(__dirname, 'repo/common/config/rush');
+    const readNames = FileSystem.readFolderItemNames;
+    const listing = jest.spyOn(FileSystem, 'readFolderItemNames').mockImplementation((folder, options) => {
+      const names = readNames(folder, options);
+      // A concurrent rename has already removed the file that readdir returned.
+      if (Path.isEqual(folder, configFolder)) {
+        names.push('.pnpm-config-331f7d03-1c11-4555-b8d2-b98cc4b1f01e.tmp');
+      }
+      return names;
+    });
+    try {
+      expect(() => RushConfiguration.loadFromConfigurationFile(rushFilename)).not.toThrow();
+      expect(listing).toHaveBeenCalledWith(configFolder);
+    } finally {
+      listing.mockRestore();
+    }
   });
 
   it('can load repo/rush-npm.json', () => {

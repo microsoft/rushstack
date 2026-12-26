@@ -1566,6 +1566,14 @@ function _validateCommonRushConfigFolder(
   }
 
   for (const filename of FileSystem.readFolderItemNames(commonRushConfigFolder)) {
+    const prohibitedPnpmFile: boolean =
+      subspacesFeatureEnabled &&
+      (filename === RushConstants.pnpmfileV6Filename || filename === RushConstants.pnpmfileV1Filename);
+    // Hidden staging files can disappear after readdir. Still check the prohibited .pnpmfile.cjs below.
+    if (filename.startsWith('.') && !prohibitedPnpmFile) {
+      continue;
+    }
+
     // Ignore things that aren't actual files
     const stat: FileSystemStats = FileSystem.getLinkStatistics(path.join(commonRushConfigFolder, filename));
     if (!stat.isFile() && !stat.isSymbolicLink()) {
@@ -1578,19 +1586,11 @@ function _validateCommonRushConfigFolder(
       continue;
     }
 
-    // Check if there are prohibited files when subspaces is enabled
-    if (subspacesFeatureEnabled) {
-      if (filename === RushConstants.pnpmfileV6Filename || filename === RushConstants.pnpmfileV1Filename) {
-        throw new Error(
-          'When the subspaces feature is enabled, a separate lockfile is stored in each subspace folder. ' +
-            `To avoid confusion, remove this file: ${commonRushConfigFolder}/${filename}`
-        );
-      }
-    }
-
-    // Ignore hidden files such as ".DS_Store"
-    if (filename.startsWith('.')) {
-      continue;
+    if (prohibitedPnpmFile) {
+      throw new Error(
+        'When the subspaces feature is enabled, a separate lockfile is stored in each subspace folder. ' +
+          `To avoid confusion, remove this file: ${commonRushConfigFolder}/${filename}`
+      );
     }
 
     if (filename.startsWith('deploy-') && fileExtension === '.json') {

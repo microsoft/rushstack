@@ -1,0 +1,420 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
+import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
+
+import { RushConfiguration } from '../../api/RushConfiguration';
+import * as dotenv from '../../logic/dotenv';
+import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
+import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
+import { PnpmWorkspaceFile } from '../../logic/pnpm/PnpmWorkspaceFile';
+import { hooks, reset } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
+import { SubspacePnpmfileConfiguration } from '../../logic/pnpm/SubspacePnpmfileConfiguration';
+import { Utilities } from '../../utilities/Utilities';
+import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
+
+class PrepareOnlyInstallManager extends WorkspaceInstallManager {
+  public override async doInstallAsync(): Promise<void> {
+    await this.prepareCommonTempAsync(this.options.subspace, undefined);
+    this.options.subspace.getRepoState().refreshState(this.rushConfiguration, this.options.subspace);
+  }
+}
+
+// Like BaseRushAction, exit without releasing the lock so the next owner sees a native command.
+function tryNativeCommand(commonTempFolder: string): boolean {
+  const script =
+    `const { LockFile } = require(${JSON.stringify(require.resolve('@rushstack/node-core-library'))});` +
+    `const lock = LockFile.tryAcquire(${JSON.stringify(commonTempFolder)}, 'rush');` +
+    `process.stdout.write(lock ? 'acquired' : 'busy');`;
+  const result = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+  expect(['acquired', 'busy']).toContain(result);
+  return result === 'acquired';
+}
+
+function expectLockReleased(commonTempFolder: string, dirty: boolean): void {
+  // Unix identifies a native command by its PID file once the process exits. Check it before
+  // reacquiring in this same process, which would overwrite that file.
+  for (const filename of LockFile.getLockFilePaths(commonTempFolder, 'rush')) {
+    expect(FileSystem.exists(filename)).toBe(dirty);
+  }
+  const next = LockFile.tryAcquire(commonTempFolder, 'rush');
+  expect(next).toBeDefined();
+  next?.release();
+}
+
+describe('rush-pnpm approve-builds repository inputs', () => {
+  const fixture = path.resolve(__dirname, '../../logic/pnpm/test/repoWithInjectedSubspaceCatalogs');
+  const folder = path.resolve(__dirname, '../../../temp/rush-pnpm-approval-context-test');
+  const rushFile = `${folder}/rush.json`;
+  const subspacesFile = `${folder}/common/config/rush/subspaces.json`;
+  const originalExitCode = process.exitCode;
+
+  beforeEach(async () => {
+    // Another test file in the same Jest worker may leave process.exitCode set.
+    process.exitCode = undefined;
+    await FileSystem.deleteFolderAsync(folder);
+    await FileSystem.copyFilesAsync({ sourcePath: fixture, destinationPath: folder });
+    JsonFile.save({ ...JsonFile.load(rushFile), rushVersion: '5.183.0', pnpmVersion: '10.25.0' }, rushFile);
+  });
+
+  afterEach(async () => {
+    process.exitCode = originalExitCode;
+    reset();
+    jest.restoreAllMocks();
+    await FileSystem.deleteFolderAsync(folder);
+  });
+
+  describe('approval lifecycle', () => {
+    const name = 'consumer-subspace';
+    const providerFile = `${folder}/catalog-provider/package.json`;
+
+    function setup(
+      pnpmVersion: string = '12.24.0',
+      duringPrompt?: () => void
+    ): {
+      config: RushConfiguration;
+      owner: string;
+      before: string;
+      runPnpm: jest.Mock;
+      update: jest.SpiedFunction<typeof InstallManagerFactory.getInstallManagerAsync>;
+      initializeAsync: () => Promise<RushPnpmCommandLineParser>;
+      errors: () => string;
+    } {
+      JsonFile.save({ ...JsonFile.load(rushFile), pnpmVersion }, rushFile);
+      const config = RushConfiguration.loadFromConfigurationFile(rushFile);
+      const subspace = config.getSubspace(name);
+      const owner = subspace.getPnpmConfigFilePath();
+      const before = FileSystem.readFile(owner);
+      const temp = subspace.getSubspaceTempFolderPath();
+      const workspace = `${temp}/pnpm-workspace.yaml`;
+      const terminalProvider = new StringBufferTerminalProvider();
+      FileSystem.writeFile(config.packageManagerToolFilename, '', { ensureFolderExists: true });
+      JsonFile.save({ packages: [] }, workspace, { ensureFolderExists: true });
+      jest.replaceProperty(process, 'argv', ['node', 'rush-pnpm', '--subspace', name, 'approve-builds']);
+      jest.spyOn(dotenv, 'initializeDotEnv').mockImplementation(() => {});
+      jest.spyOn(RushConfiguration, 'tryFindRushJsonLocation').mockReturnValue(rushFile);
+      jest.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new Error(`exit ${code}`);
+      });
+      const update = jest
+        .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
+        .mockImplementation(async (...args) => new PrepareOnlyInstallManager(...args));
+      const runPnpm: jest.Mock = jest.fn(async () => {
+        duringPrompt?.();
+        if (pnpmVersion === '10.25.0') {
+          const pnpm = { onlyBuiltDependencies: ['allowed'], ignoredBuiltDependencies: ['declined'] };
+          JsonFile.save({ name: 'rush-common', pnpm }, `${temp}/package.json`);
+        } else {
+          JsonFile.save({ packages: [], allowBuilds: { allowed: true } }, workspace);
+        }
+        return { exitCode: 0, signal: null };
+      });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(runPnpm);
+      // The fixture has no PNPM executable to answer the update's "pnpm config list --json" query.
+      jest
+        .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
+        .mockResolvedValue({ stdout: '{}', stderr: '', exitCode: 0, signal: null });
+      const errors = (): string =>
+        terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
+      const initializeAsync = (): Promise<RushPnpmCommandLineParser> =>
+        RushPnpmCommandLineParser.initializeAsync({ terminalProvider });
+      return { config, owner, before, runPnpm, update, initializeAsync, errors };
+    }
+
+    it('rejects a PNPM downgrade during initial project enumeration', async () => {
+      const { initializeAsync, runPnpm, owner, before, errors, update } = setup();
+      const read = FileSystem.readFile;
+      let changed = false;
+      jest.spyOn(FileSystem, 'readFile').mockImplementation((filename, options) => {
+        const contents = read(filename, options);
+        if (
+          !changed &&
+          path.basename(filename) === 'package.json' &&
+          path.dirname(filename).startsWith(folder)
+        ) {
+          changed = true;
+          JsonFile.save({ ...JsonFile.load(rushFile), pnpmVersion: '10.25.0' }, rushFile);
+        }
+        return contents;
+      });
+      await expect(initializeAsync()).rejects.toThrow('exit 1');
+      expect(changed).toBe(true);
+      expect(errors()).toContain('rush.json changed before PNPM could start');
+      expect(runPnpm).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(FileSystem.readFile(owner)).toBe(before);
+    });
+
+    it('checks for edits after reading the generated policy and before spawning PNPM', async () => {
+      const { config, initializeAsync, runPnpm, owner, before, errors } = setup();
+      const parser = await initializeAsync();
+      const load = PnpmWorkspaceFile.tryLoadAsync;
+      jest.spyOn(PnpmWorkspaceFile, 'tryLoadAsync').mockImplementationOnce(async (filename) => {
+        const result = await load(filename);
+        fs.appendFileSync(subspacesFile, '\n');
+        return result;
+      });
+      await parser.executeAsync();
+      expect(runPnpm).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toContain('subspaces.json changed before PNPM could start');
+      expect(FileSystem.readFile(owner)).toBe(before);
+      expectLockReleased(config.commonTempFolder, false);
+    });
+
+    it.each([false, true])(
+      'preserves the daemon invalidation signal on a no-op (dirty: %s)',
+      async (dirty) => {
+        const { config, initializeAsync, runPnpm, update } = setup();
+        const parser = await initializeAsync();
+        if (dirty) {
+          expect(tryNativeCommand(config.commonTempFolder)).toBe(true);
+        }
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(0);
+        expect(runPnpm).toHaveBeenCalledTimes(1);
+        expect(update).not.toHaveBeenCalled();
+        expectLockReleased(config.commonTempFolder, dirty);
+      }
+    );
+
+    it('invalidates daemon state if PNPM fails after recording an approval', async () => {
+      const { config, initializeAsync, runPnpm, update } = setup();
+      const parser = await initializeAsync();
+      const approve = runPnpm.getMockImplementation()!;
+      runPnpm.mockImplementationOnce(async () => {
+        await approve();
+        return { exitCode: 2, signal: null };
+      });
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(2);
+      expect(update).not.toHaveBeenCalled();
+      expectLockReleased(config.commonTempFolder, true);
+    });
+
+    it.each(['12.24.0', '10.25.0'])(
+      'prevents check-only workspace preparation from erasing PNPM %s decisions',
+      async (version) => {
+        const { config, initializeAsync, owner, runPnpm, update, errors } = setup(version);
+        const parser = await initializeAsync();
+        const load = PnpmWorkspaceFile.tryLoadAsync;
+        const couldInstall: boolean[] = [];
+        jest.spyOn(PnpmWorkspaceFile, 'tryLoadAsync').mockImplementation(async (filename) => {
+          // A check-only install can overwrite both the baseline and the generated answers.
+          if (!update.mock.calls.length) {
+            couldInstall.push(tryNativeCommand(config.commonTempFolder));
+          }
+          return await load(filename);
+        });
+        await parser.executeAsync();
+        expect(errors()).toBe('');
+        expect(process.exitCode).toBe(0);
+        expect(runPnpm).toHaveBeenCalledTimes(1);
+        expect(couldInstall).toEqual([false, false]);
+        expect(JsonFile.load(owner)).toMatchObject(
+          version === '10.25.0'
+            ? {
+                globalOnlyBuiltDependencies: ['allowed'],
+                pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['declined'] }
+              }
+            : { globalAllowBuilds: { allowed: true } }
+        );
+        expect(update).toHaveBeenCalledTimes(1);
+        expectLockReleased(config.commonTempFolder, true);
+      }
+    );
+
+    it('keeps the lock through the update and releases it if the update fails', async () => {
+      const { initializeAsync, config, errors } = setup();
+      const parser = await initializeAsync();
+      let couldInstall: boolean | undefined;
+      jest.spyOn(PrepareOnlyInstallManager.prototype, 'doInstallAsync').mockImplementationOnce(async () => {
+        couldInstall = tryNativeCommand(config.commonTempFolder);
+        throw new Error('install failed');
+      });
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toContain('install failed');
+      expect(couldInstall).toBe(false);
+      expectLockReleased(config.commonTempFolder, true);
+    });
+
+    it('does not start PNPM if an install holds the repository lock', async () => {
+      const { initializeAsync, config, runPnpm, errors } = setup();
+      const parser = await initializeAsync();
+      const acquire = LockFile.tryAcquire.bind(LockFile);
+      jest
+        .spyOn(LockFile, 'tryAcquire')
+        .mockImplementation((directory, resource) =>
+          directory === config.commonTempFolder && resource === 'rush'
+            ? undefined
+            : acquire(directory, resource)
+        );
+      await parser.executeAsync();
+      expect(runPnpm).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toContain('Another Rush command');
+    });
+
+    it.each(['catalog', 'manifest'])('runs the update with the current injected %s', async (change) => {
+      const { initializeAsync, update, errors, owner } = setup('12.24.0', () => {
+        if (change === 'catalog') {
+          const common = `${folder}/common/config/rush/pnpm-config.json`;
+          const json = JsonFile.load(common);
+          json.globalCatalogs.default.lodash = '^2.4.2';
+          JsonFile.save(json, common);
+        } else {
+          const provider = JsonFile.load(providerFile);
+          provider.dependencies.unrelated = 'workspace:*';
+          JsonFile.save(provider, providerFile);
+        }
+      });
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(errors()).toBe('');
+      expect(process.exitCode).toBe(0);
+      expect(JsonFile.load(owner).globalAllowBuilds).toEqual({ allowed: true });
+      const [config, , , { subspace, selectedProjects }] = update.mock.calls[0];
+      const context = {
+        log: () => {},
+        splitWorkspacePnpmfileShimSettings: SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
+          config,
+          subspace,
+          undefined
+        )
+      };
+      const dependencies = hooks.readPackage!(JsonFile.load(providerFile), context).dependencies;
+      const fresh = RushConfiguration.loadFromConfigurationFile(rushFile).getSubspace(name);
+      expect({ dependencies, hash: fresh.getRepoState().packageJsonInjectedDependenciesHash }).toMatchObject({
+        dependencies: change === 'catalog' ? { lodash: '^2.4.2' } : { unrelated: 'file:../unrelated' },
+        hash: fresh.getPackageJsonInjectedDependenciesHash()
+      });
+      expect(subspace).toBe(config.getSubspace(name));
+      for (const project of config.projects) {
+        expect(selectedProjects.has(project)).toBe(true);
+      }
+    });
+  });
+
+  async function approveAsync(
+    change: () => void,
+    approveFirst: boolean = false
+  ): Promise<{ owner: string; before: string; error: string; doRushUpdateAsync: jest.Mock }> {
+    const rushConfiguration = RushConfiguration.loadFromConfigurationFile(rushFile);
+    const subspace = rushConfiguration.subspacesFeatureEnabled
+      ? rushConfiguration.getSubspace('consumer-subspace')
+      : rushConfiguration.defaultSubspace;
+    const terminalProvider = new StringBufferTerminalProvider();
+    const doRushUpdateAsync = jest.fn();
+    const options = {
+      commandName: 'approve-builds',
+      rushConfiguration,
+      subspace,
+      terminal: new Terminal(terminalProvider),
+      doRushUpdateAsync
+    };
+    const owner = subspace.getPnpmConfigFilePath();
+    const before = FileSystem.readFile(owner);
+    await RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(['approve-builds'], options);
+    const executeCommandAsync: jest.Mock = jest.fn(async () => {
+      change();
+      const pnpm = {
+        ...(approveFirst && { onlyBuiltDependencies: ['allowed'] }),
+        ignoredBuiltDependencies: ['declined']
+      };
+      JsonFile.save({ name: 'rush-common', pnpm }, `${subspace.getSubspaceTempFolderPath()}/package.json`, {
+        ensureFolderExists: true
+      });
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(executeCommandAsync);
+    await RushPnpmCommandLineParser._runForTestingAsync(options);
+    const error = terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
+    return { owner, before, error, doRushUpdateAsync };
+  }
+
+  it.each(['Rush downgrade', 'injected provider move', 'injected provider relocation', 'comment'])(
+    'stops after a change to rush.json during approval: %s',
+    async (change) => {
+      const { owner, before, error, doRushUpdateAsync } = await approveAsync(() => {
+        const rush = JsonFile.load(rushFile);
+        // The consumer injects catalog-provider, which depends on transitive-provider in another subspace.
+        const provider = rush.projects.find(
+          (project: { packageName: string }) => project.packageName === 'transitive-provider'
+        );
+        if (change === 'Rush downgrade') {
+          rush.rushVersion = '5.182.2';
+        } else if (change === 'injected provider move') {
+          provider.subspaceName = 'unrelated-subspace';
+        } else if (change === 'injected provider relocation') {
+          fs.renameSync(`${folder}/transitive-provider`, `${folder}/moved`);
+          provider.projectFolder = 'moved';
+        } else {
+          fs.appendFileSync(rushFile, '\n// Editing rush.json\n');
+          return;
+        }
+        JsonFile.save(rush, rushFile);
+      });
+      expect(process.exitCode).toBe(1);
+      expect(error).toMatch(/rush\.json changed while PNPM was running.*PNPM recorded "declined": false/);
+      expect(doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(FileSystem.readFile(owner)).toBe(before);
+    }
+  );
+
+  it('accepts a byte-identical rewrite of both files', async () => {
+    const { owner, doRushUpdateAsync } = await approveAsync(() => {
+      for (const filename of [rushFile, subspacesFile]) {
+        FileSystem.writeFile(filename, FileSystem.readFileToBuffer(filename));
+      }
+    });
+    expect(process.exitCode).toBe(0);
+    expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+    expect(JsonFile.load(owner).pnpmWorkspaceSettings.ignoredBuiltDependencies).toEqual(['declined']);
+  });
+
+  it.each(['created', 'edited', 'removed'])(
+    'stops if subspaces.json is %s during approval',
+    async (change) => {
+      if (change === 'created') {
+        FileSystem.deleteFile(subspacesFile);
+      }
+      const { owner, before, error, doRushUpdateAsync } = await approveAsync(() => {
+        if (change === 'removed') {
+          FileSystem.deleteFile(subspacesFile);
+        } else if (change === 'created') {
+          JsonFile.save({ subspacesEnabled: false, subspaceNames: [] }, subspacesFile);
+        } else {
+          fs.appendFileSync(subspacesFile, '\n');
+        }
+      });
+      expect(process.exitCode).toBe(1);
+      expect(error).toMatch(
+        /subspaces\.json changed while PNPM was running.*PNPM recorded "declined": false/
+      );
+      expect(doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(FileSystem.readFile(owner)).toBe(before);
+    }
+  );
+
+  it('checks again between the two PNPM 10 saves and reports only the outstanding denial', async () => {
+    const rename = fs.promises.rename;
+    const { owner, error, doRushUpdateAsync } = await approveAsync(() => {
+      jest.spyOn(fs.promises, 'rename').mockImplementationOnce(async (from, to) => {
+        await rename(from, to);
+        fs.appendFileSync(rushFile, '\n');
+      });
+    }, true);
+    expect(process.exitCode).toBe(1);
+    expect(error).toMatch(/rush\.json changed while PNPM was running.*PNPM recorded "declined": false\./);
+    expect(doRushUpdateAsync).not.toHaveBeenCalled();
+    expect(JsonFile.load(owner).globalOnlyBuiltDependencies).toEqual(['allowed']);
+    expect(JsonFile.load(owner).pnpmWorkspaceSettings).toBeUndefined();
+  });
+});
