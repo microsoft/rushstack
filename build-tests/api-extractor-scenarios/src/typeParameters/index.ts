@@ -33,3 +33,16 @@ export function genericFunction<T>(): void {}
 
 /** @public */
 export type GenericTypeAlias<T> = T;
+
+/** @public */
+export interface InterfaceWithMemberNamedLikeTypeParameter<T> {
+  T: Extract<T, string>;
+  other: T;
+}
+
+/** @public */
+export class ClassWithMemberNamedLikeTypeParameter<T> {
+  /** @internal */
+  public T: string;
+  public other: T;
+}
