@@ -26,6 +26,8 @@ export class VersionManager {
 
   public readonly updatedProjects: Map<string, IPackageJson>;
   public readonly changeFiles: Map<string, ChangeFile>;
+  public readonly updatedFiles: Set<string> = new Set();
+  public readonly changelogCommitFiles: Set<string> = new Set();
 
   public constructor(
     rushConfiguration: RushConfiguration,
@@ -74,6 +76,9 @@ export class VersionManager {
   ): Promise<void> {
     // Bump all the lock step version policies.
     this.#versionPolicyConfiguration.bump(lockStepVersionPolicyName, bumpType, identifier, shouldCommit);
+    if (shouldCommit) {
+      this.updatedFiles.add(this.#rushConfiguration.versionPolicyConfigurationFilePath);
+    }
 
     // Update packages and generate change files due to lock step bump.
     this.#ensure(lockStepVersionPolicyName, shouldCommit);
@@ -97,6 +102,7 @@ export class VersionManager {
         this.updatedProjects.set(packageJson.name, packageJson);
       });
       await changeManager.updateChangelogAsync(terminal, !!shouldCommit);
+      this.#trackUpdatedFiles(changeManager);
     }
 
     // Refresh rush configuration again, since we've further modified the package.json files
@@ -120,8 +126,19 @@ export class VersionManager {
     if (shouldCommit) {
       this.#updatePackageJsonFiles();
       this.changeFiles.forEach((changeFile) => {
-        changeFile.writeSync();
+        const filePath: string = changeFile.writeSync();
+        this.updatedFiles.add(filePath);
+        this.changelogCommitFiles.add(filePath);
       });
+    }
+  }
+
+  #trackUpdatedFiles(changeManager: ChangeManager): void {
+    for (const filePath of changeManager.updatedFiles) {
+      this.updatedFiles.add(filePath);
+    }
+    for (const filePath of changeManager.changelogCommitFiles) {
+      this.changelogCommitFiles.add(filePath);
     }
   }
 
@@ -320,10 +337,7 @@ export class VersionManager {
     return updated;
   }
 
-  #shouldTrackDependencyChange(
-    rushProject: RushConfigurationProject,
-    dependencyName: string
-  ): boolean {
+  #shouldTrackDependencyChange(rushProject: RushConfigurationProject, dependencyName: string): boolean {
     const dependencyRushProject: RushConfigurationProject | undefined =
       this.#rushConfiguration.projectsByName.get(dependencyName);
 
@@ -396,14 +410,12 @@ export class VersionManager {
       if (rushProject) {
         const packagePath: string = path.join(rushProject.projectFolder, FileConstants.PackageJson);
         JsonFile.save(newPackageJson, packagePath, { updateExistingFile: true });
+        this.updatedFiles.add(packagePath);
       }
     });
   }
 
-  #createChangeInfo(
-    newPackageJson: IPackageJson,
-    rushProject: RushConfigurationProject
-  ): IChangeInfo {
+  #createChangeInfo(newPackageJson: IPackageJson, rushProject: RushConfigurationProject): IChangeInfo {
     return {
       changeType: ChangeType.none,
       newVersion: newPackageJson.version,

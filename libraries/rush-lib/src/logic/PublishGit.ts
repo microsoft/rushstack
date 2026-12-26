@@ -1,12 +1,26 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+import type { ChildProcess } from 'node:child_process';
+
+import { getRepoRoot } from '@rushstack/package-deps-hash';
+import { Executable } from '@rushstack/node-core-library';
+
 import { PublishUtilities } from './PublishUtilities';
 import { Utilities } from '../utilities/Utilities';
 import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import type { Git } from './Git';
+import type { RushConfiguration } from '../api/RushConfiguration';
+import { ChangelogGenerator } from './ChangelogGenerator';
 
 const DUMMY_BRANCH_NAME: string = '-branch-name-';
+
+export interface IGeneratedVersionChanges {
+  gitRoot: string;
+  packageChanges: string[];
+  changelogChanges: string[];
+}
 
 export class PublishGit {
   readonly #targetBranch: string | undefined;
@@ -17,6 +31,74 @@ export class PublishGit {
     this.#targetBranch = targetBranch;
     this.#gitPath = git.getGitPathOrThrow();
     this.#gitTagSeparator = git.getTagSeparator();
+  }
+
+  public static async assertCleanVersionInputsAsync(
+    git: Git,
+    configuration: RushConfiguration,
+    variant?: string
+  ): Promise<void> {
+    const managed: Set<string> = new Set([configuration.rushJsonFile]);
+    for (const project of configuration.projects) {
+      managed.add(path.join(project.projectFolder, 'package.json'));
+      for (const filePath of Object.values(ChangelogGenerator.getChangelogPaths(project.projectFolder))) {
+        managed.add(filePath);
+      }
+    }
+    for (const subspace of configuration.subspaces) {
+      managed.add(subspace.getCommittedShrinkwrapFilePath(variant));
+      managed.add(subspace.getRepoStateFilePath());
+    }
+    const configFolders: string[] = [
+      path.resolve(configuration.commonRushConfigFolder) + path.sep,
+      ...[...configuration.subspaces].map(
+        (subspace) => path.resolve(subspace.getSubspaceConfigFolderPath()) + path.sep
+      )
+    ];
+    const normalizedManaged: Set<string> = new Set([...managed].map((filePath) => path.resolve(filePath)));
+    const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
+    for (const entry of await git.getGitStatusAsync(true)) {
+      const filePath: string = entry.path;
+      if ('stagedChangeType' in entry && entry.stagedChangeType !== undefined) {
+        throw new Error(
+          `Cannot automatically commit version changes with pre-existing staged edits to "${filePath}". ` +
+            'Commit or unstage those changes before using --target-branch.'
+        );
+      }
+      const absolute: string = path.resolve(gitRoot, filePath);
+      if (
+        normalizedManaged.has(absolute) ||
+        configFolders.some((folder) => absolute.startsWith(folder)) ||
+        absolute.startsWith(path.resolve(configuration.changesFolder) + path.sep)
+      ) {
+        throw new Error(
+          `Cannot automatically commit version changes with pre-existing edits to "${filePath}". ` +
+            'Commit or stash release inputs before using --target-branch.'
+        );
+      }
+    }
+  }
+
+  public static async getGeneratedChangesAsync(
+    git: Git,
+    configuration: RushConfiguration,
+    updatedFiles: ReadonlySet<string>,
+    changelogCommitFiles?: ReadonlySet<string>
+  ): Promise<IGeneratedVersionChanges> {
+    const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
+    const normalizedFiles: Set<string> = new Set([...updatedFiles].map((filePath) => path.resolve(filePath)));
+    const normalizedChangelogs: Set<string> = new Set(
+      [...(changelogCommitFiles ?? [])].map((filePath) => path.resolve(filePath))
+    );
+    const packageChanges: string[] = [];
+    const changelogChanges: string[] = [];
+    for (const filePath of await git.getUncommittedChangesAsync(true)) {
+      const absolute: string = path.resolve(gitRoot, filePath);
+      if (normalizedFiles.has(absolute)) {
+        (normalizedChangelogs.has(absolute) ? changelogChanges : packageChanges).push(filePath);
+      }
+    }
+    return { gitRoot, packageChanges, changelogChanges };
   }
 
   public async checkoutAsync(branchName: string | undefined, createBranch: boolean = false): Promise<void> {
@@ -95,8 +177,43 @@ export class PublishGit {
       shouldExecute: !!this.#targetBranch,
       command: this.#gitPath,
       args: ['add', files],
-      workingDirectory
+      workingDirectory,
+      useShell: false
     });
+  }
+
+  public async addFilesAsync(files: Iterable<string>, gitRoot: string): Promise<void> {
+    let batch: string[] = [];
+    let batchLength: number = 0;
+    for (const filePath of files) {
+      const pathspec: string = `:(top,literal)${filePath}`;
+      if (batch.length > 0 && batchLength + pathspec.length > 4_000) {
+        await this.#addFileBatchAsync(batch, gitRoot);
+        batch = [];
+        batchLength = 0;
+      }
+      batch.push(pathspec);
+      batchLength += pathspec.length + 1;
+    }
+    if (batch.length > 0) {
+      await this.#addFileBatchAsync(batch, gitRoot);
+    }
+  }
+
+  async #addFileBatchAsync(pathspecs: string[], gitRoot: string): Promise<void> {
+    const args: string[] = ['add', '--', ...pathspecs];
+    // eslint-disable-next-line no-console
+    console.log(`\n* ${this.#targetBranch ? 'EXECUTING' : 'DRYRUN'}: ${this.#gitPath} ${args.join(' ')}`);
+    if (this.#targetBranch) {
+      const child: ChildProcess = Executable.spawn(this.#gitPath, args, {
+        currentWorkingDirectory: gitRoot,
+        stdio: 'inherit'
+      });
+      await Executable.waitForExitAsync(child, {
+        throwOnNonZeroExitCode: true,
+        throwOnSignal: true
+      });
+    }
   }
 
   public async addTagAsync(
