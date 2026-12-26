@@ -44,7 +44,7 @@ export function getLegacyInjectedDependenciesHash(
         dependencyName,
         version
       );
-      if (target && !roots.includes(target)) {
+      if (target && (target.packageName !== dependencyName || !roots.includes(target))) {
         return undefined;
       }
     }
