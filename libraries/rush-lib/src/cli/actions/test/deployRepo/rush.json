@@ -1,0 +1,10 @@
+{
+  "rushVersion": "5.182.0",
+  "pnpmVersion": "10.27.0",
+  "projects": [
+    {
+      "packageName": "deploy-app",
+      "projectFolder": "apps/deploy-app"
+    }
+  ]
+}
