@@ -21,6 +21,9 @@ parameters:
   - name: IgnoreDiffPattern
     type: string
     default: ''
+  - name: ApiDocsScriptPath
+    type: string
+    default: ''
 
 steps:
   - bash: |
@@ -66,6 +69,11 @@ steps:
         fi
       }
 
+      refresh_heads() {
+        current_head=$(git ls-remote origin "refs/heads/${{ parameters.BranchName }}" | cut -f1) || return
+        current_target=$(git ls-remote origin "refs/heads/${{ parameters.TargetBranch }}" | cut -f1) || return
+      }
+
       for attempt in 1 2 3 4 5; do
         if [ "$RECONCILE_PR" = true ]; then
           observed_head=$(git ls-remote origin "refs/heads/${{ parameters.BranchName }}" | cut -f1)
@@ -76,7 +84,13 @@ steps:
           git fetch origin "${{ parameters.TargetBranch }}"
           target_head=$(git rev-parse FETCH_HEAD)
           git fetch origin "$observed_head"
-          if git diff --quiet "--ignore-matching-lines=$IGNORE_DIFF_PATTERN" "${target_head}...${observed_head}"; then
+          if [ -n "$API_DOCS_SCRIPT_PATH" ] &&
+            [ "$(git merge-base "$target_head" "$observed_head")" != "$target_head" ]; then
+            node "$API_DOCS_SCRIPT_PATH" --reconcile-only \
+              --repo-path "$PWD" --branch-name "${{ parameters.BranchName }}" --commit-message "$PR_TITLE"
+            continue
+          fi
+          if git diff --quiet "--ignore-matching-lines=$IGNORE_DIFF_PATTERN" "$target_head" "$observed_head"; then
             PR_HAS_CHANGES=false
           else
             result=$?
@@ -91,6 +105,14 @@ steps:
         EXISTING_PR=$(github_api \
           "${API_BASE}/pulls?head=${OWNER}:${{ parameters.BranchName }}&state=open" \
           | jq '.[0].number // empty')
+
+        if [ "$RECONCILE_PR" = true ]; then
+          refresh_heads
+          if [ "$current_head" != "$observed_head" ] || [ "$current_target" != "$target_head" ]; then
+            echo "The PR branch or target changed before reconciliation. Checking again."
+            continue
+          fi
+        fi
 
         if [ "$PR_HAS_CHANGES" = false ]; then
           if [ -n "$EXISTING_PR" ]; then
@@ -123,19 +145,29 @@ steps:
           else
             result=$?
             if [ "$result" -ne 22 ]; then
+              if [ "$RECONCILE_PR" = true ]; then
+                refresh_heads
+                if [ "$current_head" != "$observed_head" ] || [ "$current_target" != "$target_head" ]; then
+                  echo "The PR branch or target changed during the failed create request. Reconciling again."
+                  continue
+                fi
+              fi
               exit "$result"
             fi
             continue
           fi
         fi
 
-        if [ "$RECONCILE_PR" != true ] ||
-          [ "$(git ls-remote origin "refs/heads/${{ parameters.BranchName }}" | cut -f1)" = "$observed_head" ]; then
+        if [ "$RECONCILE_PR" != true ]; then
           exit 0
         fi
-        echo "The PR branch changed during reconciliation. Checking its latest snapshot."
+        refresh_heads
+        if [ "$current_head" = "$observed_head" ] && [ "$current_target" = "$target_head" ]; then
+          exit 0
+        fi
+        echo "The PR branch or target changed during reconciliation. Checking its latest snapshot."
       done
-      echo "##[error]The PR branch changed during all five reconciliation attempts."
+      echo "##[error]The PR branch or target changed during all five reconciliation attempts."
       exit 1
     displayName: 'Create or update GitHub PR'
     condition: and(succeeded(), or(eq(variables['${{ parameters.HasChangesVariableName }}'], 'true'), ${{ parameters.ReconcileWhenUnchanged }}))
@@ -145,6 +177,7 @@ steps:
       PR_BODY: ${{ parameters.PrDescription }}
       PR_HAS_CHANGES: $(${{ parameters.HasChangesVariableName }})
       IGNORE_DIFF_PATTERN: ${{ parameters.IgnoreDiffPattern }}
+      API_DOCS_SCRIPT_PATH: ${{ parameters.ApiDocsScriptPath }}
       ${{ if parameters.ReconcileWhenUnchanged }}:
         RECONCILE_PR: 'true'
       ${{ else }}:

@@ -4,7 +4,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { parseArgs } = require('node:util');
+const { createRequire } = require('node:module');
+const { isDeepStrictEqual, parseArgs } = require('node:util');
 
 const PUBLICATIONS_PATTERN = /^<!-- api-docs-publications: (.*) -->\r?\n?/gm;
 const IGNORE_PUBLICATIONS_PATTERN = '^<!-- api-docs-publications:.*-->$';
@@ -24,6 +25,8 @@ function validatePublication(publication) {
     publication.runId <= 0 ||
     !Number.isSafeInteger(publication.definitionId) ||
     publication.definitionId <= 0 ||
+    (publication.sourceCommit !== undefined &&
+      (typeof publication.sourceCommit !== 'string' || !/^[a-f0-9]{40}$/.test(publication.sourceCommit))) ||
     typeof publication.version !== 'string' ||
     !publication.version
   ) {
@@ -75,15 +78,24 @@ function packageNodes(snapshot) {
 }
 
 function readSnapshot(repoPath) {
-  const navigation = readJson(path.join(repoPath, NAVIGATION_PATH));
+  const navigationText = fs.readFileSync(path.join(repoPath, NAVIGATION_PATH), 'utf8');
+  const navigation = JSON.parse(navigationText);
   const pages = new Map();
+  const pagesFolder = path.join(repoPath, PAGES_PATH);
+  for (const entry of fs.readdirSync(pagesFolder, { recursive: true, withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith('.md')) {
+      const filePath = path.join(entry.parentPath, entry.name);
+      const id = `pages/${path.relative(pagesFolder, filePath).split(path.sep).join('/').slice(0, -3)}`;
+      pages.set(id, fs.readFileSync(filePath, 'utf8'));
+    }
+  }
   for (const id of pageIds(navigation)) {
-    pages.set(id, fs.readFileSync(path.join(repoPath, PAGES_PATH, `${id.slice(6)}.md`), 'utf8'));
+    if (!pages.has(id)) throw new Error(`API navigation references a missing page: ${id}`);
   }
   if (!pages.has('pages/index')) {
     throw new Error('API navigation has no index page.');
   }
-  return { navigation, pages };
+  return { navigation, navigationText, pages };
 }
 
 function indexRows(snapshot) {
@@ -133,27 +145,96 @@ function indexRows(snapshot) {
   };
 }
 
-function mergeSnapshots(previous, incoming, candidates) {
+function markdownLinks(content, markdown) {
+  const nodes = [];
+  const visit = (node) => {
+    nodes.push(node);
+    for (const child of node.children || []) visit(child);
+  };
+  visit(markdown.parse(content));
+  const definitions = new Map();
+  for (const node of nodes) {
+    if (node.type === 'definition' && !definitions.has(node.identifier)) {
+      definitions.set(node.identifier, node.url);
+    }
+  }
+  const links = [];
+  for (const node of nodes) {
+    if (node.type === 'link' || node.type === 'linkReference') {
+      const url = node.type === 'link' ? node.url : definitions.get(node.identifier);
+      if (url === undefined) continue;
+      links.push({
+        url,
+        start: node.position.start.offset,
+        end: node.position.end.offset,
+        label: node.children.length
+          ? content.slice(
+              node.children[0].position.start.offset,
+              node.children[node.children.length - 1].position.end.offset
+            )
+          : ''
+      });
+    } else if (node.type === 'html' && !node.value.startsWith('<!--')) {
+      const start = node.position.start.offset;
+      const fragment = content.slice(start, node.position.end.offset);
+      const pattern = /<a\b[^>]*\bhref\s*=\s*(["'])([^"']*)\1[^>]*>([\s\S]*?)<\/a>/gi;
+      const matches = /^<a\b[^>]*>$/i.test(fragment)
+        ? [pattern.exec(content.slice(start))].filter((match) => match && match.index === 0)
+        : [...fragment.matchAll(pattern)];
+      for (const match of matches) {
+        links.push({
+          url: match[2],
+          start: start + match.index,
+          end: start + match.index + match[0].length,
+          label: match[3]
+        });
+      }
+    }
+  }
+  return links;
+}
+
+function linkedPage(id, url) {
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(url)) return undefined;
+  const target = decodeURIComponent(url.split(/[?#]/)[0]);
+  if (!target.endsWith('.md')) return undefined;
+  const targetId = path.posix.join(path.posix.dirname(id), target).slice(0, -3);
+  return targetId.startsWith('pages/') ? targetId : undefined;
+}
+
+function mergeSnapshots(previous, incoming, candidates, versions, markdown) {
   const publications = readPublications(previous.pages.get('pages/index'));
   const previousPackages = packageNodes(previous);
   const incomingPackages = packageNodes(incoming);
   const selected = [];
   for (const [name, publication] of Object.entries(candidates)) {
     validatePublication(publication);
+    if (!versions.valid(publication.version)) throw new Error(`Invalid published version for ${name}.`);
     if (!incomingPackages.has(name)) {
       throw new Error(`Published API package is missing from generated navigation: ${name}`);
     }
     const current = publications[name];
-    if (current && current.sourceRunId === publication.sourceRunId && current.version !== publication.version) {
-      throw new Error(`Conflicting package versions for the same API input: ${name}`);
-    }
-    // A replay of an older packaging input must not replace newer published APIs.
+    if (current && !versions.valid(current.version)) throw new Error(`Invalid recorded version for ${name}.`);
     if (
       current &&
-      (current.sourceRunId > publication.sourceRunId ||
-        (current.sourceRunId === publication.sourceRunId && current.runId >= publication.runId))
+      current.sourceRunId === publication.sourceRunId &&
+      (current.version !== publication.version ||
+        (current.sourceCommit &&
+          publication.sourceCommit &&
+          current.sourceCommit !== publication.sourceCommit))
     ) {
-      continue;
+      throw new Error(`Conflicting package versions for the same API input: ${name}`);
+    }
+    if (current) {
+      const order = versions.compare(publication.version, current.version);
+      // Pipeline IDs identify inputs; package versions order the published content.
+      if (
+        order < 0 ||
+        (order === 0 &&
+          (current.sourceRunId !== publication.sourceRunId || current.runId >= publication.runId))
+      ) {
+        continue;
+      }
     }
     selected.push(name);
   }
@@ -162,6 +243,7 @@ function mergeSnapshots(previous, incoming, candidates) {
   const oldIndex = indexRows(previous);
   const newIndex = indexRows(incoming);
   const pages = new Map(previous.pages);
+  const promotedPages = new Set(['pages/index']);
   for (const name of selected) {
     if (previousPackages.has(name)) {
       pageIds(previousPackages.get(name)).forEach((id) => pages.delete(id));
@@ -170,6 +252,7 @@ function mergeSnapshots(previous, incoming, candidates) {
     for (const id of pageIds(node)) {
       if (!incoming.pages.has(id)) throw new Error(`Generated API page is missing: ${id}`);
       pages.set(id, incoming.pages.get(id));
+      promotedPages.add(id);
     }
     previousPackages.set(name, node);
     oldIndex.rows.set(name, newIndex.rows.get(name));
@@ -191,7 +274,34 @@ function mergeSnapshots(previous, incoming, candidates) {
     oldIndex.suffix;
   const provenance = JSON.stringify(Object.fromEntries(Object.entries(publications).sort()));
   pages.set('pages/index', `${index}<!-- api-docs-publications: ${provenance} -->\n`);
-  return { navigation, pages };
+  // Preserved packages may still link to removed pages, including through other legacy pages.
+  for (const [id, content] of pages) {
+    const replacements = [];
+    for (const link of markdownLinks(content, markdown)) {
+      const targetId = linkedPage(id, link.url);
+      if (!targetId || pages.has(targetId)) continue;
+      if (previous.pages.has(targetId)) {
+        pages.set(targetId, previous.pages.get(targetId));
+      } else if (promotedPages.has(id) && incoming.pages.has(targetId)) {
+        replacements.push(link);
+      }
+    }
+    let rewritten = content;
+    // Do not publish an unselected package merely to satisfy a newly generated reference.
+    for (const link of replacements.sort((a, b) => b.start - a.start)) {
+      rewritten = rewritten.slice(0, link.start) + link.label + rewritten.slice(link.end);
+    }
+    if (replacements.length) {
+      console.log(`${id}: rendered ${replacements.length} unselected API references without links.`);
+    }
+    pages.set(id, rewritten);
+  }
+  return {
+    navigation,
+    ...(isDeepStrictEqual(navigation, previous.navigation) &&
+      previous.navigationText !== undefined && { navigationText: previous.navigationText }),
+    pages
+  };
 }
 
 function writeSnapshot(repoPath, snapshot) {
@@ -202,10 +312,46 @@ function writeSnapshot(repoPath, snapshot) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, content);
   }
-  fs.writeFileSync(path.join(repoPath, NAVIGATION_PATH), `${JSON.stringify(snapshot.navigation, null, 2)}\n`);
+  fs.writeFileSync(
+    path.join(repoPath, NAVIGATION_PATH),
+    snapshot.navigationText ?? `${JSON.stringify(snapshot.navigation, null, 2)}\n`
+  );
 }
 
-function updateBranch({ repoPath, apiJsonFolder, manifestPath, branchName, runId, definitionId, commitMessage }) {
+function runRush(repoPath, args, failureMessage) {
+  const result = spawnSync(process.execPath, ['common/scripts/install-run-rush.js', ...args], {
+    cwd: repoPath,
+    stdio: 'inherit'
+  });
+  if (result.error) throw result.error;
+  if (result.signal || result.status !== 0) throw new Error(failureMessage);
+}
+
+function loadToolchain(repoPath) {
+  // Resolve the dependency from its declared owner in the pinned website toolchain.
+  const corePackage = require.resolve('@rushstack/node-core-library/package.json', {
+    paths: [path.join(repoPath, 'websites/api.rushstack.io')]
+  });
+  const sitePackage = require.resolve('@docusaurus/core/package.json', {
+    paths: [path.join(repoPath, 'websites/api.rushstack.io')]
+  });
+  const loaderPackage = createRequire(sitePackage).resolve('@docusaurus/mdx-loader/package.json');
+  const { createProcessor } = createRequire(loaderPackage)('@mdx-js/mdx');
+  return {
+    versions: createRequire(corePackage)('semver'),
+    markdown: createProcessor({ format: 'md' })
+  };
+}
+
+function updateBranch({
+  repoPath,
+  apiJsonFolder,
+  manifestPath,
+  branchName,
+  runId,
+  definitionId,
+  commitMessage
+}) {
   if (
     !Number.isSafeInteger(runId) ||
     runId <= 0 ||
@@ -215,12 +361,18 @@ function updateBranch({ repoPath, apiJsonFolder, manifestPath, branchName, runId
     throw new Error('Positive publishing run and definition IDs are required.');
   }
   const git = (...args) =>
-    execFileSync('git', args, { cwd: repoPath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
+    execFileSync('git', args, {
+      cwd: repoPath,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit']
+    }).trim();
   git('check-ref-format', '--branch', branchName);
   const manifest = readJson(manifestPath);
   if (
     !Number.isSafeInteger(manifest.sourceRunId) ||
     manifest.sourceRunId <= 0 ||
+    (manifest.sourceCommit !== undefined &&
+      (typeof manifest.sourceCommit !== 'string' || !/^[a-f0-9]{40}$/.test(manifest.sourceCommit))) ||
     !manifest.packages ||
     Array.isArray(manifest.packages) ||
     typeof manifest.packages !== 'object' ||
@@ -231,30 +383,84 @@ function updateBranch({ repoPath, apiJsonFolder, manifestPath, branchName, runId
 
   const initial = readSnapshot(repoPath);
   const siteFolder = path.join(repoPath, 'websites/api.rushstack.io');
+  const { versions, markdown } = loadToolchain(repoPath);
+  if (Object.values(manifest.packages).some((version) => !versions.valid(version))) {
+    throw new Error('The release manifest contains an invalid package version.');
+  }
   const { updateApiDocs } = require(path.join(siteFolder, 'scripts/update-api-docs.js'));
-  updateApiDocs(apiJsonFolder, siteFolder);
-  const generated = readSnapshot(repoPath);
-  writeSnapshot(repoPath, initial);
+  if (typeof updateApiDocs !== 'function') throw new Error('The website API generator is not ready.');
+  const inputPackages = new Set(
+    fs
+      .readdirSync(apiJsonFolder)
+      .filter((name) => name.endsWith('.api.json'))
+      .map((name) => readJson(path.join(apiJsonFolder, name)).name)
+  );
+  const initialPackages = packageNodes(initial);
+  for (const name of Object.keys(manifest.packages)) {
+    if (initialPackages.has(name) && !inputPackages.has(name)) {
+      throw new Error(`The published API input is missing a released documented package: ${name}`);
+    }
+  }
+  let generated;
+  try {
+    if (inputPackages.size) {
+      fs.writeFileSync(
+        path.join(repoPath, NAVIGATION_PATH),
+        JSON.stringify({
+          ...initial.navigation,
+          items: initial.navigation.items.filter(
+            (node) => node.id === 'pages/index' || inputPackages.has(node.label)
+          )
+        })
+      );
+      updateApiDocs(apiJsonFolder, siteFolder);
+      generated = readSnapshot(repoPath);
+    } else {
+      console.log('The published artifact has no API models. Preserving existing documentation.');
+      generated = initial;
+    }
+  } finally {
+    writeSnapshot(repoPath, initial);
+  }
   const generatedPackages = packageNodes(generated);
   const candidates = Object.fromEntries(
     Object.entries(manifest.packages)
-      .filter(([name]) => generatedPackages.has(name))
+      .filter(([name]) => inputPackages.has(name) && generatedPackages.has(name))
       .map(([name, version]) => [
         name,
-        { sourceRunId: manifest.sourceRunId, runId, definitionId, version }
+        {
+          sourceRunId: manifest.sourceRunId,
+          ...(manifest.sourceCommit && { sourceCommit: manifest.sourceCommit }),
+          runId,
+          definitionId,
+          version
+        }
       ])
   );
   Object.values(candidates).forEach(validatePublication);
+  return reconcileBranch({ repoPath, branchName, commitMessage, generated, candidates, versions, markdown });
+}
 
+function reconcileBranch({ repoPath, branchName, commitMessage, generated, candidates, versions, markdown }) {
+  const git = (...args) =>
+    execFileSync('git', args, {
+      cwd: repoPath,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit']
+    }).trim();
+  git('check-ref-format', '--branch', branchName);
   git('config', '--local', 'user.email', 'rushbot@users.noreply.github.com');
   git('config', '--local', 'user.name', 'Rushbot');
   const branchRef = `refs/heads/${branchName}`;
-  const remoteHead = () => git('ls-remote', 'origin', branchRef).split('\t')[0];
+  const remoteHead = (ref = branchRef) => git('ls-remote', 'origin', ref).split('\t')[0];
   for (let attempt = 0; attempt < 5; attempt++) {
     git('fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+    const expectedMain = git('rev-parse', 'origin/main');
     const expectedHead = remoteHead();
     if (expectedHead) git('fetch', 'origin', expectedHead);
-    git('checkout', '--detach', 'origin/main');
+    git('checkout', '--detach', expectedMain);
+    // Rush's installation marker reuses unchanged inputs and refreshes changed dependencies.
+    runRush(repoPath, ['install'], 'Installing dependencies for the reconciled API documentation failed.');
     const main = readSnapshot(repoPath);
     let snapshot = main;
     if (expectedHead) {
@@ -264,19 +470,17 @@ function updateBranch({ repoPath, apiJsonFolder, manifestPath, branchName, runId
       if (!Object.keys(pendingPublications).length) {
         console.log('Rebuilding the unverified legacy API branch from main.');
       }
-      snapshot = mergeSnapshots(main, pending, pendingPublications);
+      snapshot = mergeSnapshots(main, pending, pendingPublications, versions, markdown);
     }
-    snapshot = mergeSnapshots(snapshot, generated, candidates);
-    git('checkout', '--detach', 'origin/main');
+    if (generated) snapshot = mergeSnapshots(snapshot, generated, candidates, versions, markdown);
+    git('checkout', '--detach', expectedMain);
     writeSnapshot(repoPath, snapshot);
 
-    const build = spawnSync(
-      process.execPath,
-      ['common/scripts/install-run-rush.js', 'build', '--to', 'api.rushstack.io', '--verbose'],
-      { cwd: repoPath, stdio: 'inherit' }
+    runRush(
+      repoPath,
+      ['build', '--to', 'api.rushstack.io', '--verbose'],
+      'The reconciled API documentation build failed.'
     );
-    if (build.error) throw build.error;
-    if (build.signal || build.status !== 0) throw new Error('The reconciled API documentation build failed.');
 
     git('add', '--', PAGES_PATH, NAVIGATION_PATH);
     git('diff', '--exit-code');
@@ -284,6 +488,10 @@ function updateBranch({ repoPath, apiJsonFolder, manifestPath, branchName, runId
       throw new Error('API generation changed files outside the generated pages and navigation.');
     }
     git('commit', '--allow-empty', '-m', commitMessage);
+    if (remoteHead('refs/heads/main') !== expectedMain) {
+      console.log('Main advanced during the build. Reconciling and rebuilding before pushing.');
+      continue;
+    }
     const push = spawnSync(
       'git',
       ['push', 'origin', `HEAD:${branchRef}`, `--force-with-lease=${branchRef}:${expectedHead}`],
@@ -291,51 +499,70 @@ function updateBranch({ repoPath, apiJsonFolder, manifestPath, branchName, runId
     );
     if (push.error) throw push.error;
     if (!push.signal && push.status === 0) {
+      if (remoteHead('refs/heads/main') !== expectedMain) {
+        console.log('Main advanced during the push. Reconciling the successfully pushed snapshot again.');
+        continue;
+      }
       const diff = spawnSync(
         'git',
-        ['diff', '--quiet', `--ignore-matching-lines=${IGNORE_PUBLICATIONS_PATTERN}`, 'origin/main...HEAD'],
+        ['diff', '--quiet', `--ignore-matching-lines=${IGNORE_PUBLICATIONS_PATTERN}`, expectedMain, 'HEAD'],
         { cwd: repoPath, stdio: 'inherit' }
       );
       if (diff.error) throw diff.error;
-      if (diff.signal || ![0, 1].includes(diff.status)) throw new Error('Unable to compare API documentation.');
+      if (diff.signal || ![0, 1].includes(diff.status))
+        throw new Error('Unable to compare API documentation.');
       console.log(`##vso[task.setvariable variable=HasChanges]${diff.status === 1}`);
       return;
     }
-    if (remoteHead() === expectedHead) throw new Error('The API branch push failed without a lease conflict.');
+    if (remoteHead() === expectedHead)
+      throw new Error('The API branch push failed without a lease conflict.');
     console.log('The API branch changed during generation; reconciling the latest snapshot and retrying.');
   }
-  throw new Error('The API branch changed during all five attempts. Retry the pipeline.');
+  throw new Error('Main or the API branch changed during all five attempts. Retry the pipeline.');
 }
 
 if (require.main === module) {
   const { values } = parseArgs({
-    options: Object.fromEntries(
-      [
-        'repo-path',
-        'api-json-folder',
-        'manifest-path',
-        'branch-name',
-        'run-id',
-        'definition-id',
-        'commit-message'
-      ].map((name) => [name, { type: 'string' }])
-    )
+    options: {
+      ...Object.fromEntries(
+        [
+          'repo-path',
+          'api-json-folder',
+          'manifest-path',
+          'branch-name',
+          'run-id',
+          'definition-id',
+          'commit-message'
+        ].map((name) => [name, { type: 'string' }])
+      ),
+      'reconcile-only': { type: 'boolean', default: false }
+    }
   });
   for (const [name, option] of Object.entries(values)) {
-    if (!option) throw new Error(`Missing value for --${name}.`);
+    if (typeof option === 'string' && !option) throw new Error(`Missing value for --${name}.`);
   }
-  for (const name of ['repo-path', 'api-json-folder', 'manifest-path', 'branch-name', 'run-id', 'definition-id']) {
+  const required = values['reconcile-only']
+    ? ['repo-path', 'branch-name']
+    : ['repo-path', 'api-json-folder', 'manifest-path', 'branch-name', 'run-id', 'definition-id'];
+  for (const name of required) {
     if (!values[name]) throw new Error(`Missing required option: --${name}.`);
   }
-  updateBranch({
+  const common = {
     repoPath: path.resolve(values['repo-path']),
-    apiJsonFolder: path.resolve(values['api-json-folder']),
-    manifestPath: path.resolve(values['manifest-path']),
     branchName: values['branch-name'],
-    runId: Number(values['run-id']),
-    definitionId: Number(values['definition-id']),
     commitMessage: values['commit-message'] || 'docs: update API documentation'
-  });
+  };
+  if (values['reconcile-only']) {
+    reconcileBranch({ ...common, ...loadToolchain(common.repoPath) });
+  } else {
+    updateBranch({
+      ...common,
+      apiJsonFolder: path.resolve(values['api-json-folder']),
+      manifestPath: path.resolve(values['manifest-path']),
+      runId: Number(values['run-id']),
+      definitionId: Number(values['definition-id'])
+    });
+  }
 }
 
-module.exports = { mergeSnapshots, readPublications, updateBranch };
+module.exports = { mergeSnapshots, readPublications, updateBranch, reconcileBranch };

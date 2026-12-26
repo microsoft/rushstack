@@ -245,14 +245,15 @@ function filterPackages(repoPath, packagesPath, cohort, manifestPath, packagingR
   if (manifestPath) {
     writeJson(manifestPath, {
       sourceRunId: Number(packagingRunId),
+      sourceCommit: childProcess
+        .execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoPath, encoding: 'utf8' })
+        .trim(),
       packages: Object.fromEntries([...retainedPackages].sort())
     });
   }
 
   console.log(`Retained ${retainedPackageCount} unpublished ${cohort} package(s).`);
-  console.log(
-    `##vso[task.setvariable variable=HasPackages]${retainedPackageCount > 0 ? 'true' : 'false'}`
-  );
+  console.log(`##vso[task.setvariable variable=HasPackages]${retainedPackageCount > 0 ? 'true' : 'false'}`);
 }
 
 function main() {
