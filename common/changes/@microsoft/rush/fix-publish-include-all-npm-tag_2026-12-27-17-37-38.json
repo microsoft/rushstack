@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Fix an issue where `rush publish --include-all` tried to publish a version again if it was already published but the package had no \"latest\" tag in the registry, or if NPM 12 was used.",
+      "type": "none",
+      "packageName": "@microsoft/rush"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "98895109+AmanSreejesh@users.noreply.github.com"
+}

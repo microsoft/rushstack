@@ -31,11 +31,13 @@ async function runNpmCommandAndCaptureOutputAsync(
 export class Npm {
   public static async getPublishedVersionsAsync(
     packageName: string,
+    packageVersion: string,
     workingDirectory: string,
     environment: { [key: string]: string | undefined },
     extraArgs: string[] = []
   ): Promise<string[]> {
     const versions: string[] = [];
+    let packageSpec: string = packageName;
     try {
       const packageTime: string = await runNpmCommandAndCaptureOutputAsync(
         ['view', packageName, 'time', '--json', ...extraArgs],
@@ -43,7 +45,10 @@ export class Npm {
         environment
       );
       if (packageTime) {
-        Object.keys(JSON.parse(packageTime)).forEach((v) => {
+        const parsedPackageTime: object | object[] = JSON.parse(packageTime);
+        // NPM <= 11 returns an object, NPM >= 12 returns an array that contains the object
+        const time: object = Array.isArray(parsedPackageTime) ? parsedPackageTime[0] : parsedPackageTime;
+        Object.keys(time).forEach((v) => {
           if (semver.valid(v)) {
             versions.push(v);
           }
@@ -52,8 +57,10 @@ export class Npm {
         // eslint-disable-next-line no-console
         console.log(`Package ${packageName} time value does not exist. Fall back to versions.`);
         // time property does not exist. It happens sometimes. Fall back to versions.
+        // NPM also prints nothing if the package has no "latest" tag, so ask for the specific version.
+        packageSpec = `${packageName}@${packageVersion}`;
         const packageVersions: string = await runNpmCommandAndCaptureOutputAsync(
-          ['view', packageName, 'versions', '--json', ...extraArgs],
+          ['view', packageSpec, 'versions', '--json', ...extraArgs],
           workingDirectory,
           environment
         );
@@ -74,7 +81,7 @@ export class Npm {
       const error: Error = e;
       if (['E404', 'npm ERR! 404'].some((check) => error.message.includes(check))) {
         // eslint-disable-next-line no-console
-        console.log(`Package ${packageName} does not exist in the registry.`);
+        console.log(`Package ${packageSpec} does not exist in the registry.`);
       } else {
         // eslint-disable-next-line no-console
         console.log(`Failed to get NPM information about ${packageName}.`);
