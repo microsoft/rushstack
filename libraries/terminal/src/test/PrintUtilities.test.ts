@@ -88,6 +88,33 @@ describe(PrintUtilities.name, () => {
     testWrapWordsToLines(undefined);
     testWrapWordsToLines(4);
     testWrapWordsToLines('| ');
+
+    it('counts the indentation of the text towards the max line length', () => {
+      expect(PrintUtilities.wrapWordsToLines('        aaa bbb ccc ddd eee fff ggg', 20)).toEqual([
+        '        aaa bbb ccc',
+        '        ddd eee fff',
+        '        ggg'
+      ]);
+    });
+
+    it('does not add a blank line before a word longer than the max line length', () => {
+      expect(PrintUtilities.wrapWordsToLines('    supercalifragilistic word', 12)).toEqual([
+        '    supercalifragilistic',
+        '    word'
+      ]);
+      expect(PrintUtilities.wrapWordsToLines('extraordinarily supercalifragilistic', 12)).toEqual([
+        'extraordinarily',
+        'supercalifragilistic'
+      ]);
+    });
+
+    it('puts a word longer than the max line length on its own line', () => {
+      expect(PrintUtilities.wrapWordsToLines('a supercalifragilistic word another', 12)).toEqual([
+        'a',
+        'supercalifragilistic',
+        'word another'
+      ]);
+    });
   });
 
   describe(PrintUtilities.printMessageInBox.name, () => {

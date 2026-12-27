@@ -28,7 +28,6 @@ exports[`PrintUtilities printMessageInBox applies borderColor in the banner (wid
 Array [
   "[    log]  [cyan]═════[default][n]",
   "[    log]  Hello[n]",
-  "[    log]   [n]",
   "[    log]  world[n]",
   "[    log]  [cyan]═════[default][n]",
 ]
@@ -84,7 +83,8 @@ Array [
   "[    log]  ║    dolor sit     ║[n]",
   "[    log]  ║      amet,       ║[n]",
   "[    log]  ║   consectetuer   ║[n]",
-  "[    log]  ║ adipiscing elit. ║[n]",
+  "[    log]  ║    adipiscing    ║[n]",
+  "[    log]  ║      elit.       ║[n]",
   "[    log]  ║     Maecenas     ║[n]",
   "[    log]  ║    porttitor     ║[n]",
   "[    log]  ║      congue      ║[n]",
@@ -279,7 +279,8 @@ Array [
   "adipiscing elit. Maecenas porttitor congue massa.",
   "",
   "    Lorem ipsum dolor sit amet, consectetuer",
-  "    adipiscing elit. Maecenas porttitor congue massa.",
+  "    adipiscing elit. Maecenas porttitor congue",
+  "    massa.",
   "",
   "Lorem ipsum dolor sit amet, consectetuer",
   "adipiscing elit. Maecenas porttitor congue massa.",
