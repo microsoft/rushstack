@@ -39,6 +39,40 @@ export { Local as string }
 
 export { moduleExports as "external.literal" }
 
+// @public (undocumented)
+interface NamespaceLiteralDirectType {
+    // (undocumented)
+    readonly marker: typeof namespaceLiteralDirectValue;
+}
+
+// @public (undocumented)
+const namespaceLiteralDirectValue = 31;
+
+// @public (undocumented)
+interface NamespaceLiteralIndirectType {
+    // (undocumented)
+    readonly marker: typeof namespaceLiteralIndirectValue;
+}
+
+// @public (undocumented)
+const namespaceLiteralIndirectValue = 32;
+
+declare namespace namespaceName {
+    export {
+        namespaceLiteralDirectValue,
+        NamespaceLiteralDirectType
+    }
+}
+export { namespaceName as "namespace.name" }
+
+declare namespace normalNamespace {
+    export {
+        namespaceLiteralIndirectValue,
+        NamespaceLiteralIndirectType
+    }
+}
+export { normalNamespace as "barrel.namespace" }
+
 export { _number as symbol }
 
 // @public (undocumented)

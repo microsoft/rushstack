@@ -590,25 +590,26 @@ export class Collector {
         entity.singleExportNameForApiModel =
           singleExportName !== ts.InternalSymbolName.Default ? singleExportName : undefined;
         idealNameForEmit = astEntity.localName;
-        if (astEntity instanceof AstImport) {
-          if (astEntity.importKind === AstImportKind.ImportType) {
-            // Only an import type's qualifier uses dots to separate namespaces.
-            idealNameForEmit = idealNameForEmit.split('.')[0];
-          } else if (
+        if (astEntity instanceof AstImport && astEntity.importKind === AstImportKind.ImportType) {
+          // Only an import type's qualifier uses dots to separate namespaces.
+          idealNameForEmit = idealNameForEmit.split('.')[0];
+        } else if (
+          (astEntity instanceof AstImport &&
             astEntity.importKind === AstImportKind.NamedImport &&
             idealNameForEmit !== ts.InternalSymbolName.Default &&
             (!SyntaxHelpers.canEmitAsIdentifier(idealNameForEmit, /* asBinding */ true) ||
-              SyntaxHelpers.isTypeReferenceKeyword(idealNameForEmit))
+              SyntaxHelpers.isTypeReferenceKeyword(idealNameForEmit))) ||
+          (astEntity instanceof AstNamespaceImport &&
+            !SyntaxHelpers.canEmitAsIdentifier(idealNameForEmit, /* asBinding */ true))
+        ) {
+          // A quoted re-export name may supply no valid local binding.
+          // Avoid type keywords as well: a bare type reference to one would be parsed differently.
+          idealNameForEmit = SyntaxHelpers.makeCamelCaseIdentifier(idealNameForEmit);
+          if (
+            !SyntaxHelpers.canEmitAsIdentifier(idealNameForEmit, /* asBinding */ true) ||
+            SyntaxHelpers.isTypeReferenceKeyword(idealNameForEmit)
           ) {
-            // An external re-export such as `export { "module.exports" } from "dep"` supplies no binding.
-            // Avoid type keywords as well: a bare type reference to one would be parsed differently.
-            idealNameForEmit = SyntaxHelpers.makeCamelCaseIdentifier(idealNameForEmit);
-            if (
-              !SyntaxHelpers.canEmitAsIdentifier(idealNameForEmit, /* asBinding */ true) ||
-              SyntaxHelpers.isTypeReferenceKeyword(idealNameForEmit)
-            ) {
-              idealNameForEmit = `_${idealNameForEmit}`;
-            }
+            idealNameForEmit = `_${idealNameForEmit}`;
           }
         }
       }

@@ -39,3 +39,6 @@ export { Thing as 'symbol' };
 
 export { 'direct.name', ordinaryBarrel } from './literalNames';
 export { imported as 'imported.name' };
+
+export * as 'namespace.name' from './namespaceLiteralDirect';
+export { normalNamespace as 'barrel.namespace' } from './namespaceLiteralBarrel';

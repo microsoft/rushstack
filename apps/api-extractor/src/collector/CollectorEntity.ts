@@ -94,16 +94,11 @@ export class CollectorEntity {
    * such as "export class X { }" instead of "export { X }".
    */
   public get shouldInlineExport(): boolean {
-    // We export the namespace directly
-    if (this.astEntity instanceof AstNamespaceExport) {
-      return true;
-    }
-
-    // We don't inline an AstImport
-    if (this.astEntity instanceof AstSymbol) {
-      // We don't inline a symbol with more than one exported name
+    // Only symbols and exported namespaces can use inline exports.
+    if (this.astEntity instanceof AstSymbol || this.astEntity instanceof AstNamespaceExport) {
+      // We don't inline a declaration with more than one exported name
       if (this.#singleExportName !== undefined && this.#singleExportName !== ts.InternalSymbolName.Default) {
-        // We can't inline a symbol whose emitted name is different from the export name
+        // We can't inline a declaration whose emitted name is different from the export name
         if (this.#nameForEmit === undefined || this.#nameForEmit === this.#singleExportName) {
           return true;
         }

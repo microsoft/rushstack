@@ -8,6 +8,8 @@ import {
   'imported.name' as importedValue,
   'module.exports' as foo,
   ordinaryBarrel,
+  'namespace.name' as directNamespace,
+  'barrel.namespace' as barrelNamespace,
   type PublicType,
   'string' as StringAlias,
   'symbol' as ExternalClass,
@@ -30,3 +32,12 @@ export const aliases: [typeof X, typeof X, typeof X] = [quotedAlias, Y, 𐐀];
 export function externalMarker(value: PublicType): 7 {
   return value.marker;
 }
+
+export const directNamespaceValue: 31 = directNamespace.namespaceLiteralDirectValue;
+export const barrelNamespaceValue: 32 = barrelNamespace.namespaceLiteralIndirectValue;
+export const directNamespaceType: directNamespace.NamespaceLiteralDirectType = {
+  marker: directNamespaceValue
+};
+export const barrelNamespaceType: barrelNamespace.NamespaceLiteralIndirectType = {
+  marker: barrelNamespaceValue
+};
