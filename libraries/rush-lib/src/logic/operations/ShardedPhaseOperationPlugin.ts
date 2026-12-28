@@ -63,7 +63,7 @@ function spliceShards(existingOperations: Set<Operation>, context: ICreateOperat
       const baseCommand: string | undefined = scripts?.[shardOperationName];
 
       // A shared rig may configure sharding for a phase that a project does not implement.
-      // Let ShellOperationRunnerPlugin handle the missing scripts according to the phase's settings.
+      // Let ShellOperationRunnerPlugin handle missing or empty scripts according to the phase's settings.
       if (!commandToRun && !baseCommand) {
         continue;
       }

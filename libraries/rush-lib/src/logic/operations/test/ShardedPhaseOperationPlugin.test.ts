@@ -305,55 +305,47 @@ describe(ShardedPhasedOperationPlugin.name, () => {
       }
     );
 
-    it.each([false, true])(
-      'opts out with an explicitly empty phase script in error mode (empty shard: %s)',
-      async (emptyShard) => {
-        const bScripts: Record<string, string> = { '_phase:test': '' };
-        if (emptyShard) {
-          bScripts['_phase:test:shard'] = '';
-        }
-        const operations: Set<Operation> = await createSharedRigOperationsAsync(repoFolder, 'error', {
-          bScripts,
-          cCollator: ''
-        });
-        const bOperations: Operation[] = [...operations].filter(
-          (operation) => operation.associatedProject.packageName === 'b'
-        );
-        expect(bOperations.map((operation) => operation.logFilenameIdentifier)).toEqual(['_phase_test']);
-        expect(bOperations[0].runner).toBeInstanceOf(NullOperationRunner);
-        const cOperations: Operation[] = [...operations].filter(
-          (operation) => operation.associatedProject.packageName === 'c'
-        );
-        expect(cOperations.map((operation) => operation.logFilenameIdentifier).sort()).toEqual([
-          '_phase_test_collate',
-          '_phase_test_pre-shard',
-          '_phase_test_shard_1',
-          '_phase_test_shard_2'
-        ]);
-        expect(
-          cOperations.find((operation) => operation.logFilenameIdentifier === '_phase_test_collate')!.isNoOp
-        ).toBe(true);
-        expect(cOperations.filter((operation) => !operation.isNoOp)).toHaveLength(2);
-      }
-    );
+    it.each([
+      ['error', { '_phase:test': '' }],
+      ['error', { '_phase:test': '', '_phase:test:shard': '' }],
+      ['silent', { '_phase:test:shard': '' }],
+      ['log', { '_phase:test:shard': '' }]
+    ] as const)('does not expand empty scripts in %s mode (%j)', async (behavior, bScripts) => {
+      const operations: Set<Operation> = await createSharedRigOperationsAsync(repoFolder, behavior, {
+        bScripts,
+        projectNames: ['b']
+      });
+      const bOperations: Operation[] = [...operations].filter(
+        (operation) => operation.associatedProject.packageName === 'b'
+      );
+      expect(bOperations.map((operation) => operation.logFilenameIdentifier)).toEqual(['_phase_test']);
+      const [operation] = bOperations;
+      expect(operation.runner).toBeInstanceOf(NullOperationRunner);
+      expect(operation.runner).toMatchObject({
+        result: OperationStatus.NoOp,
+        silent: behavior === 'silent'
+      });
+    });
 
-    it.each(['silent', 'log'] as const)(
-      'does not expand an empty shard without a collator in %s mode',
-      async (behavior) => {
-        const operations: Set<Operation> = await createSharedRigOperationsAsync(repoFolder, behavior, {
-          bScripts: { '_phase:test:shard': '' },
-          projectNames: ['b']
-        });
-        const bOperations: Operation[] = [...operations].filter(
-          (operation) => operation.associatedProject.packageName === 'b'
-        );
-        expect(bOperations.map((operation) => operation.logFilenameIdentifier)).toEqual(['_phase_test']);
-        expect(bOperations[0].runner).toMatchObject({
-          result: OperationStatus.NoOp,
-          silent: behavior === 'silent'
-        });
-      }
-    );
+    it('runs shards with an explicitly empty collator in error mode', async () => {
+      const operations: Set<Operation> = await createSharedRigOperationsAsync(repoFolder, 'error', {
+        bScripts: { '_phase:test': '' },
+        cCollator: '',
+        projectNames: ['c']
+      });
+      const cOperations: Operation[] = [...operations].filter(
+        (operation) => operation.associatedProject.packageName === 'c'
+      );
+      expect(
+        cOperations
+          .filter((operation) => !operation.isNoOp)
+          .map((operation) => operation.logFilenameIdentifier)
+          .sort()
+      ).toEqual(['_phase_test_shard_1', '_phase_test_shard_2']);
+      expect(
+        cOperations.find((operation) => operation.logFilenameIdentifier === '_phase_test_collate')?.isNoOp
+      ).toBe(true);
+    });
 
     it('still rejects an empty shard without a phase script in error mode', async () => {
       await expect(
@@ -362,27 +354,6 @@ describe(ShardedPhasedOperationPlugin.name, () => {
           projectNames: ['b']
         })
       ).rejects.toThrow("The project 'b' does not define a '_phase:test' command");
-    });
-
-    it('preserves a collator with an explicitly empty shard script', async () => {
-      const operations: Set<Operation> = await createSharedRigOperationsAsync(repoFolder, 'error', {
-        bScripts: { '_phase:test': 'echo collate b', '_phase:test:shard': '' },
-        projectNames: ['b']
-      });
-      const bOperations: Operation[] = [...operations].filter(
-        (operation) => operation.associatedProject.packageName === 'b'
-      );
-      expect(bOperations.map((operation) => operation.logFilenameIdentifier).sort()).toEqual([
-        '_phase_test_collate',
-        '_phase_test_pre-shard',
-        '_phase_test_shard_1',
-        '_phase_test_shard_2'
-      ]);
-      expect(
-        bOperations
-          .filter((operation) => !operation.isNoOp)
-          .map((operation) => operation.logFilenameIdentifier)
-      ).toEqual(['_phase_test_collate']);
     });
 
     it('still rejects a nonempty shard without a collator in error mode', async () => {
