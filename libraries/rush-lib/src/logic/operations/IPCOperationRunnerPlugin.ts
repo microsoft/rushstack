@@ -29,13 +29,13 @@ export class IPCOperationRunnerPlugin implements IPhasedCommandPlugin {
         before: ShellOperationPluginName
       },
       (operations: Set<Operation>, context: ICreateOperationsContext) => {
-        const { isWatch, isIncrementalBuildAllowed } = context;
+        const { isWatch, isIncrementalBuildAllowed, remainderArgs } = context;
         if (!isWatch || !isIncrementalBuildAllowed) {
           return operations;
         }
 
         const getCustomParameterValues: (operation: Operation) => ICustomParameterValuesForOperation =
-          getCustomParameterValuesByOperation();
+          getCustomParameterValuesByOperation(remainderArgs);
 
         for (const operation of operations) {
           const { associatedPhase: phase, associatedProject: project, runner } = operation;

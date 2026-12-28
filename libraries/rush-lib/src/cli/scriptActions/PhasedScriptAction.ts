@@ -1022,6 +1022,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         isIncrementalBuildAllowed: onEngine
           ? this.#isEngineIncrementalBuildAllowed
           : this.#isIncrementalBuildAllowed,
+        remainderArgs: this.remainder?.values,
         isWatch,
         rushConfiguration: this.rushConfiguration,
         parallelism,
