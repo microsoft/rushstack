@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as os from 'node:os';
+import { StringDecoder } from 'node:string_decoder';
 
 /**
  * The allowed types of encodings, as supported by Node.js
@@ -54,6 +55,11 @@ export interface IReadLinesFromIterableOptions {
 }
 
 interface IReadLinesFromIterableState {
+  /**
+   * Decodes the `Buffer` chunks. A character whose bytes are split between two chunks is returned with the second.
+   */
+  decoder: StringDecoder;
+
   remaining: string;
 
   /**
@@ -72,14 +78,13 @@ const _newLineAtEndRegEx: RegExp = NEWLINE_AT_END_REGEX;
 function* readLinesFromChunk(
   // eslint-disable-next-line @rushstack/no-new-null
   chunk: string | Buffer | null,
-  encoding: Encoding,
   ignoreEmptyLines: boolean,
   state: IReadLinesFromIterableState
 ): Generator<string> {
   if (!chunk) {
     return;
   }
-  let text: string = typeof chunk === 'string' ? chunk : chunk.toString(encoding);
+  let text: string = typeof chunk === 'string' ? chunk : state.decoder.write(chunk);
   if (!text) {
     return;
   }
@@ -267,11 +272,15 @@ export class Text {
     options: IReadLinesFromIterableOptions = {}
   ): AsyncGenerator<string> {
     const { encoding = Encoding.Utf8, ignoreEmptyLines = false } = options;
-    const state: IReadLinesFromIterableState = { remaining: '', trailingNewline: undefined };
+    const state: IReadLinesFromIterableState = {
+      decoder: new StringDecoder(encoding),
+      remaining: '',
+      trailingNewline: undefined
+    };
     for await (const chunk of iterable) {
-      yield* readLinesFromChunk(chunk, encoding, ignoreEmptyLines, state);
+      yield* readLinesFromChunk(chunk, ignoreEmptyLines, state);
     }
-    const remaining: string = state.remaining;
+    const remaining: string = state.remaining + state.decoder.end();
     if (remaining.length) {
       yield remaining;
     }
@@ -290,11 +299,15 @@ export class Text {
     options: IReadLinesFromIterableOptions = {}
   ): Generator<string> {
     const { encoding = Encoding.Utf8, ignoreEmptyLines = false } = options;
-    const state: IReadLinesFromIterableState = { remaining: '', trailingNewline: undefined };
+    const state: IReadLinesFromIterableState = {
+      decoder: new StringDecoder(encoding),
+      remaining: '',
+      trailingNewline: undefined
+    };
     for (const chunk of iterable) {
-      yield* readLinesFromChunk(chunk, encoding, ignoreEmptyLines, state);
+      yield* readLinesFromChunk(chunk, ignoreEmptyLines, state);
     }
-    const remaining: string = state.remaining;
+    const remaining: string = state.remaining + state.decoder.end();
     if (remaining.length) {
       yield remaining;
     }

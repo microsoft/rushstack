@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { Readable } from 'node:stream';
+
 import { Text } from '../Text';
 
 describe(Text.name, () => {
@@ -152,6 +154,20 @@ describe(Text.name, () => {
         'a',
         'b'
       ]);
+    });
+
+    it('does not corrupt a character whose bytes span two chunks', async () => {
+      const bytes: Buffer = Buffer.from('aé\n€\n😀');
+      for (let i: number = 1; i < bytes.length; i++) {
+        const chunks: Buffer[] = [bytes.subarray(0, i), bytes.subarray(i)];
+        expect(Array.from(Text.readLinesFromIterable(chunks))).toEqual(['aé', '€', '😀']);
+
+        const lines: string[] = [];
+        for await (const line of Text.readLinesFromIterableAsync(Readable.from(chunks))) {
+          lines.push(line);
+        }
+        expect(lines).toEqual(['aé', '€', '😀']);
+      }
     });
 
     it('returns a line as soon as its newline arrives', () => {
