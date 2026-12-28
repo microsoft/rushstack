@@ -215,9 +215,12 @@ export interface IOperationSettings {
    * indicate the shard index and count. The default value is `--shard={shardIndex}/{shardCount}`.
    *
    * @remarks
-   * If a project defines neither the phase command nor the corresponding `:shard` script (for example,
-   * when inheriting sharding settings from a rig), the phase's `missingScriptBehavior` applies.
-   * If the phase command is defined, the `:shard` script is required.
+   * If neither the phase command nor the corresponding `:shard` script is nonempty (for example,
+   * when inheriting sharding settings from a rig), the phase is handled without sharding according to
+   * its `missingScriptBehavior`. An explicitly empty phase command is a no-op when no shards run.
+   * A nonempty phase command requires a `:shard` script. When running shards without a collator,
+   * the phase command may be omitted unless `missingScriptBehavior` is `error`, in which case it
+   * must be explicitly empty.
    */
   sharding?: IRushPhaseSharding;
 

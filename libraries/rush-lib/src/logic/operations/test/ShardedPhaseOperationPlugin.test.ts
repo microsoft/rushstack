@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { JsonFile } from '@rushstack/node-core-library';
@@ -125,34 +127,81 @@ async function getCommandsByLogFilenameIdentifierAsync(argv: string[]): Promise<
  * c depends on b and runs shards without a collator.
  */
 async function createSharedRigOperationsAsync(
+  repoFolder: string,
   behavior: IPhase['missingScriptBehavior'],
   options: {
     removeShardScript?: boolean;
+    bScripts?: Record<string, string>;
+    cCollator?: string;
     shellCommand?: string;
     projectNames?: string[];
   } = {}
 ): Promise<Set<Operation>> {
-  const repoFolder: string = path.resolve(__dirname, '../../test/shardedRigRepo');
+  function write(relativePath: string, value: object): void {
+    const filename: string = path.join(repoFolder, relativePath);
+    fs.mkdirSync(path.dirname(filename), { recursive: true });
+    fs.writeFileSync(filename, JSON.stringify(value));
+  }
+
+  write('rush.json', {
+    rushVersion: '5.162.0',
+    pnpmVersion: '8.15.9',
+    nodeSupportedVersionRange: '>=20.0.0',
+    projects: ['a', 'b', 'c'].map((name) => ({ packageName: name, projectFolder: name }))
+  });
+  for (const name of ['a', 'b', 'c']) {
+    write(`${name}/config/rig.json`, { rigPackageName: 'test-sharding-rig' });
+  }
+  write('a/package.json', {
+    name: 'a',
+    version: '1.0.0',
+    scripts: {
+      '_phase:test': 'echo collate a',
+      '_phase:test:shard': options.removeShardScript ? undefined : 'echo shard a'
+    }
+  });
+  write('b/package.json', {
+    name: 'b',
+    version: '1.0.0',
+    scripts: options.bScripts,
+    dependencies: { a: '1.0.0' }
+  });
+  write('c/package.json', {
+    name: 'c',
+    version: '1.0.0',
+    scripts: { '_phase:test': options.cCollator, '_phase:test:shard': 'echo shard c' },
+    dependencies: { b: '1.0.0' }
+  });
+  write('node_modules/test-sharding-rig/package.json', { name: 'test-sharding-rig', version: '1.0.0' });
+  write('node_modules/test-sharding-rig/profiles/default/config/rush-project.json', {
+    operationSettings: [{ operationName: '_phase:test', sharding: { count: 2 } }]
+  });
   const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
-    `${repoFolder}/rush.json`
+    path.join(repoFolder, 'rush.json')
   );
-  const commandLineJson: ICommandLineJson = JsonFile.load(
-    `${repoFolder}/common/config/rush/command-line.json`
-  );
-  const commandLineConfiguration: CommandLineConfiguration = new CommandLineConfiguration(commandLineJson);
+  const commandLineConfiguration: CommandLineConfiguration = new CommandLineConfiguration({
+    commands: [
+      {
+        name: 'test',
+        commandKind: 'phased',
+        summary: 'Run tests',
+        safeForSimultaneousRushProcesses: false,
+        enableParallelism: true,
+        phases: ['_phase:test']
+      }
+    ],
+    phases: [
+      { name: '_phase:test', dependencies: { upstream: ['_phase:test'] }, missingScriptBehavior: behavior }
+    ]
+  });
   const testCommand: IPhasedCommandConfig = commandLineConfiguration.commands.get(
     'test'
   )! as IPhasedCommandConfig;
   const phase: IPhase = commandLineConfiguration.phases.get('_phase:test')!;
-  phase.missingScriptBehavior = behavior;
   phase.shellCommand = options.shellCommand;
 
-  if (options.removeShardScript) {
-    delete rushConfiguration.projectsByName.get('a')!.packageJson.scripts!['_phase:test:shard'];
-  }
-
   const projectConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration> =
-    await RushProjectConfiguration.tryLoadForProjectsAsync(
+    await RushProjectConfiguration._tryLoadForProjectsUncachedAsync(
       rushConfiguration.projects,
       new Terminal(new StringBufferTerminalProvider())
     );
@@ -185,10 +234,18 @@ async function createSharedRigOperationsAsync(
 
 describe(ShardedPhasedOperationPlugin.name, () => {
   describe('with shared sharding settings from a rig', () => {
+    let repoFolder: string;
+    beforeEach(() => {
+      repoFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-sharding-rig-'));
+    });
+    afterEach(() => {
+      fs.rmSync(repoFolder, { recursive: true, force: true });
+    });
+
     it.each(['silent', 'log'] as const)(
       'honors missingScriptBehavior %s without changing the dependency graph',
       async (behavior: IPhase['missingScriptBehavior']) => {
-        const operations: Set<Operation> = await createSharedRigOperationsAsync(behavior);
+        const operations: Set<Operation> = await createSharedRigOperationsAsync(repoFolder, behavior);
         const byProjectAndIdentifier: Map<string, Operation> = new Map(
           Array.from(operations, (operation) => [
             `${operation.associatedProject.packageName}/${operation.logFilenameIdentifier}`,
@@ -197,7 +254,17 @@ describe(ShardedPhasedOperationPlugin.name, () => {
         );
 
         // A project that does not implement the phase has exactly one no-op operation.
-        expect(operations.size).toBe(9);
+        expect([...byProjectAndIdentifier.keys()].sort()).toEqual([
+          'a/_phase_test_collate',
+          'a/_phase_test_pre-shard',
+          'a/_phase_test_shard_1',
+          'a/_phase_test_shard_2',
+          'b/_phase_test',
+          'c/_phase_test_collate',
+          'c/_phase_test_pre-shard',
+          'c/_phase_test_shard_1',
+          'c/_phase_test_shard_2'
+        ]);
         const missing: Operation = byProjectAndIdentifier.get('b/_phase_test')!;
         expect(missing.runner).toBeInstanceOf(NullOperationRunner);
         expect(missing.runner).toMatchObject({
@@ -238,24 +305,110 @@ describe(ShardedPhasedOperationPlugin.name, () => {
       }
     );
 
-    it('still rejects missing phase scripts in error mode', async () => {
-      await expect(createSharedRigOperationsAsync('error', { projectNames: ['a', 'b'] })).rejects.toThrow(
-        "The project 'b' does not define a '_phase:test' command"
+    it.each([false, true])(
+      'opts out with an explicitly empty phase script in error mode (empty shard: %s)',
+      async (emptyShard) => {
+        const bScripts: Record<string, string> = { '_phase:test': '' };
+        if (emptyShard) {
+          bScripts['_phase:test:shard'] = '';
+        }
+        const operations: Set<Operation> = await createSharedRigOperationsAsync(repoFolder, 'error', {
+          bScripts,
+          cCollator: ''
+        });
+        const bOperations: Operation[] = [...operations].filter(
+          (operation) => operation.associatedProject.packageName === 'b'
+        );
+        expect(bOperations.map((operation) => operation.logFilenameIdentifier)).toEqual(['_phase_test']);
+        expect(bOperations[0].runner).toBeInstanceOf(NullOperationRunner);
+        const cOperations: Operation[] = [...operations].filter(
+          (operation) => operation.associatedProject.packageName === 'c'
+        );
+        expect(cOperations.map((operation) => operation.logFilenameIdentifier).sort()).toEqual([
+          '_phase_test_collate',
+          '_phase_test_pre-shard',
+          '_phase_test_shard_1',
+          '_phase_test_shard_2'
+        ]);
+        expect(
+          cOperations.find((operation) => operation.logFilenameIdentifier === '_phase_test_collate')!.isNoOp
+        ).toBe(true);
+        expect(cOperations.filter((operation) => !operation.isNoOp)).toHaveLength(2);
+      }
+    );
+
+    it.each(['silent', 'log'] as const)(
+      'does not expand an empty shard without a collator in %s mode',
+      async (behavior) => {
+        const operations: Set<Operation> = await createSharedRigOperationsAsync(repoFolder, behavior, {
+          bScripts: { '_phase:test:shard': '' },
+          projectNames: ['b']
+        });
+        const bOperations: Operation[] = [...operations].filter(
+          (operation) => operation.associatedProject.packageName === 'b'
+        );
+        expect(bOperations.map((operation) => operation.logFilenameIdentifier)).toEqual(['_phase_test']);
+        expect(bOperations[0].runner).toMatchObject({
+          result: OperationStatus.NoOp,
+          silent: behavior === 'silent'
+        });
+      }
+    );
+
+    it('still rejects an empty shard without a phase script in error mode', async () => {
+      await expect(
+        createSharedRigOperationsAsync(repoFolder, 'error', {
+          bScripts: { '_phase:test:shard': '' },
+          projectNames: ['b']
+        })
+      ).rejects.toThrow("The project 'b' does not define a '_phase:test' command");
+    });
+
+    it('preserves a collator with an explicitly empty shard script', async () => {
+      const operations: Set<Operation> = await createSharedRigOperationsAsync(repoFolder, 'error', {
+        bScripts: { '_phase:test': 'echo collate b', '_phase:test:shard': '' },
+        projectNames: ['b']
+      });
+      const bOperations: Operation[] = [...operations].filter(
+        (operation) => operation.associatedProject.packageName === 'b'
       );
+      expect(bOperations.map((operation) => operation.logFilenameIdentifier).sort()).toEqual([
+        '_phase_test_collate',
+        '_phase_test_pre-shard',
+        '_phase_test_shard_1',
+        '_phase_test_shard_2'
+      ]);
+      expect(
+        bOperations
+          .filter((operation) => !operation.isNoOp)
+          .map((operation) => operation.logFilenameIdentifier)
+      ).toEqual(['_phase_test_collate']);
+    });
+
+    it('still rejects a nonempty shard without a collator in error mode', async () => {
+      await expect(
+        createSharedRigOperationsAsync(repoFolder, 'error', { projectNames: ['c'] })
+      ).rejects.toThrow("The project 'c' does not define a '_phase:test' command");
+    });
+
+    it('still rejects missing phase scripts in error mode', async () => {
+      await expect(
+        createSharedRigOperationsAsync(repoFolder, 'error', { projectNames: ['a', 'b'] })
+      ).rejects.toThrow("The project 'b' does not define a '_phase:test' command");
     });
 
     it.each(['silent', 'log', 'error'] as const)(
       'still rejects a collator without a shard script in %s mode',
       async (behavior: IPhase['missingScriptBehavior']) => {
-        await expect(createSharedRigOperationsAsync(behavior, { removeShardScript: true })).rejects.toThrow(
-          "The project 'a' does not define a '_phase:test:shard' command"
-        );
+        await expect(
+          createSharedRigOperationsAsync(repoFolder, behavior, { removeShardScript: true })
+        ).rejects.toThrow("The project 'a' does not define a '_phase:test:shard' command");
       }
     );
 
     it('still requires a shard script when shellCommand supplies the collator', async () => {
       await expect(
-        createSharedRigOperationsAsync('silent', { shellCommand: 'echo collate' })
+        createSharedRigOperationsAsync(repoFolder, 'silent', { shellCommand: 'echo collate' })
       ).rejects.toThrow("The project 'b' does not define a '_phase:test:shard' command");
     });
   });
