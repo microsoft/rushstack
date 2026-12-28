@@ -1,0 +1,21 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/rush/v5/command-line.schema.json",
+  "commands": [
+    {
+      "name": "test",
+      "commandKind": "phased",
+      "summary": "Run tests",
+      "enableParallelism": true,
+      "phases": ["_phase:test"]
+    }
+  ],
+  "phases": [
+    {
+      "name": "_phase:test",
+      "dependencies": {
+        "upstream": ["_phase:test"]
+      },
+      "missingScriptBehavior": "silent"
+    }
+  ]
+}

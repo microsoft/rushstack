@@ -1,0 +1,10 @@
+{
+  "name": "c",
+  "version": "1.0.0",
+  "scripts": {
+    "_phase:test:shard": "echo shard c"
+  },
+  "dependencies": {
+    "b": "1.0.0"
+  }
+}

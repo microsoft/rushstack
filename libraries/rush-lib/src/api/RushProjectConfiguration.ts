@@ -213,6 +213,11 @@ export interface IOperationSettings {
    * into multiple invocations. The `count` property specifies the number of shards to create. The
    * `shardArgumentFormat` property specifies the format of the argument to pass to the command to
    * indicate the shard index and count. The default value is `--shard={shardIndex}/{shardCount}`.
+   *
+   * @remarks
+   * If a project defines neither the phase command nor the corresponding `:shard` script (for example,
+   * when inheriting sharding settings from a rig), the phase's `missingScriptBehavior` applies.
+   * If the phase command is defined, the `:shard` script is required.
    */
   sharding?: IRushPhaseSharding;
 

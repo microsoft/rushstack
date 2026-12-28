@@ -25,6 +25,8 @@ import {
 } from '../../../pluginFramework/PhasedCommandHooks';
 import { IS_WINDOWS } from '../../../utilities/executionUtilities';
 import type { Operation } from '../Operation';
+import { NullOperationRunner } from '../NullOperationRunner';
+import { OperationStatus } from '../OperationStatus';
 import { PhasedOperationPlugin } from '../PhasedOperationPlugin';
 import { ShardedPhasedOperationPlugin } from '../ShardedPhaseOperationPlugin';
 import { ShellOperationRunnerPlugin } from '../ShellOperationRunnerPlugin';
@@ -117,7 +119,147 @@ async function getCommandsByLogFilenameIdentifierAsync(argv: string[]): Promise<
   return commandsByLogFilenameIdentifier;
 }
 
+/**
+ * Creates the test operation graph for three projects inheriting the same sharding settings from a rig.
+ * Project a runs both shards and collates; b depends on a and has no test scripts;
+ * c depends on b and runs shards without a collator.
+ */
+async function createSharedRigOperationsAsync(
+  behavior: IPhase['missingScriptBehavior'],
+  options: {
+    removeShardScript?: boolean;
+    shellCommand?: string;
+    projectNames?: string[];
+  } = {}
+): Promise<Set<Operation>> {
+  const repoFolder: string = path.resolve(__dirname, '../../test/shardedRigRepo');
+  const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+    `${repoFolder}/rush.json`
+  );
+  const commandLineJson: ICommandLineJson = JsonFile.load(
+    `${repoFolder}/common/config/rush/command-line.json`
+  );
+  const commandLineConfiguration: CommandLineConfiguration = new CommandLineConfiguration(commandLineJson);
+  const testCommand: IPhasedCommandConfig = commandLineConfiguration.commands.get(
+    'test'
+  )! as IPhasedCommandConfig;
+  const phase: IPhase = commandLineConfiguration.phases.get('_phase:test')!;
+  phase.missingScriptBehavior = behavior;
+  phase.shellCommand = options.shellCommand;
+
+  if (options.removeShardScript) {
+    delete rushConfiguration.projectsByName.get('a')!.packageJson.scripts!['_phase:test:shard'];
+  }
+
+  const projectConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration> =
+    await RushProjectConfiguration.tryLoadForProjectsAsync(
+      rushConfiguration.projects,
+      new Terminal(new StringBufferTerminalProvider())
+    );
+
+  // Ensure the sharding settings are actually loaded from the rig for all three projects.
+  for (const project of rushConfiguration.projects) {
+    expect(
+      projectConfigurations.get(project)?.operationSettingsByOperationName.get(phase.name)?.sharding?.count
+    ).toBe(2);
+  }
+
+  const hooks: PhasedCommandHooks = new PhasedCommandHooks();
+  new PhasedOperationPlugin().apply(hooks);
+  new ShardedPhasedOperationPlugin().apply(hooks);
+  new ShellOperationRunnerPlugin().apply(hooks);
+  const context: Pick<
+    ICreateOperationsContext,
+    'phaseSelection' | 'projectSelection' | 'projectConfigurations' | 'rushConfiguration'
+  > = {
+    phaseSelection: testCommand.phases,
+    projectSelection: new Set(
+      options.projectNames?.map((name) => rushConfiguration.projectsByName.get(name)!) ??
+        rushConfiguration.projects
+    ),
+    projectConfigurations,
+    rushConfiguration
+  };
+  return await hooks.createOperationsAsync.promise(new Set(), context as unknown as ICreateOperationsContext);
+}
+
 describe(ShardedPhasedOperationPlugin.name, () => {
+  describe('with shared sharding settings from a rig', () => {
+    it.each(['silent', 'log'] as const)(
+      'honors missingScriptBehavior %s without changing the dependency graph',
+      async (behavior: IPhase['missingScriptBehavior']) => {
+        const operations: Set<Operation> = await createSharedRigOperationsAsync(behavior);
+        const byProjectAndIdentifier: Map<string, Operation> = new Map(
+          Array.from(operations, (operation) => [
+            `${operation.associatedProject.packageName}/${operation.logFilenameIdentifier}`,
+            operation
+          ])
+        );
+
+        // A project that does not implement the phase has exactly one no-op operation.
+        expect(operations.size).toBe(9);
+        const missing: Operation = byProjectAndIdentifier.get('b/_phase_test')!;
+        expect(missing.runner).toBeInstanceOf(NullOperationRunner);
+        expect(missing.runner).toMatchObject({
+          result: OperationStatus.NoOp,
+          silent: behavior === 'silent'
+        });
+
+        for (const projectName of ['a', 'c']) {
+          const preShard: Operation = byProjectAndIdentifier.get(`${projectName}/_phase_test_pre-shard`)!;
+          const collator: Operation = byProjectAndIdentifier.get(`${projectName}/_phase_test_collate`)!;
+          const shards: Operation[] = [1, 2].map(
+            (shard) => byProjectAndIdentifier.get(`${projectName}/_phase_test_shard_${shard}`)!
+          );
+          expect(preShard.isNoOp).toBe(true);
+          expect(preShard.consumers).toEqual(new Set(shards));
+          expect(collator.dependencies).toEqual(new Set(shards));
+          expect(collator.runner!.getConfigHash()).toBe(
+            projectName === 'a'
+              ? 'echo collate a --shard-parent-folder=".rush/operations/_phase_test/shards/" --shard-count="2"'
+              : ''
+          );
+          expect(collator.isNoOp).toBe(projectName === 'c');
+          for (const [index, shard] of shards.entries()) {
+            expect(shard.dependencies).toEqual(new Set([preShard]));
+            expect(shard.consumers).toEqual(new Set([collator]));
+            expect(shard.runner!.getConfigHash()).toBe(
+              `echo shard ${projectName} --shard=${index + 1}/2 --shard-output-directory=.rush/operations/_phase_test/shards/${index + 1}`
+            );
+          }
+        }
+
+        const upstreamCollator: Operation = byProjectAndIdentifier.get('a/_phase_test_collate')!;
+        const downstreamPreShard: Operation = byProjectAndIdentifier.get('c/_phase_test_pre-shard')!;
+        expect(missing.dependencies).toEqual(new Set([upstreamCollator]));
+        expect(upstreamCollator.consumers).toEqual(new Set([missing]));
+        expect(missing.consumers).toEqual(new Set([downstreamPreShard]));
+        expect(downstreamPreShard.dependencies).toEqual(new Set([missing]));
+      }
+    );
+
+    it('still rejects missing phase scripts in error mode', async () => {
+      await expect(createSharedRigOperationsAsync('error', { projectNames: ['a', 'b'] })).rejects.toThrow(
+        "The project 'b' does not define a '_phase:test' command"
+      );
+    });
+
+    it.each(['silent', 'log', 'error'] as const)(
+      'still rejects a collator without a shard script in %s mode',
+      async (behavior: IPhase['missingScriptBehavior']) => {
+        await expect(createSharedRigOperationsAsync(behavior, { removeShardScript: true })).rejects.toThrow(
+          "The project 'a' does not define a '_phase:test:shard' command"
+        );
+      }
+    );
+
+    it('still requires a shard script when shellCommand supplies the collator', async () => {
+      await expect(
+        createSharedRigOperationsAsync('silent', { shellCommand: 'echo collate' })
+      ).rejects.toThrow("The project 'b' does not define a '_phase:test:shard' command");
+    });
+  });
+
   it('S1: leaves the commands of a value that needs no quoting as they were', async () => {
     const commands: Map<string, string> = await getCommandsByLogFilenameIdentifierAsync([
       'build',

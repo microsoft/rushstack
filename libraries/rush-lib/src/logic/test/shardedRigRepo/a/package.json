@@ -1,0 +1,8 @@
+{
+  "name": "a",
+  "version": "1.0.0",
+  "scripts": {
+    "_phase:test": "echo collate a",
+    "_phase:test:shard": "echo shard a"
+  }
+}

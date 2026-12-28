@@ -98,7 +98,7 @@
           },
           "sharding": {
             "type": "object",
-            "description": "If specified, the operation will be a 'sharded' operation. This means that the operation will be run multiple times in parallel.",
+            "description": "If specified, the operation will be a 'sharded' operation, which runs multiple times in parallel using the script named {operationName}:shard. If a project defines neither the phase command nor the corresponding :shard script (for example, when inheriting sharding settings from a rig), the phase's missingScriptBehavior applies. If the phase command is defined, the :shard script is required.",
             "additionalProperties": false,
             "required": ["count"],
             "properties": {
