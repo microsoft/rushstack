@@ -657,6 +657,31 @@ importers:
       }
     );
 
+    it.each([
+      { pnpmVersion: '9.15.9', packageLock: 'package-lock' },
+      { pnpmVersion: '10.27.0', packageLock: 'package-lock' },
+      { pnpmVersion: '11.29.0', packageLock: 'packageLock' },
+      { pnpmVersion: '12.24.0', packageLock: 'packageLock' }
+    ])(
+      'allows lockfile=true to override $packageLock=false on PNPM $pnpmVersion',
+      async ({ pnpmVersion, packageLock }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace: Subspace = config.defaultSubspace;
+        configQuery.mockResolvedValue(configResult({ lockfile: true, [packageLock]: false }));
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+        ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        expect(configQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ args: ['config', 'list', '--json'] })
+        );
+
+        configQuery.mockResolvedValue(configResult({ [packageLock]: false }));
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+        ).rejects.toThrow('The "packageLock" setting');
+      }
+    );
+
     it('rejects a beforeInstall hook disabling lockfile writes after an ordinary dependency edit', async () => {
       const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('12.24.0');
       const subspace: Subspace = config.defaultSubspace;

@@ -851,6 +851,7 @@ describe(InstallHelpers.name, () => {
 
     it.each([
       { lockfile: true, packageLock: true, sharedWorkspaceLockfile: true, lockfileDir: '.' },
+      { lockfile: true, packageLock: false },
       { gitBranchLockfile: false, mergeGitBranchLockfiles: false, mergeGitBranchLockfilesBranchPattern: [] },
       { lockfile: { format: 'v9' } },
       { lockfile: { includeResolutionSettings: true } }
