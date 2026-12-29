@@ -11,6 +11,7 @@ import { PnpmLinkManager } from '../PnpmLinkManager';
 describe(PnpmLinkManager.name, () => {
   const root: string = path.resolve(__dirname, '../../../../temp/test/pnpm-link-manager');
   const temp: string = path.join(root, 'common/temp');
+  const projects: string[] = ['app', 'lib'];
 
   beforeEach(async () => {
     await FileSystem.ensureEmptyFolderAsync(root);
@@ -20,28 +21,39 @@ describe(PnpmLinkManager.name, () => {
         rushVersion: '5.46.1',
         projectFolderMinDepth: 1,
         projectFolderMaxDepth: 99,
-        projects: [{ packageName: 'app', projectFolder: 'app' }]
+        projects: projects.map((name) => ({ packageName: name, projectFolder: name }))
       },
       path.join(root, 'rush.json')
     );
-    await JsonFile.saveAsync({ name: 'app', version: '1.0.0' }, path.join(root, 'app/package.json'), {
-      ensureFolderExists: true
-    });
+    for (const name of projects) {
+      await JsonFile.saveAsync({ name, version: '1.0.0' }, path.join(root, name, 'package.json'), {
+        ensureFolderExists: true
+      });
+    }
+    await JsonFile.saveAsync(
+      { name: '@rush-temp/lib', version: '0.0.0', private: true },
+      path.join(temp, 'projects/lib/package.json'),
+      { ensureFolderExists: true }
+    );
     await FileSystem.ensureFolderAsync(path.join(root, 'common/config/rush'));
     await FileSystem.writeFileAsync(
       path.join(temp, 'pnpm-lock.yaml'),
       [
         "lockfileVersion: '6.0'",
         'dependencies:',
-        "  '@rush-temp/app':",
-        '    specifier: file:./projects/app.tgz',
-        '    version: file:projects/app.tgz',
+        ...projects.flatMap((name) => [
+          `  '@rush-temp/${name}':`,
+          `    specifier: file:./projects/${name}.tgz`,
+          `    version: file:projects/${name}.tgz`
+        ]),
         'packages:',
-        '  file:projects/app.tgz:',
-        '    resolution: {integrity: sha512-test, tarball: file:projects/app.tgz}',
-        "    name: '@rush-temp/app'",
-        '    version: 0.0.0',
-        '    dev: false'
+        ...projects.flatMap((name) => [
+          `  file:projects/${name}.tgz:`,
+          `    resolution: {integrity: sha512-test, tarball: file:projects/${name}.tgz}`,
+          `    name: '@rush-temp/${name}'`,
+          '    version: 0.0.0',
+          '    dev: false'
+        ])
       ].join('\n'),
       { ensureFolderExists: true }
     );
@@ -52,23 +64,49 @@ describe(PnpmLinkManager.name, () => {
     jest.restoreAllMocks();
   });
 
-  it('links the dependencies that PNPM installed instead of a newer staged manifest', async () => {
+  async function linkAppAsync(staged: object, installed: object): Promise<void> {
     const manifest: object = { name: '@rush-temp/app', version: '0.0.0', private: true };
-    // A resolution-only run can stage a dependency without installing it.
-    await JsonFile.saveAsync(
-      { ...manifest, dependencies: { added: '1.0.0' } },
-      path.join(temp, 'projects/app/package.json'),
-      { ensureFolderExists: true }
-    );
-    await JsonFile.saveAsync(manifest, path.join(temp, 'node_modules/@rush-temp/app/package.json'), {
+    await JsonFile.saveAsync({ ...manifest, ...staged }, path.join(temp, 'projects/app/package.json'), {
       ensureFolderExists: true
     });
+    await JsonFile.saveAsync(
+      { ...manifest, ...installed },
+      path.join(temp, 'node_modules/@rush-temp/app/package.json'),
+      { ensureFolderExists: true }
+    );
     const config: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(root, 'rush.json')
     );
-
     await new PnpmLinkManager(config).createSymlinksForProjectsAsync(true);
+  }
+
+  it('links the dependencies that PNPM installed instead of a newer staged manifest', async () => {
+    // A resolution-only run can stage a dependency without installing it.
+    await linkAppAsync({ dependencies: { added: '1.0.0' } }, {});
 
     expect(await FileSystem.existsAsync(path.join(temp, 'last-link.flag'))).toBe(true);
   });
+
+  it.each([
+    { change: 'added', staged: { rushDependencies: { lib: '1.0.0' } }, installed: {}, linked: true },
+    {
+      change: 'added in place of an installed dependency',
+      staged: { rushDependencies: { lib: '1.0.0' } },
+      installed: { dependencies: { lib: '1.0.0' } },
+      linked: true
+    },
+    { change: 'removed', staged: {}, installed: { rushDependencies: { lib: '1.0.0' } }, linked: false }
+  ])(
+    'links local projects from the staged manifest when one is $change',
+    async ({ staged, installed, linked }) => {
+      // A successful check-only run stages local links, which PNPM doesn't install.
+      await linkAppAsync(staged, installed);
+
+      const link: string = path.join(root, 'app/node_modules/lib');
+      expect(await FileSystem.existsAsync(link)).toBe(linked);
+      if (linked) {
+        expect(FileSystem.getRealPath(link)).toBe(FileSystem.getRealPath(path.join(root, 'lib')));
+      }
+    }
+  );
 });

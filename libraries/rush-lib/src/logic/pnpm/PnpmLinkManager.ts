@@ -121,13 +121,18 @@ export class PnpmLinkManager extends BaseLinkManager {
     );
 
     // Link the dependencies that PNPM installed. A diagnostic run can rewrite the staged manifest
-    // while keeping the previous installation.
-    const installedPackageJsonFilename: string = path.join(installFolderName, FileConstants.PackageJson);
-    const commonPackage: BasePackage = BasePackage.createVirtualTempPackage(
-      (await FileSystem.existsAsync(installedPackageJsonFilename))
-        ? installedPackageJsonFilename
-        : packageJsonFilename,
+    // while keeping the previous installation. Local links don't depend on PNPM, so they follow
+    // the staged manifest and take precedence over a dependency that PNPM installed.
+    const stagedPackage: BasePackage = BasePackage.createVirtualTempPackage(
+      packageJsonFilename,
       installFolderName
+    );
+    const installedPackageJsonFilename: string = path.join(installFolderName, FileConstants.PackageJson);
+    const commonPackage: BasePackage = (await FileSystem.existsAsync(installedPackageJsonFilename))
+      ? BasePackage.createVirtualTempPackage(installedPackageJsonFilename, installFolderName)
+      : stagedPackage;
+    const localDependencyNames: Set<string> = new Set(
+      Object.keys(stagedPackage.packageJson!.rushDependencies || {})
     );
 
     const localPackage: BasePackage = BasePackage.createLinkedPackage(
@@ -139,7 +144,7 @@ export class PnpmLinkManager extends BaseLinkManager {
     // now that we have the temp package.json, we can go ahead and link up all the direct dependencies
 
     // first, start with the rush dependencies, we just need to link to the project folder
-    for (const dependencyName of Object.keys(commonPackage.packageJson!.rushDependencies || {})) {
+    for (const dependencyName of localDependencyNames) {
       const matchedRushPackage: RushConfigurationProject | undefined =
         this._rushConfiguration.getProjectByName(dependencyName);
 
@@ -247,6 +252,9 @@ export class PnpmLinkManager extends BaseLinkManager {
     }
 
     for (const dependencyName of Object.keys(commonPackage.packageJson!.dependencies || {})) {
+      if (localDependencyNames.has(dependencyName)) {
+        continue;
+      }
       const newLocalPackage: BasePackage = this.#createLocalPackageForDependency(
         project,
         parentShrinkwrapEntry,
