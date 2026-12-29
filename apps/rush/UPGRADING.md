@@ -145,7 +145,9 @@ out of date. Run `rush update` for that installation once to remove the hash.
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
 Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
 plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
-packages. Local links and pnpm-sync metadata also stay unchanged. If a `beforeInstall` plugin ran,
+packages. Local links and pnpm-sync metadata also stay unchanged unless a `beforeInstall` plugin runs.
+Rush removes packages linked by `rush link-package` or `rush bridge-package` before running the plugin,
+because a cache restore could otherwise overwrite the linked projects' files. If a `beforeInstall` plugin ran,
 Rush cannot rule out changes to installed packages, so it invalidates both the install and link
 flags when restoring the temporary lockfiles. In this case, run `rush install` before running `rush link`
 or building again. If Rush was interrupted or could not restore the files, run `rush install --purge`
@@ -160,7 +162,8 @@ which subspaces still need to switch variants.
 
 Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
 on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`. If a `beforeInstall`
-plugin changes PNPM settings, Rush rechecks them before removing bridged packages on affected updates.
+plugin changes PNPM settings, Rush rechecks them on affected updates. Without a `beforeInstall` plugin,
+Rush checks the settings before removing local links.
 The hook receives the requested variant as its third argument and can read its temporary lockfile
 when one was prepared. If Rush must validate settings after the hook, the installed variant stays
 unchanged until validation passes, and Rush restores the previous temporary lockfiles on refusal.
