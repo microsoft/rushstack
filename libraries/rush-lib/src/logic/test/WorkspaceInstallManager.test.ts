@@ -593,33 +593,20 @@ importers:
         await flag.createAsync();
         const bridge: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm/lib@1.0.0/node_modules/lib`;
         const source: string = `${tempFolderPath}/lib`;
-        await FileSystem.writeFileAsync(`${source}/index.js`, 'developer source', {
-          ensureFolderExists: true
-        });
+        const sourceFile: string = `${source}/index.js`;
+        const bridgeFile: string = `${bridge}/index.js`;
         await FileSystem.ensureFolderAsync(`${source}/node_modules`);
+        await FileSystem.writeFileAsync(sourceFile, 'developer source');
         // pnpm-sync bridges each file with a hard link to the linked project's file.
-        await FileSystem.createHardLinkAsync({
-          linkTargetPath: `${source}/index.js`,
-          newLinkPath: `${bridge}/index.js`
-        });
+        await FileSystem.createHardLinkAsync({ linkTargetPath: sourceFile, newLinkPath: bridgeFile });
+        const link = { linkType: 'BridgePackage', linkedPackageName: 'lib', linkedPackagePath: source };
+        const links: object[] = [{ ...link, affectedPnpmVirtualStoreFolderPaths: [bridge] }];
         await JsonFile.saveAsync(
-          {
-            fileVersion: 0,
-            linksBySubspace: {
-              [subspace.subspaceName]: [
-                {
-                  linkType: 'BridgePackage',
-                  linkedPackageName: 'lib',
-                  linkedPackagePath: source,
-                  affectedPnpmVirtualStoreFolderPaths: [bridge]
-                }
-              ]
-            }
-          },
+          { fileVersion: 0, linksBySubspace: { [subspace.subspaceName]: links } },
           `${config.commonTempFolder}/rush-hotlink-state.json`
         );
         const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-          expect(await FileSystem.readFileAsync(`${bridge}/index.js`)).toBe('restored');
+          expect(await FileSystem.readFileAsync(bridgeFile)).toBe('restored');
         });
         await createInstallManager(config, subspace, 'canary', {
           allowShrinkwrapUpdates: false,
@@ -627,12 +614,12 @@ importers:
           beforeInstallAsync: async () => {
             expect(await FileSystem.existsAsync(bridge)).toBe(false);
             // Restore the cached package at the same path, as Node's file APIs would.
-            await FileSystem.writeFileAsync(`${bridge}/index.js`, 'restored', { ensureFolderExists: true });
+            await FileSystem.writeFileAsync(bridgeFile, 'restored', { ensureFolderExists: true });
           }
         }).doInstallAsync();
         expect(install).toHaveBeenCalledTimes(1);
-        expect(await FileSystem.readFileAsync(`${source}/index.js`)).toBe('developer source');
-        expect(await FileSystem.readFileAsync(`${bridge}/index.js`)).toBe('restored');
+        expect(await FileSystem.readFileAsync(sourceFile)).toBe('developer source');
+        expect(await FileSystem.readFileAsync(bridgeFile)).toBe('restored');
         expect(await FileSystem.existsAsync(flag.path)).toBe(!resolutionOnly);
         expect(
           HotlinkManager.loadFromRushConfiguration(config).hasAnyHotlinksInSubspace(subspace.subspaceName)
