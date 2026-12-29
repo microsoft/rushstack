@@ -7,7 +7,7 @@
     },
     {
       "packageName": "@microsoft/rush",
-      "comment": "Allow pnpm `link:` dependencies on folders that are not Rush projects. Rush does not track the linked files as build inputs; if a build depends on them, list them in the `dependsOnAdditionalFiles` setting of `rush-project.json`.",
+      "comment": "Allow `link:` dependencies on folders that are not Rush projects when using pnpm workspaces. Rush does not track the linked files as build inputs; if a build depends on them, list them in the `dependsOnAdditionalFiles` setting of `rush-project.json`.",
       "type": "patch"
     },
     {

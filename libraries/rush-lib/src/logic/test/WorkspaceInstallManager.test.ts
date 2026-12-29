@@ -12,6 +12,7 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
+import { RushInstallManager } from '../installManager/RushInstallManager';
 import {
   WorkspaceInstallManager,
   validateGlobalVirtualStoreOptionsAndGetWarning
@@ -208,21 +209,16 @@ describe(WorkspaceInstallManager.name, () => {
       }
       await JsonFile.saveAsync(commonPnpmConfigJson, commonPnpmConfigPath, { updateExistingFile: true });
 
-      if (options.workspaceSettings || options.excludeLinksFromLockfile !== undefined) {
-        await JsonFile.saveAsync(
-          {
-            pnpmWorkspaceSettings: options.workspaceSettings ?? {
-              excludeLinksFromLockfile: options.excludeLinksFromLockfile
-            }
-          },
-          `${repoPath}/common/config/subspaces/default/pnpm-config.json`,
-          { updateExistingFile: true }
-        );
-      }
-      if (options.globalOverrides) {
+      const { workspaceSettings, excludeLinksFromLockfile, globalOverrides } = options;
+      if (workspaceSettings || excludeLinksFromLockfile !== undefined || globalOverrides) {
         const subspacePnpmConfigPath: string = `${repoPath}/common/config/subspaces/default/pnpm-config.json`;
         const subspacePnpmConfig: Record<string, unknown> = await JsonFile.loadAsync(subspacePnpmConfigPath);
-        subspacePnpmConfig.globalOverrides = options.globalOverrides;
+        if (workspaceSettings || excludeLinksFromLockfile !== undefined) {
+          subspacePnpmConfig.pnpmWorkspaceSettings = workspaceSettings ?? { excludeLinksFromLockfile };
+        }
+        if (globalOverrides) {
+          subspacePnpmConfig.globalOverrides = globalOverrides;
+        }
         await JsonFile.saveAsync(subspacePnpmConfig, subspacePnpmConfigPath, { updateExistingFile: true });
       }
 
@@ -231,14 +227,8 @@ describe(WorkspaceInstallManager.name, () => {
       return rushConfiguration;
     }
 
-    function createInstallManager(
-      rushConfiguration: RushConfiguration,
-      subspace: Subspace = rushConfiguration.defaultSubspace,
-      variant?: string,
-      overrides: Partial<IInstallManagerOptions> = {}
-    ): TestWorkspaceInstallManager {
-      const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
-      const options: IInstallManagerOptions = {
+    function getInstallOptions(rushConfiguration: RushConfiguration): IInstallManagerOptions {
+      return {
         debug: false,
         allowShrinkwrapUpdates: true,
         checkOnly: false,
@@ -249,23 +239,67 @@ describe(WorkspaceInstallManager.name, () => {
         offline: false,
         networkConcurrency: undefined,
         collectLogFile: false,
-        variant,
+        variant: undefined,
         maxInstallAttempts: 1,
         pnpmFilterArgumentValues: [],
         selectedProjects: new Set(rushConfiguration.projects),
-        subspace,
-        terminal,
-        ...overrides
+        subspace: rushConfiguration.defaultSubspace,
+        terminal: new Terminal(new StringBufferTerminalProvider())
       };
+    }
+
+    function createInstallManager(
+      rushConfiguration: RushConfiguration,
+      subspace: Subspace = rushConfiguration.defaultSubspace,
+      variant?: string,
+      overrides: Partial<IInstallManagerOptions> = {}
+    ): TestWorkspaceInstallManager {
       const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
 
       return new TestWorkspaceInstallManager(
         rushConfiguration,
         rushGlobalFolder,
         new PurgeManager(rushConfiguration, rushGlobalFolder),
-        options
+        { ...getInstallOptions(rushConfiguration), subspace, variant, ...overrides }
       );
     }
+
+    it.each([
+      ['dependencies', 'link:../b'],
+      ['devDependencies', 'link:../vendor/b'],
+      ['optionalDependencies', 'link:../vendor/b'],
+      ['peerDependencies', 'link:../b']
+    ])('rejects %s links before packing non-workspace projects', async (field, link) => {
+      const projects = ['a', 'b'].map((packageName) => ({ packageName, projectFolder: packageName }));
+      const rushJson = `${tempFolderPath}/rush.json`;
+      await JsonFile.saveAsync({ rushVersion: '5.0.0', pnpmVersion: '10.27.0', projects }, rushJson);
+      await JsonFile.saveAsync(
+        { useWorkspaces: false },
+        `${tempFolderPath}/common/config/rush/pnpm-config.json`,
+        {
+          ensureFolderExists: true
+        }
+      );
+      for (const { packageName: name } of projects) {
+        await JsonFile.saveAsync(
+          { name, version: '1.0.0', ...(name === 'a' && { [field]: { alias: link } }) },
+          `${tempFolderPath}/${name}/package.json`,
+          { ensureFolderExists: true }
+        );
+      }
+      const config = RushConfiguration.loadFromConfigurationFile(rushJson);
+      const globalFolder = new RushGlobalFolder();
+      const manager = new RushInstallManager(
+        config,
+        globalFolder,
+        new PurgeManager(config, globalFolder),
+        getInstallOptions(config)
+      );
+      await expect(manager.prepareCommonTempAsync(config.defaultSubspace, undefined)).rejects.toThrow(
+        /link:.*PNPM workspaces/
+      );
+      expect(FileSystem.exists(`${config.commonTempFolder}/projects/a.tgz`)).toBe(false);
+    });
 
     function getShrinkwrapText(reactSpecifier: string): string {
       const catalogs: string =
@@ -561,6 +595,41 @@ importers:
     }
 
     it.each([
+      ['10.27.0', 'link:../vendor/react', true],
+      ['11.29.0', 'link:../vendor/react', true],
+      ['12.24.0', 'link:../vendor/react', true],
+      ['12.24.0', '18.3.1', false]
+    ] as const)(
+      'diagnoses a registry resolution for PNPM %s specifier %s',
+      async (pnpmVersion, specifier, full) => {
+        const config = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace = config.defaultSubspace;
+        const { packageJsonEditor } = config.getProjectByName('a')!;
+        packageJsonEditor.addOrUpdateDependency('react', 'link:../vendor/react', DependencyType.Regular);
+        await packageJsonEditor.saveIfModifiedAsync();
+        await FileSystem.writeFileAsync(
+          subspace.getCommittedShrinkwrapFilePath(),
+          getShrinkwrapText(specifier)
+        );
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+        const output = new StringBufferTerminalProvider();
+        const manager = createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          checkOnly: true,
+          terminal: new Terminal(output)
+        });
+        await expect(manager.doInstallAsync()).rejects.toThrow(AlreadyReportedError);
+        if (full) {
+          expect(output.getOutput()).toContain('"link:" dependency "react" of project "a"');
+          expect(output.getErrorOutput()).toContain('run "rush update --full"');
+        } else {
+          expect(output.getErrorOutput()).toContain('run "rush update"');
+          expect(output.getOutput()).not.toContain('--full');
+        }
+      }
+    );
+
+    it.each([
       { pnpmVersion: '9.15.9', full: true },
       { pnpmVersion: '10.27.0', full: false },
       { pnpmVersion: '11.29.0', full: true },
@@ -585,6 +654,31 @@ importers:
             fullUpgrade: full
           }).prepareCommonTempForTestAsync(subspace)
         ).rejects.toThrow('cannot disable the shared PNPM lockfile');
+      }
+    );
+
+    it.each([
+      { pnpmVersion: '9.15.9', packageLock: 'package-lock' },
+      { pnpmVersion: '10.27.0', packageLock: 'package-lock' },
+      { pnpmVersion: '11.29.0', packageLock: 'packageLock' },
+      { pnpmVersion: '12.24.0', packageLock: 'packageLock' }
+    ])(
+      'allows lockfile=true to override $packageLock=false on PNPM $pnpmVersion',
+      async ({ pnpmVersion, packageLock }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace: Subspace = config.defaultSubspace;
+        configQuery.mockResolvedValue(configResult({ lockfile: true, [packageLock]: false }));
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+        ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        expect(configQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ args: ['config', 'list', '--json'] })
+        );
+
+        configQuery.mockResolvedValue(configResult({ [packageLock]: false }));
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+        ).rejects.toThrow('The "packageLock" setting');
       }
     );
 
@@ -1099,6 +1193,7 @@ importers:
           JSON.stringify({
             lockfileVersion: '9.0',
             settings: { excludeLinksFromLockfile: recorded },
+            catalogs: { default: { react: { specifier: '^18.0.0', version: '18.0.0' } } },
             importers: {
               '.': {},
               ...otherImporters,
@@ -1154,6 +1249,107 @@ importers:
       await expectLinkExclusionAsync(configuration, true);
     });
 
+    async function expectProjectLinkGuardAsync(config: RushConfiguration, rejected: boolean): Promise<void> {
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const result = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
+      if (rejected) {
+        await expect(result).rejects.toThrow(AlreadyReportedError);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('links to the Rush project "b"'));
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
+      } else {
+        await expect(result).resolves.toBeDefined();
+      }
+    }
+
+    it('resolves a catalog link against the physical workspace before following ".."', async () => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
+      const subspace = config.defaultSubspace;
+      const workspace = subspace.getSubspaceTempFolderPath();
+      const physical = `${config.rushJsonFolder}/workspace`;
+      await FileSystem.ensureFolderAsync(physical);
+      await FileSystem.deleteFolderAsync(workspace);
+      await FileSystem.createSymbolicLinkJunctionAsync({ linkTargetPath: physical, newLinkPath: workspace });
+      await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: 'link:../b' } });
+      await expectProjectLinkGuardAsync(config, true);
+    });
+
+    it.each([
+      ['a>react@18:prod', true],
+      ['a>react@19:prod', false],
+      ['a>react@18:optional', false]
+    ] as const)('checks only the selected link override for %s', async (selector, rejected) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        globalOverrides: { [selector]: 'link:/../../../b', react: 'link:../vendor/react' },
+        workspaceSettings: { excludeLinksFromLockfile: true }
+      });
+      await expectProjectLinkGuardAsync(config, rejected);
+    });
+
+    it.each([
+      ['9.15.9', false],
+      ['10.27.0', true],
+      ['11.29.0', true],
+      ['12.15.0', true],
+      ['12.24.0', false]
+    ] as const)(
+      'checks a promoted PNPM %s peer link even with a dev provider',
+      async (pnpmVersion, rejected) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          globalOverrides: { 'alias@2': 'link:../../../b' }
+        });
+        const { packageJsonEditor } = config.getProjectByName('a')!;
+        packageJsonEditor.addOrUpdateDependency('alias', '^2', DependencyType.Peer);
+        packageJsonEditor.addOrUpdateDependency('alias', 'link:../vendor', DependencyType.Dev);
+        await expectProjectLinkGuardAsync(config, rejected);
+      }
+    );
+
+    it.each([
+      ['file:../vendor', false],
+      ['^3', true]
+    ] as const)('checks a dev link override unless %s takes precedence', async (primary, rejected) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        globalOverrides: { 'alias@2': 'link:../../../b', 'alias@3': '-' }
+      });
+      const { packageJsonEditor } = config.getProjectByName('a')!;
+      packageJsonEditor.addOrUpdateDependency('alias', primary, DependencyType.Regular);
+      packageJsonEditor.addOrUpdateDependency('alias', '^2', DependencyType.Dev);
+      await expectProjectLinkGuardAsync(config, rejected);
+    });
+
+    it.each([
+      [false, undefined, false],
+      [true, undefined, true],
+      [true, 'link:../vendor', false],
+      [true, '^3', true]
+    ] as const)(
+      'checks a peer link with autoInstallPeers=%s and dev provider %s',
+      async (auto, dev, rejected) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          globalOverrides: { 'alias@3': '-' }
+        });
+        jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', auto);
+        const { packageJsonEditor } = config.getProjectByName('a')!;
+        packageJsonEditor.addOrUpdateDependency('alias', 'link:../b', DependencyType.Peer);
+        if (dev) {
+          packageJsonEditor.addOrUpdateDependency('alias', dev, DependencyType.Dev);
+        }
+        await expectProjectLinkGuardAsync(config, rejected);
+      }
+    );
+
+    it('preserves a workspace reference when the override links to the same project', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        globalOverrides: { 'c>b': 'link:../../../b' }
+      });
+      await expectProjectLinkGuardAsync(config, false);
+    });
+
     it.each([
       ['link:../b', undefined, true],
       ['link:../alias', undefined, true],
@@ -1161,6 +1357,7 @@ importers:
       ['link:../vendor/b', undefined, false],
       // PNPM resolves a catalog link from its workspace root, here common/temp/default.
       ['catalog:', 'link:../../../b', true],
+      ['catalog:', 'link:///../../../b', true],
       ['catalog:', 'link:~/b', true],
       ['catalog:', 'link:../b', false]
     ])(
@@ -1170,6 +1367,7 @@ importers:
         const homeVariable: string = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
         // PNPM expands "~/" from the home folder in the environment that Rush passes to it.
         const fixture = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
           environmentVariables: { [homeVariable]: { value: repoPath, override: true } }
         });
         await FileSystem.createSymbolicLinkJunctionAsync({
@@ -1187,16 +1385,7 @@ importers:
           { updateExistingFile: true }
         );
         const configuration = RushConfiguration.loadFromConfigurationFile(fixture.rushJsonFile);
-        const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-        const result = createInstallManager(configuration).prepareCommonTempForTestAsync(
-          configuration.defaultSubspace
-        );
-        if (rejected) {
-          await expect(result).rejects.toBeInstanceOf(AlreadyReportedError);
-          expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
-        } else {
-          await expect(result).resolves.toBeDefined();
-        }
+        await expectProjectLinkGuardAsync(configuration, rejected);
       }
     );
 
