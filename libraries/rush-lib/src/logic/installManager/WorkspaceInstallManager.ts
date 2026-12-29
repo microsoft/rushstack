@@ -3,6 +3,7 @@
 
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 
 import * as semver from 'semver';
 
@@ -39,7 +40,7 @@ import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import { BaseProjectShrinkwrapFile } from '../base/BaseProjectShrinkwrapFile';
 import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../api/CustomTipsConfiguration';
-import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { getPnpmHomeFolder, PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
 import { PnpmOverrides } from '../pnpm/PnpmOverrides';
 import type { Subspace } from '../../api/Subspace';
@@ -314,6 +315,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // Loop through the projects and add them to the workspace file. While we're at it, also validate that
     // referenced workspace projects are valid, and check if the shrinkwrap file is already up-to-date.
+    let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
+    let pnpmHomeFolder: string | undefined;
     for (const rushProject of this.rushConfiguration.projects) {
       if (!subspace.contains(rushProject)) {
         // skip processing any project that isn't in this subspace
@@ -340,9 +343,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           dependencySpecifier.specifierType === DependencySpecifierType.Directory &&
           version.startsWith('link:')
         ) {
-          const target: string = path.resolve(rushProject.projectFolder, version.slice('link:'.length));
-          const linkedProject: RushConfigurationProject | undefined = this.rushConfiguration.projects.find(
-            (project) => Path.isEqual(project.projectFolder, target)
+          // Like PNPM, expand "~/" from its home folder. Compare real paths, so an alias can't hide a project.
+          const declared: string = Path.convertToSlashes(version.slice('link:'.length)).replace(
+            /^\/+(?=[a-z]:|[~./])/i,
+            ''
+          );
+          const target: string = declared.startsWith('~/')
+            ? path.resolve((pnpmHomeFolder ??= getPnpmHomeFolder(this.rushConfiguration)), declared.slice(2))
+            : path.resolve(rushProject.projectFolder, declared);
+          projectsByRealFolder ??= new Map(
+            this.rushConfiguration.projects.map((project) => [tryGetRealPath(project.projectFolder), project])
+          );
+          const linkedProject: RushConfigurationProject | undefined = projectsByRealFolder.get(
+            tryGetRealPath(target)
           );
           if (linkedProject) {
             // eslint-disable-next-line no-console
@@ -1165,6 +1178,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 function createObjectChecksumLegacy(obj: Record<string, unknown>): string {
   const s: string = JSON.stringify(Sort.sortKeys(obj));
   return createHash('md5').update(s).digest('hex');
+}
+
+// A missing path can't be a Rush project folder, so keep it unchanged.
+function tryGetRealPath(folder: string): string {
+  try {
+    return realpathSync.native(folder);
+  } catch {
+    return folder;
+  }
 }
 
 /**

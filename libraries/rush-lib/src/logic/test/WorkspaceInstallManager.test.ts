@@ -1156,9 +1156,20 @@ importers:
 
     it.each([
       ['link:../b', true],
+      ['link:../alias', true],
+      ['link:~/b', true],
       ['link:../vendor/b', false]
     ])('requires a workspace reference instead of %s to a Rush project', async (version, rejected) => {
-      const fixture = await prepareFixtureRepoAsync({});
+      const repoPath: string = `${tempFolderPath}/repo`;
+      const homeVariable: string = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+      // PNPM expands "~/" from the home folder in the environment that Rush passes to it.
+      const fixture = await prepareFixtureRepoAsync({
+        environmentVariables: { [homeVariable]: { value: repoPath, override: true } }
+      });
+      await FileSystem.createSymbolicLinkJunctionAsync({
+        linkTargetPath: `${repoPath}/b`,
+        newLinkPath: `${repoPath}/alias`
+      });
       await JsonFile.saveAsync(
         { name: 'a', version: '1.0.0', dependencies: { b: version } },
         `${fixture.projectsByName.get('a')!.projectFolder}/package.json`,
