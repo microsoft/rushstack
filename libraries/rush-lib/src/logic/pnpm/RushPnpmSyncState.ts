@@ -67,17 +67,40 @@ export interface IRushPnpmRollback {
   ignoredBuiltDependencies?: string[];
 }
 
-/** Readers see either the previous contents or the new contents, never a partial write. */
-export async function writeFileAtomicallyAsync(file: string, contents: string): Promise<void> {
+/**
+ * Readers see either the previous contents or the new contents, never a partial write.
+ *
+ * @param shouldReplace - Receives the current contents, if any, after the new contents are staged, which can take
+ * long enough for an editor to save the file. The file is replaced only if it returns true, and it can throw to stop.
+ * Nothing that this process awaits runs between the check and the replacement, but another process still can.
+ */
+export async function writeFileAtomicallyAsync(
+  file: string,
+  contents: string,
+  shouldReplace?: (current: string | undefined) => boolean
+): Promise<void> {
   await FileSystem.ensureFolderAsync(path.dirname(file));
   // Other files in the folder, including patch files that a mapping refers to, can have any name.
   const temporary: string = `${file}.${randomBytes(8).toString('hex')}.tmp`;
   await (await open(temporary, 'wx')).close();
   try {
     await FileSystem.writeFileAsync(temporary, contents);
+    if (shouldReplace && !shouldReplace(_tryReadFile(file))) {
+      await FileSystem.deleteFileAsync(temporary);
+      return;
+    }
     await rename(temporary, file);
   } catch (error) {
     await FileSystem.deleteFileAsync(temporary);
+    throw error;
+  }
+}
+
+function _tryReadFile(file: string): string | undefined {
+  try {
+    return FileSystem.readFile(file);
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) return undefined;
     throw error;
   }
 }
@@ -482,15 +505,19 @@ export async function writePatchFilesAsync(
   for (const [name, contents] of Object.entries(after)) {
     if (before[name] === contents) continue;
     const file: string = `${folder}/${name}`;
-    if (!existing || Object.hasOwn(existing, name)) {
-      if (existing) {
-        // Check again just before replacing the file. Earlier steps can take long enough for an editor to save it.
-        const current: string | undefined = await tryReadFileAsync(file);
-        if (current === contents) continue;
-        if (current !== existing[name]) _throwPatchFileChanged(folder, name);
-      }
-      // A mapping may refer to the committed file, which must never be left incomplete.
+    // A mapping may refer to the committed file, which must never be left incomplete.
+    if (!existing) {
       await writeFileAtomicallyAsync(file, contents);
+    } else if (Object.hasOwn(existing, name)) {
+      const previous: string = existing[name];
+      const shouldReplace = (current: string | undefined): boolean => {
+        if (current !== contents && current !== previous) _throwPatchFileChanged(folder, name);
+        return current !== contents;
+      };
+      // Check before staging to avoid needless writes, and again before replacing the file.
+      if (shouldReplace(await tryReadFileAsync(file))) {
+        await writeFileAtomicallyAsync(file, contents, shouldReplace);
+      }
     } else if (
       !(await writeFileIfAbsentAsync(file, contents)) &&
       (await tryReadFileAsync(file)) !== contents

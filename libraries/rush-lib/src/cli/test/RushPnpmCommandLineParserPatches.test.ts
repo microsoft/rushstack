@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
@@ -697,9 +698,13 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     }
   });
 
-  it.each(['patch-commit', 'patch-remove'])(
-    'never loses a patch file that an editor saves after %s records its publication',
-    async (commandName) => {
+  it.each([
+    { commandName: 'patch-commit', when: 'once Rush recorded the publication' },
+    { commandName: 'patch-remove', when: 'once Rush recorded the publication' },
+    { commandName: 'patch-commit', when: 'while Rush stages the replacement' }
+  ])(
+    'never loses a patch file that an editor saves during $commandName $when',
+    async ({ commandName, when }) => {
       await setPnpmVersionAsync('11.29.0');
       const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, commandName);
       const temp = parserOptions.subspace.getSubspaceTempFolderPath();
@@ -727,15 +732,29 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
         return { exitCode: 0, signal: null };
       });
       jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
-      const saveAsync = JsonFile.saveAsync.bind(JsonFile);
-      jest.spyOn(JsonFile, 'saveAsync').mockImplementation(async (json, file, options) => {
-        const result: boolean = await saveAsync(json, file, options);
-        // The editor saves the file after the early check, once Rush recorded the publication.
-        if ((json as { publishingPatchFiles?: string[] }).publishingPatchFiles) {
-          await FileSystem.writeFileAsync(committed, 'USER');
-        }
-        return result;
-      });
+      let saved: boolean = false;
+      const saveEdit = async (): Promise<void> => {
+        if (saved) return;
+        saved = true;
+        await FileSystem.writeFileAsync(committed, 'USER');
+      };
+      if (when === 'while Rush stages the replacement') {
+        const open: typeof fs.promises.open = fs.promises.open;
+        jest
+          .spyOn(fs.promises, 'open')
+          .mockImplementation(async (...args: Parameters<typeof fs.promises.open>) => {
+            const handle: fs.promises.FileHandle = await open(...args);
+            if (isTemporaryFileOf(String(args[0]), committed)) await saveEdit();
+            return handle;
+          });
+      } else {
+        const saveAsync = JsonFile.saveAsync.bind(JsonFile);
+        jest.spyOn(JsonFile, 'saveAsync').mockImplementation(async (json, file, options) => {
+          const result: boolean = await saveAsync(json, file, options);
+          if ((json as { publishingPatchFiles?: string[] }).publishingPatchFiles) await saveEdit();
+          return result;
+        });
+      }
       const warning = jest.spyOn(parserOptions.terminal, 'writeWarningLine');
       const doRushUpdateAsync = jest.fn();
       const originalExitCode = process.exitCode;
@@ -743,7 +762,9 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
         await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [
           commandName === 'patch-commit' ? 'edit' : 'a@1.0.0'
         ]);
+        expect(saved).toBe(true);
         expect(await FileSystem.readFileAsync(committed)).toBe('USER');
+        expect(await getTemporaryFilesAsync(committed)).toEqual([]);
         expect(await FileSystem.existsAsync(`${temp}/rush-pnpm-rollback.json`)).toBe(false);
         if (commandName === 'patch-commit') {
           // Rush cannot publish its patch without replacing the edit.

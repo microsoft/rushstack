@@ -210,6 +210,19 @@ describe(writeFileAtomicallyAsync.name, () => {
       'a@1.0.0.patch.tmp'
     ]);
   });
+
+  it('keeps the file and discards the staged copy if the check declines the replacement', async () => {
+    const file: string = `${TEMP_FOLDER}/a@1.0.0.patch`;
+    await FileSystem.writeFileAsync(file, 'USER');
+    const seen: (string | undefined)[] = [];
+    await writeFileAtomicallyAsync(file, 'RUSH', (current) => {
+      seen.push(current);
+      return current === 'EXPECTED';
+    });
+    expect(seen).toEqual(['USER']);
+    expect(await FileSystem.readFileAsync(file)).toBe('USER');
+    expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual(['a@1.0.0.patch']);
+  });
 });
 
 describe(publishRegeneratedInputsAsync.name, () => {
@@ -319,6 +332,28 @@ describe(writePatchFilesAsync.name, () => {
     ]);
     // A file that already has the same contents is not a conflict.
     await writePatchFilesAsync(TEMP_FOLDER, {}, { 'added.patch': 'USER' }, {});
+  });
+
+  it('never replaces an existing file that an editor saves while its replacement is staged', async () => {
+    const file: string = `${TEMP_FOLDER}/changed.patch`;
+    await FileSystem.writeFileAsync(file, 'old');
+    const open: typeof fs.promises.open = fs.promises.open;
+    jest
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (...args: Parameters<typeof fs.promises.open>) => {
+        const handle: fs.promises.FileHandle = await open(...args);
+        if (String(args[0]).startsWith(`${file}.`)) await FileSystem.writeFileAsync(file, 'USER');
+        return handle;
+      });
+    try {
+      await expect(
+        writePatchFilesAsync(TEMP_FOLDER, {}, { 'changed.patch': 'new' }, { 'changed.patch': 'old' })
+      ).rejects.toThrow(`"changed.patch" changed in ${TEMP_FOLDER} while "rush-pnpm" was running`);
+    } finally {
+      jest.restoreAllMocks();
+    }
+    expect(await FileSystem.readFileAsync(file)).toBe('USER');
+    expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual(['changed.patch']);
   });
 
   it('never replaces an existing file that an editor saves after the early check', async () => {

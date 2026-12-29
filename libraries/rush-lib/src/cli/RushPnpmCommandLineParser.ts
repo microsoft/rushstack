@@ -630,7 +630,7 @@ export class RushPnpmCommandLineParser {
       const original: string | undefined = this.#committedPatchFiles?.[name];
       // Keep an edit made after this command wrote the file.
       if (original !== undefined && (await tryReadFileAsync(`${folder}/${name}`)) === contents) {
-        await writeFileAtomicallyAsync(`${folder}/${name}`, original);
+        await writeFileAtomicallyAsync(`${folder}/${name}`, original, (current) => current === contents);
       }
     }
   }
