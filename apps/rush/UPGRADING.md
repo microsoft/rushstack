@@ -25,19 +25,22 @@ the new field.
    builds. Rush holds the repository lock while PNPM records decisions and until the following
    `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
    The update reloads the saved settings, catalogs and project manifests, including those of
-   injected dependencies from other subspaces. After an approval or update, the next daemon build
-   discards its previous incremental results, just as it does after a standalone `rush update`.
+   injected dependencies from other subspaces. After PNPM runs, the next daemon build discards
+   previous incremental results even if the policy is unchanged, since PNPM can rebuild pending packages.
    Rush records only what PNPM changed, so an unrelated approval does not restore packages
    you removed from `globalAllowBuilds`. Run `rush update` to apply new denials before approving
    other builds. On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules
    to `globalAllowBuilds`, remove `permissions` and run `rush update` before using `approve-builds`.
-   If PNPM adds `packageExtensions` during approval, Rush saves the decisions but stops before the
-   update would overwrite those entries. Merge the reported entries into `globalPackageExtensions`
-   in the subspace's `pnpm-config.json`, then run `rush update`.
-   If you change the build policy while PNPM waits for
-   answers, Rush stops instead of overwriting your changes. With PNPM 10.x and the
+   If PNPM adds `packageExtensions`, Rush reports the new entries even if the build fails. On success
+   Rush saves the decisions but stops before the update would overwrite those entries. Merge them into
+   `globalPackageExtensions` in the subspace's `pnpm-config.json`, then run `rush update`.
+   Rush checks the effective build policy on disk under the lock before starting PNPM and again before
+   saving. If you change it while PNPM waits for answers, Rush stops instead of overwriting your changes.
+   With PNPM 10.x and the
    legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
-   `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`; PNPM 10 does not build a package that is
+   `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`. Saving denials requires `useWorkspaces`
+   and PNPM 10.6 or newer. Otherwise Rush keeps saved approvals, reports the unsaved denials and
+   exits nonzero without running `rush update`. PNPM 10 does not build a package that is
    already installed when its approval changes, so run `rush install --purge` afterwards (or migrate to
    `globalAllowBuilds` with PNPM 10.26 or newer). The command stops before running PNPM if it could not
    record the result, for example when `pnpm-config.json` cannot be written, for
@@ -145,7 +148,9 @@ out of date. Run `rush update` for that installation once to remove the hash.
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
 Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
 plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
-packages. Local links and pnpm-sync metadata also stay unchanged. If a `beforeInstall` plugin ran,
+packages. Local links and pnpm-sync metadata also stay unchanged unless a `beforeInstall` plugin runs.
+Rush removes packages linked by `rush link-package` or `rush bridge-package` before running the plugin,
+because a cache restore could otherwise overwrite the linked projects' files. If a `beforeInstall` plugin ran,
 Rush cannot rule out changes to installed packages, so it invalidates both the install and link
 flags when restoring the temporary lockfiles. In this case, run `rush install` before running `rush link`
 or building again. If Rush was interrupted or could not restore the files, run `rush install --purge`
@@ -255,7 +260,8 @@ which subspaces still need to switch variants.
 
 Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
 on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`. If a `beforeInstall`
-plugin changes PNPM settings, Rush rechecks them before removing bridged packages on affected updates.
+plugin changes PNPM settings, Rush rechecks them on affected updates. Without a `beforeInstall` plugin,
+Rush checks the settings before removing local links.
 The hook receives the requested variant as its third argument and can read its temporary lockfile
 when one was prepared. If Rush must validate settings after the hook, the installed variant stays
 unchanged until validation passes, and Rush restores the previous temporary lockfiles on refusal.

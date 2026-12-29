@@ -3,9 +3,15 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 
-import { FileConstants, FileSystem, JsonFile, type JsonObject, Path } from '@rushstack/node-core-library';
+import {
+  FileConstants,
+  FileSystem,
+  JsonFile,
+  type JsonObject,
+  Objects,
+  Path
+} from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
 import { RushConfiguration } from '../api/RushConfiguration';
@@ -22,7 +28,7 @@ import {
 import {
   getPnpmBuildPolicySources,
   type PnpmBuildSetting,
-  type PnpmOptionsConfiguration
+  PnpmOptionsConfiguration
 } from '../logic/pnpm/PnpmOptionsConfiguration';
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 
@@ -59,11 +65,13 @@ export function readApprovalInputs(rushJsonFile: string): IApprovalInputs {
 export interface IBuildPolicySnapshot {
   /** The boolean entries of "allowBuilds" in pnpm-workspace.yaml */
   allowBuilds: Record<string, boolean>;
+  hasAllowBuilds: boolean;
   /** Even an empty "permissions" map changes where PNPM records decisions. */
   hasPermissions: boolean;
-  /** "pnpm.onlyBuiltDependencies" in package.json */
+  /** Lists in pnpm-workspace.yaml, before merging package.json entries for decision detection. */
+  workspaceOnly?: string[];
+  workspaceIgnored?: string[];
   onlyBuiltDependencies: string[];
-  /** "pnpm.ignoredBuiltDependencies" in package.json */
   ignoredBuiltDependencies: string[];
   /** "packageExtensions" in pnpm-workspace.yaml */
   packageExtensions: Record<string, unknown>;
@@ -267,20 +275,25 @@ export async function readBuildPolicySnapshotAsync(
       ? (workspaceYaml as Record<string, unknown>)
       : {};
   const { packageExtensions } = yamlSettings;
+  const workspaceOnly: string[] | undefined =
+    yamlSettings.onlyBuiltDependencies === undefined
+      ? undefined
+      : getStringArray(yamlSettings.onlyBuiltDependencies);
+  const workspaceIgnored: string[] | undefined =
+    yamlSettings.ignoredBuiltDependencies === undefined
+      ? undefined
+      : getStringArray(yamlSettings.ignoredBuiltDependencies);
   return {
     allowBuilds,
+    hasAllowBuilds: !!workspaceFile?.allowBuilds,
     hasPermissions: Object.prototype.hasOwnProperty.call(yamlSettings, 'permissions'),
+    workspaceOnly,
+    workspaceIgnored,
     onlyBuiltDependencies: Array.from(
-      new Set([
-        ...getStringArray(pnpmSection?.onlyBuiltDependencies),
-        ...getStringArray(yamlSettings.onlyBuiltDependencies)
-      ])
+      new Set([...getStringArray(pnpmSection?.onlyBuiltDependencies), ...(workspaceOnly ?? [])])
     ),
     ignoredBuiltDependencies: Array.from(
-      new Set([
-        ...getStringArray(pnpmSection?.ignoredBuiltDependencies),
-        ...getStringArray(yamlSettings.ignoredBuiltDependencies)
-      ])
+      new Set([...getStringArray(pnpmSection?.ignoredBuiltDependencies), ...(workspaceIgnored ?? [])])
     ),
     packageExtensions:
       typeof packageExtensions === 'object' && packageExtensions !== null && !Array.isArray(packageExtensions)
@@ -292,6 +305,7 @@ export async function readBuildPolicySnapshotAsync(
 /** The snapshot for a command that has no generated files to compare with. */
 export const EMPTY_BUILD_POLICY_SNAPSHOT: Readonly<IBuildPolicySnapshot> = {
   allowBuilds: {},
+  hasAllowBuilds: false,
   hasPermissions: false,
   onlyBuiltDependencies: [],
   ignoredBuiltDependencies: [],
@@ -332,6 +346,7 @@ export function checkInstalledBuildPolicy(
   rushConfiguration: RushConfiguration,
   semver: typeof import('semver')
 ): void {
+  checkBuildSettingsUnchanged(pnpmOptions, 'before PNPM could start');
   const version: string = rushConfiguration.packageManagerToolVersion;
   if (installed.hasPermissions && semver.gte(version, '12.11.0')) {
     throw new Error(
@@ -353,15 +368,19 @@ export function checkInstalledBuildPolicy(
       }
     }
   }
-  // Rush writes "pnpmWorkspaceSettings" for PNPM 10.6 and newer, and PNPM 11 no longer reads this list
+  // PNPM 10 applies YAML after package.json. Even an empty YAML list overrides its counterpart, and
+  // converting allowBuilds creates both lists. The union is only for detecting copied decisions.
+  const usesAllowBuilds: boolean = installed.hasAllowBuilds && semver.gte(version, '10.26.0');
   if (
     rushConfiguration.pnpmOptions.useWorkspaces &&
     semver.gte(version, '10.6.0') &&
     semver.lt(version, '11.0.0')
   ) {
+    const ignored: string[] =
+      installed.workspaceIgnored ?? (usesAllowBuilds ? [] : installed.ignoredBuiltDependencies);
     for (const selector of getStringArray(pnpmOptions.pnpmWorkspaceSettings?.ignoredBuiltDependencies)) {
       denials.push(selector);
-      if (!installed.ignoredBuiltDependencies.includes(selector)) {
+      if (!ignored.includes(selector) && !(usesAllowBuilds && installed.allowBuilds[selector] === false)) {
         missing.push(`"${selector}" in "ignoredBuiltDependencies"`);
       }
     }
@@ -377,7 +396,7 @@ export function checkInstalledBuildPolicy(
   if (denials.length > 0 && semver.lt(version, '11.0.0')) {
     const installedApprovals: string[] = [
       ...Object.keys(installed.allowBuilds).filter((selector) => installed.allowBuilds[selector]),
-      ...installed.onlyBuiltDependencies
+      ...(installed.workspaceOnly ?? (usesAllowBuilds ? [] : installed.onlyBuiltDependencies))
     ];
     for (const selector of installedApprovals) {
       if (
@@ -393,25 +412,45 @@ export function checkInstalledBuildPolicy(
   }
 }
 
+/** Refuses to continue if the build settings of pnpm-config.json changed since Rush loaded them. */
+export function checkBuildSettingsUnchanged(
+  pnpmOptions: PnpmOptionsConfiguration,
+  when: 'before PNPM could start' | 'while PNPM was running'
+): void {
+  const changedSettings: string[] = pnpmOptions._getBuildSettingsChangedOnDisk();
+  if (changedSettings.length > 0) {
+    throw new Error(
+      `The ${changedSettings.map((name) => `"${name}"`).join(', ')} in ` +
+        `${pnpmOptions.jsonFilename ?? RushConstants.pnpmConfigFilename} changed ${when}.`
+    );
+  }
+}
+
 /**
- * PNPM 12.30 and newer can add an optional "node" peer to "packageExtensions" for an approved package, so that
- * each project builds it with its own Node.js version, but Rush generates them from "globalPackageExtensions".
+ * PNPM 12.30 and newer can add an optional "node" peer to "packageExtensions" for an approved package before
+ * rebuilding it, but Rush generates them from "globalPackageExtensions" on update.
  */
-export function getChangedPackageExtensions(
+export function getPackageExtensionsAdvice(
   baseline: IBuildPolicySnapshot,
   snapshot: IBuildPolicySnapshot,
   pnpmOptions: PnpmOptionsConfiguration
-): Record<string, unknown> {
+): string | undefined {
   const changedExtensions: Record<string, unknown> = {};
   for (const [selector, extension] of Object.entries(snapshot.packageExtensions)) {
     if (
-      !isDeepStrictEqual(baseline.packageExtensions[selector], extension) &&
-      !isDeepStrictEqual(pnpmOptions.globalPackageExtensions?.[selector], extension)
+      !Objects.areDeepEqual(baseline.packageExtensions[selector], extension) &&
+      !Objects.areDeepEqual(pnpmOptions.globalPackageExtensions?.[selector], extension)
     ) {
       changedExtensions[selector] = extension;
     }
   }
-  return changedExtensions;
+  if (Object.keys(changedExtensions).length > 0) {
+    return (
+      `PNPM changed "packageExtensions".  Merge these entries into "globalPackageExtensions" in ` +
+      `${pnpmOptions.jsonFilename ?? RushConstants.pnpmConfigFilename}, then run "rush update": ` +
+      JSON.stringify(changedExtensions)
+    );
+  }
 }
 
 /** The decisions that PNPM recorded before it failed, except approvals that the configuration denies. */
@@ -441,19 +480,28 @@ export function getUnsavedDecisions(
   ];
 }
 
-/** Reads the decisions that PNPM recorded before it failed, or reports why they are unknown. */
+/**
+ * Reads the decisions that PNPM recorded before it failed, or reports why they are unknown. This also reports
+ * a change of "packageExtensions", before Rush restores the generated files.
+ */
 export async function readUnsavedDecisionsAsync(
   baseline: IBuildPolicySnapshot,
   subspace: Subspace,
-  rushConfiguration: RushConfiguration,
   terminal: ITerminal
 ): Promise<string[]> {
   try {
-    return getUnsavedDecisions(
-      baseline,
-      await readBuildPolicySnapshotAsync(subspace.getSubspaceTempFolderPath()),
-      getApproveBuildsPnpmOptionsOrThrow(subspace, rushConfiguration)
+    const folder: string = subspace.getSubspaceTempFolderPath();
+    const snapshot: IBuildPolicySnapshot = await readBuildPolicySnapshotAsync(folder);
+    // The policy may have changed while PNPM was prompting. Never advise overriding a new denial.
+    const pnpmOptions: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+      subspace.getPnpmConfigFilePath(),
+      folder
     );
+    const extensionAdvice: string | undefined = getPackageExtensionsAdvice(baseline, snapshot, pnpmOptions);
+    if (extensionAdvice) {
+      terminal.writeWarningLine(extensionAdvice);
+    }
+    return getUnsavedDecisions(baseline, snapshot, pnpmOptions);
   } catch (error) {
     terminal.writeWarningLine(
       `PNPM failed, and Rush could not determine which decisions it recorded: ${(error as Error).message}`
@@ -737,12 +785,6 @@ export function checkCanSaveDecisions(
     original.rushConfiguration.rushJsonFile
   );
   throwIfSharedBuildConfig(settings, current, original);
-  const changedSettings: string[] = pnpmOptions._getBuildSettingsChangedOnDisk();
-  if (changedSettings.length > 0) {
-    throw new Error(
-      `The ${changedSettings.map((name) => `"${name}"`).join(', ')} in ` +
-        `${pnpmOptions.jsonFilename ?? RushConstants.pnpmConfigFilename} changed while PNPM was running.`
-    );
-  }
+  checkBuildSettingsUnchanged(pnpmOptions, 'while PNPM was running');
   checkApprovalContext(current, original);
 }

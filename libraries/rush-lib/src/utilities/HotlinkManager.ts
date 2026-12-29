@@ -23,7 +23,6 @@ import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import { RushConstants } from '../logic/RushConstants';
 import { PnpmSyncUtilities } from './PnpmSyncUtilities';
 import { BaseLinkManager, SymlinkKind } from '../logic/base/BaseLinkManager';
-import { getStoreFolderIdentity } from '../logic/pnpm/checkExternalVirtualStoreLayout';
 import schema from '../schemas/rush-hotlink-state.schema.json';
 import { PURGE_ACTION_NAME } from './actionNameConstants';
 import type { Subspace } from '../api/Subspace';
@@ -111,21 +110,7 @@ export class HotlinkManager {
     await JsonFile.saveAsync(linkStateJson, this.#rushLinkStateFilePath);
   }
 
-  public captureBridgedFolders(subspaceName: string): ReadonlyMap<string, string | undefined> {
-    const identities: Map<string, string | undefined> = new Map();
-    for (const link of this.#linksBySubspaceName.get(subspaceName) ?? []) {
-      for (const folder of link.affectedPnpmVirtualStoreFolderPaths ?? []) {
-        identities.set(folder, getStoreFolderIdentity(folder));
-      }
-    }
-    return identities;
-  }
-
-  public async purgeLinksAsync(
-    terminal: ITerminal,
-    subspaceName: string,
-    bridgedFolders?: ReadonlyMap<string, string | undefined>
-  ): Promise<boolean> {
+  public async purgeLinksAsync(terminal: ITerminal, subspaceName: string): Promise<boolean> {
     if (!this.hasAnyHotlinksInSubspace(subspaceName)) {
       return false;
     }
@@ -148,11 +133,8 @@ export class HotlinkManager {
           // pnpm will reuse packages in .pnpm directory, so we need to manually delete them before installation
           await Async.forEachAsync(
             affectedPnpmVirtualStoreFolderPaths,
-            async (folder) => {
-              // A cache hook may have replaced the bridged folder with a clean package at the same path.
-              if (!bridgedFolders || bridgedFolders.get(folder) === getStoreFolderIdentity(folder)) {
-                await FileSystem.deleteFolderAsync(folder);
-              }
+            async (affectedPnpmVirtualStoreFolderName) => {
+              await FileSystem.deleteFolderAsync(affectedPnpmVirtualStoreFolderName);
             },
             { concurrency: 10 }
           );

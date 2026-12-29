@@ -1049,6 +1049,71 @@ snapshots:
       }
     );
 
+    function mockCatalogLink(subspace: Subspace, excludeLinksFromLockfile: boolean): void {
+      const options = PnpmOptionsConfiguration.loadFromJsonObject(
+        {
+          useWorkspaces: true,
+          globalCatalogs: { default: { ms: 'link:../vendor/ms' } },
+          pnpmWorkspaceSettings: { excludeLinksFromLockfile }
+        },
+        subspace.getSubspaceTempFolderPath()
+      );
+      jest.spyOn(subspace, 'getPnpmOptions').mockReturnValue(options);
+    }
+
+    const catalogLinkModifiedAsync = async (
+      pnpmVersion: string,
+      excludeLinksFromLockfile: boolean,
+      entry: { specifier: string; version: string } | undefined
+    ): Promise<boolean> => {
+      const project = getMockRushProjectWithCatalogs();
+      jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+      mockCatalogLink(project.subspace, excludeLinksFromLockfile);
+      jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+        name: 'app-a',
+        version: '1.0.0',
+        dependencies: { ms: 'catalog:' }
+      });
+      return await PnpmShrinkwrapFile.loadFromString(
+        JSON.stringify({
+          lockfileVersion: '9.0',
+          settings: { excludeLinksFromLockfile },
+          importers: { '../../apps/app-a': entry ? { dependencies: { ms: entry } } : {} }
+        }),
+        { subspaceHasNoProjects: false }
+      ).isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
+    };
+
+    it.each([
+      ['12.6.0', false],
+      ['12.14.0', false],
+      ['12.15.0', true],
+      ['12.24.0', true]
+    ] as const)('checks the resolution of a PNPM %s catalog link', async (pnpmVersion, checksTarget) => {
+      // PNPM resolves "link:../vendor/ms" from the workspace root, common/temp.
+      for (const [entry, modified] of [
+        [{ specifier: 'catalog:', version: link }, false],
+        [{ specifier: 'catalog:', version: 'link:../../common/other' }, checksTarget],
+        [{ specifier: 'catalog:', version: '2.1.1' }, true],
+        [{ specifier: link, version: link }, true],
+        [undefined, true]
+      ] as const) {
+        await expect(catalogLinkModifiedAsync(pnpmVersion, false, entry)).resolves.toBe(modified);
+      }
+    });
+
+    it.each([
+      ['12.5.1', false],
+      ['12.22.0', false],
+      ['12.23.0', true],
+      ['12.24.0', true]
+    ] as const)('applies PNPM %s link exclusion to a catalog link: %s', async (pnpmVersion, excluded) => {
+      await expect(catalogLinkModifiedAsync(pnpmVersion, true, undefined)).resolves.toBe(!excluded);
+      await expect(
+        catalogLinkModifiedAsync(pnpmVersion, true, { specifier: 'catalog:', version: link })
+      ).resolves.toBe(excluded);
+    });
+
     it.each(['true', 'false'])(
       'keeps the interpolated PNPM 10 exclusion value "%s" distinct from a boolean',
       async (value) => {

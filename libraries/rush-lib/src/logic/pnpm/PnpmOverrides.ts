@@ -355,11 +355,22 @@ function rangeCovers(broad: SelectorRange, narrow: SelectorRange): boolean {
   );
 }
 
+// Each override's parent and target ranges, parsed once per override set.
+const selectorRanges: WeakMap<IOverride, [SelectorRange, SelectorRange]> = new WeakMap();
+
+function getSelectorRanges(override: IOverride): [SelectorRange, SelectorRange] {
+  let ranges: [SelectorRange, SelectorRange] | undefined = selectorRanges.get(override);
+  if (!ranges) {
+    ranges = [parseSelectorRange(override.parent?.range), parseSelectorRange(override.target.range)];
+    selectorRanges.set(override, ranges);
+  }
+  return ranges;
+}
+
 function covers(broad: IOverride, narrow: IOverride): boolean {
-  return (
-    rangeCovers(parseSelectorRange(broad.parent?.range), parseSelectorRange(narrow.parent?.range)) &&
-    rangeCovers(parseSelectorRange(broad.target.range), parseSelectorRange(narrow.target.range))
-  );
+  const [broadParent, broadTarget] = getSelectorRanges(broad);
+  const [narrowParent, narrowTarget] = getSelectorRanges(narrow);
+  return rangeCovers(broadParent, narrowParent) && rangeCovers(broadTarget, narrowTarget);
 }
 
 function prefer(matches: IOverride[], predicate: (entry: IOverride) => boolean): IOverride[] {

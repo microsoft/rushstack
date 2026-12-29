@@ -467,11 +467,16 @@ importers:
       return { config, subspace, installedLockfile };
     }
 
-    it.each(['missing lockfile', 'successful check-only', 'store path mismatch'])(
-      'preserves the installed variant and lockfiles on a %s',
+    it.each(['missing lockfile', 'outdated lockfile', 'successful check-only', 'store path mismatch'])(
+      'preserves the installed variant, lockfiles and PNPM hook settings on a %s',
       async (scenario) => {
         const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
-        subspace.getRepoState().refreshState(config, subspace, 'canary');
+        if (scenario !== 'outdated lockfile') {
+          subspace.getRepoState().refreshState(config, subspace, 'canary');
+        }
+        // rush-pnpm loads these settings, so they must keep describing the installed variant.
+        const pnpmfileSettings: string = `${subspace.getSubspaceTempFolderPath()}/pnpmfileSettings.json`;
+        await FileSystem.writeFileAsync(pnpmfileSettings, '{ "installed": "default" }');
         const checkOnly: boolean = scenario === 'successful check-only';
         const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
           allowShrinkwrapUpdates: false,
@@ -484,7 +489,9 @@ importers:
             subspace.getCommittedShrinkwrapFilePath('canary'),
             installedInjectedLockfile
           );
-          if (checkOnly) {
+          if (scenario === 'outdated lockfile') {
+            await expect(manager.doInstallAsync()).rejects.toThrow(AlreadyReportedError);
+          } else if (checkOnly) {
             await manager.doInstallAsync();
           } else {
             // The previous installation used another store, so its success marker is kept.
@@ -500,6 +507,7 @@ importers:
         expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
         expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
+        expect(await FileSystem.readFileAsync(pnpmfileSettings)).toBe('{ "installed": "default" }');
       }
     );
 
@@ -862,49 +870,47 @@ importers:
       }
     );
 
-    it('purges only the bridged packages that survived a preflight cache restore', async () => {
-      const { config, subspace, flag } = await prepareVariantSwitchAsync();
-      flag.mergeFromObject({ variant: 'canary', pnpmLockfileTrackingVersion: '1' });
-      await flag.createAsync();
-      const store: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm`;
-      const replaced: string = `${store}/lib@1.0.0/node_modules/lib`;
-      const unchanged: string = `${store}/lib@1.0.1/node_modules/lib`;
-      const source: string = `${tempFolderPath}/lib`;
-      await FileSystem.ensureFolderAsync(`${source}/node_modules`);
-      await FileSystem.ensureFolderAsync(replaced);
-      await FileSystem.ensureFolderAsync(unchanged);
-      await JsonFile.saveAsync(
-        {
-          fileVersion: 0,
-          linksBySubspace: {
-            [subspace.subspaceName]: [
-              {
-                linkType: 'BridgePackage',
-                linkedPackageName: 'lib',
-                linkedPackagePath: source,
-                affectedPnpmVirtualStoreFolderPaths: [replaced, unchanged]
-              }
-            ]
+    it.each([false, true])(
+      'removes hard-linked bridges before a preflight cache restore (resolutionOnly=%s)',
+      async (resolutionOnly) => {
+        const { config, subspace, flag } = await prepareVariantSwitchAsync();
+        flag.mergeFromObject({ variant: 'canary', pnpmLockfileTrackingVersion: '1' });
+        await flag.createAsync();
+        const bridge: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm/lib@1.0.0/node_modules/lib`;
+        const source: string = `${tempFolderPath}/lib`;
+        const sourceFile: string = `${source}/index.js`;
+        const bridgeFile: string = `${bridge}/index.js`;
+        await FileSystem.ensureFolderAsync(`${source}/node_modules`);
+        await FileSystem.writeFileAsync(sourceFile, 'developer source');
+        // pnpm-sync bridges each file with a hard link to the linked project's file.
+        await FileSystem.createHardLinkAsync({ linkTargetPath: sourceFile, newLinkPath: bridgeFile });
+        const link = { linkType: 'BridgePackage', linkedPackageName: 'lib', linkedPackagePath: source };
+        const links: object[] = [{ ...link, affectedPnpmVirtualStoreFolderPaths: [bridge] }];
+        await JsonFile.saveAsync(
+          { fileVersion: 0, linksBySubspace: { [subspace.subspaceName]: links } },
+          `${config.commonTempFolder}/rush-hotlink-state.json`
+        );
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          expect(await FileSystem.readFileAsync(bridgeFile)).toBe('restored');
+        });
+        await createInstallManager(config, subspace, 'canary', {
+          allowShrinkwrapUpdates: false,
+          resolutionOnly,
+          beforeInstallAsync: async () => {
+            expect(await FileSystem.existsAsync(bridge)).toBe(false);
+            // Restore the cached package at the same path, as Node's file APIs would.
+            await FileSystem.writeFileAsync(bridgeFile, 'restored', { ensureFolderExists: true });
           }
-        },
-        `${config.commonTempFolder}/rush-hotlink-state.json`
-      );
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        expect(await FileSystem.readFileAsync(`${replaced}/index.js`)).toBe('restored');
-        expect(await FileSystem.existsAsync(unchanged)).toBe(false);
-      });
-      await createInstallManager(config, subspace, 'canary', {
-        allowShrinkwrapUpdates: false,
-        beforeInstallAsync: async () => {
-          await FileSystem.moveAsync({ sourcePath: replaced, destinationPath: `${tempFolderPath}/old` });
-          await FileSystem.writeFileAsync(`${replaced}/index.js`, 'restored', { ensureFolderExists: true });
-        }
-      }).doInstallAsync();
-      expect(install).toHaveBeenCalledTimes(1);
-      expect(
-        HotlinkManager.loadFromRushConfiguration(config).hasAnyHotlinksInSubspace(subspace.subspaceName)
-      ).toBe(false);
-    });
+        }).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.readFileAsync(sourceFile)).toBe('developer source');
+        expect(await FileSystem.readFileAsync(bridgeFile)).toBe('restored');
+        expect(await FileSystem.existsAsync(flag.path)).toBe(!resolutionOnly);
+        expect(
+          HotlinkManager.loadFromRushConfiguration(config).hasAnyHotlinksInSubspace(subspace.subspaceName)
+        ).toBe(false);
+      }
+    );
 
     it('purges hotlinks before beforeInstall when the installation has no preflight', async () => {
       const { config, subspace } = await prepareVariantSwitchAsync('10.27.0');
@@ -1445,7 +1451,7 @@ importers:
         ).rejects.toThrow('cannot disable the shared PNPM lockfile');
 
         expect(beforeInstallAsync).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
-        expect(purge).not.toHaveBeenCalled();
+        expect(purge).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
         expect(await config.getCurrentlyInstalledVariantAsync()).toBeUndefined();
         expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
@@ -2133,9 +2139,20 @@ importers:
 
     it.each([
       ['link:../b', true],
+      ['link:../alias', true],
+      ['link:~/b', true],
       ['link:../vendor/b', false]
     ])('requires a workspace reference instead of %s to a Rush project', async (version, rejected) => {
-      const fixture = await prepareFixtureRepoAsync({});
+      const repoPath: string = `${tempFolderPath}/repo`;
+      const homeVariable: string = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+      // PNPM expands "~/" from the home folder in the environment that Rush passes to it.
+      const fixture = await prepareFixtureRepoAsync({
+        environmentVariables: { [homeVariable]: { value: repoPath, override: true } }
+      });
+      await FileSystem.createSymbolicLinkJunctionAsync({
+        linkTargetPath: `${repoPath}/b`,
+        newLinkPath: `${repoPath}/alias`
+      });
       await JsonFile.saveAsync(
         { name: 'a', version: '1.0.0', dependencies: { b: version } },
         `${fixture.projectsByName.get('a')!.projectFolder}/package.json`,

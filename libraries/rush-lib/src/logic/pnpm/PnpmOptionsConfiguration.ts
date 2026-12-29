@@ -1421,6 +1421,12 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       getStringArray(this.#pnpmWorkspaceSettings?.ignoredBuiltDependencies),
       getStringArray(current.#pnpmWorkspaceSettings?.ignoredBuiltDependencies)
     );
+    if (
+      getStableJson(this.#pnpmWorkspaceSettings?.permissions) !==
+      getStableJson(current.#pnpmWorkspaceSettings?.permissions)
+    ) {
+      changed.push('pnpmWorkspaceSettings.permissions');
+    }
     return changed;
   }
 
@@ -1480,7 +1486,14 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
         }
       });
     } else {
-      // A file without settings of its own, or one that hides them, gets the whole settings
+      if (ownSettings === undefined && fileJson.extends) {
+        candidates.push({
+          ...fileJson,
+          [getInheritanceTypeKey('pnpmWorkspaceSettings')]: 'merge',
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: added }
+        });
+      }
+      // Keep an explicitly hidden setting hidden, or fall back if a merge cannot represent the desired policy.
       const content: JsonObject = { ...fileJson, pnpmWorkspaceSettings: expected.pnpmWorkspaceSettings };
       replaceInheritanceOfHiddenSetting(content, fileJson, 'pnpmWorkspaceSettings');
       candidates.push(content);

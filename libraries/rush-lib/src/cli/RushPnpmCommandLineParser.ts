@@ -107,7 +107,7 @@ import {
   checkInstalledBuildPolicy,
   checkCanApproveBuildsAsync,
   EMPTY_BUILD_POLICY_SNAPSHOT,
-  getChangedPackageExtensions,
+  getPackageExtensionsAdvice,
   readUnsavedDecisionsAsync
 } from './RushPnpmApproveBuildsUtilities';
 
@@ -855,7 +855,6 @@ export class RushPnpmCommandLineParser {
         unsavedDecisions = await readUnsavedDecisionsAsync(
           this.#approveBuildsBaseline,
           this.#subspace,
-          this.#rushConfiguration,
           this.#terminal
         );
       }
@@ -1677,14 +1676,8 @@ export class RushPnpmCommandLineParser {
     const baseline: IBuildPolicySnapshot = this.#approveBuildsBaseline ?? EMPTY_BUILD_POLICY_SNAPSHOT;
     const snapshot: IBuildPolicySnapshot = await readBuildPolicySnapshotAsync(subspaceTempFolder);
     const decisions: IBuildDecisions = getNewBuildDecisions(baseline, snapshot, ignoredByWorkspaceSettings);
-    const changedExtensions: Record<string, unknown> = getChangedPackageExtensions(
-      baseline,
-      snapshot,
-      pnpmOptions
-    );
-    const hasChangedExtensions: boolean = Object.keys(changedExtensions).length > 0;
-    if (!hasChangedExtensions && decisions.approved.length === 0 && decisions.denied.length === 0) {
-      this.#mayHaveChangedOutputs = false;
+    const extensionAdvice: string | undefined = getPackageExtensionsAdvice(baseline, snapshot, pnpmOptions);
+    if (!extensionAdvice && decisions.approved.length === 0 && decisions.denied.length === 0) {
       return;
     }
     const configFilename: string = RushConstants.pnpmConfigFilename;
@@ -1737,11 +1730,13 @@ export class RushPnpmCommandLineParser {
           );
           isChanged = true;
         } else {
-          this.#terminal.writeWarningLine(
-            `PNPM ignored the build scripts of ${denials.map((name) => `"${name}"`).join(', ')}, but Rush has no ` +
-              `place to record that in this configuration, so PNPM will ask about them again.  ` +
+          // The saved approvals retire the rollback, as for the "packageExtensions" stop below.
+          if (isChanged) await this.#retireRollbackAsync();
+          throw new Error(
+            (isChanged ? 'Rush saved the approvals.  ' : '') +
+              `Rush could not save the denials for ${denials.map((name) => `"${name}"`).join(', ')}.  ` +
               `Add them to "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" in ${configFilename} ` +
-              `(requires "useWorkspaces" and PNPM 10.6.0 or newer), or use "globalAllowBuilds" with PNPM 10.26.0 or newer.`
+              `(requires "useWorkspaces" and PNPM 10.6.0 or newer), then run "rush update".`
           );
         }
       }
@@ -1792,14 +1787,12 @@ export class RushPnpmCommandLineParser {
       );
     }
 
-    if (hasChangedExtensions) {
+    if (extensionAdvice) {
       // The saved decisions retire the rollback, which keeps PNPM's files for the user to compare.
       if (newDecisions.length > 0) await this.#retireRollbackAsync();
       throw new Error(
         (newDecisions.length > 0 ? 'Rush saved the build decisions.  ' : '') +
-          `Rush stopped before regenerating ${RushConstants.pnpmWorkspaceFileName} because PNPM changed ` +
-          `"packageExtensions".  Merge these entries into "globalPackageExtensions" in ` +
-          `${pnpmOptions.jsonFilename ?? configFilename}, then run "rush update": ${JSON.stringify(changedExtensions)}`
+          `Rush stopped before regenerating ${RushConstants.pnpmWorkspaceFileName}.  ${extensionAdvice}`
       );
     }
     if (newDecisions.length === 0) {
