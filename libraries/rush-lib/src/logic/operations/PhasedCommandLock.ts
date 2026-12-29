@@ -54,7 +54,8 @@ export function clearPhasedCommandEnvironment(environment: NodeJS.ProcessEnv): v
 
 export async function hasActivePhasedCommandAsync(folder: string): Promise<boolean> {
   const id: string | undefined = process.env[LOCK_ID];
-  if (!id || process.env[LOCK_FOLDER] !== folder || process.env.INIT_CWD !== folder) return false;
+  // Don't compare INIT_CWD, which a nested "npm run" in an operation replaces with its own folder.
+  if (!id || process.env[LOCK_FOLDER] !== folder) return false;
   const match: RegExpExecArray | null = /^(\d+)-[a-f0-9-]{36}$/.exec(id);
   if (!match) return false;
   const name: string = `rush-pack-${id}`;

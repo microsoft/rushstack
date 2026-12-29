@@ -15,11 +15,13 @@ import {
   deletePatchFilesAsync,
   discardUnpublishedPatchFilesAsync,
   getPatchFileHash,
+  getReferencedPatchFiles,
   type IRushPnpmRollback,
   isRushPnpmLockHeldByParent,
   markRushPnpmLockOwner,
   publishRegeneratedInputsAsync,
   readProtectedPatchFilesAsync,
+  recoverPendingBuildsBeforeInstallAsync,
   restorePendingBuildsBeforeInstallAsync,
   restoreProtectedPatchFilesAsync,
   setRushPnpmLockOwner,
@@ -245,7 +247,9 @@ describe(publishRegeneratedInputsAsync.name, () => {
   };
 
   it('records the regenerated inputs of an interrupted command before publishing them', async () => {
-    const record: IRushPnpmRollback = { files: { 'pnpm-workspace.yaml': 'recorded' } };
+    const record: IRushPnpmRollback = {
+      files: { 'pnpm-workspace.yaml': 'recorded', 'package.json': 'recorded' }
+    };
     await JsonFile.saveAsync(record, journal);
     const saveAsync = JsonFile.saveAsync.bind(JsonFile);
     jest.spyOn(JsonFile, 'saveAsync').mockImplementation(async (object, file, options) => {
@@ -261,14 +265,16 @@ describe(publishRegeneratedInputsAsync.name, () => {
     expect(await FileSystem.readFileAsync(workspace)).toBe('unsaved');
     expect(await JsonFile.loadAsync(journal)).toEqual(record);
     expect((await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).sort()).toEqual([
-      'package.json',
       'pnpm-workspace.yaml',
       'rush-pnpm-rollback.json'
     ]);
 
     await publishRegeneratedInputsAsync(TEMP_FOLDER, generateAsync);
     expect(await FileSystem.readFileAsync(workspace)).toBe('regenerated');
-    expect((await JsonFile.loadAsync(journal)).files).toEqual({ 'pnpm-workspace.yaml': 'regenerated' });
+    expect((await JsonFile.loadAsync(journal)).files).toEqual({
+      'pnpm-workspace.yaml': 'regenerated',
+      'package.json': '{}'
+    });
     expect((await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).sort()).toEqual([
       'package.json',
       'pnpm-workspace.yaml',
@@ -276,14 +282,13 @@ describe(publishRegeneratedInputsAsync.name, () => {
     ]);
   });
 
-  it('keeps the recorded catalogs for the follow-up install of a catalog command', async () => {
+  it('keeps the recorded catalogs of a catalog command when the inputs are regenerated', async () => {
     const recorded: string = 'catalog: { react: ^18.0.0 }\nallowBuilds: { a: true }\n';
     await JsonFile.saveAsync({ files: { 'pnpm-workspace.yaml': recorded } }, journal);
     const regenerated: string = 'allowBuilds: { a: false }\ncatalogs: { default: { react: ^19.0.0 } }\n';
     await publishRegeneratedInputsAsync(
       TEMP_FOLDER,
-      async (getFilePath) => await FileSystem.writeFileAsync(getFilePath('pnpm-workspace.yaml'), regenerated),
-      true
+      async (getFilePath) => await FileSystem.writeFileAsync(getFilePath('pnpm-workspace.yaml'), regenerated)
     );
     expect(await FileSystem.readFileAsync(workspace)).toBe(regenerated);
     // A failed follow-up restores the settings that were saved meanwhile, and a retry still updates the catalogs.
@@ -466,6 +471,45 @@ describe(restorePendingBuildsBeforeInstallAsync.name, () => {
     expect(await FileSystem.readFileAsync(direct)).toBe('PNPM');
     expect(await FileSystem.existsAsync(`${TEMP_FOLDER}/.pnpm-patch-refresh.flag`)).toBe(true);
     expect(await FileSystem.existsAsync(`${TEMP_FOLDER}/.pnpm-patch-refresh-canary.flag`)).toBe(true);
+  });
+});
+
+describe(recoverPendingBuildsBeforeInstallAsync.name, () => {
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  it('invalidates the installation before it retires the record of the interrupted command', async () => {
+    await JsonFile.saveAsync(
+      { files: { 'pnpm-workspace.yaml': '' } },
+      `${TEMP_FOLDER}/rush-pnpm-rollback.json`
+    );
+    for (const flag of ['last-install.flag', 'last-link.flag']) {
+      await FileSystem.writeFileAsync(`${TEMP_FOLDER}/${flag}`, '{}');
+    }
+    const deleteFileAsync: jest.SpyInstance = jest.spyOn(FileSystem, 'deleteFileAsync');
+    const subspace: Subspace = { getSubspaceTempFolderPath: () => TEMP_FOLDER } as unknown as Subspace;
+
+    await recoverPendingBuildsBeforeInstallAsync(
+      subspace,
+      PnpmOptionsConfiguration.loadFromJsonObject({}, TEMP_FOLDER)
+    );
+
+    // Another process must not skip PNPM if this install stops before it runs PNPM
+    expect(deleteFileAsync.mock.calls.map(([file]) => path.basename(file))).toEqual([
+      'last-install.flag',
+      'last-link.flag',
+      'rush-pnpm-rollback.json'
+    ]);
+    expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual([]);
   });
 });
 
@@ -654,5 +698,27 @@ describe(discardUnpublishedPatchFilesAsync.name, () => {
       'unrecorded.patch'
     ]);
     expect(await FileSystem.readFileAsync(`${TEMP_FOLDER}/edited.patch`)).toBe('USER');
+  });
+});
+
+describe(getReferencedPatchFiles.name, () => {
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  it('recognizes a deleted committed patch file that a mapping reaches through another path to its folder', async () => {
+    const committed: string = path.resolve(TEMP_FOLDER, 'common/pnpm-patches');
+    await FileSystem.ensureFolderAsync(committed);
+    await symlink(committed, `${TEMP_FOLDER}/common/patch-alias`, 'junction');
+    // PNPM deleted the file while it removed another mapping to it
+    expect(
+      getReferencedPatchFiles(`${TEMP_FOLDER}/common/temp`, committed, {
+        'b@1.0.0': '../patch-alias/x.patch'
+      })
+    ).toEqual(new Set(['x.patch']));
   });
 });

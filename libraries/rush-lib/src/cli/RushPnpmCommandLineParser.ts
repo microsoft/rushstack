@@ -65,6 +65,7 @@ import {
   getPnpmPatchRefreshFlag,
   getReferencedPatchFiles,
   haveProtectedPatchFilesChangedAsync,
+  invalidateInstallationAsync,
   type IRushPnpmRollback,
   markPnpmPatchRefreshPendingAsync,
   readPatchFilesAsync,
@@ -74,6 +75,7 @@ import {
   reportKeptPatchFiles,
   restoreProtectedPatchFilesAsync,
   restoreRushPnpmRollbackAsync,
+  retireInterruptedCommandAsync,
   RUSH_PNPM_ROLLBACK_FILENAME,
   saveRushPnpmRollbackAsync,
   setRushPnpmLockOwner,
@@ -668,11 +670,6 @@ export class RushPnpmCommandLineParser {
     }
   }
 
-  /** Whether PNPM, or another process, changed a patch file that a mapping refers to outside the generated folder. */
-  async #haveProtectedPatchFilesChangedAsync(): Promise<boolean> {
-    return await haveProtectedPatchFilesChangedAsync(this.#rollback?.protectedPatchFiles);
-  }
-
   /**
    * PNPM rewrites the patch of a committed edit even if it is unchanged. Replace the modification times of
    * the patches so that a rewrite is evident regardless of the timestamp resolution.
@@ -712,7 +709,6 @@ export class RushPnpmCommandLineParser {
 
   async #recoverInterruptedCommandAsync(): Promise<void> {
     const folder: string = this.#subspace.getSubspaceTempFolderPath();
-    const rollbackFile: string = `${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`;
     const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
     if (!interrupted) return;
 
@@ -727,7 +723,7 @@ export class RushPnpmCommandLineParser {
         folder
       );
       if (wereBuildDecisionsSaved(interrupted, options)) {
-        await FileSystem.deleteFileAsync(rollbackFile);
+        await retireInterruptedCommandAsync(folder);
         this.#terminal.writeWarningLine(
           'Build decisions were saved before interruption. Run "rush update" to apply them.'
         );
@@ -759,7 +755,7 @@ export class RushPnpmCommandLineParser {
       }
     }
     await restoreRushPnpmRollbackAsync(folder, interrupted);
-    await FileSystem.deleteFileAsync(rollbackFile);
+    await retireInterruptedCommandAsync(folder);
     this.#terminal.writeWarningLine(
       'Rush discarded the unsaved PNPM changes of an interrupted "rush-pnpm" command. Run it again if needed.'
     );
@@ -837,9 +833,8 @@ export class RushPnpmCommandLineParser {
       }
     }
     // "approve-builds" has no settings baseline here, but its generated files still need the journal
-    if (before || commandName === 'approve-builds') {
-      await this.#saveRollbackAsync(rollback);
-    }
+    const tracked: boolean = !!before || commandName === 'approve-builds';
+    if (tracked) await this.#saveRollbackAsync(rollback);
 
     let completed: boolean = false;
     let unsavedDecisions: string[] = [];
@@ -858,6 +853,8 @@ export class RushPnpmCommandLineParser {
         );
       }
     } finally {
+      // A failure can follow PNPM's changes to the installation, also after the saved settings retired the journal.
+      if (!completed && tracked && this.#mayHaveChangedOutputs) await invalidateInstallationAsync(folder);
       await this.#restorePatchWriteTimesAsync();
       if (this.#rollback) {
         if (!completed) {
@@ -865,7 +862,7 @@ export class RushPnpmCommandLineParser {
           try {
             await this.#revertUnsavedPatchFilesAsync();
             await this.#discardUnpublishedPatchFilesAsync(this.#rollback);
-            // A catalog command's follow-up install records the settings that it regenerated.
+            // An install that regenerated the inputs meanwhile recorded the newer settings.
             const recorded: IRushPnpmRollback = (await readRushPnpmRollbackAsync(folder)) ?? this.#rollback;
             await restoreRushPnpmRollbackAsync(folder, recorded);
             await this.#restoreProtectedPatchFilesAsync(this.#rollback.protectedPatchFiles);
@@ -1374,7 +1371,10 @@ export class RushPnpmCommandLineParser {
           Objects.areDeepEqual(previous, patchedDependencies) &&
           Objects.areDeepEqual(before.patchFiles, patchFiles) &&
           // A mapping can refer to a file outside the generated folder, which PNPM may also write.
-          !(commandName === 'patch-commit' && (await this.#haveProtectedPatchFilesChangedAsync()))
+          !(
+            commandName === 'patch-commit' &&
+            (await haveProtectedPatchFilesChangedAsync(this.#rollback?.protectedPatchFiles))
+          )
         ) {
           // Retrying a commit whose lockfile refresh did not finish produces the same patch.
           if (

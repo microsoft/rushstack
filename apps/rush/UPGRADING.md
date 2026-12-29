@@ -195,13 +195,15 @@ Rush restores the generated inputs, including pending approvals, but keeps setti
 install regenerated, such as a build denied in the meantime. If PNPM itself fails during
 `approve-builds`, Rush lists the decisions it discarded and restores the pending builds, so the retry asks
 about those packages again; add the decisions manually only if Rush reports that it could not restore them.
+If such a command fails after PNPM started, the next `rush install` reinstalls from scratch, as after an
+interrupted install, because PNPM may have left packages partially built.
 If the process is interrupted before
 Rush saves the result, the next locked `rush-pnpm` command restores them using the saved patch files
 and mappings. A regular `rush install` or `rush update` also handles the interruption before it copies
 the committed patches and runs PNPM: it discards patch files published without their mappings and patch
 subfolders that PNPM generated, restores deleted ones,
-and lets the next approval use the new installation's pending builds. It then runs PNPM even if nothing
-else changed. Rush keeps and reports an unpublished
+and lets the next approval use the new installation's pending builds. It then reinstalls from scratch,
+as after an interrupted install. Rush keeps and reports an unpublished
 patch file that changed after the interruption, or that an older Rush version did not record, instead of
 deleting it. An abrupt exit while writing a committed patch can leave a `.tmp` file beside it, which Rush
 does not delete because it cannot tell that file apart from an unrelated one. `rush install --check-only`

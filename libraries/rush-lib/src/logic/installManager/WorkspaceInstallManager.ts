@@ -712,11 +712,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       await writeInputsAsync((name) => `${subspace.getSubspaceTempFolderPath()}/${name}`);
     } else {
       // A failed follow-up of a catalog command must not restore settings that were saved while PNPM ran.
-      await publishRegeneratedInputsAsync(
-        subspace.getSubspaceTempFolderPath(),
-        writeInputsAsync,
-        rushPnpmContext === 'follow-up'
-      );
+      await publishRegeneratedInputsAsync(subspace.getSubspaceTempFolderPath(), writeInputsAsync);
     }
 
     if (shrinkwrapFile) {

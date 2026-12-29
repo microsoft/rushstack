@@ -26,7 +26,8 @@ describe('PhasedCommandLock', () => {
   });
 
   function useEnvironment(environment: NodeJS.ProcessEnv): void {
-    jest.replaceProperty(process, 'env', { ...environment, INIT_CWD: folder });
+    // A nested "npm run" in an operation sets INIT_CWD to its own folder.
+    jest.replaceProperty(process, 'env', { ...environment, INIT_CWD: `${folder}/project` });
   }
 
   it.each(['succeeds', 'fails'])(

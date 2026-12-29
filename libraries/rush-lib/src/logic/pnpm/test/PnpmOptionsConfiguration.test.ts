@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
@@ -312,7 +312,8 @@ describe(PnpmOptionsConfiguration.name, () => {
         fakeCommonTempFolder
       );
       const writeFile = FileSystem.writeFile.bind(FileSystem);
-      jest.spyOn(FileSystem, 'writeFile').mockImplementationOnce((file, contents) => {
+      jest.spyOn(FileSystem, 'writeFile').mockImplementation((file, contents, options) => {
+        if (!path.basename(file).startsWith('.pnpm-config-')) return writeFile(file, contents, options);
         // Fail after a partial write.
         writeFile(file, String(contents).slice(0, 5));
         throw new Error('ENOSPC');
@@ -406,12 +407,12 @@ describe(PnpmOptionsConfiguration.name, () => {
         testConfigPath,
         fakeCommonTempFolder
       );
-      const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync;
-      jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (filename, contents, options) => {
+      const writeFile = FileSystem.writeFile.bind(FileSystem);
+      jest.spyOn(FileSystem, 'writeFile').mockImplementation((filename, contents, options) => {
         if (path.basename(filename).startsWith('.pnpm-config-')) {
           throw new Error('ENOSPC');
         }
-        return writeFileAsync(filename, contents, options);
+        return writeFile(filename, contents, options);
       });
       try {
         await expect(
@@ -424,6 +425,145 @@ describe(PnpmOptionsConfiguration.name, () => {
       // A truncated file would prevent Rush from loading the configuration to recover.
       expect((await JsonFile.loadAsync(testConfigPath)).globalCatalogs).toEqual(catalogs);
       expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalCatalogs)).toEqual(catalogs);
+    });
+  });
+
+  describe.each([
+    {
+      setting: 'globalCatalogs',
+      before: { default: { react: '^18.0.0' } },
+      after: { default: { react: '^19.0.0' } },
+      saveAsync: (options: PnpmOptionsConfiguration, value: unknown) =>
+        options.updateGlobalCatalogsAsync(value as Record<string, Record<string, string>>)
+    },
+    {
+      setting: 'globalPatchedDependencies',
+      before: { 'a@1.0.0': 'patches/a@1.0.0.patch' },
+      after: { 'a@1.0.0': 'patches/a@1.0.0.patch', 'b@1.0.0': 'patches/b@1.0.0.patch' },
+      saveAsync: async (options: PnpmOptionsConfiguration, value: unknown) =>
+        options.updateGlobalPatchedDependencies(value as Record<string, string>)
+    }
+  ])('saving the $setting that PNPM changed', ({ setting, before, after, saveAsync }) => {
+    const baseConfigPath: string = `${TEST_TEMP_FOLDER}/base.json`;
+    const configPath: string = `${TEST_TEMP_FOLDER}/subspace/pnpm-config.json`;
+
+    function getTemporaryFiles(): string[] {
+      return FileSystem.readFolderItemNames(path.dirname(configPath)).filter((name) => name.endsWith('.tmp'));
+    }
+
+    it('changes only the setting of the file itself, and keeps edits that were saved meanwhile', async () => {
+      await JsonFile.saveAsync(
+        { useWorkspaces: true, globalAllowBuilds: { existing: true } },
+        baseConfigPath,
+        {
+          ensureFolderExists: true
+        }
+      );
+      await JsonFile.saveAsync({ extends: '../base.json', [setting]: before }, configPath, {
+        ensureFolderExists: true
+      });
+      const options: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        configPath,
+        fakeCommonTempFolder
+      );
+      // Another process saved a setting after this one was loaded.
+      await JsonFile.saveAsync(
+        { extends: '../base.json', minimumReleaseAgeMinutes: 5, [setting]: before },
+        configPath
+      );
+
+      await saveAsync(options, after);
+
+      // The inherited settings are not copied, so a later change of the file that it extends still applies.
+      expect(await JsonFile.loadAsync(configPath)).toEqual({
+        extends: '../base.json',
+        minimumReleaseAgeMinutes: 5,
+        [setting]: after
+      });
+      await JsonFile.saveAsync(
+        { useWorkspaces: true, globalAllowBuilds: { existing: false } },
+        baseConfigPath
+      );
+      const reloaded: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        configPath,
+        fakeCommonTempFolder
+      );
+      expect(TestUtilities.stripAnnotations(reloaded.globalAllowBuilds)).toEqual({ existing: false });
+      expect(getTemporaryFiles()).toEqual([]);
+    });
+
+    it.each([
+      ['while it is being saved', /changed while it was being saved/],
+      ['after it was loaded', /setting changed after it was loaded/]
+    ])('refuses to replace a change that was saved %s', async (when, error) => {
+      await JsonFile.saveAsync({ globalAllowBuilds: { existing: true }, [setting]: before }, configPath, {
+        ensureFolderExists: true
+      });
+      const options: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        configPath,
+        fakeCommonTempFolder
+      );
+      // A denial after the copy was staged, or a change of the same setting before it.
+      const edited: Record<string, unknown> =
+        when === 'after it was loaded'
+          ? { globalAllowBuilds: { existing: true }, [setting]: {} }
+          : { globalAllowBuilds: { existing: false }, [setting]: before };
+      const copyFileSync: typeof fs.copyFileSync = fs.copyFileSync.bind(fs);
+      jest.spyOn(fs, 'copyFileSync').mockImplementation((source, destination, mode) => {
+        if (when === 'after it was loaded') JsonFile.save(edited, configPath);
+        copyFileSync(source, destination, mode);
+        if (when !== 'after it was loaded') JsonFile.save(edited, configPath);
+      });
+      try {
+        await expect(saveAsync(options, after)).rejects.toThrow(error);
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      expect(await JsonFile.loadAsync(configPath)).toEqual(edited);
+      expect(TestUtilities.stripAnnotations(options[setting as 'globalCatalogs'])).toEqual(before);
+      expect(getTemporaryFiles()).toEqual([]);
+    });
+
+    it('saves the loaded object that the caller changed, but not over a later change of the file', async () => {
+      await JsonFile.saveAsync({ [setting]: before }, configPath, { ensureFolderExists: true });
+      const options: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        configPath,
+        fakeCommonTempFolder
+      );
+      const loaded: Record<string, unknown> = options[setting as 'globalCatalogs']!;
+      Object.assign(loaded, after);
+      await saveAsync(options, loaded);
+      expect((await JsonFile.loadAsync(configPath))[setting]).toEqual(after);
+
+      await JsonFile.saveAsync({ [setting]: before }, configPath);
+      Object.assign(loaded, after);
+      await expect(saveAsync(options, loaded)).rejects.toThrow(/setting changed after it was loaded/);
+      expect((await JsonFile.loadAsync(configPath))[setting]).toEqual(before);
+    });
+
+    it('does not copy the inherited entries into a merged map, and refuses to remove them', async () => {
+      const inherited: Record<string, unknown> = { inherited: Object.values(before)[0] };
+      await JsonFile.saveAsync({ [setting]: inherited }, baseConfigPath, { ensureFolderExists: true });
+      await JsonFile.saveAsync(
+        { extends: '../base.json', [`$${setting}.inheritanceType`]: 'merge', [setting]: before },
+        configPath,
+        { ensureFolderExists: true }
+      );
+      const options: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        configPath,
+        fakeCommonTempFolder
+      );
+
+      await saveAsync(options, { ...inherited, ...after });
+      expect((await JsonFile.loadAsync(configPath))[setting]).toEqual(after);
+
+      const saved: string = await FileSystem.readFileAsync(configPath);
+      await expect(saveAsync(options, after)).rejects.toThrow(
+        `the "${setting}" setting would not be what was requested`
+      );
+      expect(await FileSystem.readFileAsync(configPath)).toBe(saved);
+      expect(getTemporaryFiles()).toEqual([]);
     });
   });
 

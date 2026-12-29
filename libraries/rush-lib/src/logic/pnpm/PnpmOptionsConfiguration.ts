@@ -6,7 +6,15 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { Async, FileSystem, Import, JsonFile, type JsonObject, Path } from '@rushstack/node-core-library';
+import {
+  Async,
+  FileSystem,
+  Import,
+  JsonFile,
+  type JsonObject,
+  Objects,
+  Path
+} from '@rushstack/node-core-library';
 import { NonProjectConfigurationFile } from '@rushstack/heft-config-file';
 import { ConsoleTerminalProvider, Terminal } from '@rushstack/terminal';
 
@@ -506,6 +514,64 @@ function loadInheritedBuildSettings(filename: string, fileJson: JsonObject): IIn
   };
 }
 
+// The settings that rush-pnpm saves from the changes that PNPM made to the files that Rush generated
+type PnpmSyncedSetting = 'globalPatchedDependencies' | 'globalCatalogs';
+type PnpmSyncedSettingValue = Record<string, unknown> | undefined;
+
+function copySyncedSetting(value: PnpmSyncedSettingValue): PnpmSyncedSettingValue {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+// Returns what the file itself must contain so that the map setting, after the file is merged with the files that
+// it extends, becomes `newValue`. A file that merges its map with an inherited one keeps its own entries, but does not
+// copy the inherited ones, so that later changes to them still apply. An entry that only an extended file defines
+// cannot be removed, which the verification of the merged setting reports.
+function getFileSyncedSetting(
+  filename: string,
+  fileJson: JsonObject,
+  settingName: PnpmSyncedSetting,
+  newValue: PnpmSyncedSettingValue,
+  normalize: (value: PnpmSyncedSettingValue) => PnpmSyncedSettingValue
+): FileSetting<Record<string, unknown>> {
+  const fileValue: unknown = fileJson[settingName];
+  if (newValue === undefined) {
+    // Keep hiding an inherited map
+    return fileValue === null ? null : undefined;
+  }
+
+  if (
+    fileValue === null ||
+    getInheritanceType(fileJson, settingName) !== 'merge' ||
+    typeof fileJson.extends !== 'string' ||
+    fileJson.extends === ''
+  ) {
+    return newValue;
+  }
+
+  const parentConfigFile: NonProjectConfigurationFile<Record<string, unknown>> =
+    new NonProjectConfigurationFile({
+      jsonSchemaObject: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'object' }
+    });
+  const inherited: unknown = parentConfigFile.loadConfigurationFile(
+    new Terminal(new ConsoleTerminalProvider()),
+    resolveParentFilename(filename, fileJson.extends)
+  )[settingName];
+  if (!isRecord(inherited)) {
+    return newValue;
+  }
+
+  const normalizedInherited: Record<string, unknown> = normalize(inherited) ?? {};
+  const normalizedNew: Record<string, unknown> = normalize(newValue) ?? {};
+  return Object.fromEntries(
+    Object.entries(newValue).filter(
+      ([key]) =>
+        (isRecord(fileValue) && Object.prototype.hasOwnProperty.call(fileValue, key)) ||
+        !Object.prototype.hasOwnProperty.call(normalizedInherited, key) ||
+        !Objects.areDeepEqual(normalizedInherited[key], normalizedNew[key])
+    )
+  );
+}
+
 // The same value, whichever order the packages of a list or the entries of a map have
 function getBuildSettingKey(value: readonly string[] | Record<string, boolean> | undefined): string {
   if (value === undefined) {
@@ -723,6 +789,9 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   readonly #commonTempFolder: string;
   #globalPatchedDependencies: Record<string, string> | undefined;
   #globalCatalogs: Record<string, Record<string, string>> | undefined;
+  // Copies of the settings that rush-pnpm saves, as they were loaded or last saved. The objects that the getters
+  // return can be changed before they are saved, so they cannot show whether the file changed meanwhile.
+  readonly #loadedSyncedSettings: Record<PnpmSyncedSetting, PnpmSyncedSettingValue>;
   #globalNeverBuiltDependencies: string[] | undefined;
   #globalOnlyBuiltDependencies: string[] | undefined;
   #globalAllowBuilds: Record<string, boolean> | undefined;
@@ -1179,6 +1248,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     this.alwaysFullInstall = json.alwaysFullInstall;
     this.pnpmLockfilePolicies = json.pnpmLockfilePolicies;
     this.#globalCatalogs = json.globalCatalogs;
+    this.#loadedSyncedSettings = {
+      globalPatchedDependencies: copySyncedSetting(json.globalPatchedDependencies),
+      globalCatalogs: copySyncedSetting(json.globalCatalogs)
+    };
   }
 
   /** @internal */
@@ -1225,19 +1298,27 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * pre-existing entries using absolute paths pointing into the common/temp folder. Normalize any such
    * value back to a path relative to the common/temp folder (e.g. "patches/example\@1.0.0.patch") so the location
    * of the local checkout does not leak into pnpm-config.json.
+   *
+   * Only this setting of the file itself changes. The save fails without changing the file if the setting no
+   * longer has the value that this object loaded, if the file changes while it is saved, or if the setting would
+   * not have the new value after the file is merged with the files that it extends.
    */
   public updateGlobalPatchedDependencies(patchedDependencies: Record<string, string> | undefined): void {
     patchedDependencies = normalizePatchedDependencies(patchedDependencies, this.#commonTempFolder);
-    this.#saveFileSync((previousJson) =>
-      updateJsonText(previousJson, { ...this.#json, globalPatchedDependencies: patchedDependencies })
-    );
+    this.#saveSyncedSetting('globalPatchedDependencies', patchedDependencies);
     this.#globalPatchedDependencies = patchedDependencies;
     this.#json.globalPatchedDependencies = patchedDependencies;
   }
 
   // Like the build settings, edit a copy so that a failed or interrupted write cannot truncate the configuration.
-  #saveFileSync(update: (previousJson: string) => string): void {
+  // Start from the file itself, rather than the merged settings that this object loaded, so that the file keeps what
+  // it extends and the other settings, including the ones that another process saved after they were loaded.
+  #saveSyncedSetting(settingName: PnpmSyncedSetting, value: PnpmSyncedSettingValue): void {
     const filename: string = this.#getJsonFilenameOrThrow();
+    const normalize = (setting: PnpmSyncedSettingValue): PnpmSyncedSettingValue =>
+      settingName === 'globalPatchedDependencies'
+        ? normalizePatchedDependencies(setting as Record<string, string> | undefined, this.#commonTempFolder)
+        : setting;
     let target: string;
     let temporary: string;
     try {
@@ -1249,12 +1330,66 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       throw new Error(`Cannot save ${filename} because it cannot be written: ${(e as Error).message}`);
     }
     try {
-      FileSystem.writeFile(temporary, update(FileSystem.readFile(temporary)));
+      const previousJson: string = FileSystem.readFile(temporary);
+      const fileJson: JsonObject = JsonFile.parseString(previousJson);
+      const current: PnpmOptionsConfiguration = loadPnpmConfigContent(
+        filename,
+        fileJson,
+        this.#commonTempFolder
+      );
+      // The new value is based on the loaded one, so it would discard a change that was saved meanwhile.
+      if (
+        !Objects.areDeepEqual(
+          normalize(current[settingName]),
+          normalize(this.#loadedSyncedSettings[settingName])
+        )
+      ) {
+        throw new Error(
+          `Cannot save ${filename} because its "${settingName}" setting changed after it was loaded.` +
+            ' Run the command again.'
+        );
+      }
+
+      const content: JsonObject = {
+        ...fileJson,
+        [settingName]: getFileSyncedSetting(filename, fileJson, settingName, value, normalize)
+      };
+      if (content[settingName] === undefined) {
+        // The file cannot have the inheritance type of a setting that it does not have anymore
+        content[getInheritanceTypeKey(settingName)] = undefined;
+      } else {
+        replaceInheritanceOfHiddenSetting(content, fileJson, settingName);
+      }
+
+      let saved: PnpmOptionsConfiguration;
+      try {
+        saved = loadPnpmConfigContent(filename, content, this.#commonTempFolder);
+      } catch (e) {
+        throw new Error(
+          `Cannot save ${filename} because it would not load afterwards: ${(e as Error).message}`
+        );
+      }
+      if (!Objects.areDeepEqual(normalize(saved[settingName]), normalize(value))) {
+        throw new Error(
+          `Cannot save ${filename} because, after it is merged with the files that it extends, the ` +
+            `"${settingName}" setting would not be what was requested, for example because of an inheritance ` +
+            'type. Change the setting in the files that define it instead.'
+        );
+      }
+
+      FileSystem.writeFile(temporary, updateJsonText(previousJson, content));
+      // Nothing can yield between this check and the replacement.
+      if (FileSystem.readFile(target) !== previousJson) {
+        throw new Error(
+          `Cannot save ${filename} because it changed while it was being saved. Run the command again.`
+        );
+      }
       fs.renameSync(temporary, target);
     } catch (error) {
       FileSystem.deleteFile(temporary);
       throw error;
     }
+    this.#loadedSyncedSettings[settingName] = copySyncedSetting(value);
   }
 
   /**
@@ -1281,12 +1416,16 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
 
   /**
    * Updates globalCatalogs field of the PNPM options in the common/config/rush/pnpm-config.json file.
+   *
+   * @remarks
+   * Only this setting of the file itself changes. The save fails without changing the file if the setting no
+   * longer has the value that this object loaded, if the file changes while it is saved, or if the setting would
+   * not have the new value after the file is merged with the files that it extends.
    */
   public async updateGlobalCatalogsAsync(
     catalogs: Record<string, Record<string, string>> | undefined
   ): Promise<void> {
-    // Like the build settings, edit a copy so that a failed or interrupted write cannot truncate the configuration.
-    await this.#saveBuildFileAsync({ ...this.#json, globalCatalogs: catalogs });
+    this.#saveSyncedSetting('globalCatalogs', catalogs);
     // The "rush update" that follows "rush-pnpm up" runs in this process and must see the new catalogs
     this.#globalCatalogs = catalogs;
     this.#json.globalCatalogs = catalogs;
@@ -1683,5 +1822,34 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     this.#globalNeverBuiltDependencies = this.#json.globalNeverBuiltDependencies;
     this.#globalOnlyBuiltDependencies = this.#json.globalOnlyBuiltDependencies;
     this.#globalAllowBuilds = this.#json.globalAllowBuilds;
+  }
+}
+
+// Loads the settings that the file would have with this content, after it is merged with the files that it extends.
+// Like the verification of the build settings, it uses a new private folder, so that no file next to the file is
+// created, changed or deleted, and resolves "extends" from the folder of the file.
+function loadPnpmConfigContent(
+  filename: string,
+  content: JsonObject,
+  commonTempFolder: string
+): PnpmOptionsConfiguration {
+  const copyContent: JsonObject = { ...content };
+  if (typeof content.extends === 'string' && content.extends !== '') {
+    copyContent.extends = resolveParentFilename(filename, content.extends);
+  }
+
+  const copyFolder: string = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-pnpm-config-'));
+  const copyFilename: string = path.join(copyFolder, path.basename(filename));
+  try {
+    JsonFile.save(copyContent, copyFilename, { ignoreUndefinedValues: true });
+    return PnpmOptionsConfiguration.loadFromJsonFileOrThrow(copyFilename, commonTempFolder);
+  } catch (e) {
+    throw new Error((e as Error).message.split(copyFilename).join(filename));
+  } finally {
+    try {
+      FileSystem.deleteFolder(copyFolder);
+    } catch {
+      // A folder that is left behind in the temporary folder of the operating system does no harm
+    }
   }
 }

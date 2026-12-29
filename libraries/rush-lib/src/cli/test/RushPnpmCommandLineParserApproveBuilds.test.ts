@@ -146,6 +146,18 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
     await JsonFile.saveAsync({ name: 'rush-common', pnpm }, COMMON_PACKAGE_JSON_FILENAME);
   }
 
+  // The flags that let "rush install" and the build commands trust the installation
+  const INSTALLATION_FLAGS: string[] = ['last-install.flag', 'last-link.flag'];
+  async function writeInstallationFlagsAsync(): Promise<void> {
+    for (const flag of INSTALLATION_FLAGS) {
+      await FileSystem.writeFileAsync(`${TEST_TEMP_FOLDER}/common/temp/${flag}`, '{}');
+    }
+  }
+  async function getInstallationFlagsAsync(): Promise<string[]> {
+    const names: string[] = await FileSystem.readFolderItemNamesAsync(`${TEST_TEMP_FOLDER}/common/temp`);
+    return INSTALLATION_FLAGS.filter((flag) => names.includes(flag));
+  }
+
   // Runs the whole command, with a PNPM that makes the changes of "pnpmEffect" to the generated files
   async function runPnpmAsync(
     context: IApproveBuildsTestContext,
@@ -501,6 +513,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         pnpmConfig: { useWorkspaces: true, globalOnlyBuiltDependencies: ['esbuild'] },
         packageJsonPnpm: { onlyBuiltDependencies: ['esbuild'] }
       });
+      await writeInstallationFlagsAsync();
 
       expect(await runPnpmAsync(context, 0, async () => {})).toEqual({ exitCode: 0 });
 
@@ -509,6 +522,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         useWorkspaces: true,
         globalOnlyBuiltDependencies: ['esbuild']
       });
+      expect(await getInstallationFlagsAsync()).toEqual(INSTALLATION_FLAGS);
     });
 
     it('fails instead of dropping a denial that cannot be recorded without useWorkspaces', async () => {
@@ -844,6 +858,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         },
         workspaceSettings: { packageExtensions: { 'configured-dep': configuredExtension } }
       });
+      await writeInstallationFlagsAsync();
 
       expect(
         await runPnpmAsync(context, 0, async () => {
@@ -861,6 +876,8 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
       expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ [TARBALL_SELECTOR]: true });
+      // The saved approval retired the journal, but the installation that PNPM changed was not refreshed
+      expect(await getInstallationFlagsAsync()).toEqual([]);
       expect((await JsonFile.loadAsync(WORKSPACE_YAML_FILENAME)).packageExtensions).toEqual({
         'configured-dep': configuredExtension,
         [TARBALL_SELECTOR]: nodePeer
@@ -1166,6 +1183,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         // Replay a process stop immediately after that save
         await FileSystem.writeFileAsync(journal, atStop!.journal);
         await FileSystem.writeFileAsync(PNPM_CONFIG_FILENAME, atStop!.config);
+        await writeInstallationFlagsAsync();
         // Like a new process, the retry loads the configuration that the stop left
         const rushConfiguration: RushConfiguration = loadApprovalConfiguration(TEST_TEMP_FOLDER, '10.25.0');
         const retry: IApproveBuildsTestContext = {
@@ -1184,6 +1202,8 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
         expect(await FileSystem.existsAsync(journal)).toBe(false);
         expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toBe(atStop!.config);
+        // Either way, the stopped command may have changed the installation without refreshing it
+        expect(await getInstallationFlagsAsync()).toEqual([]);
         const warnings: string = context.terminalProvider.getWarningOutput();
         if (restored) {
           expect(await FileSystem.readFileAsync(COMMON_PACKAGE_JSON_FILENAME)).toBe(originalPackageJson);
@@ -1229,6 +1249,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         workspaceAllowBuilds: allowBuilds
       });
       const workspaceYaml: string = await FileSystem.readFileAsync(WORKSPACE_YAML_FILENAME);
+      await writeInstallationFlagsAsync();
 
       expect(await runAsync(context, 1, { [TARBALL_SELECTOR]: true, 'denied-dep@1.0.0': true })).toEqual({
         exitCode: 1
@@ -1237,6 +1258,8 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(await loadSavedConfigAsync()).toEqual({ useWorkspaces: true, globalAllowBuilds: allowBuilds });
       // PNPM keeps an approval whose build script failed, so Rush restores the generated file to ask again
       expect(await FileSystem.readFileAsync(WORKSPACE_YAML_FILENAME)).toBe(workspaceYaml);
+      // The failed build script may have left its package incomplete, so the next install must not trust it
+      expect(await getInstallationFlagsAsync()).toEqual([]);
       const warnings: string = context.terminalProvider
         .getWarningOutput({ normalizeSpecialCharacters: false })
         .replace(/\s+/g, ' ');

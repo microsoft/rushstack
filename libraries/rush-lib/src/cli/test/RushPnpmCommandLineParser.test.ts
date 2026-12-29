@@ -525,7 +525,8 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     try {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
-        INIT_CWD: folder,
+        // A nested "npm run" in the operation sets INIT_CWD to its own folder.
+        INIT_CWD: TEST_TEMP_FOLDER,
         _RUSH_PHASED_COMMAND_LOCK_FOLDER: folder
       };
       jest.replaceProperty(process, 'env', env);
@@ -652,8 +653,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
       await publishRegeneratedInputsAsync(
         temp,
         async (getFilePath) =>
-          await FileSystem.writeFileAsync(getFilePath('pnpm-workspace.yaml'), regenerated),
-        true
+          await FileSystem.writeFileAsync(getFilePath('pnpm-workspace.yaml'), regenerated)
       );
       throw new Error('install failed');
     });

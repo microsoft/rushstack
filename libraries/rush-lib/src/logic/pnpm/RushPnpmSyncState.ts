@@ -19,6 +19,7 @@ import {
 import type { ITerminal } from '@rushstack/terminal';
 
 import { FlagFile } from '../../api/FlagFile';
+import { LastInstallFlag } from '../../api/LastInstallFlag';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
 import { getEffectiveAllowBuilds, type PnpmCatalogs } from './EffectivePnpmOptions';
@@ -47,7 +48,7 @@ export const RUSH_PNPM_LOCK_NAME: string = 'rush-pnpm';
 const RUSH_PNPM_LOCK_OWNER: string = '_RUSH_PNPM_LOCK_OWNER';
 
 export interface IRushPnpmRollback {
-  // Generated files relative to the subspace temp folder.
+  // Generated files relative to the subspace temp folder. A catalog command records only the workspace file.
   files: Record<string, string>;
   absentFiles?: string[];
   patchFiles?: Record<string, string>;
@@ -251,9 +252,15 @@ export async function withRushPnpmLockAsync(
   }
 }
 
+// A mapping can reach a patch file through another folder path, such as a junction to the patches folder.
+// The file itself may have been deleted.
 function _getPathKey(file: string): string {
   const resolved: string = path.resolve(file);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const name: string = path.basename(resolved);
+  return path.join(
+    _getFolderIdentity(path.dirname(resolved)),
+    process.platform === 'win32' ? name.toLowerCase() : name
+  );
 }
 
 /** The patch files outside the generated patches folder that these mappings refer to. */
@@ -334,10 +341,12 @@ export function getReferencedPatchFiles(
   committedFolder: string,
   patchedDependencies: Record<string, string> | undefined
 ): Set<string> {
-  const folders: string[] = [path.join(tempFolder, RushConstants.pnpmPatchesFolderName), committedFolder];
+  const folders: string[] = [path.join(tempFolder, RushConstants.pnpmPatchesFolderName), committedFolder].map(
+    _getFolderIdentity
+  );
   const referenced: Set<string> = new Set();
   for (const value of Object.values(patchedDependencies ?? {})) {
-    const file: string = path.resolve(tempFolder, value);
+    const file: string = _getPathKey(path.resolve(tempFolder, value));
     const folder: string | undefined = folders.find((candidate) => Path.isUnder(file, candidate));
     if (folder) referenced.add(getPatchFileKey(path.relative(folder, file)));
   }
@@ -624,6 +633,22 @@ export async function restorePendingBuildsBeforeInstallAsync(
   return true;
 }
 
+/**
+ * PNPM may have changed the installation before its command stopped, even if the command failed, for example by running
+ * build scripts. Like an interrupted install, this removes the flags of the last successful one, so that the next install
+ * runs PNPM instead of accepting the installation.
+ */
+export async function invalidateInstallationAsync(tempFolder: string): Promise<void> {
+  await new LastInstallFlag(tempFolder).clearAsync();
+  await new FlagFile(tempFolder, RushConstants.lastLinkFlagFilename, {}).clearAsync();
+}
+
+/** Deletes the record of an interrupted command only after the installation that it may have changed is invalidated. */
+export async function retireInterruptedCommandAsync(folder: string): Promise<void> {
+  await invalidateInstallationAsync(folder);
+  await FileSystem.deleteFileAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`);
+}
+
 /** A locked install has regenerated the manifests and patches, but not PNPM's pending builds. */
 export async function recoverPendingBuildsBeforeInstallAsync(
   subspace: Subspace,
@@ -634,21 +659,22 @@ export async function recoverPendingBuildsBeforeInstallAsync(
   if (!interrupted) return;
   await _restorePendingBuildsAsync(folder, interrupted, options);
   // PNPM can discover different pending builds even when its install subsequently fails.
-  await FileSystem.deleteFileAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`);
+  await retireInterruptedCommandAsync(folder);
 }
 
 /**
  * Rush regenerates these inputs from the current configuration, which replaces PNPM's unsaved changes. Records them
  * for an interrupted command first, which must never restore its older inputs over the newer settings.
  *
+ * A catalog command records only the workspace file. Its catalogs are the baseline with which a retry of the command
+ * compares PNPM's changes, so they are kept until the retry, including when the command's follow-up install or an
+ * install that does not take over the record regenerates the inputs.
+ *
  * @param generateAsync - Writes the inputs to the paths that it receives for their names.
- * @param keepRecordedCatalogs - Records only the other settings, so that a retry of the catalog command whose
- * follow-up install regenerates the inputs still synchronizes PNPM's catalog changes.
  */
 export async function publishRegeneratedInputsAsync(
   folder: string,
-  generateAsync: (getFilePath: (name: string) => string) => Promise<void>,
-  keepRecordedCatalogs: boolean = false
+  generateAsync: (getFilePath: (name: string) => string) => Promise<void>
 ): Promise<void> {
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
   const names: string[] = [RushConstants.pnpmWorkspaceFileName, FileConstants.PackageJson].filter(
@@ -661,9 +687,11 @@ export async function publishRegeneratedInputsAsync(
     if (!interrupted || !names.length) return;
     let changed: boolean = false;
     const staged: Map<string, string> = new Map();
-    const catalogs: string | undefined = keepRecordedCatalogs
-      ? interrupted.files[RushConstants.pnpmWorkspaceFileName]
-      : undefined;
+    const recordedFiles: string[] = Object.keys(interrupted.files);
+    const catalogs: string | undefined =
+      recordedFiles.length === 1 && !interrupted.absentFiles?.length
+        ? interrupted.files[RushConstants.pnpmWorkspaceFileName]
+        : undefined;
     for (const name of names) {
       const contents: string | undefined = await tryReadFileAsync(getStagedFile(name));
       if (contents === undefined) continue;
