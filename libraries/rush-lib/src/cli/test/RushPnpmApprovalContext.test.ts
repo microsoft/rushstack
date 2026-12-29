@@ -167,8 +167,24 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expectLockReleased(config.commonTempFolder, false);
     });
 
+    it('rechecks inherited build policy after initialization and before spawning PNPM', async () => {
+      const { config, initializeAsync, runPnpm, owner, errors, update } = setup();
+      const parent = path.resolve(path.dirname(owner), '../base.json');
+      JsonFile.save({ globalAllowBuilds: { allowed: true } }, parent);
+      JsonFile.save({ ...JsonFile.load(owner), extends: '../base.json' }, owner);
+      const parser = await initializeAsync();
+      JsonFile.save({ globalAllowBuilds: { allowed: false } }, parent);
+
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(runPnpm).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(errors()).toMatch(/globalAllowBuilds.*changed before PNPM could start/);
+      expectLockReleased(config.commonTempFolder, false);
+    });
+
     it.each([false, true])(
-      'preserves the daemon invalidation signal on a no-op (dirty: %s)',
+      'invalidates daemon state even if PNPM rebuilds without changing policy (dirty: %s)',
       async (dirty) => {
         const { config, initializeAsync, runPnpm, update } = setup();
         const parser = await initializeAsync();
@@ -180,7 +196,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         expect(process.exitCode).toBe(0);
         expect(runPnpm).toHaveBeenCalledTimes(1);
         expect(update).not.toHaveBeenCalled();
-        expectLockReleased(config.commonTempFolder, dirty);
+        expectLockReleased(config.commonTempFolder, true);
       }
     );
 

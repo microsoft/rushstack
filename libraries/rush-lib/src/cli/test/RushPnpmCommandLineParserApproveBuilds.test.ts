@@ -525,7 +525,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       });
     });
 
-    it('warns instead of dropping a denial that cannot be recorded without useWorkspaces', async () => {
+    it('fails instead of dropping a denial that cannot be recorded without useWorkspaces', async () => {
       const context: IApproveBuildsTestContext = await setupAsync({
         pnpmVersion: '10.27.0',
         pnpmConfig: { globalOnlyBuiltDependencies: ['esbuild'] },
@@ -539,9 +539,20 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         });
       });
 
-      expect(context.terminalProvider.getWarningOutput()).toContain('"rush-probe-build"');
-      expect(context.terminalProvider.getWarningOutput()).toContain('no place to record');
+      expect(process.exitCode).toBe(1);
+      expect(context.terminalProvider.getErrorOutput()).toContain('"rush-probe-build"');
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
       expect(await loadSavedConfigAsync()).toEqual({ globalOnlyBuiltDependencies: ['esbuild'] });
+    });
+
+    it('keeps approvals but does not overwrite unrecordable PNPM 10.5 denials with an update', async () => {
+      const context = await setupAsync({ pnpmVersion: '10.5.0', pnpmConfig: { useWorkspaces: true } });
+      const pnpm = { onlyBuiltDependencies: ['allowed'], ignoredBuiltDependencies: ['declined'] };
+      expect(await runPnpmAsync(context, 0, () => writePackageJsonPnpmAsync(pnpm))).toEqual({ exitCode: 1 });
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      expect((await loadSavedConfigAsync()).globalOnlyBuiltDependencies).toEqual(['allowed']);
+      expect((await JsonFile.loadAsync(COMMON_PACKAGE_JSON_FILENAME)).pnpm).toEqual(pnpm);
+      expect(context.terminalProvider.getErrorOutput()).toContain('declined');
     });
   });
 
@@ -639,6 +650,27 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       }
     );
 
+    it.each([{ ignoredBuiltDependencies: ['other'] }, { ignoredBuiltDependencies: [] }, { allowBuilds: {} }])(
+      'rejects a package.json denial shadowed by PNPM 10 workspace settings (%j)',
+      async (workspaceSettings) => {
+        const ignoredBuiltDependencies = [IGNORED_PACKAGE];
+        const context = await setupAsync({
+          pnpmVersion: '10.27.0',
+          pnpmConfig: {
+            useWorkspaces: true,
+            globalOnlyBuiltDependencies: ['esbuild'],
+            pnpmWorkspaceSettings: { ignoredBuiltDependencies }
+          },
+          packageJsonPnpm: { ignoredBuiltDependencies },
+          workspaceSettings
+        });
+
+        expect(await runAsync(context, 0)).toEqual({ exitCode: 1 });
+        expect(Utilities.executeCommandAsync).not.toHaveBeenCalled();
+        expect(context.terminalProvider.getErrorOutput()).toContain(IGNORED_PACKAGE);
+      }
+    );
+
     it('rejects a stale PNPM 10 approval that still overrides an installed denial', async () => {
       const context = await setupAsync({
         pnpmVersion: '10.27.0',
@@ -722,6 +754,22 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
       expect(await runAsync(context, 0)).toEqual({ exitCode: 0 });
       expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ [TARBALL_SELECTOR]: true });
+    });
+
+    it('does not ask to save a new workspace extension already in the annotated Rush config', async () => {
+      const packageExtensions = { probe: { peerDependencies: { node: '*' } } };
+      const context = await setupAsync({
+        pnpmVersion: '12.30.1',
+        pnpmConfig: { useWorkspaces: true, globalPackageExtensions: packageExtensions }
+      });
+      const result = await runPnpmAsync(context, 0, async () => {
+        await JsonFile.saveAsync(
+          { packages: [], allowBuilds: { probe: true }, packageExtensions },
+          WORKSPACE_YAML_FILENAME
+        );
+      });
+      expect(result.exitCode).toBe(0);
+      expect(context.doRushUpdateAsync).toHaveBeenCalledTimes(1);
     });
 
     it('saves the approval but stops before rush update can discard PNPM 12.30 package extensions', async () => {
@@ -849,6 +897,19 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
       expect(context.terminalProvider.getErrorOutput()).toContain('changed while PNPM was running');
       expect(context.terminalProvider.getErrorOutput()).toContain(TARBALL_SELECTOR);
+    });
+
+    it('refuses to save if permissions became authoritative during approval', async () => {
+      const context = await setupAsync({ pnpmVersion: '12.30.1', pnpmConfig: { useWorkspaces: true } });
+      const edited = { useWorkspaces: true, pnpmWorkspaceSettings: { permissions: {} } };
+      const result = await runPnpmAsync(context, 0, async () => {
+        await JsonFile.saveAsync(edited, PNPM_CONFIG_FILENAME);
+        await JsonFile.saveAsync({ packages: [], allowBuilds: { probe: true } }, WORKSPACE_YAML_FILENAME);
+      });
+      expect(result.exitCode).toBe(1);
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(await loadSavedConfigAsync()).toEqual(edited);
+      expect(context.terminalProvider.getErrorOutput()).toContain('pnpmWorkspaceSettings.permissions');
     });
 
     it('keeps the other pnpmWorkspaceSettings that changed while PNPM was running when it records a denial', async () => {
@@ -1054,6 +1115,29 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         `PNPM failed, so Rush did not save its decisions. PNPM recorded "${TARBALL_SELECTOR}": true. Add them`
       );
       expect(warnings).not.toContain('denied-dep@1.0.0');
+    });
+
+    it('reports new package extensions but not newly denied approvals after a failed build', async () => {
+      const context = await setupWorkspaceAsync('12.30.1');
+      const edited = { useWorkspaces: true, globalAllowBuilds: { blocked: false } };
+      const packageExtensions = {
+        probe: { peerDependencies: { node: '*' }, peerDependenciesMeta: { node: { optional: true } } }
+      };
+      const result = await runPnpmAsync(context, 7, async () => {
+        await JsonFile.saveAsync(edited, PNPM_CONFIG_FILENAME);
+        await JsonFile.saveAsync(
+          { packages: [], allowBuilds: { 'blocked@1.2.3': true, probe: true }, packageExtensions },
+          WORKSPACE_YAML_FILENAME
+        );
+      });
+      expect(result.exitCode).toBe(7);
+      expect(await loadSavedConfigAsync()).toEqual(edited);
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      const warnings = context.terminalProvider.getWarningOutput({ normalizeSpecialCharacters: false });
+      expect(warnings).not.toContain('blocked@1.2.3');
+      expect(warnings).toContain('"probe": true');
+      expect(warnings).toContain('globalPackageExtensions');
+      expect(warnings).toContain(JSON.stringify(packageExtensions));
     });
 
     describe('with an out-of-date pnpm-workspace.yaml', () => {
