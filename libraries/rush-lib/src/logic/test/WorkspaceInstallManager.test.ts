@@ -3,44 +3,36 @@
 
 import * as path from 'node:path';
 
-import { AlreadyReportedError, Async, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
+import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
-import { getCommonTempFlag, LastInstallFlag } from '../../api/LastInstallFlag';
 import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
+import { RushInstallManager } from '../installManager/RushInstallManager';
 import {
   WorkspaceInstallManager,
   validateGlobalVirtualStoreOptionsAndGetWarning
 } from '../installManager/WorkspaceInstallManager';
 import { PurgeManager } from '../PurgeManager';
-import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
-import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
-import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
-import { ProjectImpactGraphGenerator } from '../ProjectImpactGraphGenerator';
-import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
-
-class TestWorkspaceInstallManager extends WorkspaceInstallManager {
-  public async prepareCommonTempForTestAsync(
-    subspace: Subspace,
-    shrinkwrapFile?: PnpmShrinkwrapFile,
-    npmrcText?: string
-  ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
-    const { shrinkwrapIsUpToDate, shrinkwrapWarnings } = await super.prepareCommonTempAsync(
-      subspace,
-      shrinkwrapFile,
-      npmrcText
-    );
-    return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
-  }
-}
+import {
+  cleanupWorkspaceTestAsync,
+  configResult,
+  createInstallManager,
+  getInstallOptions,
+  getShrinkwrapText,
+  injectedLockfile,
+  installedInjectedLockfile,
+  prepareWorkspaceRepoAsync,
+  setupWorkspaceTestAsync,
+  type TestWorkspaceInstallManager
+} from './WorkspaceInstallManagerTestUtils';
 
 describe(WorkspaceInstallManager.name, () => {
   describe('enableGlobalVirtualStore validation', () => {
@@ -121,180 +113,52 @@ describe(WorkspaceInstallManager.name, () => {
   });
 
   describe('prepareCommonTempAsync', () => {
-    const fixtureRepoPath: string = `${__dirname}/repoWithSubspacesCatalogs`;
     const tempFolderPath: string = `${__dirname}/temp/${WorkspaceInstallManager.name}`;
-
+    const prepareFixtureRepoAsync = prepareWorkspaceRepoAsync.bind(undefined, tempFolderPath);
     let configQuery: jest.SpyInstance;
-    const configResult = (
-      settings: object
-    ): { stdout: string; stderr: string; exitCode: number; signal: null } => ({
-      stdout: JSON.stringify(settings),
-      stderr: '',
-      exitCode: 0,
-      signal: null
-    });
-
     beforeEach(async () => {
-      jest.replaceProperty(process, 'env', { ...process.env });
-      delete process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-      delete process.env.pnpm_config_exclude_links_from_lockfile;
-      delete process.env.NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-      delete process.env.npm_config_exclude_links_from_lockfile;
-      delete process.env.npm_config_userconfig;
-      delete process.env.NPM_CONFIG_USERCONFIG;
-      delete process.env.PNPM_CONFIG_HOME;
-      delete process.env.PNPM_CONFIG_GLOBAL_PNPMFILE;
-      delete process.env.PNPM_CONFIG_PNPMFILE;
-      delete process.env.npm_config_global_pnpmfile;
-      delete process.env.npm_config_pnpmfile;
-      delete process.env.npm_config_globalconfig;
-      delete process.env.npm_config_prefix;
-      delete process.env.npm_config_workspace_prefix;
-      delete process.env.MISSING_SCOPE;
-      delete process.env.MISSING_ROOT;
-      delete process.env.NOT_SET;
-      delete process.env.UNSET_GLOB;
-      delete process.env.DESTDIR;
-      process.env.PREFIX = tempFolderPath;
-      process.env.HOME = tempFolderPath;
-      process.env.USERPROFILE = tempFolderPath;
-      process.env.XDG_CONFIG_HOME = `${tempFolderPath}/config`;
-      delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
-      delete process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
-      EnvironmentConfiguration.reset();
-      EnvironmentConfiguration.validate({ doNotNormalizePaths: true });
-      await FileSystem.ensureEmptyFolderAsync(tempFolderPath);
-      configQuery = jest
-        .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
-        .mockResolvedValue(configResult({}));
+      configQuery = await setupWorkspaceTestAsync(tempFolderPath);
     });
-
     afterEach(async () => {
-      jest.restoreAllMocks();
-      EnvironmentConfiguration.reset();
-      await FileSystem.deleteFolderAsync(tempFolderPath);
+      await cleanupWorkspaceTestAsync(tempFolderPath);
     });
 
-    async function prepareFixtureRepoAsync(options: {
-      pnpmStore?: PnpmStoreLocation;
-      pnpmVersion?: string;
-      injected?: boolean;
-      excludeLinksFromLockfile?: boolean | string | number | null;
-      workspaceSettings?: Record<string, unknown>;
-      environmentVariables?: IConfigurationEnvironment;
-      globalOverrides?: Record<string, string>;
-    }): Promise<RushConfiguration> {
-      const repoPath: string = `${tempFolderPath}/repo`;
-      await FileSystem.copyFilesAsync({
-        sourcePath: options.injected
-          ? `${__dirname}/../pnpm/test/repoWithInjectedSubspaceCatalogs`
-          : fixtureRepoPath,
-        destinationPath: repoPath
-      });
-
-      const rushJsonPath: string = `${repoPath}/rush.json`;
-      const rushJson: Record<string, unknown> = await JsonFile.loadAsync(rushJsonPath);
-      rushJson.pnpmVersion = options.pnpmVersion ?? '10.12.1';
-      rushJson.suppressRushIsPublicVersionCheck = true;
-      if (options.injected) {
-        rushJson.variants = [{ variantName: 'canary', description: 'Canary' }];
-        await FileSystem.ensureFolderAsync(
-          `${repoPath}/common/config/subspaces/consumer-subspace/variants/canary`
-        );
-      }
-      await JsonFile.saveAsync(rushJson, rushJsonPath, { updateExistingFile: true });
-
-      const commonPnpmConfigPath: string = `${repoPath}/common/config/rush/pnpm-config.json`;
-      const commonPnpmConfigJson: Record<string, unknown> = await JsonFile.loadAsync(commonPnpmConfigPath);
-      if (options.pnpmStore) {
-        commonPnpmConfigJson.pnpmStore = options.pnpmStore;
-      } else {
-        delete commonPnpmConfigJson.pnpmStore;
-      }
-      if (options.environmentVariables) {
-        commonPnpmConfigJson.environmentVariables = options.environmentVariables;
-      }
-      await JsonFile.saveAsync(commonPnpmConfigJson, commonPnpmConfigPath, { updateExistingFile: true });
-
-      if (options.workspaceSettings || options.excludeLinksFromLockfile !== undefined) {
-        await JsonFile.saveAsync(
-          {
-            pnpmWorkspaceSettings: options.workspaceSettings ?? {
-              excludeLinksFromLockfile: options.excludeLinksFromLockfile
-            }
-          },
-          `${repoPath}/common/config/subspaces/default/pnpm-config.json`,
-          { updateExistingFile: true }
-        );
-      }
-      if (options.globalOverrides) {
-        const subspacePnpmConfigPath: string = `${repoPath}/common/config/subspaces/default/pnpm-config.json`;
-        const subspacePnpmConfig: Record<string, unknown> = await JsonFile.loadAsync(subspacePnpmConfigPath);
-        subspacePnpmConfig.globalOverrides = options.globalOverrides;
-        await JsonFile.saveAsync(subspacePnpmConfig, subspacePnpmConfigPath, { updateExistingFile: true });
-      }
-
-      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonPath);
-      await FileSystem.ensureFolderAsync(rushConfiguration.defaultSubspace.getSubspaceTempFolderPath());
-      return rushConfiguration;
-    }
-
-    function createInstallManager(
-      rushConfiguration: RushConfiguration,
-      subspace: Subspace = rushConfiguration.defaultSubspace,
-      variant?: string,
-      overrides: Partial<IInstallManagerOptions> = {}
-    ): TestWorkspaceInstallManager {
-      const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
-      const options: IInstallManagerOptions = {
-        debug: false,
-        allowShrinkwrapUpdates: true,
-        checkOnly: false,
-        bypassPolicy: false,
-        noLink: false,
-        fullUpgrade: false,
-        recheckShrinkwrap: false,
-        offline: false,
-        networkConcurrency: undefined,
-        collectLogFile: false,
-        variant,
-        maxInstallAttempts: 1,
-        pnpmFilterArgumentValues: [],
-        selectedProjects: new Set(rushConfiguration.projects),
-        subspace,
-        terminal,
-        ...overrides
-      };
-      const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
-
-      return new TestWorkspaceInstallManager(
-        rushConfiguration,
-        rushGlobalFolder,
-        new PurgeManager(rushConfiguration, rushGlobalFolder),
-        options
+    it.each([
+      ['dependencies', 'link:../b'],
+      ['devDependencies', 'link:../vendor/b'],
+      ['optionalDependencies', 'link:../vendor/b'],
+      ['peerDependencies', 'link:../b']
+    ])('rejects %s links before packing non-workspace projects', async (field, link) => {
+      const projects = ['a', 'b'].map((packageName) => ({ packageName, projectFolder: packageName }));
+      const rushJson = `${tempFolderPath}/rush.json`;
+      await JsonFile.saveAsync({ rushVersion: '5.0.0', pnpmVersion: '10.27.0', projects }, rushJson);
+      await JsonFile.saveAsync(
+        { useWorkspaces: false },
+        `${tempFolderPath}/common/config/rush/pnpm-config.json`,
+        {
+          ensureFolderExists: true
+        }
       );
-    }
-
-    function getShrinkwrapText(reactSpecifier: string): string {
-      const catalogs: string =
-        reactSpecifier === 'catalog:'
-          ? 'catalogs: { default: { react: { specifier: ^18.0.0, version: 18.3.1 } } }'
-          : '';
-      return `lockfileVersion: '9.0'
-${catalogs}
-importers:
-  .: {}
-  ../../../a:
-    dependencies:
-      react: { specifier: '${reactSpecifier}', version: 18.3.1 }
-  ../../../b:
-    dependencies:
-      foo: { specifier: ~1.0.0, version: 1.0.0 }
-  ../../../c:
-    dependencies:
-      b: { specifier: 'workspace:*', version: 'link:../b' }
-`;
-    }
+      for (const { packageName: name } of projects) {
+        await JsonFile.saveAsync(
+          { name, version: '1.0.0', ...(name === 'a' && { [field]: { alias: link } }) },
+          `${tempFolderPath}/${name}/package.json`,
+          { ensureFolderExists: true }
+        );
+      }
+      const config = RushConfiguration.loadFromConfigurationFile(rushJson);
+      const globalFolder = new RushGlobalFolder();
+      const manager = new RushInstallManager(
+        config,
+        globalFolder,
+        new PurgeManager(config, globalFolder),
+        getInstallOptions(config)
+      );
+      await expect(manager.prepareCommonTempAsync(config.defaultSubspace, undefined)).rejects.toThrow(
+        /link:.*PNPM workspaces/
+      );
+      expect(FileSystem.exists(`${config.commonTempFolder}/projects/a.tgz`)).toBe(false);
+    });
 
     function getShrinkwrapFile(reactSpecifier: string): PnpmShrinkwrapFile {
       return PnpmShrinkwrapFile.loadFromString(getShrinkwrapText(reactSpecifier), {
@@ -315,24 +179,6 @@ importers:
         shrinkwrapWarnings: ['PNPM catalogs from pnpm-config.json have been modified.']
       });
     });
-
-    // Only the consumer's catalog appears in the lockfile. The global shim rewrites workspace:* to file:.
-    const injectedLockfile: string = `lockfileVersion: '9.0'
-catalogs: { default: { lodash: { specifier: ^3.10.1, version: 3.10.1 } } }
-importers:
-  .: {}
-  ../../../catalog-consumer:
-    dependencies:
-      catalog-provider: { specifier: 'workspace:*', version: 'file:../../../catalog-provider' }
-      lodash: { specifier: 'catalog:', version: 3.10.1 }
-    dependenciesMeta:
-      catalog-provider: { injected: true }
-`;
-
-    const installedInjectedLockfile: string = injectedLockfile.replace(
-      'workspace:*',
-      'file:../catalog-provider'
-    );
 
     function getInjectedLockfile(): PnpmShrinkwrapFile {
       return PnpmShrinkwrapFile.loadFromString(injectedLockfile, { subspaceHasNoProjects: false });
@@ -450,753 +296,6 @@ importers:
       ).rejects.toThrow('cannot disable the shared PNPM lockfile');
     });
 
-    async function prepareInstalledSubspaceAsync(pnpmVersion?: string): Promise<{
-      config: RushConfiguration;
-      subspace: Subspace;
-      installedLockfile: string;
-    }> {
-      const config: RushConfiguration = await prepareFixtureRepoAsync({ injected: true, pnpmVersion });
-      const subspace: Subspace = config.getSubspace('consumer-subspace');
-      const installedLockfile: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm/lock.yaml`;
-      await FileSystem.writeFileAsync(installedLockfile, 'installed', { ensureFolderExists: true });
-      await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), 'wanted');
-      await JsonFile.saveAsync({ variant: null }, config.currentVariantJsonFilePath);
-      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
-      return { config, subspace, installedLockfile };
-    }
-
-    it.each(['missing lockfile', 'outdated lockfile', 'successful check-only', 'store path mismatch'])(
-      'preserves the installed variant, lockfiles and PNPM hook settings on a %s',
-      async (scenario) => {
-        const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
-        if (scenario !== 'outdated lockfile') {
-          subspace.getRepoState().refreshState(config, subspace, 'canary');
-        }
-        // rush-pnpm loads these settings, so they must keep describing the installed variant.
-        const pnpmfileSettings: string = `${subspace.getSubspaceTempFolderPath()}/pnpmfileSettings.json`;
-        await FileSystem.writeFileAsync(pnpmfileSettings, '{ "installed": "default" }');
-        const checkOnly: boolean = scenario === 'successful check-only';
-        const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false,
-          checkOnly
-        });
-        if (scenario === 'missing lockfile') {
-          await expect(manager.doInstallAsync()).rejects.toThrow(AlreadyReportedError);
-        } else {
-          await FileSystem.writeFileAsync(
-            subspace.getCommittedShrinkwrapFilePath('canary'),
-            installedInjectedLockfile
-          );
-          if (scenario === 'outdated lockfile') {
-            await expect(manager.doInstallAsync()).rejects.toThrow(AlreadyReportedError);
-          } else if (checkOnly) {
-            await manager.doInstallAsync();
-          } else {
-            // The previous installation used another store, so its success marker is kept.
-            const flag: string = `${subspace.getSubspaceTempFolderPath()}/last-install.flag`;
-            await JsonFile.saveAsync(
-              { packageManager: 'pnpm', storePath: `${config.rushJsonFolder}/store` },
-              flag
-            );
-            await expect(manager.doInstallAsync()).rejects.toThrow('store path does not match');
-            expect(await FileSystem.existsAsync(flag)).toBe(true);
-          }
-        }
-        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
-        expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
-        expect(await FileSystem.readFileAsync(pnpmfileSettings)).toBe('{ "installed": "default" }');
-      }
-    );
-
-    async function prepareVariantSwitchAsync(pnpmVersion: string = '12.24.0'): Promise<{
-      config: RushConfiguration;
-      subspace: Subspace;
-      installedLockfile: string;
-      flag: LastInstallFlag;
-    }> {
-      const fixture = await prepareInstalledSubspaceAsync(pnpmVersion);
-      const { config, subspace } = fixture;
-      subspace.getRepoState().refreshState(config, subspace, 'canary');
-      await FileSystem.writeFileAsync(
-        subspace.getCommittedShrinkwrapFilePath('canary'),
-        installedInjectedLockfile
-      );
-      await FileSystem.writeFileAsync(subspace.getTempShrinkwrapPreinstallFilePath(), 'previous');
-      const flag: LastInstallFlag = getCommonTempFlag(config, subspace);
-      flag.mergeFromObject({ variant: null });
-      await flag.createAsync();
-      return { ...fixture, flag };
-    }
-
-    it.each(['fresh install', 'variant switch'])(
-      'exposes the requested lockfiles to beforeInstall on a PNPM 12 %s',
-      async (scenario) => {
-        const { config, subspace } = await prepareVariantSwitchAsync();
-        const wanted: string = subspace.getTempShrinkwrapFilename();
-        const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
-        if (scenario === 'fresh install') {
-          await FileSystem.deleteFileAsync(wanted);
-          await FileSystem.deleteFileAsync(preinstall);
-        } else {
-          await JsonFile.saveAsync(
-            { nodeLinker: 'isolated', virtualStoreDir: '.pnpm', virtualStoreDirMaxLength: 60 },
-            `${subspace.getSubspaceTempFolderPath()}/node_modules/.modules.yaml`
-          );
-        }
-        const beforeInstallAsync = jest.fn(async () => {
-          expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
-          expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
-          expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-        });
-        const afterInstallAsync = jest.fn();
-        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        await createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false,
-          beforeInstallAsync,
-          afterInstallAsync
-        }).doInstallAsync();
-        expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
-        expect(afterInstallAsync).toHaveBeenCalledTimes(1);
-        expect(configQuery).not.toHaveBeenCalledWith(
-          expect.objectContaining({ command: config.packageManagerToolFilename })
-        );
-        expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
-        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: 'canary' });
-      }
-    );
-
-    it.each(['10.27.0', '12.24.0'])(
-      'invalidates cached success flags restored by beforeInstall if PNPM %s fails',
-      async (version) => {
-        const { config, subspace, flag } = await prepareVariantSwitchAsync(version);
-        const linkFlag: string = `${subspace.getSubspaceTempFolderPath()}/last-link.flag`;
-        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockRejectedValue(new Error('install failed'));
-        const manager = createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false,
-          beforeInstallAsync: async () => {
-            await flag.createAsync();
-            await JsonFile.saveAsync({}, linkFlag);
-          }
-        });
-        await expect(manager.doInstallAsync()).rejects.toThrow('install failed');
-        expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-        expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
-      }
-    );
-
-    it.each([false, true])(
-      'removes hard-linked bridges before a preflight cache restore (resolutionOnly=%s)',
-      async (resolutionOnly) => {
-        const { config, subspace, flag } = await prepareVariantSwitchAsync();
-        flag.mergeFromObject({ variant: 'canary', pnpmLockfileTrackingVersion: '1' });
-        await flag.createAsync();
-        const bridge: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm/lib@1.0.0/node_modules/lib`;
-        const source: string = `${tempFolderPath}/lib`;
-        const sourceFile: string = `${source}/index.js`;
-        const bridgeFile: string = `${bridge}/index.js`;
-        await FileSystem.ensureFolderAsync(`${source}/node_modules`);
-        await FileSystem.writeFileAsync(sourceFile, 'developer source');
-        // pnpm-sync bridges each file with a hard link to the linked project's file.
-        await FileSystem.createHardLinkAsync({ linkTargetPath: sourceFile, newLinkPath: bridgeFile });
-        const link = { linkType: 'BridgePackage', linkedPackageName: 'lib', linkedPackagePath: source };
-        const links: object[] = [{ ...link, affectedPnpmVirtualStoreFolderPaths: [bridge] }];
-        await JsonFile.saveAsync(
-          { fileVersion: 0, linksBySubspace: { [subspace.subspaceName]: links } },
-          `${config.commonTempFolder}/rush-hotlink-state.json`
-        );
-        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-          expect(await FileSystem.readFileAsync(bridgeFile)).toBe('restored');
-        });
-        await createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false,
-          resolutionOnly,
-          beforeInstallAsync: async () => {
-            expect(await FileSystem.existsAsync(bridge)).toBe(false);
-            // Restore the cached package at the same path, as Node's file APIs would.
-            await FileSystem.writeFileAsync(bridgeFile, 'restored', { ensureFolderExists: true });
-          }
-        }).doInstallAsync();
-        expect(install).toHaveBeenCalledTimes(1);
-        expect(await FileSystem.readFileAsync(sourceFile)).toBe('developer source');
-        expect(await FileSystem.readFileAsync(bridgeFile)).toBe('restored');
-        expect(await FileSystem.existsAsync(flag.path)).toBe(!resolutionOnly);
-        expect(
-          HotlinkManager.loadFromRushConfiguration(config).hasAnyHotlinksInSubspace(subspace.subspaceName)
-        ).toBe(false);
-      }
-    );
-
-    it('purges hotlinks before beforeInstall when the installation has no preflight', async () => {
-      const { config, subspace } = await prepareVariantSwitchAsync('10.27.0');
-      const order: string[] = [];
-      jest.spyOn(HotlinkManager.prototype, 'hasAnyHotlinksInSubspace').mockReturnValue(true);
-      jest.spyOn(HotlinkManager.prototype, 'purgeLinksAsync').mockImplementation(async () => {
-        order.push('purge');
-        return true;
-      });
-      jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        order.push('install');
-      });
-      await createInstallManager(config, subspace, 'canary', {
-        allowShrinkwrapUpdates: false,
-        beforeInstallAsync: async () => {
-          order.push('hook');
-        }
-      }).doInstallAsync();
-      expect(order).toEqual(['purge', 'hook', 'install']);
-    });
-
-    it.each(['throwing hook', 'resolution-only', 'resolution-only without cached flags'])(
-      'does not restore old success flags over modules restored by a hook: %s',
-      async (scenario) => {
-        const resolutionOnly: boolean = scenario !== 'throwing hook';
-        const { config, subspace, flag } = await prepareVariantSwitchAsync(
-          resolutionOnly ? '10.27.0' : '12.24.0'
-        );
-        const temp: string = subspace.getSubspaceTempFolderPath();
-        const linkFlag: string = `${temp}/last-link.flag`;
-        await JsonFile.saveAsync({}, linkFlag);
-        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const result: Promise<void> = createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false,
-          resolutionOnly,
-          beforeInstallAsync: async () => {
-            if (scenario === 'resolution-only without cached flags') {
-              await FileSystem.moveAsync({
-                sourcePath: `${temp}/node_modules`,
-                destinationPath: `${temp}/previous-modules`
-              });
-              await FileSystem.ensureFolderAsync(`${temp}/node_modules`);
-            } else {
-              await flag.createAsync();
-              await JsonFile.saveAsync({}, linkFlag);
-            }
-            if (!resolutionOnly) {
-              throw new Error('hook failed');
-            }
-          }
-        }).doInstallAsync();
-        await (resolutionOnly ? result : expect(result).rejects.toThrow('hook failed'));
-        expect(install).toHaveBeenCalledTimes(resolutionOnly ? 1 : 0);
-        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
-        expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-        expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
-      }
-    );
-
-    it.each([true, false])(
-      'invalidates both flags when a hook overwrites a nested package file (throws=%s)',
-      async (throws) => {
-        const { config, subspace, flag } = await prepareVariantSwitchAsync('10.27.0');
-        const temp = subspace.getSubspaceTempFolderPath();
-        const linkFlag = `${temp}/last-link.flag`;
-        await JsonFile.saveAsync({}, linkFlag);
-        const nestedFile = `${temp}/node_modules/.pnpm/foo@1.0.0/node_modules/foo/index.js`;
-        await FileSystem.writeFileAsync(nestedFile, 'previous', { ensureFolderExists: true });
-        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const result: Promise<void> = createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false,
-          resolutionOnly: true,
-          beforeInstallAsync: async () => {
-            await FileSystem.writeFileAsync(nestedFile, 'modified');
-            if (throws) {
-              throw new Error('cache restore failed');
-            }
-          }
-        }).doInstallAsync();
-        await (throws ? expect(result).rejects.toThrow('cache restore failed') : result);
-        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
-        expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-        expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
-      }
-    );
-
-    it.each(['rejected', 'changed', 'accepted', 'rejected unfiltered', 'accepted unfiltered'])(
-      'validates a frozen lockfile before publishing or cleaning the install: %s',
-      async (scenario) => {
-        const [outcome, unfiltered] = scenario.split(' ');
-        const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.15.0' });
-        jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
-          ...config.experimentsConfiguration.configuration,
-          usePnpmFrozenLockfileForRushInstall: !!unfiltered
-        });
-        const subspace = config.defaultSubspace;
-        const temp = subspace.getSubspaceTempFolderPath();
-        const wanted = subspace.getTempShrinkwrapFilename();
-        const preinstall = subspace.getTempShrinkwrapPreinstallFilePath();
-        const installed = `${temp}/node_modules/.pnpm/lock.yaml`;
-        const linkFlag = `${temp}/last-link.flag`;
-        const requested = getShrinkwrapText('catalog:');
-        const variantFile = config.currentVariantJsonFilePath;
-        subspace.getRepoState().refreshState(config, subspace);
-        await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), requested);
-        await FileSystem.writeFileAsync(wanted, 'wanted');
-        await FileSystem.writeFileAsync(preinstall, 'previous');
-        await FileSystem.writeFileAsync(installed, 'installed', { ensureFolderExists: true });
-        await JsonFile.saveAsync({ variant: 'canary' }, variantFile);
-        const flag = getCommonTempFlag(config, subspace);
-        flag.mergeFromObject({ variant: 'canary' });
-        await flag.createAsync();
-        await JsonFile.saveAsync({}, linkFlag);
-        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
-        jest.spyOn(HotlinkManager.prototype, 'hasAnyHotlinksInSubspace').mockReturnValue(true);
-        const purge = jest.spyOn(HotlinkManager.prototype, 'purgeLinksAsync').mockResolvedValue(true);
-        const run = jest
-          .spyOn(Utilities, 'executeCommandWithRetryAsync')
-          .mockImplementation(async ({ args }) => {
-            if (args.includes('--lockfile-only')) {
-              expect(args).not.toContain('--filter');
-              expect(await FileSystem.readFileAsync(wanted)).toBe(requested);
-              expect(await FileSystem.readFileAsync(installed)).toBe('installed');
-              expect(await JsonFile.loadAsync(variantFile)).toEqual({ variant: 'canary' });
-              expect(purge).not.toHaveBeenCalled();
-              if (outcome === 'rejected') {
-                throw new Error('stale manifest');
-              } else if (outcome === 'changed') {
-                await FileSystem.writeFileAsync(wanted, `${requested}\n`);
-              }
-            } else {
-              expect(args.includes('--ignore-manifest-check')).toBe(!unfiltered);
-              expect(args.includes('--filter')).toBe(!unfiltered);
-              expect(purge).toHaveBeenCalledTimes(1);
-              expect(await FileSystem.existsAsync(installed)).toBe(false);
-            }
-          });
-        const result = createInstallManager(config, subspace, undefined, {
-          allowShrinkwrapUpdates: false,
-          ...(!unfiltered && {
-            pnpmFilterArgumentValues: ['c'],
-            selectedProjects: new Set([config.getProjectByName('c')!])
-          })
-        }).doInstallAsync();
-        const accepted: boolean = outcome === 'accepted';
-        await (accepted
-          ? result
-          : expect(result).rejects.toThrow(outcome === 'rejected' ? 'stale manifest' : 'lockfile changed'));
-        expect(run).toHaveBeenCalledTimes(accepted ? 2 : 1);
-        expect(await JsonFile.loadAsync(variantFile)).toEqual({ variant: accepted ? null : 'canary' });
-        if (!accepted) {
-          expect(purge).not.toHaveBeenCalled();
-          expect(await FileSystem.readFileAsync(wanted)).toBe('wanted');
-          expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
-          expect(await FileSystem.readFileAsync(installed)).toBe('installed');
-          expect(await flag.isValidAsync()).toBe(true);
-          expect(await JsonFile.loadAsync(linkFlag)).toEqual({});
-        }
-      }
-    );
-
-    it('waits for the running installation before reporting a project impact graph failure', async () => {
-      const { config, subspace, flag } = await prepareVariantSwitchAsync();
-      jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
-        ...config.experimentsConfiguration.configuration,
-        generateProjectImpactGraphDuringRushUpdate: true
-      });
-      const [installStarted, markStarted] = Async.getSignal();
-      let installFinished: boolean = false;
-      jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        markStarted();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        installFinished = true;
-      });
-      jest.spyOn(ProjectImpactGraphGenerator.prototype, 'generateAsync').mockImplementation(async () => {
-        await installStarted;
-        throw new Error('graph write failed');
-      });
-      await expect(createInstallManager(config, subspace, 'canary').doInstallAsync()).rejects.toThrow(
-        'graph write failed'
-      );
-      expect(installFinished).toBe(true);
-      expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-    });
-
-    it('does not publish the new variant or replace lockfiles if the success flag cannot be cleared', async () => {
-      const { config, subspace, installedLockfile, flag } = await prepareVariantSwitchAsync();
-      jest.spyOn(LastInstallFlag.prototype, 'clearAsync').mockRejectedValueOnce(new Error('flag locked'));
-      const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
-        allowShrinkwrapUpdates: false
-      });
-
-      await expect(manager.doInstallAsync()).rejects.toThrow('flag locked');
-      expect(await flag.isValidAsync()).toBe(true);
-      expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
-      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapPreinstallFilePath())).toBe('previous');
-      expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
-    });
-
-    it('invalidates the previous installation before a full update can fail saving the variant', async () => {
-      const { config, subspace, flag } = await prepareVariantSwitchAsync();
-      const saveAsync = JsonFile.saveAsync.bind(JsonFile);
-      jest.spyOn(JsonFile, 'saveAsync').mockImplementation(async (data, filename, options) => {
-        if (filename === config.currentVariantJsonFilePath) {
-          throw new Error('variant locked');
-        }
-        return saveAsync(data, filename, options);
-      });
-      const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
-        fullUpgrade: true
-      });
-
-      await expect(manager.doInstallAsync()).rejects.toThrow('variant locked');
-      expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-    });
-
-    it.each([
-      'install',
-      'update --full',
-      'install with cached modules restored by a hook',
-      'PNPM 10 private links',
-      'missing marker with PNPM 10 private links',
-      'restored PNPM 10 private links',
-      'restored PNPM 10 private links with a stale global flag'
-    ])(
-      'preserves the previous installation when PNPM 12 refuses an external store resize during %s',
-      async (command) => {
-        const { config, subspace, installedLockfile, flag } = await prepareVariantSwitchAsync();
-        const temp: string = subspace.getSubspaceTempFolderPath();
-        const privateLinks = command.includes('private links');
-        const missingMarker = command.startsWith('missing marker');
-        const store: string = privateLinks ? `${temp}/store/links` : `${temp}/external`;
-        await FileSystem.ensureFolderAsync(`${store}/old-package`);
-        const restoreModules: boolean = command.includes('restored');
-        const writeManifestAsync = async (): Promise<void> => {
-          await JsonFile.saveAsync(
-            {
-              nodeLinker: 'isolated',
-              virtualStoreDir: store,
-              virtualStoreDirMaxLength: 60,
-              ...(privateLinks && { packageManager: 'pnpm@10.27.0', storeDir: `${temp}/store` })
-            },
-            `${temp}/node_modules/.modules.yaml`
-          );
-        };
-        if (privateLinks) {
-          flag.mergeFromObject({ packageManagerVersion: '10.27.0' });
-          await flag.createAsync();
-        }
-        if (!restoreModules) {
-          await writeManifestAsync();
-        }
-        const previousFlag: string = await FileSystem.readFileAsync(flag.path);
-        if (missingMarker) {
-          await FileSystem.deleteFileAsync(flag.path);
-        }
-        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const fullUpgrade: boolean = command === 'update --full' || (privateLinks && !restoreModules);
-        const settings: Record<string, unknown> = {
-          virtualStoreDir: store,
-          virtualStoreDirMaxLength: fullUpgrade ? 120 : 60,
-          enableGlobalVirtualStore: false
-        };
-        configQuery.mockImplementation(async ({ args }) =>
-          args[1] === 'get' ? JSON.stringify(settings[args[3]]) : configResult({})
-        );
-        const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: fullUpgrade,
-          fullUpgrade,
-          beforeInstallAsync: fullUpgrade
-            ? undefined
-            : async () => {
-                if (restoreModules) {
-                  await writeManifestAsync();
-                }
-                if (command.endsWith('stale global flag')) {
-                  // A flag from another PNPM version doesn't describe the restored layout.
-                  await JsonFile.saveAsync(
-                    {
-                      packageManager: 'pnpm',
-                      packageManagerVersion: '10.26.0',
-                      pnpmGlobalVirtualStore: true
-                    },
-                    flag.path
-                  );
-                }
-                expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({
-                  variant: null
-                });
-                expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe(
-                  installedInjectedLockfile
-                );
-                settings.virtualStoreDirMaxLength = 120;
-              }
-        });
-
-        await expect(manager.doInstallAsync()).rejects.toThrow('virtualStoreDirMaxLength from 60 to 120');
-        expect(install).not.toHaveBeenCalled();
-        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-        if (!fullUpgrade || missingMarker) {
-          expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-        } else {
-          expect(await FileSystem.readFileAsync(flag.path)).toBe(previousFlag);
-        }
-        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
-        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapPreinstallFilePath())).toBe(
-          'previous'
-        );
-        expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
-      }
-    );
-
-    it.each([
-      { replace: true, restoredLength: 120, allowed: true },
-      { replace: true, restoredLength: 60, allowed: false },
-      { replace: false, restoredLength: 120, allowed: false }
-    ])(
-      'validates the directory still at the external store path after a hook: %j',
-      async ({ replace, restoredLength, allowed }) => {
-        const { config, subspace } = await prepareVariantSwitchAsync();
-        const temp = subspace.getSubspaceTempFolderPath();
-        const store = `${temp}/external`;
-        const writeManifestAsync = async (virtualStoreDirMaxLength: number): Promise<void> => {
-          await JsonFile.saveAsync(
-            { nodeLinker: 'isolated', virtualStoreDir: store, virtualStoreDirMaxLength },
-            `${temp}/node_modules/.modules.yaml`
-          );
-        };
-        await FileSystem.ensureFolderAsync(`${store}/old-package`);
-        await writeManifestAsync(60);
-        const settings: Record<string, unknown> = {
-          virtualStoreDir: store,
-          virtualStoreDirMaxLength: 120,
-          enableGlobalVirtualStore: false
-        };
-        configQuery.mockImplementation(async ({ args }) => JSON.stringify(settings[args[3]]));
-        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const result = createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false,
-          beforeInstallAsync: async () => {
-            if (replace) {
-              await FileSystem.moveAsync({ sourcePath: store, destinationPath: `${store}.old` });
-            }
-            await FileSystem.ensureFolderAsync(`${store}/cached-package`);
-            await writeManifestAsync(restoredLength);
-          }
-        }).doInstallAsync();
-        await (allowed ? result : expect(result).rejects.toThrow('virtualStoreDirMaxLength from 60 to 120'));
-        expect(install).toHaveBeenCalledTimes(allowed ? 1 : 0);
-      }
-    );
-
-    it('uses the PNPM 10 global store flag restored by a hook without leaving it on disk', async () => {
-      const { config, subspace, flag } = await prepareVariantSwitchAsync();
-      const temp = subspace.getSubspaceTempFolderPath();
-      const store = `${temp}/store/links`;
-      await FileSystem.ensureFolderAsync(`${store}/cached-package`);
-      const settings: Record<string, unknown> = {
-        virtualStoreDir: store,
-        virtualStoreDirMaxLength: 120,
-        enableGlobalVirtualStore: false
-      };
-      configQuery.mockImplementation(async ({ args }) => JSON.stringify(settings[args[3]]));
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-      });
-      await createInstallManager(config, subspace, 'canary', {
-        allowShrinkwrapUpdates: false,
-        beforeInstallAsync: async () => {
-          await JsonFile.saveAsync(
-            {
-              packageManager: 'pnpm@10.27.0',
-              nodeLinker: 'isolated',
-              storeDir: `${temp}/store`,
-              virtualStoreDir: store,
-              virtualStoreDirMaxLength: 60
-            },
-            `${temp}/node_modules/.modules.yaml`
-          );
-          flag.mergeFromObject({ packageManagerVersion: '10.27.0', pnpmGlobalVirtualStore: true });
-          await flag.createAsync();
-        }
-      }).doInstallAsync();
-      expect(install).toHaveBeenCalledTimes(1);
-      expect(await flag.tryLoadStateAsync()).toMatchObject({ packageManagerVersion: '12.24.0' });
-    });
-
-    it('keeps the installed packages, variant and build inputs after resolving another variant', async () => {
-      const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
-      const project = config.getProjectByName('catalog-consumer')!;
-      const fingerprint: string = `${project.projectRushTempFolder}/shrinkwrap-deps.json`;
-      const syncFile: string = `${project.projectFolder}/node_modules/.pnpm-sync.json`;
-      await FileSystem.writeFileAsync(fingerprint, 'default dependencies', { ensureFolderExists: true });
-      await JsonFile.saveAsync({ version: 'previous' }, syncFile, { ensureFolderExists: true });
-      jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
-        ...config.experimentsConfiguration.configuration,
-        usePnpmSyncForInjectedDependencies: true
-      });
-      subspace.getRepoState().refreshState(config, subspace, 'canary');
-      await FileSystem.writeFileAsync(
-        subspace.getCommittedShrinkwrapFilePath('canary'),
-        installedInjectedLockfile
-      );
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-      const afterInstallAsync = jest.fn();
-
-      // Without a success marker, a real installation would start from a clean node_modules folder.
-      await createInstallManager(config, subspace, 'canary', {
-        allowShrinkwrapUpdates: false,
-        resolutionOnly: true,
-        afterInstallAsync
-      }).doInstallAsync();
-
-      expect(install).toHaveBeenCalledTimes(1);
-      expect(install.mock.calls[0][0].args).toContain('--resolution-only');
-      expect(afterInstallAsync).not.toHaveBeenCalled();
-      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
-      expect(await FileSystem.existsAsync(subspace.getTempShrinkwrapPreinstallFilePath())).toBe(false);
-      expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
-      expect(await FileSystem.readFileAsync(fingerprint)).toBe('default dependencies');
-      expect(await JsonFile.loadAsync(syncFile)).toEqual({ version: 'previous' });
-      const temp: string = subspace.getSubspaceTempFolderPath();
-      expect(await FileSystem.existsAsync(`${temp}/last-link.flag`)).toBe(false);
-      expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-      expect(await FileSystem.existsAsync(`${temp}/last-install.flag`)).toBe(false);
-    });
-
-    it.each(['success', 'failure'])(
-      'restores the installed lockfiles after resolution-only %s for a different variant',
-      async (outcome) => {
-        const { config, subspace, flag } = await prepareVariantSwitchAsync('10.27.0');
-        const wanted: string = subspace.getTempShrinkwrapFilename();
-        const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
-        const linkFlag: string = `${subspace.getSubspaceTempFolderPath()}/last-link.flag`;
-        const pnpmfileSettings: string = `${subspace.getSubspaceTempFolderPath()}/pnpmfileSettings.json`;
-        await JsonFile.saveAsync({}, linkFlag);
-        await FileSystem.writeFileAsync(pnpmfileSettings, '{ "installed": "default" }');
-        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-          expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-          expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
-          expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
-          expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
-          expect(await JsonFile.loadAsync(pnpmfileSettings)).not.toHaveProperty('installed');
-          await FileSystem.writeFileAsync(wanted, 'diagnostic resolution');
-          if (outcome === 'failure') {
-            throw new Error('resolution failed');
-          }
-        });
-        const resolution: Promise<void> = createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false,
-          resolutionOnly: true
-        }).doInstallAsync();
-        await (outcome === 'failure' ? expect(resolution).rejects.toThrow('resolution failed') : resolution);
-        expect(await FileSystem.readFileAsync(wanted)).toBe('wanted');
-        expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
-        expect(await FileSystem.readFileAsync(pnpmfileSettings)).toBe('{ "installed": "default" }');
-        expect(await flag.isValidAsync()).toBe(true);
-        expect(await JsonFile.loadAsync(linkFlag)).toEqual({});
-      }
-    );
-
-    it.each(['failed', 'succeeded'])(
-      'reports an incomplete rollback without restoring success flags after the hook %s',
-      async (outcome) => {
-        const { config, subspace, flag } = await prepareVariantSwitchAsync('10.27.0');
-        const wanted: string = subspace.getTempShrinkwrapFilename();
-        const linkFlag: string = `${subspace.getSubspaceTempFolderPath()}/last-link.flag`;
-        await JsonFile.saveAsync({}, linkFlag);
-        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
-        const resolution: Promise<void> = createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false,
-          resolutionOnly: true,
-          terminal: new Terminal(terminalProvider),
-          beforeInstallAsync: async () => {
-            // A directory at the destination prevents rollback on Windows and POSIX.
-            await FileSystem.deleteFileAsync(wanted);
-            await FileSystem.ensureFolderAsync(wanted);
-            if (outcome === 'failed') {
-              throw new Error('hook failed');
-            }
-          }
-        }).doInstallAsync();
-        await expect(resolution).rejects.toThrow(outcome === 'failed' ? 'hook failed' : AlreadyReportedError);
-        expect(terminalProvider.getErrorOutput()).toContain(path.resolve(wanted));
-        expect(terminalProvider.getErrorOutput()).toContain('Run "rush install --purge"');
-        expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-        expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
-        await FileSystem.deleteFolderAsync(wanted);
-        await createInstallManager(config, subspace, 'canary', {
-          allowShrinkwrapUpdates: false
-        }).doInstallAsync();
-        expect(install).toHaveBeenCalledTimes(outcome === 'failed' ? 1 : 2);
-        expect(await FileSystem.existsAsync(flag.path)).toBe(true);
-        expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
-      }
-    );
-
-    it.each(['before', 'during'])(
-      'preserves the installed variant and lockfiles when writes are disabled %s the full update hook',
-      async (when) => {
-        const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
-        const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
-        await FileSystem.writeFileAsync(preinstall, 'previous');
-        jest.spyOn(HotlinkManager.prototype, 'hasAnyHotlinksInSubspace').mockReturnValue(true);
-        const purge = jest.spyOn(HotlinkManager.prototype, 'purgeLinksAsync').mockResolvedValue(true);
-        if (when === 'before') {
-          configQuery.mockResolvedValue(configResult({ lockfile: false }));
-        }
-        const beforeInstallAsync = jest.fn(async () => {
-          const wanted: string = subspace.getTempShrinkwrapFilename();
-          expect(await FileSystem.existsAsync(wanted)).toBe(false);
-          expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
-          // A cache restore can bring back both lockfiles, but the update must still resolve from scratch.
-          await FileSystem.writeFileAsync(wanted, 'cached wanted');
-          await FileSystem.writeFileAsync(preinstall, 'cached preinstall');
-          configQuery.mockImplementation(async () => {
-            expect(await FileSystem.existsAsync(wanted)).toBe(false);
-            return configResult({ lockfile: false });
-          });
-        });
-
-        await expect(
-          createInstallManager(config, subspace, 'canary', {
-            fullUpgrade: true,
-            beforeInstallAsync
-          }).doInstallAsync()
-        ).rejects.toThrow('cannot disable the shared PNPM lockfile');
-
-        expect(beforeInstallAsync).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
-        expect(purge).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
-        expect(await config.getCurrentlyInstalledVariantAsync()).toBeUndefined();
-        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-        expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
-        expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
-        expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
-      }
-    );
-
-    it.each([
-      ['with', '10.12.1'],
-      ['without', '8.15.9']
-    ])(
-      'resolves a full update from scratch after beforeInstall restores cached lockfiles %s a preflight',
-      async (description, pnpmVersion) => {
-        const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync(pnpmVersion);
-        const wanted: string = subspace.getTempShrinkwrapFilename();
-        const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
-        await FileSystem.writeFileAsync(preinstall, 'previous');
-        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-          expect(await FileSystem.existsAsync(wanted)).toBe(false);
-          expect(await FileSystem.existsAsync(installedLockfile)).toBe(false);
-          expect(await FileSystem.readFileAsync(preinstall)).toBe('cached preinstall');
-          await FileSystem.writeFileAsync(wanted, installedInjectedLockfile);
-        });
-        await createInstallManager(config, subspace, 'canary', {
-          fullUpgrade: true,
-          beforeInstallAsync: async () => {
-            expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
-            await FileSystem.writeFileAsync(wanted, 'cached wanted');
-            await FileSystem.writeFileAsync(preinstall, 'cached preinstall');
-            await FileSystem.writeFileAsync(installedLockfile, 'cached installed');
-          }
-        }).doInstallAsync();
-        expect(install).toHaveBeenCalledTimes(1);
-        expect(await FileSystem.existsAsync(`${wanted}.rush-backup`)).toBe(false);
-        expect(await FileSystem.existsAsync(`${preinstall}.rush-backup`)).toBe(false);
-      }
-    );
-
     it('rejects a beforeInstall hook disabling lockfile writes after an injected catalog edit', async () => {
       const config: RushConfiguration = await prepareFixtureRepoAsync({
         injected: true,
@@ -1250,6 +349,41 @@ importers:
     }
 
     it.each([
+      ['10.27.0', 'link:../vendor/react', true],
+      ['11.29.0', 'link:../vendor/react', true],
+      ['12.24.0', 'link:../vendor/react', true],
+      ['12.24.0', '18.3.1', false]
+    ] as const)(
+      'diagnoses a registry resolution for PNPM %s specifier %s',
+      async (pnpmVersion, specifier, full) => {
+        const config = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace = config.defaultSubspace;
+        const { packageJsonEditor } = config.getProjectByName('a')!;
+        packageJsonEditor.addOrUpdateDependency('react', 'link:../vendor/react', DependencyType.Regular);
+        await packageJsonEditor.saveIfModifiedAsync();
+        await FileSystem.writeFileAsync(
+          subspace.getCommittedShrinkwrapFilePath(),
+          getShrinkwrapText(specifier)
+        );
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+        const output = new StringBufferTerminalProvider();
+        const manager = createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          checkOnly: true,
+          terminal: new Terminal(output)
+        });
+        await expect(manager.doInstallAsync()).rejects.toThrow(AlreadyReportedError);
+        if (full) {
+          expect(output.getOutput()).toContain('"link:" dependency "react" of project "a"');
+          expect(output.getErrorOutput()).toContain('run "rush update --full"');
+        } else {
+          expect(output.getErrorOutput()).toContain('run "rush update"');
+          expect(output.getOutput()).not.toContain('--full');
+        }
+      }
+    );
+
+    it.each([
       { pnpmVersion: '9.15.9', full: true },
       { pnpmVersion: '10.27.0', full: false },
       { pnpmVersion: '11.29.0', full: true },
@@ -1274,6 +408,31 @@ importers:
             fullUpgrade: full
           }).prepareCommonTempForTestAsync(subspace)
         ).rejects.toThrow('cannot disable the shared PNPM lockfile');
+      }
+    );
+
+    it.each([
+      { pnpmVersion: '9.15.9', packageLock: 'package-lock' },
+      { pnpmVersion: '10.27.0', packageLock: 'package-lock' },
+      { pnpmVersion: '11.29.0', packageLock: 'packageLock' },
+      { pnpmVersion: '12.24.0', packageLock: 'packageLock' }
+    ])(
+      'allows lockfile=true to override $packageLock=false on PNPM $pnpmVersion',
+      async ({ pnpmVersion, packageLock }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace: Subspace = config.defaultSubspace;
+        configQuery.mockResolvedValue(configResult({ lockfile: true, [packageLock]: false }));
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+        ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        expect(configQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ args: ['config', 'list', '--json'] })
+        );
+
+        configQuery.mockResolvedValue(configResult({ [packageLock]: false }));
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+        ).rejects.toThrow('The "packageLock" setting');
       }
     );
 
@@ -1788,6 +947,7 @@ importers:
           JSON.stringify({
             lockfileVersion: '9.0',
             settings: { excludeLinksFromLockfile: recorded },
+            catalogs: { default: { react: { specifier: '^18.0.0', version: '18.0.0' } } },
             importers: {
               '.': {},
               ...otherImporters,
@@ -1843,6 +1003,107 @@ importers:
       await expectLinkExclusionAsync(configuration, true);
     });
 
+    async function expectProjectLinkGuardAsync(config: RushConfiguration, rejected: boolean): Promise<void> {
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const result = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
+      if (rejected) {
+        await expect(result).rejects.toThrow(AlreadyReportedError);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('links to the Rush project "b"'));
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
+      } else {
+        await expect(result).resolves.toBeDefined();
+      }
+    }
+
+    it('resolves a catalog link against the physical workspace before following ".."', async () => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
+      const subspace = config.defaultSubspace;
+      const workspace = subspace.getSubspaceTempFolderPath();
+      const physical = `${config.rushJsonFolder}/workspace`;
+      await FileSystem.ensureFolderAsync(physical);
+      await FileSystem.deleteFolderAsync(workspace);
+      await FileSystem.createSymbolicLinkJunctionAsync({ linkTargetPath: physical, newLinkPath: workspace });
+      await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: 'link:../b' } });
+      await expectProjectLinkGuardAsync(config, true);
+    });
+
+    it.each([
+      ['a>react@18:prod', true],
+      ['a>react@19:prod', false],
+      ['a>react@18:optional', false]
+    ] as const)('checks only the selected link override for %s', async (selector, rejected) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        globalOverrides: { [selector]: 'link:/../../../b', react: 'link:../vendor/react' },
+        workspaceSettings: { excludeLinksFromLockfile: true }
+      });
+      await expectProjectLinkGuardAsync(config, rejected);
+    });
+
+    it.each([
+      ['9.15.9', false],
+      ['10.27.0', true],
+      ['11.29.0', true],
+      ['12.15.0', true],
+      ['12.24.0', false]
+    ] as const)(
+      'checks a promoted PNPM %s peer link even with a dev provider',
+      async (pnpmVersion, rejected) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          globalOverrides: { 'alias@2': 'link:../../../b' }
+        });
+        const { packageJsonEditor } = config.getProjectByName('a')!;
+        packageJsonEditor.addOrUpdateDependency('alias', '^2', DependencyType.Peer);
+        packageJsonEditor.addOrUpdateDependency('alias', 'link:../vendor', DependencyType.Dev);
+        await expectProjectLinkGuardAsync(config, rejected);
+      }
+    );
+
+    it.each([
+      ['file:../vendor', false],
+      ['^3', true]
+    ] as const)('checks a dev link override unless %s takes precedence', async (primary, rejected) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        globalOverrides: { 'alias@2': 'link:../../../b', 'alias@3': '-' }
+      });
+      const { packageJsonEditor } = config.getProjectByName('a')!;
+      packageJsonEditor.addOrUpdateDependency('alias', primary, DependencyType.Regular);
+      packageJsonEditor.addOrUpdateDependency('alias', '^2', DependencyType.Dev);
+      await expectProjectLinkGuardAsync(config, rejected);
+    });
+
+    it.each([
+      [false, undefined, false],
+      [true, undefined, true],
+      [true, 'link:../vendor', false],
+      [true, '^3', true]
+    ] as const)(
+      'checks a peer link with autoInstallPeers=%s and dev provider %s',
+      async (auto, dev, rejected) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          globalOverrides: { 'alias@3': '-' }
+        });
+        jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', auto);
+        const { packageJsonEditor } = config.getProjectByName('a')!;
+        packageJsonEditor.addOrUpdateDependency('alias', 'link:../b', DependencyType.Peer);
+        if (dev) {
+          packageJsonEditor.addOrUpdateDependency('alias', dev, DependencyType.Dev);
+        }
+        await expectProjectLinkGuardAsync(config, rejected);
+      }
+    );
+
+    it('preserves a workspace reference when the override links to the same project', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        globalOverrides: { 'c>b': 'link:../../../b' }
+      });
+      await expectProjectLinkGuardAsync(config, false);
+    });
+
     it.each([
       ['link:../b', undefined, true],
       ['link:../alias', undefined, true],
@@ -1850,6 +1111,7 @@ importers:
       ['link:../vendor/b', undefined, false],
       // PNPM resolves a catalog link from its workspace root, here common/temp/default.
       ['catalog:', 'link:../../../b', true],
+      ['catalog:', 'link:///../../../b', true],
       ['catalog:', 'link:~/b', true],
       ['catalog:', 'link:../b', false]
     ])(
@@ -1859,6 +1121,7 @@ importers:
         const homeVariable: string = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
         // PNPM expands "~/" from the home folder in the environment that Rush passes to it.
         const fixture = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
           environmentVariables: { [homeVariable]: { value: repoPath, override: true } }
         });
         await FileSystem.createSymbolicLinkJunctionAsync({
@@ -1876,16 +1139,7 @@ importers:
           { updateExistingFile: true }
         );
         const configuration = RushConfiguration.loadFromConfigurationFile(fixture.rushJsonFile);
-        const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-        const result = createInstallManager(configuration).prepareCommonTempForTestAsync(
-          configuration.defaultSubspace
-        );
-        if (rejected) {
-          await expect(result).rejects.toBeInstanceOf(AlreadyReportedError);
-          expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
-        } else {
-          await expect(result).resolves.toBeDefined();
-        }
+        await expectProjectLinkGuardAsync(configuration, rejected);
       }
     );
 

@@ -397,7 +397,8 @@
    * The `globalAllowBuilds` setting controls which dependencies may run build scripts (`preinstall`,
    * `install`, and `postinstall` lifecycle events).  A value of `true` allows a package's build scripts
    * and `false` denies them.  It replaces `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies`,
-   * which PNPM 11 no longer supports and which cannot be combined with it.  PNPM 11 and newer fail the
+   * which PNPM 11 no longer supports and which cannot be combined with it.  Do not combine it with
+   * `onlyBuiltDependenciesFile`: PNPM 10 can run scripts from that file despite a denial. PNPM 11 and newer fail the
    * installation if a dependency has build scripts that are not listed here; run `rush-pnpm approve-builds`
    * to update this setting.  That command records the approvals in the pnpm-config.json file of the subspace
    * and leaves any files it extends unchanged. Use a separate pnpm-config.json, not a link to a shared
