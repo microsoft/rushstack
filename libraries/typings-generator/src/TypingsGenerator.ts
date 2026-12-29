@@ -42,6 +42,16 @@ export interface ITypingsGeneratorBaseOptions {
   terminal?: ITerminal;
 
   /**
+   * Optional suffix appended to the source-relative input filename before `.d.ts`.
+   * For example, `.sized` emits `nested/image.svg.sized.d.ts` for `nested/image.svg`.
+   * The source-relative folder layout is unchanged. Path separators and characters that
+   * are invalid in Windows filenames are not allowed, nor are Unicode line separators.
+   *
+   * @defaultValue An empty string.
+   */
+  typingsFileSuffix?: string;
+
+  /**
    * If true, a `.d.ts.map` file is emitted next to each generated `.d.ts` file whose parser
    * provided declaration positions. This allows editors to resolve "go to definition" to the
    * original source file instead of the generated typings.
@@ -151,6 +161,7 @@ export class TypingsGenerator<TFileContents = string> {
       generatedTsFolder,
       srcFolder,
       fileExtensions,
+      typingsFileSuffix = '',
       globsToIgnore = [],
       terminal = new Terminal(new ConsoleTerminalProvider({ verboseEnabled: true }))
     } = options;
@@ -178,6 +189,15 @@ export class TypingsGenerator<TFileContents = string> {
 
     if (!fileExtensions || fileExtensions.length === 0) {
       throw new Error('At least one file extension must be provided.');
+    }
+
+    if (
+      /[<>:"/\\|?*\u2028\u2029]/.test(typingsFileSuffix) ||
+      [...typingsFileSuffix].some((char) => char.charCodeAt(0) < 32)
+    ) {
+      throw new Error(
+        'typingsFileSuffix must not contain path separators, invalid filename characters, or line separators'
+      );
     }
 
     this.ignoredFileGlobs = globsToIgnore;
@@ -317,10 +337,7 @@ export class TypingsGenerator<TFileContents = string> {
     return additionalPaths ? [...typingsFilePaths, ...additionalPaths] : Array.from(typingsFilePaths);
   }
 
-  async #reprocessFilesAsync(
-    relativePaths: Iterable<string>,
-    checkFilePaths: boolean
-  ): Promise<void> {
+  async #reprocessFilesAsync(relativePaths: Iterable<string>, checkFilePaths: boolean): Promise<void> {
     // Build a queue of resolved paths
     const toProcess: Set<string> = new Set();
     for (const rawPath of relativePaths) {
@@ -437,8 +454,8 @@ export class TypingsGenerator<TFileContents = string> {
   }
 
   *#getTypingsFilePaths(relativePath: string): Iterable<string> {
-    const { generatedTsFolder, secondaryGeneratedTsFolders } = this._options;
-    const dtsFilename: string = `${relativePath}.d.ts`;
+    const { generatedTsFolder, secondaryGeneratedTsFolders, typingsFileSuffix = '' } = this._options;
+    const dtsFilename: string = `${relativePath}${typingsFileSuffix}.d.ts`;
     yield `${generatedTsFolder}/${dtsFilename}`;
     if (secondaryGeneratedTsFolders) {
       for (const secondaryGeneratedTsFolder of secondaryGeneratedTsFolders) {

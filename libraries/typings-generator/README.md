@@ -69,6 +69,20 @@ that this be a folder parallel to the source folder, specified in addition to th
 [`rootDirs` `tsconfig.json` option](https://www.typescriptlang.org/docs/handbook/compiler-options.html).
 **The folder specified by this option is emptied when the utility is invoked.**
 
+### `typingsFileSuffix = '...'`
+
+Optionally append a filename suffix before `.d.ts`, without changing the source-relative folder layout.
+The default is an empty string. With `typingsFileSuffix: '.sized'`, a real input `nested/diagram.svg`
+produces `nested/diagram.svg.sized.d.ts` in every configured generated typings folder.
+
+A separate generator can still emit `nested/diagram.svg.d.ts` for the ordinary URL import.
+This supports file-specific import variants such as `./nested/diagram.svg.sized` without virtual input
+filenames or wildcard module declarations. Reads and parser arguments still refer to the real source,
+and declaration maps point back to it. The suffix must not contain path separators or characters
+that are invalid in Windows filenames, including control characters. Unicode line separators U+2028
+and U+2029 are also rejected because they would break a declaration map's `sourceMappingURL` comment.
+This option does not change discovery, batch or watch behavior.
+
 ### `fileExtensions = [...]`
 
 This property enumerates the file extensions that should be handled.
