@@ -1,7 +1,7 @@
 {
   "changes": [
     {
-      "comment": "Fix Objects.areDeepEqual returning different results for an array and an array-like object when the arguments are reversed.",
+      "comment": "Fix `Objects.areDeepEqual` returning different results for an array and an array-like object when the arguments are reversed.",
       "type": "patch",
       "packageName": "@rushstack/node-core-library"
     }
