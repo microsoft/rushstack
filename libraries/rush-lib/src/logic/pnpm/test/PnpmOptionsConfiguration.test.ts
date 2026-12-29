@@ -783,21 +783,22 @@ describe(PnpmOptionsConfiguration.name, () => {
 
         await pnpmConfiguration._addIgnoredBuiltDependenciesAsync(['probe']);
 
-        const expectedSettings: Record<string, unknown> = {
-          strictDepBuilds: false,
-          ignoredBuiltDependencies: ['existing-ignore', 'probe']
-        };
         expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
           extends: '../base.json',
           minimumReleaseAgeMinutes: 0,
-          pnpmWorkspaceSettings: expectedSettings
+          '$pnpmWorkspaceSettings.inheritanceType': 'merge',
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['probe'] }
         });
+        await JsonFile.saveAsync(
+          { pnpmWorkspaceSettings: { strictDepBuilds: true, ignoredBuiltDependencies: ['later'] } },
+          PARENT_CONFIG_PATH
+        );
         expect(
           TestUtilities.stripAnnotations(
             PnpmOptionsConfiguration.loadFromJsonFileOrThrow(CHILD_CONFIG_PATH, fakeCommonTempFolder)
               .pnpmWorkspaceSettings
           )
-        ).toEqual(expectedSettings);
+        ).toEqual({ strictDepBuilds: true, ignoredBuiltDependencies: ['later', 'probe'] });
       });
 
       it('refuses to replace inherited legacy lists, which would make the file fail to load', async () => {

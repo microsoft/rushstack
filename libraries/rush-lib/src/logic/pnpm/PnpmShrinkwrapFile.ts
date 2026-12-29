@@ -43,7 +43,7 @@ import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import { getEffectivePnpmCatalogs, getEffectivePnpmOptions, type PnpmCatalogs } from './EffectivePnpmOptions';
-import { tryGetPnpmCatalogVersion } from './PnpmCatalogReference';
+import { tryGetPnpmCatalogVersion, tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
 import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from './PnpmLinkExclusion';
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
 import type { IPnpmfile, IPnpmfileContext } from './IPnpmfile';
@@ -335,7 +335,7 @@ function getPnpmRealPath(folder: string, pnpmVersion: string): string {
   return physical;
 }
 
-function getPnpmHomeFolder(rushConfiguration: RushConfiguration): string {
+export function getPnpmHomeFolder(rushConfiguration: RushConfiguration): string {
   // PNPM resolves "~/" against the home directory in the environment Rush passes to it.
   const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
     suppressOutput: true
@@ -1262,10 +1262,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     );
 
     const pnpmVersion: string = project.rushConfiguration.packageManagerToolVersion;
-    const resolveOverride: ResolvePnpmOverride = overrides.forProject(
-      transformedPackageJson,
-      getEffectivePnpmCatalogs(subspace, project.rushConfiguration)
-    );
+    const catalogs: PnpmCatalogs | undefined = getEffectivePnpmCatalogs(subspace, project.rushConfiguration);
+    const resolveOverride: ResolvePnpmOverride = overrides.forProject(transformedPackageJson, catalogs);
     const allDependencies: PackageJsonDependency[] = [...editor.dependencyList, ...editor.devDependencyList];
 
     if (this.shrinkwrapFileMajorVersion < ShrinkwrapFileMajorVersion.V6) {
@@ -1409,8 +1407,18 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           dependencyType = DependencyType.Regular;
         }
         const isPeer: boolean = dependencyType === DependencyType.Peer;
-        const isLink: boolean = !isPeer && (override ?? version).startsWith('link:');
-        const excludeLink: boolean = isLink && excludeLinksFromLockfile;
+        // From 12.6 PNPM accepts link: catalog entries and resolves them from its workspace root.
+        const catalogVersion: string | undefined =
+          override === undefined && semver.gte(pnpmVersion, '12.6.0')
+            ? tryResolvePnpmCatalogReference(name, version, catalogs)?.resolvedVersion
+            : undefined;
+        const isLink: boolean = !isPeer && (override ?? catalogVersion ?? version).startsWith('link:');
+        const catalogLink: string | undefined = isLink ? catalogVersion : undefined;
+        // Before 12.23 PNPM's frozen check still requires a catalog link that it excluded.
+        const excludeLink: boolean =
+          isLink &&
+          excludeLinksFromLockfile &&
+          (catalogLink === undefined || semver.gte(pnpmVersion, '12.23.0'));
         const allowRetainedLink: boolean = excludeLink && !isPnpm12;
         if (allowRetainedLink) {
           // PNPM 10/11 filters links after applying precedence, even if the lockfile retained the link.
@@ -1524,7 +1532,16 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           if (!isPeer && !allowRetainedLink && specifier !== expected) {
             return true;
           }
-          if (!isPeer && expected.startsWith('link:')) {
+          // A catalog link keeps its "catalog:" specifier, but its resolution must match the catalog's target.
+          let linkSpecifier: string = expected;
+          if (catalogLink) {
+            const target: string = catalogLink.slice('link:'.length);
+            linkSpecifier =
+              /^~[\\/]/.test(target) || isAbsolute(target)
+                ? catalogLink
+                : `link:${path.resolve(getPnpmWorkspaceRoot(), target)}`;
+          }
+          if (!isPeer && linkSpecifier.startsWith('link:')) {
             const resolution: string = normalizePnpmVersionSpecifier(specifierFromLockfile);
             if (allowRetainedLink && (!specifier?.startsWith('link:') || !resolution.startsWith('link:'))) {
               return true;
@@ -1540,7 +1557,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               !linkTargetMatches(
                 path.resolve(getPnpmWorkspaceRoot(), importerKey),
                 getPnpmHomeFolder(project.rushConfiguration),
-                expected,
+                linkSpecifier,
                 resolution,
                 isPnpm12
               )
