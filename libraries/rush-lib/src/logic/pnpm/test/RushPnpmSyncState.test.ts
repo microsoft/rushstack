@@ -12,6 +12,7 @@ import type { Subspace } from '../../../api/Subspace';
 import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import {
   checkPnpm10PatchRemovalAsync,
+  deletePatchFilesAsync,
   discardUnpublishedPatchFilesAsync,
   getPatchFileHash,
   type IRushPnpmRollback,
@@ -319,6 +320,50 @@ describe(writePatchFilesAsync.name, () => {
     // A file that already has the same contents is not a conflict.
     await writePatchFilesAsync(TEMP_FOLDER, {}, { 'added.patch': 'USER' }, {});
   });
+
+  it('never replaces an existing file that an editor saves after the early check', async () => {
+    await FileSystem.writeFileAsync(`${TEMP_FOLDER}/changed.patch`, 'old');
+    const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
+    // The editor saves the file while Rush publishes an earlier one.
+    jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (file, contents, options) => {
+      if (file.includes('added.patch.')) await writeFileAsync(`${TEMP_FOLDER}/changed.patch`, 'USER');
+      await writeFileAsync(file, contents, options);
+    });
+    try {
+      await expect(
+        writePatchFilesAsync(
+          TEMP_FOLDER,
+          {},
+          { 'added.patch': 'RUSH', 'changed.patch': 'new' },
+          { 'changed.patch': 'old' }
+        )
+      ).rejects.toThrow(`"changed.patch" changed in ${TEMP_FOLDER} while "rush-pnpm" was running`);
+    } finally {
+      jest.restoreAllMocks();
+    }
+    expect(await FileSystem.readFileAsync(`${TEMP_FOLDER}/changed.patch`)).toBe('USER');
+    // A retry finds the file already published.
+    await writePatchFilesAsync(TEMP_FOLDER, {}, { 'changed.patch': 'USER' }, { 'changed.patch': 'old' });
+  });
+});
+
+describe(deletePatchFilesAsync.name, () => {
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  it('keeps a removed file that an editor saved after the command started', async () => {
+    await FileSystem.writeFileAsync(`${TEMP_FOLDER}/removed.patch`, 'R');
+    await FileSystem.writeFileAsync(`${TEMP_FOLDER}/edited.patch`, 'USER');
+    const before: Record<string, string> = { 'removed.patch': 'R', 'edited.patch': 'E', 'gone.patch': 'G' };
+    expect(await deletePatchFilesAsync(TEMP_FOLDER, before, {}, undefined, before)).toEqual(['edited.patch']);
+    expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual(['edited.patch']);
+    expect(await FileSystem.readFileAsync(`${TEMP_FOLDER}/edited.patch`)).toBe('USER');
+  });
 });
 
 describe(restorePendingBuildsBeforeInstallAsync.name, () => {
@@ -347,14 +392,45 @@ describe(restorePendingBuildsBeforeInstallAsync.name, () => {
       getSubspaceTempFolderPath: () => TEMP_FOLDER,
       getSubspacePnpmPatchesFolderPath: () => committed
     } as unknown as Subspace;
-    await restorePendingBuildsBeforeInstallAsync(
-      subspace,
-      PnpmOptionsConfiguration.loadFromJsonObject({}, TEMP_FOLDER),
-      undefined,
-      new Terminal(new StringBufferTerminalProvider())
-    );
+    expect(
+      await restorePendingBuildsBeforeInstallAsync(
+        subspace,
+        PnpmOptionsConfiguration.loadFromJsonObject({}, TEMP_FOLDER),
+        undefined,
+        [],
+        new Terminal(new StringBufferTerminalProvider())
+      )
+    ).toBe(true);
     expect(await FileSystem.readFolderItemNamesAsync(`${TEMP_FOLDER}/patches`)).toEqual(['a.patch']);
     expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual(['a.patch']);
+  });
+
+  it('marks every variant for a patch refresh when PNPM rewrote a protected patch', async () => {
+    const direct: string = path.resolve(TEMP_FOLDER, 'direct/a.patch');
+    await FileSystem.writeFileAsync(direct, 'PNPM', { ensureFolderExists: true });
+    const subspace: Subspace = {
+      getSubspaceTempFolderPath: () => TEMP_FOLDER,
+      getSubspacePnpmPatchesFolderPath: () => `${TEMP_FOLDER}/pnpm-patches`
+    } as unknown as Subspace;
+    const restore = (): Promise<boolean> =>
+      restorePendingBuildsBeforeInstallAsync(
+        subspace,
+        PnpmOptionsConfiguration.loadFromJsonObject({}, TEMP_FOLDER),
+        { 'a@1.0.0': 'direct/a.patch' },
+        ['canary'],
+        new Terminal(new StringBufferTerminalProvider())
+      );
+    expect(await restore()).toBe(false);
+    const record: IRushPnpmRollback = {
+      files: { 'pnpm-workspace.yaml': '' },
+      protectedPatchFiles: { [direct]: 'COMMITTED' }
+    };
+    await JsonFile.saveAsync(record, `${TEMP_FOLDER}/rush-pnpm-rollback.json`);
+    expect(await restore()).toBe(true);
+    // The install keeps the rewritten patch, which a PNPM 8 lockfile cannot show to be outdated.
+    expect(await FileSystem.readFileAsync(direct)).toBe('PNPM');
+    expect(await FileSystem.existsAsync(`${TEMP_FOLDER}/.pnpm-patch-refresh.flag`)).toBe(true);
+    expect(await FileSystem.existsAsync(`${TEMP_FOLDER}/.pnpm-patch-refresh-canary.flag`)).toBe(true);
   });
 });
 
@@ -455,6 +531,21 @@ describe(writeFileIfAbsentAsync.name, () => {
     await FileSystem.deleteFileAsync(file);
     expect(await writeFileIfAbsentAsync(file, 'RESTORED')).toBe(true);
     expect(await FileSystem.readFileAsync(file)).toBe('RESTORED');
+  });
+
+  it('stages nothing for an existing file, which a read-only folder could not hold', async () => {
+    const file: string = `${TEMP_FOLDER}/x.patch`;
+    await FileSystem.writeFileAsync(file, 'USER');
+    const write: jest.SpyInstance = jest.spyOn(FileSystem, 'writeFileAsync');
+    const open: jest.SpyInstance = jest.spyOn(fs.promises, 'open');
+    try {
+      expect(await writeFileIfAbsentAsync(file, 'RESTORED')).toBe(false);
+      expect(write).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+    }
+    expect(await FileSystem.readFileAsync(file)).toBe('USER');
   });
 
   it('fails without hard links instead of copying a file that an interruption could leave incomplete', async () => {

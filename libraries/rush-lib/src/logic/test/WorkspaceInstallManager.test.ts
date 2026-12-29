@@ -42,6 +42,14 @@ class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     );
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
   }
+
+  public async restoreInterruptedCommandStateForTestAsync(subspace: Subspace): Promise<void> {
+    await this.restoreInterruptedCommandStateAsync(subspace);
+  }
+
+  public async canSkipInstallForTestAsync(subspace: Subspace): Promise<boolean> {
+    return await this.canSkipInstallAsync(new Date(), subspace, undefined);
+  }
 }
 
 describe(WorkspaceInstallManager.name, () => {
@@ -608,6 +616,24 @@ importers:
         );
       }
     );
+
+    it('runs PNPM instead of skipping an install after recovering an interrupted command', async () => {
+      const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+      const subspace: Subspace = config.defaultSubspace;
+      // Every file that a skip compares is older than the last install.
+      jest.spyOn(Utilities, 'isFileTimestampCurrentAsync').mockResolvedValue(true);
+      const manager: TestWorkspaceInstallManager = createInstallManager(config);
+      await manager.restoreInterruptedCommandStateForTestAsync(subspace);
+      expect(await manager.canSkipInstallForTestAsync(subspace)).toBe(true);
+      // An interrupted approval can change the installation without changing any of those files.
+      await JsonFile.saveAsync(
+        { files: { 'pnpm-workspace.yaml': 'packages: []' } },
+        `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-rollback.json`
+      );
+      const recovering: TestWorkspaceInstallManager = createInstallManager(config);
+      await recovering.restoreInterruptedCommandStateForTestAsync(subspace);
+      expect(await recovering.canSkipInstallForTestAsync(subspace)).toBe(false);
+    });
 
     it.each([false, true])(
       'recovers pending approvals before a real install (update: %s)',

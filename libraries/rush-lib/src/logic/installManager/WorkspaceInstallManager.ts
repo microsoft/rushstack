@@ -138,6 +138,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #filteredInstallAsync: (() => Promise<void>) | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
   #pendingPatchRefresh: FlagFile | undefined;
+  // The subspaces in which an interrupted command may have changed the installation without changing any file
+  // that a skip checks.
+  readonly #recoveredSubspaces: Set<Subspace> = new Set();
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -182,15 +185,20 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // incomplete. Copying and checking the configured patches reads files that PNPM may have deleted, and
     // that an interrupted publication may have left without their mappings.
     const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
-    await restorePendingBuildsBeforeInstallAsync(
-      subspace,
-      pnpmOptions,
-      getEffectivePatchedDependencies(
+    if (
+      await restorePendingBuildsBeforeInstallAsync(
+        subspace,
         pnpmOptions,
-        semver.major(this.rushConfiguration.packageManagerToolVersion)
-      ),
-      this._terminal
-    );
+        getEffectivePatchedDependencies(
+          pnpmOptions,
+          semver.major(this.rushConfiguration.packageManagerToolVersion)
+        ),
+        this.rushConfiguration.variants,
+        this._terminal
+      )
+    ) {
+      this.#recoveredSubspaces.add(subspace);
+    }
   }
 
   /**
@@ -293,11 +301,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const patchRefresh: FlagFile = getPnpmPatchRefreshFlag(subspace.getSubspaceTempFolderPath(), variant);
     this.#pendingPatchRefresh = (await FileSystem.existsAsync(patchRefresh.path)) ? patchRefresh : undefined;
     // A local retry marker can be missing in a new checkout or left behind after a branch switch.
-    // For v9 lockfiles the selected lockfile itself is authoritative.
+    // For v9 lockfiles the selected lockfile itself is authoritative, unless PNPM takes the patches from
+    // settings that Rush does not read.
     const patchesChanged: boolean =
-      pnpmMajor >= 9 && shrinkwrapFile
-        ? shrinkwrapFile.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions)
-        : !!this.#pendingPatchRefresh;
+      (pnpmMajor >= 9
+        ? shrinkwrapFile?.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions)
+        : undefined) ?? !!this.#pendingPatchRefresh;
     if (patchesChanged) {
       shrinkwrapWarnings.push('The lockfile still needs to be refreshed after a PNPM patch change.');
       shrinkwrapIsUpToDate = false;
@@ -858,7 +867,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     subspace: Subspace,
     variant: string | undefined
   ): Promise<boolean> {
-    if (!(await super.canSkipInstallAsync(lastModifiedDate, subspace, variant))) {
+    if (
+      this.#recoveredSubspaces.has(subspace) ||
+      !(await super.canSkipInstallAsync(lastModifiedDate, subspace, variant))
+    ) {
       return false;
     }
 

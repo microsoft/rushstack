@@ -1138,7 +1138,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
 
       const graph: OperationGraph = new OperationGraph(operations, graphOptions);
       ownedGraph = graph;
-      if (this.rushConfiguration.isPnpm && !this.command.safeForSimultaneousRushProcesses) {
+      // An engine lease always holds the repository lock and the proof, even for a command that is safe to run
+      // simultaneously, so its operations need the proof's identity to run "rush-pnpm pack".
+      if (this.rushConfiguration.isPnpm && (onEngine || !this.command.safeForSimultaneousRushProcesses)) {
         const folder: string = this.rushConfiguration.commonTempFolder;
         if (!onEngine) {
           endPhasedExecution = await beginPhasedExecutionAsync(graph, folder);

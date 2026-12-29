@@ -655,13 +655,15 @@ export class RushPnpmCommandLineParser {
     );
   }
 
+  /** Also marks the lockfiles for a patch refresh if PNPM rewrote a protected patch, which Rush keeps. */
   async #restoreProtectedPatchFilesAsync(protectedFiles: Record<string, string> | undefined): Promise<void> {
     if (protectedFiles) {
       await restoreProtectedPatchFilesAsync(
         this.#subspace.getSubspaceTempFolderPath(),
         this.#subspace.getSubspacePnpmPatchesFolderPath(),
         protectedFiles,
-        this.#loadSavedPatchedDependencies()
+        this.#loadSavedPatchedDependencies(),
+        this.#rushConfiguration.variants
       );
     }
   }
@@ -734,11 +736,8 @@ export class RushPnpmCommandLineParser {
       if (interrupted.patchFiles) {
         await this.#discardUnpublishedPatchFilesAsync(interrupted);
         // A direct mapping and a generated copy may share the same deleted committed patch.
-        await this.#restoreProtectedPatchFilesAsync(interrupted.protectedPatchFiles);
         // PNPM may have rewritten a protected patch, which the retry keeps, before Rush marked the lockfiles.
-        if (await haveProtectedPatchFilesChangedAsync(interrupted.protectedPatchFiles)) {
-          await markPnpmPatchRefreshPendingAsync(folder, this.#rushConfiguration.variants);
-        }
+        await this.#restoreProtectedPatchFilesAsync(interrupted.protectedPatchFiles);
         // The save may have added or removed mappings and files before the journal was retired.
         // Use the committed state for both, including a retry that changes a patch back.
         interrupted.patchFiles =
@@ -1553,11 +1552,17 @@ export class RushPnpmCommandLineParser {
         this.#unsavedPatchFiles = undefined;
         // Another mapping may share a removed patch file.
         const saved: Record<string, string> | undefined = getEffectivePatchedDependencies(latest, pnpmMajor);
-        await deletePatchFilesAsync(
+        reportKeptPatchFiles(
+          this.#terminal,
           rushPnpmPatchesFolder,
-          before?.patchFiles,
-          patchFiles,
-          this.#getReferencedPatchFiles(saved)
+          await deletePatchFilesAsync(
+            rushPnpmPatchesFolder,
+            before?.patchFiles,
+            patchFiles,
+            this.#getReferencedPatchFiles(saved),
+            this.#committedPatchFiles
+          ),
+          'while "rush-pnpm" was running'
         );
         if (this.#rollback?.protectedPatchFiles) {
           await restoreProtectedPatchFilesAsync(

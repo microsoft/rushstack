@@ -183,6 +183,30 @@ importers:
     });
   });
 
+  describe('hasOutdatedPatches', () => {
+    it('cannot check patches that PNPM 12 may take from included settings', () => {
+      const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+        "lockfileVersion: '9.0'\nimporters:\n  .: {}\npatchedDependencies:\n  a@1.0.0: abc\n",
+        { subspaceHasNoProjects: true }
+      );
+      const check = (pnpmMajor: number, include?: unknown): boolean | undefined =>
+        lockfile.hasOutdatedPatches(
+          os.tmpdir(),
+          pnpmMajor,
+          PnpmOptionsConfiguration.loadFromJsonObject(
+            { pnpmWorkspaceSettings: include ? { include } : undefined },
+            os.tmpdir()
+          )
+        );
+      expect(check(12)).toBe(true);
+      expect(check(12, { '@scope/config': ['patchedDependencies'] })).toBeUndefined();
+      expect(check(12, { './shared.yaml': '*' })).toBeUndefined();
+      expect(check(12, { './shared.yaml': ['catalog'] })).toBe(true);
+      // Earlier versions ignore the setting.
+      expect(check(11, { './shared.yaml': '*' })).toBe(true);
+    });
+  });
+
   describe(parsePnpmDependencyKey.name, () => {
     it('Does not support file:// specifiers', () => {
       const parsedSpecifier: DependencySpecifier | undefined = parsePnpmDependencyKey(

@@ -87,6 +87,8 @@ export async function writeFileAtomicallyAsync(file: string, contents: string): 
  * Returns whether it wrote the file.
  */
 export async function writeFileIfAbsentAsync(file: string, contents: string): Promise<boolean> {
+  // Staging a copy would fail in a read-only folder, even though an existing file needs no write.
+  if (await FileSystem.existsAsync(file)) return false;
   await FileSystem.ensureFolderAsync(path.dirname(file));
   const temporary: string = `${file}.${randomBytes(8).toString('hex')}.tmp`;
   await (await open(temporary, 'wx')).close();
@@ -254,12 +256,16 @@ export async function readProtectedPatchFilesAsync(
  * Restores the protected patch files that PNPM deleted while these mappings, as saved, still refer to them.
  * A generated patch refers to the committed file that Rush copies to the generated folder.
  * A file that still exists may contain newer edits, so it is kept.
+ *
+ * @param variants - If specified, a protected file that changed, which is kept, marks the lockfiles of the default
+ * variant and these variants for a patch refresh. PNPM 8 lockfiles cannot show their patches to be outdated.
  */
 export async function restoreProtectedPatchFilesAsync(
   tempFolder: string,
   committedFolder: string,
   protectedFiles: Record<string, string> | undefined,
-  patchedDependencies: Record<string, string> | undefined
+  patchedDependencies: Record<string, string> | undefined,
+  variants?: Iterable<string>
 ): Promise<void> {
   if (!protectedFiles) return;
   const generated: string = path.join(tempFolder, RushConstants.pnpmPatchesFolderName);
@@ -277,6 +283,9 @@ export async function restoreProtectedPatchFilesAsync(
       // A file that exists, including one created meanwhile, may contain newer edits.
       await writeFileIfAbsentAsync(file, contents);
     }
+  }
+  if (variants && (await haveProtectedPatchFilesChangedAsync(protectedFiles))) {
+    await markPnpmPatchRefreshPendingAsync(tempFolder, variants);
   }
 }
 
@@ -350,12 +359,17 @@ export async function discardUnpublishedPatchFilesAsync(
   return kept;
 }
 
-/** Reports the unpublished patch files that were edited after the interruption, which Rush kept. */
-export function reportKeptPatchFiles(terminal: ITerminal, committedFolder: string, kept: string[]): void {
+/** Reports the unpublished or removed patch files that were edited, which Rush kept. */
+export function reportKeptPatchFiles(
+  terminal: ITerminal,
+  committedFolder: string,
+  kept: string[],
+  when: string = 'after an interrupted "rush-pnpm" command'
+): void {
   if (kept.length) {
     terminal.writeWarningLine(
-      `Rush kept ${kept.map((name) => `"${name}"`).join(', ')} in ${committedFolder}, which changed after an ` +
-        'interrupted "rush-pnpm" command. No patch mapping refers to them. Delete them if they are not needed.'
+      `Rush kept ${kept.map((name) => `"${name}"`).join(', ')} in ${committedFolder}, which changed ${when}.` +
+        ' No patch mapping refers to them. Delete them if they are not needed.'
     );
   }
 }
@@ -419,22 +433,45 @@ export async function readPatchFilesAsync(folder: string): Promise<Record<string
   return files;
 }
 
+/**
+ * @param existing - The files that the folder had. A file that no longer has these contents was edited meanwhile,
+ * so it is kept.
+ * @returns The files that were kept because they were edited.
+ */
 export async function deletePatchFilesAsync(
   folder: string,
   before: Record<string, string> = {},
   after: Record<string, string> = {},
-  referenced?: ReadonlySet<string>
-): Promise<void> {
+  referenced?: ReadonlySet<string>,
+  existing?: Record<string, string>
+): Promise<string[]> {
+  const kept: string[] = [];
   for (const name of Object.keys(before)) {
     if (!Object.prototype.hasOwnProperty.call(after, name) && !referenced?.has(getPatchFileKey(name))) {
-      await FileSystem.deleteFileAsync(`${folder}/${name}`);
+      const file: string = `${folder}/${name}`;
+      if (existing) {
+        const contents: string | undefined = await tryReadFileAsync(file);
+        if (contents === undefined) continue;
+        if (contents !== (Object.hasOwn(existing, name) ? existing[name] : undefined)) {
+          kept.push(name);
+          continue;
+        }
+      }
+      await FileSystem.deleteFileAsync(file);
     }
   }
+  return kept;
+}
+
+function _throwPatchFileChanged(folder: string, name: string): never {
+  throw new Error(
+    `The patch files "${name}" changed in ${folder} while "rush-pnpm" was running. Run the command again.`
+  );
 }
 
 /**
- * @param existing - The files that the folder had. Others are only created, so that a file that another process
- * creates meanwhile is never replaced.
+ * @param existing - The files that the folder had. A file that no longer has these contents was edited meanwhile,
+ * and others are only created, so that an edit or a file that another process creates meanwhile is never replaced.
  */
 export async function writePatchFilesAsync(
   folder: string,
@@ -446,15 +483,19 @@ export async function writePatchFilesAsync(
     if (before[name] === contents) continue;
     const file: string = `${folder}/${name}`;
     if (!existing || Object.hasOwn(existing, name)) {
+      if (existing) {
+        // Check again just before replacing the file. Earlier steps can take long enough for an editor to save it.
+        const current: string | undefined = await tryReadFileAsync(file);
+        if (current === contents) continue;
+        if (current !== existing[name]) _throwPatchFileChanged(folder, name);
+      }
       // A mapping may refer to the committed file, which must never be left incomplete.
       await writeFileAtomicallyAsync(file, contents);
     } else if (
       !(await writeFileIfAbsentAsync(file, contents)) &&
       (await tryReadFileAsync(file)) !== contents
     ) {
-      throw new Error(
-        `The patch files "${name}" changed in ${folder} while "rush-pnpm" was running. Run the command again.`
-      );
+      _throwPatchFileChanged(folder, name);
     }
   }
 }
@@ -523,16 +564,19 @@ async function _restorePendingBuildsAsync(
 /**
  * A locked install reads the installed layout and copies the committed patches first, which an interrupted
  * command may have left unreadable, partially published or deleted.
+ *
+ * @returns Whether an interrupted command left its state, after which the installation can't be trusted.
  */
 export async function restorePendingBuildsBeforeInstallAsync(
   subspace: Subspace,
   options: PnpmOptionsConfiguration,
   patchedDependencies: Record<string, string> | undefined,
+  variants: Iterable<string>,
   terminal: ITerminal
-): Promise<void> {
+): Promise<boolean> {
   const folder: string = subspace.getSubspaceTempFolderPath();
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
-  if (!interrupted) return;
+  if (!interrupted) return false;
   await _restorePendingBuildsAsync(folder, interrupted, options);
   await _deleteGeneratedPatchFoldersAsync(path.join(folder, RushConstants.pnpmPatchesFolderName));
   const committedFolder: string = subspace.getSubspacePnpmPatchesFolderPath();
@@ -542,12 +586,15 @@ export async function restorePendingBuildsBeforeInstallAsync(
     getReferencedPatchFiles(folder, committedFolder, patchedDependencies)
   );
   reportKeptPatchFiles(terminal, committedFolder, kept);
+  // The install keeps a patch that PNPM rewrote.
   await restoreProtectedPatchFilesAsync(
     folder,
     committedFolder,
     interrupted.protectedPatchFiles,
-    patchedDependencies
+    patchedDependencies,
+    variants
   );
+  return true;
 }
 
 /** A locked install has regenerated the manifests and patches, but not PNPM's pending builds. */
