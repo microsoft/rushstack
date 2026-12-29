@@ -685,7 +685,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       pnpmMajor === 12 &&
       !!this.#directLinks &&
       (!!previousLayout?.isExternal || !!this.options.beforeInstallAsync);
-    const validateFrozenInstall: boolean = this.#isFrozenLockfileCandidate(this.options);
+    const validateFrozenInstall: boolean =
+      this.#isFrozenRushInstall() || this.#isFilteredLockfileCandidate(this.options);
     let validateBeforeInstallAsync: InstallValidator | undefined;
     if (recheckLockfileSettings || checkExternalStore || validateFrozenInstall) {
       const previousStoreIdentity: string | undefined =
@@ -950,19 +951,22 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     this.pushConfigurationArgs(installArgs, options, subspace, !!lockfile);
 
     let checkLockfile: (() => void) | undefined;
-    if (this.#isFrozenLockfileCandidate(options) && installArgs.includes('--frozen-lockfile')) {
+    if ((lockfile || this.#isFrozenRushInstall()) && installArgs.includes('--frozen-lockfile')) {
       // PNPM can reject a frozen lockfile that passes Rush's checks, for example after a settings change.
-      // Validate it, with all manifests visible, before Rush publishes the requested variant or removes
-      // the installed packages. The validation doesn't touch node_modules, so a retry must not recycle
-      // a reusable installation.
-      await runPnpmAsync([...installArgs, '--lockfile-only', '--ignore-scripts'], {
-        recycleOnRetry: false
-      });
+      // Even --lockfile-only probes the modules directory with a temporary file on PNPM 12. Keep that
+      // probe away from the timestamp Rush uses to skip an unchanged install after a refusal.
+      const filename: string = subspace.getTempShrinkwrapFilename();
+      const original: Buffer | undefined = lockfile
+        ? undefined
+        : await FileSystem.readFileToBufferAsync(filename);
+      await runPnpmAsync(
+        [...installArgs, '--lockfile-only', '--ignore-scripts', '--config.modules-dir=.rush-preflight'],
+        { recycleOnRetry: false }
+      );
       if (lockfile) {
         // PNPM can't check excluded workspace targets outside common/temp, so install only the
         // requested projects against the lock that was just validated.
         checkLockfile = () => {
-          const filename: string = subspace.getTempShrinkwrapFilename();
           if (
             PnpmShrinkwrapFile.loadFromFile(filename, { subspaceHasNoProjects: false })?.hash !==
             lockfile.hash
@@ -972,6 +976,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         };
         checkLockfile();
         installArgs.push('--ignore-manifest-check');
+      } else if (original) {
+        // --lockfile-only can reformat the file. The real frozen install must see the original input,
+        // or Rush can mistake the check's changes for install drift and discard the success flag.
+        await FileSystem.writeFileAsync(filename, original);
       }
     }
     if (this.rushConfiguration.isPnpm) {
@@ -1065,14 +1073,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     );
   }
 
-  #isFrozenLockfileCandidate(options: IInstallManagerOptions): boolean {
+  #isFrozenRushInstall(): boolean {
+    // Check the command, not the second (frozen) pass of a two-pass rush update.
+    const { allowShrinkwrapUpdates, onlyShrinkwrap, resolutionOnly } = this.options;
     return (
-      this.#isFilteredLockfileCandidate(options) ||
-      (this.rushConfiguration.isPnpm &&
-        !options.allowShrinkwrapUpdates &&
-        !options.onlyShrinkwrap &&
-        !options.resolutionOnly &&
-        !!this.rushConfiguration.experimentsConfiguration.configuration.usePnpmFrozenLockfileForRushInstall)
+      this.rushConfiguration.isPnpm &&
+      !allowShrinkwrapUpdates &&
+      !onlyShrinkwrap &&
+      !resolutionOnly &&
+      !!this.rushConfiguration.experimentsConfiguration.configuration.usePnpmFrozenLockfileForRushInstall
     );
   }
 
