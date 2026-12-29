@@ -424,6 +424,8 @@ function normalizePnpm12OverridePath(target: string, pnpmVersion: string): strin
 
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
 const realWorkspaceRoots: WeakMap<Subspace, string> = new WeakMap();
+// Importer keys are paths and package keys include a version, so this key can't collide with either.
+const CONFIG_DEPENDENCIES_INTEGRITY_KEY: string = 'configDependencies';
 
 export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public readonly shrinkwrapFileMajorVersion: number;
@@ -439,6 +441,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
   readonly #shrinkwrapJson: IPnpmShrinkwrapYaml;
   readonly #environmentLockfile: LockfileFileV9 | undefined;
+  readonly #environmentIntegrity: string | undefined;
   readonly #integrities: Map<string, Map<string, string>>;
   #pnpmfileConfiguration: PnpmfileConfiguration | undefined;
 
@@ -452,6 +455,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     this.hash = hash;
     this.#shrinkwrapJson = shrinkwrapJson;
     this.#environmentLockfile = environmentLockfile;
+    // Configuration dependencies can change how PNPM installs every importer.
+    this.#environmentIntegrity = environmentLockfile
+      ? `${CONFIG_DEPENDENCIES_INTEGRITY_KEY}:${crypto
+          .createHash('sha256')
+          .update(JSON.stringify(environmentLockfile))
+          .digest('base64')}:`
+      : undefined;
     cacheByLockfileHash.set(hash, this);
 
     // Normalize the data
@@ -1107,6 +1117,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           .digest('base64');
         const selfIntegrity: string = `${importerKey}:${sha256Digest}:`;
         resolvedIntegrityMap.set(importerKey, selfIntegrity);
+        if (this.#environmentIntegrity) {
+          resolvedIntegrityMap.set(CONFIG_DEPENDENCIES_INTEGRITY_KEY, this.#environmentIntegrity);
+        }
 
         const { dependencies, devDependencies, optionalDependencies } = importer;
 
