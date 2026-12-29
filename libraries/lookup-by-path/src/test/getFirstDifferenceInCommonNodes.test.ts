@@ -2,7 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import { getFirstDifferenceInCommonNodes } from '../getFirstDifferenceInCommonNodes';
-import type { IReadonlyPathTrieNode } from '../LookupByPath';
+import { LookupByPath, type IReadonlyPathTrieNode } from '../LookupByPath';
 
 describe(getFirstDifferenceInCommonNodes.name, () => {
   it('detects a changed file at the current node', () => {
@@ -44,6 +44,13 @@ describe(getFirstDifferenceInCommonNodes.name, () => {
         prefix
       })
     ).toBe(prefix);
+  });
+
+  it('returns an absolute path if the items have absolute paths', () => {
+    const first: IReadonlyPathTrieNode<number> = new LookupByPath([['/foo/bar', 1]]).tree;
+    const second: IReadonlyPathTrieNode<number> = new LookupByPath([['/foo/bar', 2]]).tree;
+
+    expect(getFirstDifferenceInCommonNodes({ first, second })).toBe('/foo/bar');
   });
 
   it('detects no changes when both nodes are identical', () => {

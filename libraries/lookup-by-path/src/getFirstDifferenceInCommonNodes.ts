@@ -52,10 +52,16 @@ export function getFirstDifferenceInCommonNodes<TItem extends {}>(
   return getFirstDifferenceInCommonNodesInternal({
     first,
     second,
-    prefix,
+    // The empty string is also the first segment of an absolute path, so use `undefined` for "no prefix"
+    prefix: prefix || undefined,
     delimiter,
     equals
   });
+}
+
+interface IInternalOptions<TItem extends {}>
+  extends Required<Omit<IGetFirstDifferenceInCommonNodesOptions<TItem>, 'prefix'>> {
+  prefix: string | undefined;
 }
 
 /**
@@ -69,7 +75,7 @@ export function getFirstDifferenceInCommonNodes<TItem extends {}>(
  * Separated out to avoid redundant parameter defaulting in the recursive calls.
  */
 function getFirstDifferenceInCommonNodesInternal<TItem extends {}>(
-  options: Required<IGetFirstDifferenceInCommonNodesOptions<TItem>>
+  options: IInternalOptions<TItem>
 ): string | undefined {
   const { first, second, prefix, delimiter, equals } = options;
 
@@ -78,7 +84,7 @@ function getFirstDifferenceInCommonNodesInternal<TItem extends {}>(
 
   if (firstItem !== undefined && secondItem !== undefined && !equals(firstItem, secondItem)) {
     // If this value was present in both tries with different values, return the prefix for this node.
-    return prefix;
+    return prefix ?? '';
   }
 
   const { children: firstChildren } = first;
@@ -99,7 +105,7 @@ function getFirstDifferenceInCommonNodesInternal<TItem extends {}>(
       });
 
       if (result !== undefined) {
-        return prefix ? `${prefix}${delimiter}${result}` : result;
+        return prefix === undefined ? result : `${prefix}${delimiter}${result}`;
       }
     }
   }

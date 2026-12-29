@@ -543,15 +543,23 @@ export class LookupByPath<TItem extends {}> implements IReadonlyLookupByPath<TIt
       root = this.#root;
     }
 
-    const stack: [string, IPathTrieNode<TItem>][] = [[query ?? '', root]];
+    // The empty string is also the first segment of an absolute path, so track separately
+    // whether the children of a node need a delimiter.
+    const stack: [string, IPathTrieNode<TItem>, boolean][] = [
+      [query ?? '', root, !!query && !query.endsWith(delimiter)]
+    ];
     while (stack.length > 0) {
-      const [prefix, node] = stack.pop()!;
+      const [prefix, node, needsDelimiter] = stack.pop()!;
       if (node.value !== undefined) {
         yield [prefix, node.value];
       }
       if (node.children) {
         for (const [segment, child] of node.children) {
-          stack.push([prefix ? `${prefix}${delimiter}${segment}` : segment, child]);
+          stack.push([
+            needsDelimiter ? `${prefix}${delimiter}${segment}` : `${prefix}${segment}`,
+            child,
+            true
+          ]);
         }
       }
     }
