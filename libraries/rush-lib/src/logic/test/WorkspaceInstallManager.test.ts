@@ -658,7 +658,7 @@ importers:
         const linkFlag: string = `${temp}/last-link.flag`;
         await JsonFile.saveAsync({}, linkFlag);
         const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const manager = createInstallManager(config, subspace, 'canary', {
+        const result: Promise<void> = createInstallManager(config, subspace, 'canary', {
           allowShrinkwrapUpdates: false,
           resolutionOnly,
           beforeInstallAsync: async () => {
@@ -676,14 +676,9 @@ importers:
               throw new Error('hook failed');
             }
           }
-        });
-        if (resolutionOnly) {
-          await manager.doInstallAsync();
-          expect(install).toHaveBeenCalledTimes(1);
-        } else {
-          await expect(manager.doInstallAsync()).rejects.toThrow('hook failed');
-          expect(install).not.toHaveBeenCalled();
-        }
+        }).doInstallAsync();
+        await (resolutionOnly ? result : expect(result).rejects.toThrow('hook failed'));
+        expect(install).toHaveBeenCalledTimes(resolutionOnly ? 1 : 0);
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
         expect(await FileSystem.existsAsync(flag.path)).toBe(false);
         expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
@@ -700,7 +695,7 @@ importers:
         const nestedFile = `${temp}/node_modules/.pnpm/foo@1.0.0/node_modules/foo/index.js`;
         await FileSystem.writeFileAsync(nestedFile, 'previous', { ensureFolderExists: true });
         jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const manager = createInstallManager(config, subspace, 'canary', {
+        const result: Promise<void> = createInstallManager(config, subspace, 'canary', {
           allowShrinkwrapUpdates: false,
           resolutionOnly: true,
           beforeInstallAsync: async () => {
@@ -709,12 +704,8 @@ importers:
               throw new Error('cache restore failed');
             }
           }
-        });
-        if (throws) {
-          await expect(manager.doInstallAsync()).rejects.toThrow('cache restore failed');
-        } else {
-          await manager.doInstallAsync();
-        }
+        }).doInstallAsync();
+        await (throws ? expect(result).rejects.toThrow('cache restore failed') : result);
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
         expect(await FileSystem.existsAsync(flag.path)).toBe(false);
         expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
@@ -980,13 +971,8 @@ importers:
             await writeManifestAsync(restoredLength);
           }
         }).doInstallAsync();
-        if (allowed) {
-          await result;
-          expect(install).toHaveBeenCalledTimes(1);
-        } else {
-          await expect(result).rejects.toThrow('virtualStoreDirMaxLength from 60 to 120');
-          expect(install).not.toHaveBeenCalled();
-        }
+        await (allowed ? result : expect(result).rejects.toThrow('virtualStoreDirMaxLength from 60 to 120'));
+        expect(install).toHaveBeenCalledTimes(allowed ? 1 : 0);
       }
     );
 
