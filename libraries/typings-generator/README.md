@@ -27,33 +27,32 @@ const typingsGenerator: TypingsGenerator = new TypingsGenerator({
 });
 
 // To run once before a compilation:
-await typingsGenerator.generateTypings();
+await typingsGenerator.generateTypingsAsync();
 
 // To start a watcher:
-await typingsGenerator.runWatcher();
+await typingsGenerator.runWatcherAsync();
 ```
 
 ```TypeScript
 import { TypingsGenerator } from '@rushstack/typings-generator';
 
-const assetTypingsGenerator: TypingsGenerator = new TypingsGenerator({
+const assetTypingsGenerator: TypingsGenerator<false> = new TypingsGenerator<false>({
   srcFolder: '/repo/package/src',
   generatedTsFolder: '/repo/package/temp/generated-typings',
   fileExtensions: ['.jpg'],
   parseAndGenerateTypings: (fileContents: false, filePath: string) => {
-    const parsedFile = parseFile(fileContents);
     const typings: string = 'declare const path: string;\nexport default path;';
     return typings;
   },
   // Don't read files at all
-  readFile: (filePath: string, relativePath: string) => false
+  readFile: (filePath: string, relativePath: string): false => false
 });
 
 // To run once before a compilation:
-await typingsGenerator.generateTypings();
+await assetTypingsGenerator.generateTypingsAsync();
 
 // To start a watcher:
-await typingsGenerator.runWatcher();
+await assetTypingsGenerator.runWatcherAsync();
 ```
 
 ## Options
@@ -67,17 +66,39 @@ This property is used as the source root folder for discovery of files for which
 This property specifies the folder in which `.d.ts` files should be dropped. It is recommended
 that this be a folder parallel to the source folder, specified in addition to the source folder in the
 [`rootDirs` `tsconfig.json` option](https://www.typescriptlang.org/docs/handbook/compiler-options.html).
-**The folder specified by this option is emptied when the utility is invoked.**
+The generator does not empty this folder. Output paths should be exclusively owned by their generator;
+multiple generators may share a folder when their output paths do not overlap.
+
+### `secondaryGeneratedTsFolders = [...]`
+
+Optionally emit the same declarations into additional folders while preserving the source-relative layout.
+Declaration maps, when enabled, are rooted independently for each folder.
+
+### `typingsFileSuffix = '...'`
+
+Optionally append a filename suffix before `.d.ts`, without changing the source-relative folder layout.
+The default is an empty string. With `typingsFileSuffix: '.sized'`, a real input `nested/diagram.svg`
+produces `nested/diagram.svg.sized.d.ts` in every configured generated typings folder.
+
+A separate generator can still emit `nested/diagram.svg.d.ts` for the ordinary URL import.
+This supports file-specific import variants such as `./nested/diagram.svg.sized` without virtual input
+filenames or wildcard module declarations. Reads and parser arguments still refer to the real source,
+and declaration maps point back to it. The suffix must not contain path separators or characters
+that are invalid in Windows filenames, including control characters. Unicode line separators U+2028
+and U+2029 are also rejected because they would break a declaration map's `sourceMappingURL` comment.
+This option does not change discovery, batch or watch behavior.
 
 ### `fileExtensions = [...]`
 
 This property enumerates the file extensions that should be handled.
 
-### `parseAndGenerateTypings = (fileContents: TFileContents, filePath: string, relativePath: string) => string | Promise<string>`
+### `parseAndGenerateTypings = (fileContents: TFileContents, filePath: string, relativePath: string) => string | IGeneratedTypings | undefined | Promise<string | IGeneratedTypings | undefined>`
 
 This property is used to specify the function that should be called on every file for which typings
 are being generated. In watch mode, this is called on every file creation and file update. It should
 return TypeScript declarations for the file it is called with.
+It can also return an `IGeneratedTypings` object containing `typingsData` and optional `declarationMappings`
+for declaration maps, or `undefined` to skip emission. Any of these results may be returned asynchronously.
 
 ### `readFile = (filePath: string, relativePath: string) => TFileContents | Promise<TFileContents>`
 
@@ -103,6 +124,19 @@ When `generateDeclarationMaps` is enabled, `getOutputFilePaths()` includes possi
 alongside declarations and additional outputs, for every configured output folder. A listed map may
 not exist if the parser did not provide declaration positions. The standalone watcher's unlink cleanup
 uses this enumeration to remove maps together with their declarations.
+
+## Batch and watch behavior
+
+`generateTypingsAsync()` discovers all matching inputs. Passing an empty array also performs a full scan;
+a nonempty array processes only the supplied paths, relative to `srcFolder`.
+Neither form infers removed inputs or deletes stale declarations.
+
+`runWatcherAsync()` owns a standalone watcher and removes enumerated outputs when it observes an unlink.
+Hosts that already own a watcher must handle removed inputs separately; invoking the batch method does
+not run the standalone unlink handler.
+
+A parser returning `undefined` skips emission and leaves existing declarations untouched. This is not
+a request to delete the input's outputs, and parsers that cache their own content should account for it.
 
 ## `StringValuesTypingsGenerator`
 

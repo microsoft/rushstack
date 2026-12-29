@@ -30,15 +30,20 @@ describe('TypingsGenerator declaration-map cleanup', () => {
     await FileSystem.deleteFolderAsync(OUTPUT_FOLDER);
   });
 
-  it.each([true, false])(
-    'removes maps with declarations on unlink (parser mappings=%s)',
-    async (withMappings) => {
+  it.each([
+    { withMappings: true, typingsFileSuffix: '' },
+    { withMappings: false, typingsFileSuffix: '' },
+    { withMappings: true, typingsFileSuffix: '.sized' }
+  ])(
+    'removes maps with declarations on unlink (parser mappings=$withMappings, suffix="$typingsFileSuffix")',
+    async ({ withMappings, typingsFileSuffix }) => {
       const folders: string[] = [`${OUTPUT_FOLDER}/primary`, `${OUTPUT_FOLDER}/secondary`];
       const generator: TypingsGenerator = new TypingsGenerator({
         srcFolder: SOURCE_FOLDER,
         generatedTsFolder: folders[0],
         secondaryGeneratedTsFolders: [folders[1]],
         fileExtensions: ['.asset'],
+        typingsFileSuffix,
         generateDeclarationMaps: true,
         parseAndGenerateTypings: () => ({
           typingsData: 'export {};',
@@ -49,7 +54,9 @@ describe('TypingsGenerator declaration-map cleanup', () => {
       });
       await generator.generateTypingsAsync([INPUT]);
       for (const folder of folders) {
-        await expect(FileSystem.existsAsync(`${folder}/${INPUT}.d.ts.map`)).resolves.toBe(withMappings);
+        await expect(FileSystem.existsAsync(`${folder}/${INPUT}${typingsFileSuffix}.d.ts.map`)).resolves.toBe(
+          withMappings
+        );
       }
 
       const watcher: chokidar.FSWatcher = new chokidar.FSWatcher();
@@ -67,8 +74,12 @@ describe('TypingsGenerator declaration-map cleanup', () => {
         const unlink = watcher.listeners('unlink')[0] as (input: string) => Promise<void>;
         await unlink(INPUT);
         for (const folder of folders) {
-          await expect(FileSystem.existsAsync(`${folder}/${INPUT}.d.ts`)).resolves.toBe(false);
-          await expect(FileSystem.existsAsync(`${folder}/${INPUT}.d.ts.map`)).resolves.toBe(false);
+          await expect(FileSystem.existsAsync(`${folder}/${INPUT}${typingsFileSuffix}.d.ts`)).resolves.toBe(
+            false
+          );
+          await expect(
+            FileSystem.existsAsync(`${folder}/${INPUT}${typingsFileSuffix}.d.ts.map`)
+          ).resolves.toBe(false);
         }
       } finally {
         const stopped: Promise<void> = expect(operation).rejects.toThrow('Test watcher stop');
