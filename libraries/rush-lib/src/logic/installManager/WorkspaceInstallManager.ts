@@ -179,7 +179,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (!this.#recoversInterruptedCommand) return;
     // Reading the installed layout parses PNPM's metadata, which an interrupted command may have left
     // incomplete. Copying and checking the configured patches reads files that PNPM may have deleted, and
-    // that an interrupted publication may have left partially written.
+    // that an interrupted publication may have left without their mappings.
     const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
     await restorePendingBuildsBeforeInstallAsync(
       subspace,

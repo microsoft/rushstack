@@ -721,19 +721,29 @@ importers:
         },
         journal
       );
+      // An interrupted write can leave its temporary file, which Rush keeps because another file can have its name.
       await FileSystem.writeFileAsync(`${committed}/y.patch.0123456789abcdef.tmp`, 'partial', {
         ensureFolderExists: true
       });
       await FileSystem.writeFileAsync(`${committed}/z.patch`, 'edited');
       jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        expect(await FileSystem.readFolderItemNamesAsync(`${temp}/patches`)).toEqual(['x.patch', 'z.patch']);
+        expect(await FileSystem.readFolderItemNamesAsync(`${temp}/patches`)).toEqual([
+          'x.patch',
+          'y.patch.0123456789abcdef.tmp',
+          'z.patch'
+        ]);
         expect(await FileSystem.readFileAsync(`${temp}/patches/x.patch`)).toBe('shared');
         throw new Error('installed');
       });
       await expect(createInstallManager(config, subspace, 'canary').doInstallAsync()).rejects.toThrow(
         'installed'
       );
-      expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual(['x.patch', 'z.patch']);
+      expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual([
+        'x.patch',
+        'y.patch.0123456789abcdef.tmp',
+        'z.patch'
+      ]);
+      expect(await FileSystem.readFileAsync(`${committed}/y.patch.0123456789abcdef.tmp`)).toBe('partial');
       expect(await FileSystem.existsAsync(journal)).toBe(false);
     });
 

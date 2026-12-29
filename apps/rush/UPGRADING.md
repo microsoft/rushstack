@@ -188,11 +188,12 @@ about those packages again; add the decisions manually only if Rush reports that
 If the process is interrupted before
 Rush saves the result, the next locked `rush-pnpm` command restores them using the saved patch files
 and mappings. A regular `rush install` or `rush update` also handles the interruption before it copies
-the committed patches and runs PNPM: it discards partially published patch files and patch subfolders that
-PNPM generated, restores deleted ones,
+the committed patches and runs PNPM: it discards patch files published without their mappings and patch
+subfolders that PNPM generated, restores deleted ones,
 and lets the next approval use the new installation's pending builds. Rush keeps and reports an unpublished
 patch file that changed after the interruption, or that an older Rush version did not record, instead of
-deleting it. `rush install --check-only`
+deleting it. An abrupt exit while writing a committed patch can leave a `.tmp` file beside it, which Rush
+does not delete because it cannot tell that file apart from an unrelated one. `rush install --check-only`
 leaves recovery pending, but the retry uses the inputs it regenerated, so it keeps settings changed in
 the meantime, such as a denied build. If an automatic install without the repository lock encounters a pending
 command, let that command finish and run `rush install` before retrying. If Rush cannot read

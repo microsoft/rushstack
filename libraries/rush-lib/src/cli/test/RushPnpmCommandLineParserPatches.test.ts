@@ -9,11 +9,7 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
-import {
-  getPatchFileHash,
-  isRushPnpmLockHeldByParent,
-  isTemporaryFileFor
-} from '../../logic/pnpm/RushPnpmSyncState';
+import { getPatchFileHash, isRushPnpmLockHeldByParent } from '../../logic/pnpm/RushPnpmSyncState';
 import { Utilities } from '../../utilities/Utilities';
 
 // How a process that this one starts sees the lock marker, with this process as its parent.
@@ -24,6 +20,11 @@ function isLockHeldForChild(environment: NodeJS.ProcessEnv, folder: string): boo
       owners.map(([pid, owned]) => [pid === process.pid ? process.ppid : pid, owned])
     )
   });
+}
+
+// Whether `name` has the name of a temporary file that Rush writes before publishing `target`.
+function isTemporaryFileFor(name: string, target: string): boolean {
+  return name.startsWith(target) && /^\.[0-9a-f]{16}\.tmp$/.test(name.slice(target.length));
 }
 
 function isTemporaryFileOf(file: string, target: string): boolean {
@@ -856,8 +857,9 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
         `${temp}/rush-pnpm-rollback.json`
       );
       await FileSystem.writeFileAsync(committed, edit ?? before ?? 'new', { ensureFolderExists: true });
-      // An interrupted atomic write leaves its temporary file.
-      await FileSystem.writeFileAsync(`${committed}.0123456789abcdef.tmp`, 'ne');
+      // An interrupted atomic write can leave its temporary file, but another file can have the same name.
+      const interruptedWrite = `${committed}.0123456789abcdef.tmp`;
+      await FileSystem.writeFileAsync(interruptedWrite, 'ne');
       // PNPM accepts any patch file name, including one that ends with ".tmp".
       await FileSystem.writeFileAsync(`${committed}.tmp`, 'other');
       if (mapped) {
@@ -884,7 +886,9 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
         };
         expect(workspace.patchedDependencies).toEqual(mapped ? mappings : undefined);
         expect(await FileSystem.existsAsync(`${temp}/patches/a.patch`)).toBe(kept);
-        expect(await getTemporaryFilesAsync(committed)).toEqual([]);
+        // Rush leaves it rather than delete a file that it cannot prove it created.
+        expect(await getTemporaryFilesAsync(committed)).toEqual([path.basename(interruptedWrite)]);
+        expect(await FileSystem.readFileAsync(interruptedWrite)).toBe('ne');
         expect(await FileSystem.readFileAsync(`${committed}.tmp`)).toBe('other');
       } finally {
         jest.restoreAllMocks();

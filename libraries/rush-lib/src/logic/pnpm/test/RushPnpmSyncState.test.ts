@@ -482,9 +482,10 @@ describe(discardUnpublishedPatchFilesAsync.name, () => {
     await FileSystem.deleteFolderAsync(TEMP_FOLDER);
   });
 
-  it('discards partial and unreferenced files, but keeps referenced and rewritten ones', async () => {
+  it('discards unreferenced files, but keeps referenced, rewritten and possibly unrelated ones', async () => {
     const names: string[] = [
       'added.patch',
+      // An interrupted write can leave its temporary file, but another file can have the same name.
       'added.patch.0123456789abcdef.tmp',
       // A mapping can refer to a file with any name.
       'added.patch.fedcba9876543210.tmp',
@@ -519,6 +520,7 @@ describe(discardUnpublishedPatchFilesAsync.name, () => {
     );
     expect(kept).toEqual(['edited.patch', 'unrecorded.patch']);
     expect((await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).sort()).toEqual([
+      'added.patch.0123456789abcdef.tmp',
       'added.patch.fedcba9876543210.tmp',
       'changed.patch',
       'edited.patch',

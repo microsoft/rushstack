@@ -67,13 +67,6 @@ export interface IRushPnpmRollback {
   ignoredBuiltDependencies?: string[];
 }
 
-const TEMPORARY_FILE_SUFFIX: RegExp = /^\.[0-9a-f]{16}\.tmp$/;
-
-/** Whether `name` is a temporary file that {@link writeFileAtomicallyAsync} created for `target`. */
-export function isTemporaryFileFor(name: string, target: string): boolean {
-  return name.startsWith(target) && TEMPORARY_FILE_SUFFIX.test(name.slice(target.length));
-}
-
 /** Readers see either the previous contents or the new contents, never a partial write. */
 export async function writeFileAtomicallyAsync(file: string, contents: string): Promise<void> {
   await FileSystem.ensureFolderAsync(path.dirname(file));
@@ -325,8 +318,12 @@ export function getPatchFileHash(contents: string): string {
 
 /**
  * Rush publishes committed patch files before the mappings that refer to them, and deletes files only afterward.
- * Discards the partial writes of an interrupted publication, and the added or removed files that no saved mapping
- * refers to. Rewritten files that existed before are kept, as are files edited since. Returns the edited files.
+ * Discards the added or removed files of an interrupted publication that no saved mapping refers to. Rewritten files
+ * that existed before are kept, as are files edited since. Returns the edited files.
+ *
+ * @remarks
+ * A process killed during a write can leave its temporary file beside the patch file. Rush keeps it, since a
+ * matching name does not prove that Rush created it.
  */
 export async function discardUnpublishedPatchFilesAsync(
   committedFolder: string,
@@ -336,19 +333,6 @@ export async function discardUnpublishedPatchFilesAsync(
   const kept: string[] = [];
   const changed: Set<string> = new Set(rollback.changedPatchFiles?.map(getPatchFileKey));
   for (const name of rollback.publishingPatchFiles ?? []) {
-    const parent: string = path.dirname(name);
-    const items: string[] = (await FileSystem.existsAsync(`${committedFolder}/${parent}`))
-      ? await FileSystem.readFolderItemNamesAsync(`${committedFolder}/${parent}`)
-      : [];
-    // An interrupted write leaves its temporary file. A mapping can refer to a file with any name.
-    const temporaryFiles: string[] = items
-      .filter((item) => isTemporaryFileFor(item, path.basename(name)))
-      .map((item) => path.join(parent, item));
-    for (const file of temporaryFiles) {
-      if (!referenced.has(getPatchFileKey(file))) {
-        await FileSystem.deleteFileAsync(`${committedFolder}/${file}`);
-      }
-    }
     const key: string = getPatchFileKey(name);
     if (!referenced.has(key) && !changed.has(key)) {
       const file: string = `${committedFolder}/${name}`;
