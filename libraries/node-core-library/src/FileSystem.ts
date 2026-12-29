@@ -1255,7 +1255,7 @@ export class FileSystem {
         force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
         preserveTimestamps: !!options.preserveTimestamps,
         filter: options.filter,
-        verbatimSymlinks: true
+        verbatimSymlinks: !options.dereferenceSymlinks
       });
     });
   }
@@ -1277,7 +1277,7 @@ export class FileSystem {
         force: options.alreadyExistsBehavior === AlreadyExistsBehavior.Overwrite,
         preserveTimestamps: !!options.preserveTimestamps,
         filter: options.filter,
-        verbatimSymlinks: true
+        verbatimSymlinks: !options.dereferenceSymlinks
       });
     });
   }
