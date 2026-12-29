@@ -1285,14 +1285,12 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   public async updateGlobalCatalogsAsync(
     catalogs: Record<string, Record<string, string>> | undefined
   ): Promise<void> {
+    // Like the build settings, edit a copy so that a failed or interrupted write cannot truncate the configuration.
+    await this.#saveBuildFileAsync({ ...this.#json, globalCatalogs: catalogs });
     // The "rush update" that follows "rush-pnpm up" runs in this process and must see the new catalogs
     this.#globalCatalogs = catalogs;
     this.#json.globalCatalogs = catalogs;
     invalidateProjectGraphByPnpmOptions.get(this)?.();
-    await JsonFile.saveAsync(this.#json, this.#getJsonFilenameOrThrow(), {
-      updateExistingFile: true,
-      ignoreUndefinedValues: true
-    });
   }
 
   /**

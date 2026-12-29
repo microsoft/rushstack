@@ -64,11 +64,13 @@ import {
   getPatchFileKey,
   getPnpmPatchRefreshFlag,
   getReferencedPatchFiles,
+  haveProtectedPatchFilesChangedAsync,
   type IRushPnpmRollback,
   markPnpmPatchRefreshPendingAsync,
   readPatchFilesAsync,
   readProtectedPatchFilesAsync,
   readRushPnpmRollbackAsync,
+  readWorkspaceCatalogsAsync,
   reportKeptPatchFiles,
   restoreProtectedPatchFilesAsync,
   restoreRushPnpmRollbackAsync,
@@ -120,6 +122,9 @@ const RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS: Set<string> = new Set([
   'patch-remove',
   'approve-builds'
 ]);
+function _isSyncedCommand(arg: string): boolean {
+  return RUSH_PNPM_CATALOG_COMMANDS.has(arg) || RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(arg);
+}
 const PNPM_OPTIONS_WITH_VALUE: Set<string> = new Set([
   '--filter',
   '-F',
@@ -148,6 +153,7 @@ function _getCommandIndex(args: readonly string[], pnpmVersion: string): number 
   let index: number = 0;
   let separated: boolean = false;
   let expectVersion: boolean = false;
+  let otherVersion: string | undefined;
   while (index < args.length) {
     const arg: string = args[index];
     if ((arg === 'pm' || arg === 'with') && parseInt(pnpmVersion, 10) < 11) {
@@ -176,17 +182,20 @@ function _getCommandIndex(args: readonly string[], pnpmVersion: string): number 
     } else if (expectVersion && !arg.startsWith('-')) {
       // PNPM parses options before the version of "with <version> <command>".
       expectVersion = false;
+      if (arg !== 'current' && arg !== pnpmVersion) otherVersion ??= arg;
       index++;
     } else if (!arg.startsWith('-')) {
+      // Another PNPM version can save its changes in settings that this version does not read.
+      if (otherVersion && _isSyncedCommand(arg)) {
+        throw new Error(
+          `Rush synchronizes "${arg}" only for PNPM ${pnpmVersion}; remove "with ${otherVersion}".`
+        );
+      }
       return index;
     } else {
       // A dispatcher can forward the verb even after "--". Only the unresolved suffix is
       // ambiguous: filter values and arguments of an already resolved command are not verbs.
-      const ambiguous: string | undefined = args
-        .slice(index)
-        .find(
-          (value) => RUSH_PNPM_CATALOG_COMMANDS.has(value) || RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(value)
-        );
+      const ambiguous: string | undefined = args.slice(index).find(_isSyncedCommand);
       if (ambiguous) {
         throw new Error(
           `Cannot determine how to synchronize "${ambiguous}"; put the command first: rush-pnpm ${ambiguous} ...`
@@ -659,10 +668,7 @@ export class RushPnpmCommandLineParser {
 
   /** Whether PNPM, or another process, changed a patch file that a mapping refers to outside the generated folder. */
   async #haveProtectedPatchFilesChangedAsync(): Promise<boolean> {
-    for (const [file, contents] of Object.entries(this.#rollback?.protectedPatchFiles ?? {})) {
-      if ((await tryReadFileAsync(file)) !== contents) return true;
-    }
-    return false;
+    return await haveProtectedPatchFilesChangedAsync(this.#rollback?.protectedPatchFiles);
   }
 
   /**
@@ -729,6 +735,10 @@ export class RushPnpmCommandLineParser {
         await this.#discardUnpublishedPatchFilesAsync(interrupted);
         // A direct mapping and a generated copy may share the same deleted committed patch.
         await this.#restoreProtectedPatchFilesAsync(interrupted.protectedPatchFiles);
+        // PNPM may have rewritten a protected patch, which the retry keeps, before Rush marked the lockfiles.
+        if (await haveProtectedPatchFilesChangedAsync(interrupted.protectedPatchFiles)) {
+          await markPnpmPatchRefreshPendingAsync(folder, this.#rushConfiguration.variants);
+        }
         // The save may have added or removed mappings and files before the journal was retired.
         // Use the committed state for both, including a retry that changes a patch back.
         interrupted.patchFiles =
@@ -769,7 +779,7 @@ export class RushPnpmCommandLineParser {
         `${folder}/${RushConstants.pnpmWorkspaceFileName}`
       );
       rollback.files[RushConstants.pnpmWorkspaceFileName] = originalWorkspace;
-      before = { catalogs: await _readCatalogsAsync(originalWorkspace) };
+      before = { catalogs: await readWorkspaceCatalogsAsync(originalWorkspace) };
     } else if (commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(commandName)) {
       if (commandName === 'approve-builds') {
         // Compare with the restored inputs, not answers left by an interrupted attempt.
@@ -857,7 +867,9 @@ export class RushPnpmCommandLineParser {
           try {
             await this.#revertUnsavedPatchFilesAsync();
             await this.#discardUnpublishedPatchFilesAsync(this.#rollback);
-            await restoreRushPnpmRollbackAsync(folder, this.#rollback);
+            // A catalog command's follow-up install records the settings that it regenerated.
+            const recorded: IRushPnpmRollback = (await readRushPnpmRollbackAsync(folder)) ?? this.#rollback;
+            await restoreRushPnpmRollbackAsync(folder, recorded);
             await this.#restoreProtectedPatchFilesAsync(this.#rollback.protectedPatchFiles);
             restored = true;
           } finally {
@@ -1511,7 +1523,12 @@ export class RushPnpmCommandLineParser {
         this.#unsavedPatchFiles = Object.fromEntries(
           publishing.flatMap((name) => (patchFiles?.[name] === undefined ? [] : [[name, patchFiles[name]]]))
         );
-        await writePatchFilesAsync(rushPnpmPatchesFolder, before?.patchFiles, patchFiles);
+        await writePatchFilesAsync(
+          rushPnpmPatchesFolder,
+          before?.patchFiles,
+          patchFiles,
+          this.#committedPatchFiles
+        );
         // Other settings may have been saved meanwhile. Reload them, and save without yielding.
         const latest: PnpmOptionsConfiguration = this.#loadLatestPnpmOptions(
           this.#getRequiredPnpmOptions(),
@@ -1580,7 +1597,7 @@ export class RushPnpmCommandLineParser {
           // The legacy "pnpmOptions" field in rush.json does not support catalogs
           break;
         }
-        const newGlobalCatalogs: PnpmCatalogs | undefined = await _readCatalogsAsync(
+        const newGlobalCatalogs: PnpmCatalogs | undefined = await readWorkspaceCatalogsAsync(
           await FileSystem.readFileAsync(`${subspaceTempFolder}/${RushConstants.pnpmWorkspaceFileName}`)
         );
         // Load other settings after the last asynchronous read, since they may have been saved meanwhile.
@@ -1979,22 +1996,4 @@ function _applyCatalogChanges(
     }
   }
   return Object.keys(result).length > 0 ? result : undefined;
-}
-
-interface IPnpmWorkspaceYamlCatalogs {
-  catalog?: Record<string, string>;
-  catalogs?: PnpmCatalogs;
-}
-
-/**
- * Rush writes "catalogs", but PNPM may add default catalog entries to the top-level "catalog" field.
- */
-async function _readCatalogsAsync(contents: string): Promise<PnpmCatalogs | undefined> {
-  const yaml: typeof import('js-yaml') = await import('js-yaml');
-  const { catalog, catalogs } = (yaml.load(contents) ?? {}) as IPnpmWorkspaceYamlCatalogs;
-  if (!catalog) {
-    return catalogs;
-  }
-
-  return { ...catalogs, default: { ...catalogs?.default, ...catalog } };
 }

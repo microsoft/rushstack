@@ -397,6 +397,34 @@ describe(PnpmOptionsConfiguration.name, () => {
 
       expect(reloadedConfig.globalCatalogs).toBeUndefined();
     });
+
+    it('keeps the file and the loaded catalogs when the save fails', async () => {
+      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-catalogs-failure.json`;
+      const catalogs = { default: { react: '^18.0.0' } };
+      await JsonFile.saveAsync({ globalCatalogs: catalogs }, testConfigPath, { ensureFolderExists: true });
+      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        testConfigPath,
+        fakeCommonTempFolder
+      );
+      const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync;
+      jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (filename, contents, options) => {
+        if (path.basename(filename).startsWith('.pnpm-config-')) {
+          throw new Error('ENOSPC');
+        }
+        return writeFileAsync(filename, contents, options);
+      });
+      try {
+        await expect(
+          pnpmConfiguration.updateGlobalCatalogsAsync({ default: { react: '^19.0.0' } })
+        ).rejects.toThrow('ENOSPC');
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      // A truncated file would prevent Rush from loading the configuration to recover.
+      expect((await JsonFile.loadAsync(testConfigPath)).globalCatalogs).toEqual(catalogs);
+      expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalCatalogs)).toEqual(catalogs);
+    });
   });
 
   describe('$schema handling', () => {

@@ -21,8 +21,9 @@ import type { ITerminal } from '@rushstack/terminal';
 import { FlagFile } from '../../api/FlagFile';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
-import { getEffectiveAllowBuilds } from './EffectivePnpmOptions';
+import { getEffectiveAllowBuilds, type PnpmCatalogs } from './EffectivePnpmOptions';
 import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
+import { PNPM_WORKSPACE_YAML_FORMAT } from './PnpmYamlCommon';
 
 /**
  * PNPM keeps the edit folders and state of `pnpm patch` here, under the subspace's node_modules.
@@ -286,6 +287,16 @@ export async function restoreProtectedPatchFilesAsync(
   }
 }
 
+/** Whether PNPM, or another process, changed a patch file that a mapping refers to outside the generated folder. */
+export async function haveProtectedPatchFilesChangedAsync(
+  protectedFiles: Record<string, string> | undefined
+): Promise<boolean> {
+  for (const [file, contents] of Object.entries(protectedFiles ?? {})) {
+    if ((await tryReadFileAsync(file)) !== contents) return true;
+  }
+  return false;
+}
+
 /** Identifies a patch file by its path relative to the generated or committed patches folder. */
 export function getPatchFileKey(name: string): string {
   const key: string = name.replace(/\\/g, '/');
@@ -383,10 +394,15 @@ export async function restoreRushPnpmRollbackAsync(
     const current: Record<string, string> | undefined = await readPatchFilesAsync(patches);
     await deletePatchFilesAsync(patches, current, rollback.patchFiles);
     await writePatchFilesAsync(patches, current, rollback.patchFiles);
-    // Rush generates only files, but PNPM can write patches to a subfolder, which an install cannot copy over.
-    for (const item of current ? await FileSystem.readFolderItemsAsync(patches) : []) {
-      if (item.isDirectory()) await FileSystem.deleteFolderAsync(`${patches}/${item.name}`);
-    }
+    await _deleteGeneratedPatchFoldersAsync(patches);
+  }
+}
+
+// Rush generates only files, but PNPM can write patches to a subfolder, which an install cannot copy over.
+async function _deleteGeneratedPatchFoldersAsync(folder: string): Promise<void> {
+  if (!(await FileSystem.existsAsync(folder))) return;
+  for (const item of await FileSystem.readFolderItemsAsync(folder)) {
+    if (item.isDirectory()) await FileSystem.deleteFolderAsync(`${folder}/${item.name}`);
   }
 }
 
@@ -432,15 +448,29 @@ export async function deletePatchFilesAsync(
   }
 }
 
+/**
+ * @param existing - The files that the folder had. Others are only created, so that a file that another process
+ * creates meanwhile is never replaced.
+ */
 export async function writePatchFilesAsync(
   folder: string,
   before: Record<string, string> = {},
-  after: Record<string, string> = {}
+  after: Record<string, string> = {},
+  existing?: Record<string, string>
 ): Promise<void> {
   for (const [name, contents] of Object.entries(after)) {
-    if (before[name] !== contents) {
+    if (before[name] === contents) continue;
+    const file: string = `${folder}/${name}`;
+    if (!existing || Object.hasOwn(existing, name)) {
       // A mapping may refer to the committed file, which must never be left incomplete.
-      await writeFileAtomicallyAsync(`${folder}/${name}`, contents);
+      await writeFileAtomicallyAsync(file, contents);
+    } else if (
+      !(await writeFileIfAbsentAsync(file, contents)) &&
+      (await tryReadFileAsync(file)) !== contents
+    ) {
+      throw new Error(
+        `The patch files "${name}" changed in ${folder} while "rush-pnpm" was running. Run the command again.`
+      );
     }
   }
 }
@@ -520,6 +550,7 @@ export async function restorePendingBuildsBeforeInstallAsync(
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
   if (!interrupted) return;
   await _restorePendingBuildsAsync(folder, interrupted, options);
+  await _deleteGeneratedPatchFoldersAsync(path.join(folder, RushConstants.pnpmPatchesFolderName));
   const committedFolder: string = subspace.getSubspacePnpmPatchesFolderPath();
   const kept: string[] = await discardUnpublishedPatchFilesAsync(
     committedFolder,
@@ -553,10 +584,13 @@ export async function recoverPendingBuildsBeforeInstallAsync(
  * for an interrupted command first, which must never restore its older inputs over the newer settings.
  *
  * @param generateAsync - Writes the inputs to the paths that it receives for their names.
+ * @param keepRecordedCatalogs - Records only the other settings, so that a retry of the catalog command whose
+ * follow-up install regenerates the inputs still synchronizes PNPM's catalog changes.
  */
 export async function publishRegeneratedInputsAsync(
   folder: string,
-  generateAsync: (getFilePath: (name: string) => string) => Promise<void>
+  generateAsync: (getFilePath: (name: string) => string) => Promise<void>,
+  keepRecordedCatalogs: boolean = false
 ): Promise<void> {
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
   const names: string[] = [RushConstants.pnpmWorkspaceFileName, FileConstants.PackageJson].filter(
@@ -569,12 +603,19 @@ export async function publishRegeneratedInputsAsync(
     if (!interrupted || !names.length) return;
     let changed: boolean = false;
     const staged: Map<string, string> = new Map();
+    const catalogs: string | undefined = keepRecordedCatalogs
+      ? interrupted.files[RushConstants.pnpmWorkspaceFileName]
+      : undefined;
     for (const name of names) {
       const contents: string | undefined = await tryReadFileAsync(getStagedFile(name));
       if (contents === undefined) continue;
       staged.set(name, contents);
-      if (interrupted.files[name] !== contents) {
-        interrupted.files[name] = contents;
+      const record: string =
+        catalogs !== undefined && name === RushConstants.pnpmWorkspaceFileName
+          ? await _withRecordedCatalogsAsync(contents, catalogs)
+          : contents;
+      if (interrupted.files[name] !== record) {
+        interrupted.files[name] = record;
         if (interrupted.absentFiles) {
           interrupted.absentFiles = interrupted.absentFiles.filter((file) => file !== name);
         }
@@ -593,6 +634,35 @@ export async function publishRegeneratedInputsAsync(
       await FileSystem.deleteFileAsync(getStagedFile(name));
     }
   }
+}
+
+interface IPnpmWorkspaceYamlCatalogs {
+  catalog?: Record<string, string>;
+  catalogs?: PnpmCatalogs;
+}
+
+/**
+ * Rush writes "catalogs", but PNPM may add default catalog entries to the top-level "catalog" field.
+ */
+export async function readWorkspaceCatalogsAsync(contents: string): Promise<PnpmCatalogs | undefined> {
+  const yaml: typeof import('js-yaml') = await import('js-yaml');
+  const { catalog, catalogs } = (yaml.load(contents) ?? {}) as IPnpmWorkspaceYamlCatalogs;
+  if (!catalog) {
+    return catalogs;
+  }
+
+  return { ...catalogs, default: { ...catalogs?.default, ...catalog } };
+}
+
+async function _withRecordedCatalogsAsync(regenerated: string, recorded: string): Promise<string> {
+  const yaml: typeof import('js-yaml') = await import('js-yaml');
+  const workspace: Record<string, unknown> = { ...(yaml.load(regenerated) as object) };
+  const { catalog, catalogs } = (yaml.load(recorded) ?? {}) as IPnpmWorkspaceYamlCatalogs;
+  delete workspace.catalog;
+  delete workspace.catalogs;
+  if (catalog) workspace.catalog = catalog;
+  if (catalogs) workspace.catalogs = catalogs;
+  return yaml.dump(workspace, PNPM_WORKSPACE_YAML_FORMAT);
 }
 
 // PNPM selects the exact key first, then a matching range, then the package-wide patch.

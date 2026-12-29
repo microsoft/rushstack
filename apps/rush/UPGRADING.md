@@ -173,19 +173,23 @@ selected subspace's configuration folder. If a subspace only inherits the common
 Rush now stops before running PNPM rather than applying changes it cannot save for that subspace.
 This also applies to commands such as `pm approve-builds`. If Rush cannot identify the command
 behind a prefix, put the command first, for example `rush-pnpm update --latest` instead of putting
-options between `pm` and `update`. The `upgrade` alias syncs catalog changes back to `pnpm-config.json`
+options between `pm` and `update`. Rush also stops these commands behind a `with <version>` prefix that
+selects another PNPM version, which can save changes where Rush does not read them; use `with current`.
+The `upgrade` alias syncs catalog changes back to `pnpm-config.json`
 just like `update` and `up`. Rush applies only the entries PNPM changed on top of the current
 `pnpm-config.json`, preserving unrelated edits, including edits saved while PNPM was running.
 Help and version requests do not copy stale patch, approval or catalog settings back to the configuration.
 
 If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
-Rush restores the generated inputs, including pending approvals. If PNPM itself fails during
+Rush restores the generated inputs, including pending approvals, but keeps settings that a failed follow-up
+install regenerated, such as a build denied in the meantime. If PNPM itself fails during
 `approve-builds`, Rush lists the decisions it discarded and restores the pending builds, so the retry asks
 about those packages again; add the decisions manually only if Rush reports that it could not restore them.
 If the process is interrupted before
 Rush saves the result, the next locked `rush-pnpm` command restores them using the saved patch files
 and mappings. A regular `rush install` or `rush update` also handles the interruption before it copies
-the committed patches and runs PNPM: it discards partially published patch files, restores deleted ones,
+the committed patches and runs PNPM: it discards partially published patch files and patch subfolders that
+PNPM generated, restores deleted ones,
 and lets the next approval use the new installation's pending builds. Rush keeps and reports an unpublished
 patch file that changed after the interruption, or that an older Rush version did not record, instead of
 deleting it. `rush install --check-only`
@@ -211,13 +215,14 @@ PNPM deletes such a file while Rush then refuses the change or the command fails
 Rush only restores missing files, and keeps patch files edited in the meantime. Restoring a file requires
 hard links; on a file system without them, Rush stops and asks you to restore the file, for example from Git.
 Rush saves the mappings on top of `pnpm-config.json` as it is when the patch files are written. If
-another edit changed the mapping of the same patch, or the committed patch file that Rush would replace,
+another edit changed the mapping of the same patch, or the committed patch file that Rush would replace or add,
 while PNPM was running, Rush stops without changing either; run the command again. This also applies
 when a commit only changes a patch's contents. `rush-pnpm patch-commit` does not support `--patches-dir`,
 because Rush saves patches in the subspace's `pnpm-patches` folder. Rush also checks where PNPM saved each
 new or changed patch, and stops if a setting from the environment, a configuration file or
 `pnpmWorkspaceSettings` made PNPM save it elsewhere or in a subfolder; remove the setting and run the command again. If PNPM
-rewrites a patch file that a mapping refers to directly, Rush refreshes the lockfile. On PNPM 10 and older, Rush does not edit
+rewrites a patch file that a mapping refers to directly, Rush refreshes the lockfile, also when retrying after an
+interruption. On PNPM 10 and older, Rush does not edit
 `unsupportedPackageJsonSettings`. It stops `patch-commit` and `patch-remove` if a mapping there would
 override the change; change the mapping there and run `rush update` instead.
 

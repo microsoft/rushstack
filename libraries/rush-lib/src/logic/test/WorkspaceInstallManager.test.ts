@@ -642,6 +642,32 @@ importers:
       }
     );
 
+    it('records the regenerated settings with the previous catalogs for the follow-up of a catalog command', async () => {
+      const { config, subspace } = await prepareVariantSwitchAsync('11.29.0');
+      const temp = subspace.getSubspaceTempFolderPath();
+      const journal = `${temp}/rush-pnpm-rollback.json`;
+      await JsonFile.saveAsync(
+        { files: { 'pnpm-workspace.yaml': 'catalog: { react: ^18.0.0 }\n' } },
+        journal
+      );
+      await createInstallManager(config, subspace, 'canary', {
+        checkOnly: true,
+        rushPnpmContext: 'follow-up'
+      }).doInstallAsync();
+      const yaml: typeof import('js-yaml') = await import('js-yaml');
+      const settings = yaml.load(await FileSystem.readFileAsync(`${temp}/pnpm-workspace.yaml`)) as Record<
+        string,
+        unknown
+      >;
+      delete settings.catalog;
+      delete settings.catalogs;
+      // A failed follow-up keeps settings saved meanwhile, and a retry still synchronizes the catalogs.
+      expect(yaml.load((await JsonFile.loadAsync(journal)).files['pnpm-workspace.yaml'])).toEqual({
+        ...settings,
+        catalog: { react: '^18.0.0' }
+      });
+    });
+
     it.each([
       ['11.29.0', ['consumer']],
       ['12.24.0', []]

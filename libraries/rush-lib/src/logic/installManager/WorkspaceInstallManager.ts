@@ -663,11 +663,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         onlyIfChanged: true
       });
     };
-    if (rushPnpmContext) {
-      // A rush-pnpm command owns its own record, and an unlocked install refuses to run with one.
+    if (rushPnpmContext === 'unlocked') {
+      // An unlocked install refuses to run with an interrupted command's record.
       await writeInputsAsync((name) => `${subspace.getSubspaceTempFolderPath()}/${name}`);
     } else {
-      await publishRegeneratedInputsAsync(subspace.getSubspaceTempFolderPath(), writeInputsAsync);
+      // A failed follow-up of a catalog command must not restore settings that were saved while PNPM ran.
+      await publishRegeneratedInputsAsync(
+        subspace.getSubspaceTempFolderPath(),
+        writeInputsAsync,
+        rushPnpmContext === 'follow-up'
+      );
     }
 
     if (shrinkwrapFile) {

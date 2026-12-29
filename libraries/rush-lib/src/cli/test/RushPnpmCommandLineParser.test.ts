@@ -16,7 +16,10 @@ import {
   setPhasedCommandEnvironment
 } from '../../logic/operations/PhasedCommandLock';
 import type { IOperationGraph } from '../../logic/operations/IOperationGraph';
-import { isRushPnpmLockHeldByParent } from '../../logic/pnpm/RushPnpmSyncState';
+import {
+  isRushPnpmLockHeldByParent,
+  publishRegeneratedInputsAsync
+} from '../../logic/pnpm/RushPnpmSyncState';
 import { Utilities, type IExecuteCommandOptions } from '../../utilities/Utilities';
 
 // How a process that this one starts sees the lock marker, with this process as its parent.
@@ -110,6 +113,33 @@ describe(RushPnpmCommandLineParser.name, () => {
     'recursive --dir=-C . update'
   ])('refuses to guess the command to synchronize in %s', async (command) => {
     await expect(validatePnpmArgsAsync(command.split(' '))).rejects.toThrow('put the command first');
+  });
+
+  it.each([
+    ['with 10.27.0 patch-commit edit', 'with 10.27.0'],
+    ['with --silent latest approve-builds --all', 'with latest'],
+    ['with 12 up', 'with 12']
+  ])(
+    'refuses %s, which another PNPM version can save where Rush does not read it',
+    async (command, prefix) => {
+      const rushConfiguration = { packageManagerToolVersion: '12.24.0' } as RushConfiguration;
+      await expect(
+        RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(command.split(' '), {
+          rushConfiguration,
+          terminal: new Terminal(new StringBufferTerminalProvider())
+        })
+      ).rejects.toThrow(`only for PNPM 12.24.0; remove "${prefix}"`);
+    }
+  );
+
+  it.each(['with current up', 'with 12.24.0 up', 'with 10.27.0 list'])('forwards %s', async (command) => {
+    const rushConfiguration = { packageManagerToolVersion: '12.24.0' } as RushConfiguration;
+    const args: string[] = command.split(' ');
+    await RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(args, {
+      rushConfiguration,
+      terminal: new Terminal(new StringBufferTerminalProvider())
+    });
+    expect(args).toEqual(command.split(' '));
   });
 
   it.each([
@@ -610,6 +640,48 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
       }
     }
   );
+
+  it('keeps settings that a failed catalog follow-up install regenerated, with the previous catalogs', async () => {
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'up');
+    const temp = parserOptions.rushConfiguration.commonTempFolder;
+    const workspace = `${temp}/pnpm-workspace.yaml`;
+    await FileSystem.writeFileAsync(workspace, 'catalog: { react: ^18.0.0 }\nallowBuilds: { a: true }\n');
+    // A denial was saved while PNPM was running, which the follow-up install regenerates.
+    const regenerated = 'catalog: { react: ^19.0.0 }\nallowBuilds: { a: false }\n';
+    const doRushUpdateAsync = jest.fn(async (): Promise<void> => {
+      await publishRegeneratedInputsAsync(
+        temp,
+        async (getFilePath) =>
+          await FileSystem.writeFileAsync(getFilePath('pnpm-workspace.yaml'), regenerated),
+        true
+      );
+      throw new Error('install failed');
+    });
+    const execute: jest.Mock = jest.fn(async () => {
+      await FileSystem.writeFileAsync(workspace, 'catalog: { react: ^19.0.0 }\nallowBuilds: { a: true }\n');
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync });
+      expect(process.exitCode).toBe(1);
+      const yaml: typeof import('js-yaml') = await import('js-yaml');
+      expect(yaml.load(await FileSystem.readFileAsync(workspace))).toEqual({
+        catalog: { react: '^18.0.0' },
+        allowBuilds: { a: false }
+      });
+      // The retry still refreshes the lockfile for the catalogs that the failed attempt saved.
+      doRushUpdateAsync.mockResolvedValue(undefined);
+      const retry = createParserForCommand(TEST_TEMP_FOLDER, 'up');
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...retry.parserOptions, doRushUpdateAsync });
+      expect(process.exitCode).toBe(0);
+      expect(doRushUpdateAsync).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
 
   it.each(['approve-builds --all', 'patch-commit edit'])(
     'restores generated state after %s fails to sync so that a retry completes it',

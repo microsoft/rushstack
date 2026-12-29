@@ -789,6 +789,44 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
   });
 
   it.each([
+    ['rewrote', 'V2', true],
+    ['did not change', 'V1', false]
+  ])(
+    'marks the lockfiles for a refresh when an interrupted command %s a direct patch',
+    async (name, contents, refresh) => {
+      await setPnpmVersionAsync('11.29.0');
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'list');
+      const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+      const committed = path.resolve(TEST_TEMP_FOLDER, 'common/pnpm-patches/a.patch');
+      const mappings = { a: '../pnpm-patches/a.patch' };
+      await JsonFile.saveAsync({ globalPatchedDependencies: mappings }, pnpmConfigFilename);
+      // PNPM rewrote the patch, but stopped before Rush marked the lockfiles.
+      await FileSystem.writeFileAsync(committed, contents, { ensureFolderExists: true });
+      await JsonFile.saveAsync(
+        {
+          files: { 'pnpm-workspace.yaml': JSON.stringify({ patchedDependencies: mappings }) },
+          patchFiles: {},
+          protectedPatchFiles: { [committed]: 'V1' }
+        },
+        `${temp}/rush-pnpm-rollback.json`
+      );
+      const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const originalExitCode = process.exitCode;
+      try {
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions);
+        expect(process.exitCode).toBe(0);
+        // The retry keeps the newer patch, so it must not mistake it for one that is already applied.
+        expect(await FileSystem.readFileAsync(committed)).toBe(contents);
+        expect(await FileSystem.existsAsync(`${temp}/.pnpm-patch-refresh.flag`)).toBe(refresh);
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it.each([
     { stage: 'new file before its mapping', before: undefined, mapped: false, kept: false },
     { stage: 'new file after its mapping', before: undefined, mapped: true, kept: true },
     { stage: 'new file after its direct mapping', before: undefined, mapped: true, kept: true, direct: true },

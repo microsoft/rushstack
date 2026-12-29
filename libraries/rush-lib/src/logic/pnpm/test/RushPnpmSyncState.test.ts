@@ -6,7 +6,9 @@ import * as path from 'node:path';
 import { symlink } from 'node:fs/promises';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
+import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
+import type { Subspace } from '../../../api/Subspace';
 import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import {
   checkPnpm10PatchRemovalAsync,
@@ -17,11 +19,13 @@ import {
   markRushPnpmLockOwner,
   publishRegeneratedInputsAsync,
   readProtectedPatchFilesAsync,
+  restorePendingBuildsBeforeInstallAsync,
   restoreProtectedPatchFilesAsync,
   setRushPnpmLockOwner,
   wereBuildDecisionsSaved,
   writeFileAtomicallyAsync,
-  writeFileIfAbsentAsync
+  writeFileIfAbsentAsync,
+  writePatchFilesAsync
 } from '../RushPnpmSyncState';
 
 const TEMP_FOLDER: string = `${__dirname}/temp/RushPnpmSyncState`;
@@ -256,6 +260,101 @@ describe(publishRegeneratedInputsAsync.name, () => {
       'pnpm-workspace.yaml',
       'rush-pnpm-rollback.json'
     ]);
+  });
+
+  it('keeps the recorded catalogs for the follow-up install of a catalog command', async () => {
+    const recorded: string = 'catalog: { react: ^18.0.0 }\nallowBuilds: { a: true }\n';
+    await JsonFile.saveAsync({ files: { 'pnpm-workspace.yaml': recorded } }, journal);
+    const regenerated: string = 'allowBuilds: { a: false }\ncatalogs: { default: { react: ^19.0.0 } }\n';
+    await publishRegeneratedInputsAsync(
+      TEMP_FOLDER,
+      async (getFilePath) => await FileSystem.writeFileAsync(getFilePath('pnpm-workspace.yaml'), regenerated),
+      true
+    );
+    expect(await FileSystem.readFileAsync(workspace)).toBe(regenerated);
+    // A failed follow-up restores the settings that were saved meanwhile, and a retry still updates the catalogs.
+    const yaml: typeof import('js-yaml') = await import('js-yaml');
+    expect(yaml.load((await JsonFile.loadAsync(journal)).files['pnpm-workspace.yaml'])).toEqual({
+      allowBuilds: { a: false },
+      catalog: { react: '^18.0.0' }
+    });
+  });
+});
+
+describe(writePatchFilesAsync.name, () => {
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  it('never replaces a new file that another process created meanwhile', async () => {
+    await FileSystem.writeFileAsync(`${TEMP_FOLDER}/changed.patch`, 'old');
+    const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
+    // An editor creates the file after Rush checked that it was missing.
+    jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (file, contents, options) => {
+      if (file.includes('added.patch.')) await writeFileAsync(`${TEMP_FOLDER}/added.patch`, 'USER');
+      await writeFileAsync(file, contents, options);
+    });
+    try {
+      await expect(
+        writePatchFilesAsync(
+          TEMP_FOLDER,
+          {},
+          { 'changed.patch': 'new', 'added.patch': 'RUSH' },
+          { 'changed.patch': 'old' }
+        )
+      ).rejects.toThrow(`"added.patch" changed in ${TEMP_FOLDER} while "rush-pnpm" was running`);
+    } finally {
+      jest.restoreAllMocks();
+    }
+    expect(await FileSystem.readFileAsync(`${TEMP_FOLDER}/added.patch`)).toBe('USER');
+    expect(await FileSystem.readFileAsync(`${TEMP_FOLDER}/changed.patch`)).toBe('new');
+    expect((await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).sort()).toEqual([
+      'added.patch',
+      'changed.patch'
+    ]);
+    // A file that already has the same contents is not a conflict.
+    await writePatchFilesAsync(TEMP_FOLDER, {}, { 'added.patch': 'USER' }, {});
+  });
+});
+
+describe(restorePendingBuildsBeforeInstallAsync.name, () => {
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  it('removes the patch subfolders that an interrupted command generated, which an install cannot copy', async () => {
+    const committed: string = `${TEMP_FOLDER}/pnpm-patches`;
+    await FileSystem.writeFileAsync(`${committed}/a.patch`, 'A', { ensureFolderExists: true });
+    await FileSystem.writeFileAsync(`${TEMP_FOLDER}/patches/a.patch`, 'A', { ensureFolderExists: true });
+    // For example, PNPM was interrupted after writing a patch for a "patches-dir" setting.
+    await FileSystem.writeFileAsync(`${TEMP_FOLDER}/patches/nested/b.patch`, 'B', {
+      ensureFolderExists: true
+    });
+    const record: IRushPnpmRollback = {
+      files: { 'pnpm-workspace.yaml': '' },
+      patchFiles: { 'a.patch': 'A' }
+    };
+    await JsonFile.saveAsync(record, `${TEMP_FOLDER}/rush-pnpm-rollback.json`);
+    const subspace: Subspace = {
+      getSubspaceTempFolderPath: () => TEMP_FOLDER,
+      getSubspacePnpmPatchesFolderPath: () => committed
+    } as unknown as Subspace;
+    await restorePendingBuildsBeforeInstallAsync(
+      subspace,
+      PnpmOptionsConfiguration.loadFromJsonObject({}, TEMP_FOLDER),
+      undefined,
+      new Terminal(new StringBufferTerminalProvider())
+    );
+    expect(await FileSystem.readFolderItemNamesAsync(`${TEMP_FOLDER}/patches`)).toEqual(['a.patch']);
+    expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual(['a.patch']);
   });
 });
 
