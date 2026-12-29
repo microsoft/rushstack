@@ -1841,38 +1841,50 @@ importers:
     });
 
     it.each([
-      ['link:../b', true],
-      ['link:../alias', true],
-      ['link:~/b', true],
-      ['link:../vendor/b', false]
-    ])('requires a workspace reference instead of %s to a Rush project', async (version, rejected) => {
-      const repoPath: string = `${tempFolderPath}/repo`;
-      const homeVariable: string = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
-      // PNPM expands "~/" from the home folder in the environment that Rush passes to it.
-      const fixture = await prepareFixtureRepoAsync({
-        environmentVariables: { [homeVariable]: { value: repoPath, override: true } }
-      });
-      await FileSystem.createSymbolicLinkJunctionAsync({
-        linkTargetPath: `${repoPath}/b`,
-        newLinkPath: `${repoPath}/alias`
-      });
-      await JsonFile.saveAsync(
-        { name: 'a', version: '1.0.0', dependencies: { b: version } },
-        `${fixture.projectsByName.get('a')!.projectFolder}/package.json`,
-        { updateExistingFile: true }
-      );
-      const configuration = RushConfiguration.loadFromConfigurationFile(fixture.rushJsonFile);
-      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      const result = createInstallManager(configuration).prepareCommonTempForTestAsync(
-        configuration.defaultSubspace
-      );
-      if (rejected) {
-        await expect(result).rejects.toBeInstanceOf(AlreadyReportedError);
-        expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
-      } else {
-        await expect(result).resolves.toBeDefined();
+      ['link:../b', undefined, true],
+      ['link:../alias', undefined, true],
+      ['link:~/b', undefined, true],
+      ['link:../vendor/b', undefined, false],
+      // PNPM resolves a catalog link from its workspace root, here common/temp/default.
+      ['catalog:', 'link:../../../b', true],
+      ['catalog:', 'link:~/b', true],
+      ['catalog:', 'link:../b', false]
+    ])(
+      'requires a workspace reference instead of %s (%s) to a Rush project',
+      async (version, catalogEntry, rejected) => {
+        const repoPath: string = `${tempFolderPath}/repo`;
+        const homeVariable: string = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+        // PNPM expands "~/" from the home folder in the environment that Rush passes to it.
+        const fixture = await prepareFixtureRepoAsync({
+          environmentVariables: { [homeVariable]: { value: repoPath, override: true } }
+        });
+        await FileSystem.createSymbolicLinkJunctionAsync({
+          linkTargetPath: `${repoPath}/b`,
+          newLinkPath: `${repoPath}/alias`
+        });
+        if (catalogEntry) {
+          await fixture.defaultSubspace.getPnpmOptions()!.updateGlobalCatalogsAsync({
+            default: { react: '^18.0.0', b: catalogEntry }
+          });
+        }
+        await JsonFile.saveAsync(
+          { name: 'a', version: '1.0.0', dependencies: { b: version } },
+          `${fixture.projectsByName.get('a')!.projectFolder}/package.json`,
+          { updateExistingFile: true }
+        );
+        const configuration = RushConfiguration.loadFromConfigurationFile(fixture.rushJsonFile);
+        const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        const result = createInstallManager(configuration).prepareCommonTempForTestAsync(
+          configuration.defaultSubspace
+        );
+        if (rejected) {
+          await expect(result).rejects.toBeInstanceOf(AlreadyReportedError);
+          expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
+        } else {
+          await expect(result).resolves.toBeDefined();
+        }
       }
-    });
+    );
 
     it.each(['npm_config_userconfig', 'npm_config_exclude_links_from_lockfile'])(
       'rejects unresolved %s before reading project settings without exposing the value',

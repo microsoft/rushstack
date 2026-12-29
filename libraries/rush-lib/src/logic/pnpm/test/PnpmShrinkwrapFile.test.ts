@@ -79,6 +79,23 @@ snapshots:
       expect(lockfile.getShrinkwrapHash(options)).not.toBe(load(workspace).getShrinkwrapHash(options));
     });
 
+    it('includes the configuration document in importer fingerprints', () => {
+      const importer: string = '../../apps/app';
+      const fingerprint = (text: string): Map<string, string> | undefined =>
+        load(text).getIntegrityForImporter(importer);
+      const withConfig = fingerprint(environment + workspace);
+      expect(fingerprint('\uFEFF' + (environment + workspace).replace(/\n/g, '\r\n'))).toEqual(withConfig);
+      expect(fingerprint(environment.replace('sha512-config', 'sha512-other') + workspace)).not.toEqual(
+        withConfig
+      );
+      // A single-document lockfile keeps its existing fingerprint.
+      const withoutConfig = fingerprint(workspace);
+      expect(withoutConfig?.has('configDependencies')).toBe(false);
+      expect(new Map([...withConfig!].filter(([key]) => key !== 'configDependencies'))).toEqual(
+        withoutConfig
+      );
+    });
+
     it('checks configuration package integrity even for a package also present in the workspace', () => {
       const { rushConfiguration } = getMockRushProject();
       const subspace: Subspace = rushConfiguration.defaultSubspace;

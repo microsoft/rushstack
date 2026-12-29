@@ -55,7 +55,8 @@ import {
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
-import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
+import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
+import { tryResolvePnpmCatalogReference } from '../pnpm/PnpmCatalogReference';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -243,10 +244,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Check inputs that can change without changing the dependency specifiers in package.json.
     const repoState: RepoStateFile = subspace.getRepoState();
     const catalogsHash: string | undefined = subspace.getPnpmCatalogsHash();
+    const catalogs: PnpmCatalogs | undefined = getEffectivePnpmCatalogs(subspace, this.rushConfiguration);
     // Variants share repo-state.json, but each has its own lockfile.
     const catalogsChanged: boolean =
-      repoState.pnpmCatalogsHash !== catalogsHash ||
-      !!shrinkwrapFile?.hasOutdatedCatalogs(getEffectivePnpmCatalogs(subspace, this.rushConfiguration));
+      repoState.pnpmCatalogsHash !== catalogsHash || !!shrinkwrapFile?.hasOutdatedCatalogs(catalogs);
     if (!repoState.isValid) {
       shrinkwrapWarnings.push(
         `The ${RushConstants.repoStateFilename} file is invalid. There may be a merge conflict marker in the file.`
@@ -347,18 +348,34 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         const dependencySpecifier: DependencySpecifier = DependencySpecifier.parseWithCache(name, version);
 
         // Rush's project graph only follows "workspace:" references to other Rush projects.
+        let link: string | undefined;
+        let linkFolder: string = rushProject.projectFolder;
         if (
           dependencySpecifier.specifierType === DependencySpecifierType.Directory &&
           version.startsWith('link:')
         ) {
+          link = version;
+        } else if (dependencySpecifier.specifierType === DependencySpecifierType.Catalog) {
+          // PNPM resolves a catalog link from its workspace root.
+          const catalogVersion: string | undefined = tryResolvePnpmCatalogReference(
+            name,
+            version,
+            catalogs
+          )?.resolvedVersion;
+          if (catalogVersion?.startsWith('link:')) {
+            link = catalogVersion;
+            linkFolder = commonTempFolder;
+          }
+        }
+        if (link) {
           // Like PNPM, expand "~/" from its home folder. Compare real paths, so an alias can't hide a project.
-          const declared: string = Path.convertToSlashes(version.slice('link:'.length)).replace(
+          const declared: string = Path.convertToSlashes(link.slice('link:'.length)).replace(
             /^\/+(?=[a-z]:|[~./])/i,
             ''
           );
           const target: string = declared.startsWith('~/')
             ? path.resolve((pnpmHomeFolder ??= getPnpmHomeFolder(this.rushConfiguration)), declared.slice(2))
-            : path.resolve(rushProject.projectFolder, declared);
+            : path.resolve(linkFolder, declared);
           projectsByRealFolder ??= new Map(
             this.rushConfiguration.projects.map((project) => [tryGetRealPath(project.projectFolder), project])
           );
@@ -372,8 +389,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             console.log(
               Colorize.red(
                 `"${rushProject.packageName}" links to the Rush project "${linkedProject.packageName}" ` +
-                  `(${version}). Use the "workspace:" protocol so that Rush can order builds and ` +
-                  'select dependent projects.'
+                  `(${link === version ? version : `${version} resolves to ${link}`}). Use the "workspace:" protocol ` +
+                  'so that Rush can order builds and select dependent projects.'
               )
             );
             throw new AlreadyReportedError();

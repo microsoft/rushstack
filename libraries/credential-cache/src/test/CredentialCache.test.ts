@@ -356,6 +356,46 @@ describe(CredentialCache.name, () => {
     });
   });
 
+  it('keeps a credential that was saved while waiting for the lock', async () => {
+    const credentialCache1: CredentialCache = await CredentialCache.initializeAsync({ supportEditing: true });
+    const credentialCache2Promise: Promise<CredentialCache> = CredentialCache.initializeAsync({
+      supportEditing: true
+    });
+    // Let the second instance get as far as waiting for the lock
+    await Async.sleepAsync(50);
+
+    credentialCache1.setCacheEntry('credential-1', { credential: 'value-1' });
+    await credentialCache1.saveIfModifiedAsync();
+    credentialCache1.dispose();
+
+    const credentialCache2: CredentialCache = await credentialCache2Promise;
+    credentialCache2.setCacheEntry('credential-2', { credential: 'value-2' });
+    await credentialCache2.saveIfModifiedAsync();
+    credentialCache2.dispose();
+
+    const credentialCache3: CredentialCache = await CredentialCache.initializeAsync({
+      supportEditing: false
+    });
+    expect(credentialCache3.tryGetCacheEntry('credential-1')?.credential).toEqual('value-1');
+    expect(credentialCache3.tryGetCacheEntry('credential-2')?.credential).toEqual('value-2');
+    credentialCache3.dispose();
+  });
+
+  it('releases the lock if the credentials file cannot be loaded', async () => {
+    const cacheFilePath: string = `${FAKE_RUSH_USER_FOLDER}/credentials.json`;
+    fakeFilesystem[cacheFilePath] = '{';
+    await expect(CredentialCache.initializeAsync({ supportEditing: true })).rejects.toThrow(
+      'the file is not valid JSON'
+    );
+
+    const lockfile: LockFile | undefined = LockFile.tryAcquire(
+      FAKE_RUSH_USER_FOLDER,
+      'credentials.json.lock'
+    );
+    expect(lockfile).toBeDefined();
+    lockfile?.release();
+  });
+
   it('does not allow interaction if already disposed', async () => {
     const credentialCache: CredentialCache = await CredentialCache.initializeAsync({ supportEditing: true });
     credentialCache.dispose();
