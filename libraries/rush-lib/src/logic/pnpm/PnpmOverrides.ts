@@ -409,6 +409,28 @@ export class PnpmOverrides {
     }
   }
 
+  /** The group PNPM installs this edge in, or undefined if it was removed. */
+  public getDependencyType(
+    { dependencyType }: PackageJsonDependency,
+    override: string | undefined
+  ): DependencyType | undefined {
+    if (override === '-' && semver.gte(this.#pnpmVersion, '9.12.0')) {
+      return undefined;
+    }
+    // PNPM 10.2 through 12.16 promotes non-range peer overrides even without autoInstallPeers.
+    if (
+      dependencyType === DependencyType.Peer &&
+      override !== undefined &&
+      semver.satisfies(this.#pnpmVersion, '>=10.2.0 <12.17.0') &&
+      !semver.validRange(override) &&
+      !override.includes('workspace:') &&
+      !override.includes('catalog:')
+    ) {
+      return DependencyType.Regular;
+    }
+    return dependencyType;
+  }
+
   public forProject(manifest: IPackageJson, catalogs: PnpmCatalogs | undefined): ResolvePnpmOverride {
     const pnpmVersion: string = this.#pnpmVersion;
     const isPnpm12: boolean = semver.gte(pnpmVersion, '12.0.0');
