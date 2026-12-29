@@ -27,17 +27,21 @@ the new field.
    The update reloads the saved settings, catalogs and project manifests, including those of
    injected dependencies from other subspaces. After PNPM runs, the next daemon build discards
    previous incremental results even if the policy is unchanged, since PNPM can rebuild pending packages.
-   Rush records only what PNPM changed, so an unrelated approval does not restore packages
-   you removed from `globalAllowBuilds`. Run `rush update` to apply new denials before approving
-   other builds. On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules
-   to `globalAllowBuilds`, remove `permissions` and run `rush update` before using `approve-builds`.
-   If PNPM adds `packageExtensions`, Rush reports the new entries even if the build fails. On success
-   Rush saves the decisions but stops before the update would overwrite those entries. Merge them into
-   `globalPackageExtensions` in the subspace's `pnpm-config.json`, then run `rush update`.
+   Run `rush update` after removing approvals or adding denials. Rush refuses to start PNPM if
+   generated files still grant a removed approval or lack a current denial. PNPM can rebuild a
+   previously approved package without prompting. On PNPM 12.11 and newer, manage `permissions`
+   manually or migrate the build rules to `globalAllowBuilds`, remove `permissions` and run
+   `rush update` before using `approve-builds`.
+   PNPM 12.30 and newer can add optional Node peers for builds targeting different Node versions.
+   Rush reports these changes even if the build or save fails. On success Rush saves the decisions
+   but stops before the update would overwrite the generated settings. Merge the reported extensions
+   into `globalPackageExtensions` and, if reported, set `projectScopedOptionalPeers: true` in
+   `pnpmWorkspaceSettings` in the subspace's `pnpm-config.json`, then run `rush update`.
    Rush checks the effective build policy on disk under the lock before starting PNPM and again before
    saving. If you change it while PNPM waits for answers, Rush stops instead of overwriting your changes.
-   With PNPM 10.x and the
-   legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
+   On PNPM 10.x, keep approval and denial selectors disjoint: for example, `"pkg": false` does not
+   override `"pkg@1.2.3": true`. Rush rejects these conflicts rather than saving an ineffective denial.
+   With the legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
    `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`. Saving denials requires `useWorkspaces`
    and PNPM 10.6 or newer. Otherwise Rush keeps saved approvals, reports the unsaved denials and
    exits nonzero without running `rush update`. PNPM 10 does not build a package that is
