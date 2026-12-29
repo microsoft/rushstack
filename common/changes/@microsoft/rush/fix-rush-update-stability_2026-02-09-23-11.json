@@ -9,6 +9,11 @@
       "packageName": "@microsoft/rush",
       "comment": "Allow pnpm `link:` dependencies on folders that are not Rush projects. Rush does not track the linked files as build inputs; if a build depends on them, list them in the `dependsOnAdditionalFiles` setting of `rush-project.json`.",
       "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Read pnpm lockfiles that include a configuration dependency document. A change to that document changes every project's dependency fingerprint, so Rush rebuilds projects instead of reusing their cached outputs.",
+      "type": "patch"
     }
   ],
   "packageName": "@microsoft/rush"

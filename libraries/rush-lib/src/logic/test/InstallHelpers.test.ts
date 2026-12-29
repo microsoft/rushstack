@@ -916,6 +916,25 @@ describe(InstallHelpers.name, () => {
       }
     );
 
+    it.each([
+      ['10.26.0', 'probe@1.2.3', 'probe'],
+      ['10.27.0', '@scope/probe', '@scope/probe@1.2.3 || 2.0.0'],
+      ['10.34.9', 'probe@file:../../probe.tgz', 'probe']
+    ])('rejects overlapping globalAllowBuilds on PNPM %s: %s and %s', (version, approved, denied) => {
+      expect(() =>
+        resolveWithBuildSettings(version, { globalAllowBuilds: { [denied]: false, [approved]: true } })
+      ).toThrow(`"${approved}" conflicts with "${denied}"`);
+    });
+
+    it.each(['10.27.0', '11.29.0', '12.24.0'])('preserves compatible version rules on PNPM %s', (version) => {
+      const globalAllowBuilds = {
+        [version === '10.27.0' ? 'probe@2.0.0' : 'probe']: true,
+        'probe@1.2.3': false
+      };
+      const { resolved } = resolveWithBuildSettings(version, { globalAllowBuilds });
+      expect(resolved.workspaceFile.allowBuilds).toEqual(globalAllowBuilds);
+    });
+
     it('rejects allowing a package that ignoredBuiltDependencies ignores for PNPM 10.26 and newer', () => {
       // PNPM 10 does not report the conflict itself: it lists the package in both onlyBuiltDependencies
       // and ignoredBuiltDependencies

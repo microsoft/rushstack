@@ -92,7 +92,7 @@ import {
   type IBuildDecisions,
   getStringArray,
   getNeverBuiltDependenciesConflictMessage,
-  getUnsavedDecisionsAdvice,
+  getUnsavedDecisionsError,
   getRestoredDecisionsWarning,
   getUnrestoredDecisionsWarning,
   getNewBuildDecisions,
@@ -107,7 +107,7 @@ import {
   checkInstalledBuildPolicy,
   checkCanApproveBuildsAsync,
   EMPTY_BUILD_POLICY_SNAPSHOT,
-  getPackageExtensionsAdvice,
+  getChangedPackageExtensionsAdvice,
   readUnsavedDecisionsAsync
 } from './RushPnpmApproveBuildsUtilities';
 
@@ -1681,10 +1681,6 @@ export class RushPnpmCommandLineParser {
     const baseline: IBuildPolicySnapshot = this.#approveBuildsBaseline ?? EMPTY_BUILD_POLICY_SNAPSHOT;
     const snapshot: IBuildPolicySnapshot = await readBuildPolicySnapshotAsync(subspaceTempFolder);
     const decisions: IBuildDecisions = getNewBuildDecisions(baseline, snapshot, ignoredByWorkspaceSettings);
-    const extensionAdvice: string | undefined = getPackageExtensionsAdvice(baseline, snapshot, pnpmOptions);
-    if (!extensionAdvice && decisions.approved.length === 0 && decisions.denied.length === 0) {
-      return;
-    }
     const configFilename: string = RushConstants.pnpmConfigFilename;
 
     if (!settings.includes('globalAllowBuilds')) {
@@ -1715,14 +1711,10 @@ export class RushPnpmCommandLineParser {
       }
 
       // The two lists are saved separately. Until the first write succeeds, neither group is persisted.
-      const pendingDenials: string[] = denials.map((packageName) => `"${packageName}": false`);
       let isChanged: boolean = false;
       if (approvals.length > 0) {
-        await this.#saveDecisionsAsync(
-          pnpmOptions,
-          settings,
-          [...approvals.map((packageName) => `"${packageName}": true`), ...pendingDenials],
-          () => pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...currentOnly, ...approvals])
+        await this.#saveDecisionsAsync(pnpmOptions, settings, { approved: approvals, denied: denials }, () =>
+          pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...currentOnly, ...approvals])
         );
         isChanged = true;
       }
@@ -1730,7 +1722,7 @@ export class RushPnpmCommandLineParser {
         // "globalNeverBuiltDependencies" cannot be combined with "globalOnlyBuiltDependencies" in PNPM 10.
         // The install decides whether the settings apply, and it uses the setting of the whole repository.
         if (settings.includes('ignoredBuiltDependencies')) {
-          await this.#saveDecisionsAsync(pnpmOptions, settings, pendingDenials, () =>
+          await this.#saveDecisionsAsync(pnpmOptions, settings, { approved: [], denied: denials }, () =>
             pnpmOptions._addIgnoredBuiltDependenciesAsync(denials)
           );
           isChanged = true;
@@ -1761,6 +1753,12 @@ export class RushPnpmCommandLineParser {
 
     // PNPM 11+ and PNPM 10.26+ without the legacy lists use allowBuilds in pnpm-workspace.yaml
     const workspaceYamlFilename: string = `${subspaceTempFolder}/${RushConstants.pnpmWorkspaceFileName}`;
+    const extensionAdvice: string | undefined = getChangedPackageExtensionsAdvice(
+      baseline,
+      snapshot,
+      this.#subspace,
+      this.#terminal
+    );
 
     // PNPM 11+ ignores the legacy lists in pnpm-config.json, so Rush installed them as allowBuilds entries
     // and PNPM approved against those. Saving allowBuilds replaces the lists.
@@ -1772,10 +1770,12 @@ export class RushPnpmCommandLineParser {
       decisions,
       currentAllowBuilds,
       ignoredByWorkspaceSettings,
-      this.#terminal
+      this.#terminal,
+      { extensionAdvice, isPnpm10: semver.lt(this.#rushConfiguration.packageManagerToolVersion, '11.0.0') }
     );
 
-    if (newDecisions.length > 0) {
+    const hasDecisions: boolean = newDecisions.approved.length > 0 || newDecisions.denied.length > 0;
+    if (hasDecisions) {
       if (this.#rollback) {
         // A stop after the save must not restore the pending list of a decision that is already saved.
         await this.#saveRollbackAsync({
@@ -1787,20 +1787,24 @@ export class RushPnpmCommandLineParser {
           )
         });
       }
-      await this.#saveDecisionsAsync(pnpmOptions, settings, newDecisions, () =>
-        pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds)
+      await this.#saveDecisionsAsync(
+        pnpmOptions,
+        settings,
+        newDecisions,
+        () => pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds),
+        extensionAdvice
       );
     }
 
     if (extensionAdvice) {
       // The saved decisions retire the rollback, which keeps PNPM's files for the user to compare.
-      if (newDecisions.length > 0) await this.#retireRollbackAsync();
+      if (hasDecisions) await this.#retireRollbackAsync();
       throw new Error(
-        (newDecisions.length > 0 ? 'Rush saved the build decisions.  ' : '') +
+        (hasDecisions ? 'Rush saved the build decisions.  ' : '') +
           `Rush stopped before regenerating ${RushConstants.pnpmWorkspaceFileName}.  ${extensionAdvice}`
       );
     }
-    if (newDecisions.length === 0) {
+    if (!hasDecisions) {
       return;
     }
 
@@ -1828,8 +1832,9 @@ export class RushPnpmCommandLineParser {
   async #saveDecisionsAsync(
     pnpmOptions: PnpmOptionsConfiguration,
     settings: readonly PnpmBuildSetting[],
-    decisions: readonly string[],
-    saveAsync: () => Promise<void>
+    decisions: IBuildDecisions,
+    saveAsync: () => Promise<void>,
+    extensionAdvice?: string
   ): Promise<void> {
     try {
       checkCanSaveDecisions(pnpmOptions, settings, {
@@ -1839,9 +1844,7 @@ export class RushPnpmCommandLineParser {
       });
       await saveAsync();
     } catch (e) {
-      throw new Error(
-        `Rush did not save the decisions of PNPM: ${(e as Error).message}  ${getUnsavedDecisionsAdvice(decisions)}`
-      );
+      throw getUnsavedDecisionsError(e as Error, decisions, this.#subspace, this.#terminal, extensionAdvice);
     }
   }
 

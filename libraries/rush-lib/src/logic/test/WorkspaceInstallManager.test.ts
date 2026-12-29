@@ -969,7 +969,7 @@ importers:
         const linkFlag: string = `${temp}/last-link.flag`;
         await JsonFile.saveAsync({}, linkFlag);
         const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const manager = createInstallManager(config, subspace, 'canary', {
+        const result: Promise<void> = createInstallManager(config, subspace, 'canary', {
           allowShrinkwrapUpdates: false,
           resolutionOnly,
           beforeInstallAsync: async () => {
@@ -987,14 +987,9 @@ importers:
               throw new Error('hook failed');
             }
           }
-        });
-        if (resolutionOnly) {
-          await manager.doInstallAsync();
-          expect(install).toHaveBeenCalledTimes(1);
-        } else {
-          await expect(manager.doInstallAsync()).rejects.toThrow('hook failed');
-          expect(install).not.toHaveBeenCalled();
-        }
+        }).doInstallAsync();
+        await (resolutionOnly ? result : expect(result).rejects.toThrow('hook failed'));
+        expect(install).toHaveBeenCalledTimes(resolutionOnly ? 1 : 0);
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
         expect(await FileSystem.existsAsync(flag.path)).toBe(false);
         expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
@@ -1011,7 +1006,7 @@ importers:
         const nestedFile = `${temp}/node_modules/.pnpm/foo@1.0.0/node_modules/foo/index.js`;
         await FileSystem.writeFileAsync(nestedFile, 'previous', { ensureFolderExists: true });
         jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-        const manager = createInstallManager(config, subspace, 'canary', {
+        const result: Promise<void> = createInstallManager(config, subspace, 'canary', {
           allowShrinkwrapUpdates: false,
           resolutionOnly: true,
           beforeInstallAsync: async () => {
@@ -1020,12 +1015,8 @@ importers:
               throw new Error('cache restore failed');
             }
           }
-        });
-        if (throws) {
-          await expect(manager.doInstallAsync()).rejects.toThrow('cache restore failed');
-        } else {
-          await manager.doInstallAsync();
-        }
+        }).doInstallAsync();
+        await (throws ? expect(result).rejects.toThrow('cache restore failed') : result);
         expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
         expect(await FileSystem.existsAsync(flag.path)).toBe(false);
         expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
@@ -1291,13 +1282,8 @@ importers:
             await writeManifestAsync(restoredLength);
           }
         }).doInstallAsync();
-        if (allowed) {
-          await result;
-          expect(install).toHaveBeenCalledTimes(1);
-        } else {
-          await expect(result).rejects.toThrow('virtualStoreDirMaxLength from 60 to 120');
-          expect(install).not.toHaveBeenCalled();
-        }
+        await (allowed ? result : expect(result).rejects.toThrow('virtualStoreDirMaxLength from 60 to 120'));
+        expect(install).toHaveBeenCalledTimes(allowed ? 1 : 0);
       }
     );
 
@@ -1370,13 +1356,10 @@ importers:
       expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
       expect(await FileSystem.readFileAsync(fingerprint)).toBe('default dependencies');
       expect(await JsonFile.loadAsync(syncFile)).toEqual({ version: 'previous' });
-      expect(await FileSystem.existsAsync(`${subspace.getSubspaceTempFolderPath()}/last-link.flag`)).toBe(
-        false
-      );
+      const temp: string = subspace.getSubspaceTempFolderPath();
+      expect(await FileSystem.existsAsync(`${temp}/last-link.flag`)).toBe(false);
       expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-      expect(await FileSystem.existsAsync(`${subspace.getSubspaceTempFolderPath()}/last-install.flag`)).toBe(
-        false
-      );
+      expect(await FileSystem.existsAsync(`${temp}/last-install.flag`)).toBe(false);
     });
 
     it.each(['success', 'failure'])(
@@ -1404,11 +1387,7 @@ importers:
           allowShrinkwrapUpdates: false,
           resolutionOnly: true
         }).doInstallAsync();
-        if (outcome === 'failure') {
-          await expect(resolution).rejects.toThrow('resolution failed');
-        } else {
-          await resolution;
-        }
+        await (outcome === 'failure' ? expect(resolution).rejects.toThrow('resolution failed') : resolution);
         expect(await FileSystem.readFileAsync(wanted)).toBe('wanted');
         expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
         expect(await FileSystem.readFileAsync(pnpmfileSettings)).toBe('{ "installed": "default" }');
@@ -1417,33 +1396,42 @@ importers:
       }
     );
 
-    it('does not restore success flags when the diagnostic lockfile cannot be rolled back', async () => {
-      const { config, subspace, flag } = await prepareVariantSwitchAsync('10.27.0');
-      const wanted: string = subspace.getTempShrinkwrapFilename();
-      const linkFlag: string = `${subspace.getSubspaceTempFolderPath()}/last-link.flag`;
-      await JsonFile.saveAsync({}, linkFlag);
-      const resolution = createInstallManager(config, subspace, 'canary', {
-        allowShrinkwrapUpdates: false,
-        resolutionOnly: true,
-        beforeInstallAsync: async () => {
-          // A directory at the destination prevents rollback on Windows and POSIX.
-          await FileSystem.deleteFileAsync(wanted);
-          await FileSystem.ensureFolderAsync(wanted);
-          throw new Error('hook failed');
-        }
-      });
-      await expect(resolution.doInstallAsync()).rejects.toThrow();
-      expect(await FileSystem.existsAsync(flag.path)).toBe(false);
-      expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
-      await FileSystem.deleteFolderAsync(wanted);
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-      await createInstallManager(config, subspace, 'canary', {
-        allowShrinkwrapUpdates: false
-      }).doInstallAsync();
-      expect(install).toHaveBeenCalledTimes(1);
-      expect(await FileSystem.existsAsync(flag.path)).toBe(true);
-      expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
-    });
+    it.each(['failed', 'succeeded'])(
+      'reports an incomplete rollback without restoring success flags after the hook %s',
+      async (outcome) => {
+        const { config, subspace, flag } = await prepareVariantSwitchAsync('10.27.0');
+        const wanted: string = subspace.getTempShrinkwrapFilename();
+        const linkFlag: string = `${subspace.getSubspaceTempFolderPath()}/last-link.flag`;
+        await JsonFile.saveAsync({}, linkFlag);
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+        const resolution: Promise<void> = createInstallManager(config, subspace, 'canary', {
+          allowShrinkwrapUpdates: false,
+          resolutionOnly: true,
+          terminal: new Terminal(terminalProvider),
+          beforeInstallAsync: async () => {
+            // A directory at the destination prevents rollback on Windows and POSIX.
+            await FileSystem.deleteFileAsync(wanted);
+            await FileSystem.ensureFolderAsync(wanted);
+            if (outcome === 'failed') {
+              throw new Error('hook failed');
+            }
+          }
+        }).doInstallAsync();
+        await expect(resolution).rejects.toThrow(outcome === 'failed' ? 'hook failed' : AlreadyReportedError);
+        expect(terminalProvider.getErrorOutput()).toContain(path.resolve(wanted));
+        expect(terminalProvider.getErrorOutput()).toContain('Run "rush install --purge"');
+        expect(await FileSystem.existsAsync(flag.path)).toBe(false);
+        expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
+        await FileSystem.deleteFolderAsync(wanted);
+        await createInstallManager(config, subspace, 'canary', {
+          allowShrinkwrapUpdates: false
+        }).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(outcome === 'failed' ? 1 : 2);
+        expect(await FileSystem.existsAsync(flag.path)).toBe(true);
+        expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
+      }
+    );
 
     it.each(['before', 'during'])(
       'preserves the installed variant and lockfiles when writes are disabled %s the full update hook',
@@ -2164,38 +2152,50 @@ importers:
     });
 
     it.each([
-      ['link:../b', true],
-      ['link:../alias', true],
-      ['link:~/b', true],
-      ['link:../vendor/b', false]
-    ])('requires a workspace reference instead of %s to a Rush project', async (version, rejected) => {
-      const repoPath: string = `${tempFolderPath}/repo`;
-      const homeVariable: string = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
-      // PNPM expands "~/" from the home folder in the environment that Rush passes to it.
-      const fixture = await prepareFixtureRepoAsync({
-        environmentVariables: { [homeVariable]: { value: repoPath, override: true } }
-      });
-      await FileSystem.createSymbolicLinkJunctionAsync({
-        linkTargetPath: `${repoPath}/b`,
-        newLinkPath: `${repoPath}/alias`
-      });
-      await JsonFile.saveAsync(
-        { name: 'a', version: '1.0.0', dependencies: { b: version } },
-        `${fixture.projectsByName.get('a')!.projectFolder}/package.json`,
-        { updateExistingFile: true }
-      );
-      const configuration = RushConfiguration.loadFromConfigurationFile(fixture.rushJsonFile);
-      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      const result = createInstallManager(configuration).prepareCommonTempForTestAsync(
-        configuration.defaultSubspace
-      );
-      if (rejected) {
-        await expect(result).rejects.toBeInstanceOf(AlreadyReportedError);
-        expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
-      } else {
-        await expect(result).resolves.toBeDefined();
+      ['link:../b', undefined, true],
+      ['link:../alias', undefined, true],
+      ['link:~/b', undefined, true],
+      ['link:../vendor/b', undefined, false],
+      // PNPM resolves a catalog link from its workspace root, here common/temp/default.
+      ['catalog:', 'link:../../../b', true],
+      ['catalog:', 'link:~/b', true],
+      ['catalog:', 'link:../b', false]
+    ])(
+      'requires a workspace reference instead of %s (%s) to a Rush project',
+      async (version, catalogEntry, rejected) => {
+        const repoPath: string = `${tempFolderPath}/repo`;
+        const homeVariable: string = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+        // PNPM expands "~/" from the home folder in the environment that Rush passes to it.
+        const fixture = await prepareFixtureRepoAsync({
+          environmentVariables: { [homeVariable]: { value: repoPath, override: true } }
+        });
+        await FileSystem.createSymbolicLinkJunctionAsync({
+          linkTargetPath: `${repoPath}/b`,
+          newLinkPath: `${repoPath}/alias`
+        });
+        if (catalogEntry) {
+          await fixture.defaultSubspace.getPnpmOptions()!.updateGlobalCatalogsAsync({
+            default: { react: '^18.0.0', b: catalogEntry }
+          });
+        }
+        await JsonFile.saveAsync(
+          { name: 'a', version: '1.0.0', dependencies: { b: version } },
+          `${fixture.projectsByName.get('a')!.projectFolder}/package.json`,
+          { updateExistingFile: true }
+        );
+        const configuration = RushConfiguration.loadFromConfigurationFile(fixture.rushJsonFile);
+        const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        const result = createInstallManager(configuration).prepareCommonTempForTestAsync(
+          configuration.defaultSubspace
+        );
+        if (rejected) {
+          await expect(result).rejects.toBeInstanceOf(AlreadyReportedError);
+          expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
+        } else {
+          await expect(result).resolves.toBeDefined();
+        }
       }
-    });
+    );
 
     it.each(['npm_config_userconfig', 'npm_config_exclude_links_from_lockfile'])(
       'rejects unresolved %s before reading project settings without exposing the value',

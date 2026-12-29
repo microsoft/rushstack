@@ -138,12 +138,14 @@ export abstract class BaseInstallManager {
   }
 
   public async doInstallAsync(): Promise<void> {
+    let completed: boolean = false;
     try {
       await this.#doInstallCoreAsync();
+      completed = true;
     } finally {
       // An install that stops before invalidating the old installation must not leave the
       // requested variant's preferred versions and pnpmfile for rush-pnpm.
-      await this.#restorePnpmfileSettingsAsync(this.options.subspace);
+      await this.#rollBackAsync(completed, () => this.#restorePnpmfileSettingsAsync(this.options.subspace));
     }
   }
 
@@ -1520,6 +1522,23 @@ ${gitLfsHookHandling}
     }
   }
 
+  async #rollBackAsync(completed: boolean, rollBackAsync: () => Promise<void>): Promise<void> {
+    try {
+      await rollBackAsync();
+    } catch (error) {
+      // Report the incomplete rollback without hiding the error that stopped the command.
+      this._terminal.writeErrorLine(
+        `Rush could not restore the previous installation files: ${(error as Error).message}`
+      );
+      this._terminal.writeErrorLine(
+        'Run "rush install --purge" before running "rush link" or building again.'
+      );
+      if (completed) {
+        throw new AlreadyReportedError();
+      }
+    }
+  }
+
   #deleteInstalledPnpmLockfile(subspace: Subspace): void {
     // PNPM may recover a missing wanted lockfile from the installed one, defeating `update --full`.
     // See https://github.com/pnpm/pnpm/issues/1890.
@@ -1548,7 +1567,7 @@ ${gitLfsHookHandling}
     validateAsync: InstallValidator
   ): Promise<void> {
     const backups: Map<string, string | undefined> = new Map();
-    let keepChanges: boolean = false;
+    let completed: boolean = false;
     let hookStarted: boolean = false;
     try {
       const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
@@ -1589,26 +1608,28 @@ ${gitLfsHookHandling}
         }
       }
       await validateAsync(restoredFlag);
-      keepChanges = !this.options.resolutionOnly;
+      completed = true;
     } finally {
-      if (keepChanges) {
+      if (completed && !this.options.resolutionOnly) {
         // The requested variant's settings now describe the installation.
         this.#previousPnpmfileSettings = undefined;
       } else {
-        await this.#restorePnpmfileSettingsAsync(subspace);
-        // Restore in reverse order so neither flag is published until both files are back.
-        for (const [file, backup] of Array.from(backups).reverse()) {
-          if (!backup) {
-            await FileSystem.deleteFileAsync(file);
-            continue;
+        await this.#rollBackAsync(completed, async () => {
+          await this.#restorePnpmfileSettingsAsync(subspace);
+          // Restore in reverse order so neither flag is published until both files are back.
+          for (const [file, backup] of Array.from(backups).reverse()) {
+            if (!backup) {
+              await FileSystem.deleteFileAsync(file);
+              continue;
+            }
+            // A hook can edit a nested package without changing any parent directory's timestamp.
+            if (hookStarted && (file === installFlag.path || file === this.#commonTempLinkFlag.path)) {
+              await FileSystem.deleteFileAsync(backup);
+              continue;
+            }
+            await rename(backup, file);
           }
-          // A hook can edit a nested package without changing any parent directory's timestamp.
-          if (hookStarted && (file === installFlag.path || file === this.#commonTempLinkFlag.path)) {
-            await FileSystem.deleteFileAsync(backup);
-            continue;
-          }
-          await rename(backup, file);
-        }
+        });
       }
     }
   }

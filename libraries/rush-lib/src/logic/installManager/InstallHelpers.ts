@@ -313,6 +313,14 @@ export class InstallHelpers {
             `Enable "useWorkspaces", or use "globalOnlyBuiltDependencies" and "globalNeverBuiltDependencies" instead.`
         );
       } else {
+        if (!isPnpm11) {
+          const selectors: string[] = Object.keys(globalAllowBuilds);
+          InstallHelpers.checkPnpm10BuildConflicts(
+            selectors.filter((selector) => globalAllowBuilds[selector]),
+            selectors.filter((selector) => !globalAllowBuilds[selector]),
+            pnpmConfigLocation
+          );
+        }
         allowBuilds = globalAllowBuilds;
       }
     } else if (isPnpm11) {
@@ -457,6 +465,26 @@ export class InstallHelpers {
       configuredOverrideEntries,
       configuredPackageExtensions: globalPackageExtensions
     };
+  }
+
+  // PNPM 10 converts false entries to ignoredBuiltDependencies, which do not override an approval.
+  public static checkPnpm10BuildConflicts(
+    approvals: readonly string[],
+    denials: readonly string[],
+    configFilename: string
+  ): void {
+    for (const denial of denials) {
+      const approval: string | undefined = approvals.find((selector) =>
+        InstallHelpers.doBuildSelectorsOverlap(selector, denial)
+      );
+      if (approval !== undefined) {
+        throw new Error(
+          `The build approval for "${approval}" conflicts with "${denial}".  PNPM 10 would still run the ` +
+            `approved scripts.  Remove or narrow the approval and record the denial in ${configFilename}, ` +
+            `then run "rush update".`
+        );
+      }
+    }
   }
 
   /**

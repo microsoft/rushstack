@@ -804,13 +804,14 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
       await setPnpmVersionAsync('11.29.0');
       const pnpmConfigFilename = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
       const config = { useWorkspaces: true };
-      await JsonFile.saveAsync({ ...config, globalAllowBuilds: { old: true } }, pnpmConfigFilename);
+      // A stale generated approval would stop the retry before PNPM starts, so the unrelated entry is a denial.
+      await JsonFile.saveAsync({ ...config, globalAllowBuilds: { old: false } }, pnpmConfigFilename);
       const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'approve-builds');
       const temp = parserOptions.rushConfiguration.commonTempFolder;
       const pending = `${temp}/node_modules/.modules.yaml`;
       const journal = `${temp}/rush-pnpm-rollback.json`;
       const workspace = `${temp}/pnpm-workspace.yaml`;
-      await JsonFile.saveAsync({ allowBuilds: { old: true } }, workspace);
+      await JsonFile.saveAsync({ allowBuilds: { old: false } }, workspace);
       await JsonFile.saveAsync({ ignoredBuilds: [name] }, pending, { ensureFolderExists: true });
       const originalExitCode = process.exitCode;
       const foundPending: boolean[] = [];
@@ -819,7 +820,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
         foundPending.push(hasPending);
         if (hasPending) {
           const approved = retryApproval && execute.mock.calls.length > 1;
-          await JsonFile.saveAsync({ allowBuilds: { old: true, [name]: approved } }, workspace);
+          await JsonFile.saveAsync({ allowBuilds: { old: false, [name]: approved } }, workspace);
           await JsonFile.saveAsync({ ignoredBuilds: [] }, pending);
         }
         return { exitCode: 0, signal: null };
@@ -847,7 +848,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
         expect(JsonFile.parseString(atSave).allowBuilds).toEqual({ [name]: false });
         // Replay a process stop immediately before or after the pnpm-config.json write.
         await FileSystem.writeFileAsync(journal, atSave);
-        // Removing an unrelated approval must not make a saved denial pending again.
+        // Removing an unrelated entry must not make a saved denial pending again.
         if (saved) {
           await JsonFile.saveAsync({ ...config, globalAllowBuilds: { [name]: false } }, pnpmConfigFilename);
         }
@@ -858,7 +859,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
         expect(process.exitCode).toBe(0);
         expect(foundPending).toEqual([true, !saved]);
         expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalAllowBuilds).toEqual({
-          ...(!saved && { old: true }),
+          ...(!saved && { old: false }),
           [name]: !saved && retryApproval
         });
         expect(await FileSystem.existsAsync(journal)).toBe(false);
@@ -880,9 +881,10 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     await setPnpmVersionAsync('11.29.0');
     const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, commandName);
     const original = await FileSystem.readFileAsync(pnpmConfigFilename);
+    // A stale approval stops "approve-builds" before PNPM starts, so the stale setting is a denial.
     await FileSystem.writeFileAsync(
       `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`,
-      'allowBuilds: { old: true }\npatchedDependencies: { pkg: patches/old.patch }\n'
+      'allowBuilds: { old: false }\npatchedDependencies: { pkg: patches/old.patch }\n'
     );
     const doRushUpdateAsync = jest.fn();
     const originalExitCode = process.exitCode;
