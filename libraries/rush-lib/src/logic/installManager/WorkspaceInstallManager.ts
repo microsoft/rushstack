@@ -128,7 +128,7 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
  */
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
-  #filteredInstallAsync: (() => Promise<void>) | undefined;
+  #validatedInstallAsync: (() => Promise<void>) | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
 
   public override async doInstallAsync(): Promise<void> {
@@ -663,7 +663,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     this.#validatedEnvironment = undefined;
-    this.#filteredInstallAsync = undefined;
+    this.#validatedInstallAsync = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
     let recheckLockfileSettings: boolean = false;
     if (
@@ -685,9 +685,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       pnpmMajor === 12 &&
       !!this.#directLinks &&
       (!!previousLayout?.isExternal || !!this.options.beforeInstallAsync);
-    const validateFilteredInstall: boolean = this.#isFilteredLockfileCandidate(this.options);
+    const validateFrozenInstall: boolean = this.#isFrozenLockfileCandidate(this.options);
     let validateBeforeInstallAsync: InstallValidator | undefined;
-    if (recheckLockfileSettings || checkExternalStore || validateFilteredInstall) {
+    if (recheckLockfileSettings || checkExternalStore || validateFrozenInstall) {
       const previousStoreIdentity: string | undefined =
         checkExternalStore && previousLayout?.isExternal && this.options.beforeInstallAsync
           ? getStoreFolderIdentity(previousLayout.virtualStoreDir)
@@ -732,8 +732,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           }
         }
         this.#validatedEnvironment = environment;
-        if (validateFilteredInstall) {
-          this.#filteredInstallAsync = await this.#preparePnpmInstallAsync(this.options, environment);
+        if (validateFrozenInstall) {
+          this.#validatedInstallAsync = await this.#preparePnpmInstallAsync(this.options, environment);
         }
       };
     }
@@ -950,23 +950,29 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     this.pushConfigurationArgs(installArgs, options, subspace, !!lockfile);
 
     let checkLockfile: (() => void) | undefined;
-    if (lockfile && installArgs.includes('--frozen-lockfile')) {
-      // PNPM can't check excluded workspace targets outside common/temp. Validate with all
-      // manifests visible, then install only the requested projects against that same lock.
-      // The validation doesn't touch node_modules, so a retry must not recycle a reusable installation.
+    if (this.#isFrozenLockfileCandidate(options) && installArgs.includes('--frozen-lockfile')) {
+      // PNPM can reject a frozen lockfile that passes Rush's checks, for example after a settings change.
+      // Validate it, with all manifests visible, before Rush publishes the requested variant or removes
+      // the installed packages. The validation doesn't touch node_modules, so a retry must not recycle
+      // a reusable installation.
       await runPnpmAsync([...installArgs, '--lockfile-only', '--ignore-scripts'], {
         recycleOnRetry: false
       });
-      checkLockfile = () => {
-        const filename: string = subspace.getTempShrinkwrapFilename();
-        if (
-          PnpmShrinkwrapFile.loadFromFile(filename, { subspaceHasNoProjects: false })?.hash !== lockfile.hash
-        ) {
-          throw new Error(`The PNPM lockfile changed during frozen validation: ${filename}`);
-        }
-      };
-      checkLockfile();
-      installArgs.push('--ignore-manifest-check');
+      if (lockfile) {
+        // PNPM can't check excluded workspace targets outside common/temp, so install only the
+        // requested projects against the lock that was just validated.
+        checkLockfile = () => {
+          const filename: string = subspace.getTempShrinkwrapFilename();
+          if (
+            PnpmShrinkwrapFile.loadFromFile(filename, { subspaceHasNoProjects: false })?.hash !==
+            lockfile.hash
+          ) {
+            throw new Error(`The PNPM lockfile changed during frozen validation: ${filename}`);
+          }
+        };
+        checkLockfile();
+        installArgs.push('--ignore-manifest-check');
+      }
     }
     if (this.rushConfiguration.isPnpm) {
       for (const arg of options.pnpmFilterArgumentValues) {
@@ -989,7 +995,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const twoPassUpdate: boolean =
       this.options.allowShrinkwrapUpdates && !!experiments.usePnpmLockfileOnlyThenFrozenLockfileForRushUpdate;
     const installAsync: () => Promise<void> =
-      this.#filteredInstallAsync ??
+      this.#validatedInstallAsync ??
       (await this.#preparePnpmInstallAsync(
         twoPassUpdate ? { ...this.options, onlyShrinkwrap: true } : this.options,
         packageManagerEnv
@@ -1056,6 +1062,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       !options.onlyShrinkwrap &&
       !options.resolutionOnly &&
       semver.satisfies(this.rushConfiguration.packageManagerToolVersion, '^12.15.0')
+    );
+  }
+
+  #isFrozenLockfileCandidate(options: IInstallManagerOptions): boolean {
+    return (
+      this.#isFilteredLockfileCandidate(options) ||
+      (this.rushConfiguration.isPnpm &&
+        !options.allowShrinkwrapUpdates &&
+        !options.onlyShrinkwrap &&
+        !options.resolutionOnly &&
+        !!this.rushConfiguration.experimentsConfiguration.configuration.usePnpmFrozenLockfileForRushInstall)
     );
   }
 

@@ -174,6 +174,10 @@ Rush checks the settings before removing local links.
 The hook receives the requested variant as its third argument and can read its temporary lockfile
 when one was prepared. If Rush must validate settings after the hook, the installed variant stays
 unchanged until validation passes, and Rush restores the previous temporary lockfiles on refusal.
+With the `usePnpmFrozenLockfileForRushInstall` experiment, PNPM likewise checks the frozen lockfile
+with `--lockfile-only` before Rush switches variants or removes packages, which adds one PNPM
+invocation to each install that is not already up to date. If PNPM rejects the lockfile, for example
+after an `autoInstallPeers` change, run `rush update` for that variant.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

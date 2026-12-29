@@ -712,10 +712,15 @@ importers:
       }
     );
 
-    it.each(['rejected', 'changed', 'accepted'])(
-      'validates a filtered PNPM 12.15 lockfile before publishing or cleaning the install: %s',
-      async (outcome) => {
+    it.each(['rejected', 'changed', 'accepted', 'rejected unfiltered', 'accepted unfiltered'])(
+      'validates a frozen lockfile before publishing or cleaning the install: %s',
+      async (scenario) => {
+        const [outcome, unfiltered] = scenario.split(' ');
         const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.15.0' });
+        jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+          ...config.experimentsConfiguration.configuration,
+          usePnpmFrozenLockfileForRushInstall: !!unfiltered
+        });
         const subspace = config.defaultSubspace;
         const temp = subspace.getSubspaceTempFolderPath();
         const wanted = subspace.getTempShrinkwrapFilename();
@@ -723,12 +728,13 @@ importers:
         const installed = `${temp}/node_modules/.pnpm/lock.yaml`;
         const linkFlag = `${temp}/last-link.flag`;
         const requested = getShrinkwrapText('catalog:');
+        const variantFile = config.currentVariantJsonFilePath;
         subspace.getRepoState().refreshState(config, subspace);
         await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), requested);
         await FileSystem.writeFileAsync(wanted, 'wanted');
         await FileSystem.writeFileAsync(preinstall, 'previous');
         await FileSystem.writeFileAsync(installed, 'installed', { ensureFolderExists: true });
-        await JsonFile.saveAsync({ variant: 'canary' }, config.currentVariantJsonFilePath);
+        await JsonFile.saveAsync({ variant: 'canary' }, variantFile);
         const flag = getCommonTempFlag(config, subspace);
         flag.mergeFromObject({ variant: 'canary' });
         await flag.createAsync();
@@ -743,9 +749,7 @@ importers:
               expect(args).not.toContain('--filter');
               expect(await FileSystem.readFileAsync(wanted)).toBe(requested);
               expect(await FileSystem.readFileAsync(installed)).toBe('installed');
-              expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({
-                variant: 'canary'
-              });
+              expect(await JsonFile.loadAsync(variantFile)).toEqual({ variant: 'canary' });
               expect(purge).not.toHaveBeenCalled();
               if (outcome === 'rejected') {
                 throw new Error('stale manifest');
@@ -753,33 +757,32 @@ importers:
                 await FileSystem.writeFileAsync(wanted, `${requested}\n`);
               }
             } else {
-              expect(args).toContain('--ignore-manifest-check');
-              expect(args.slice(-2)).toEqual(['--filter', 'c']);
+              expect(args.includes('--ignore-manifest-check')).toBe(!unfiltered);
+              expect(args.includes('--filter')).toBe(!unfiltered);
               expect(purge).toHaveBeenCalledTimes(1);
               expect(await FileSystem.existsAsync(installed)).toBe(false);
             }
           });
         const result = createInstallManager(config, subspace, undefined, {
           allowShrinkwrapUpdates: false,
-          pnpmFilterArgumentValues: ['c'],
-          selectedProjects: new Set([config.getProjectByName('c')!])
+          ...(!unfiltered && {
+            pnpmFilterArgumentValues: ['c'],
+            selectedProjects: new Set([config.getProjectByName('c')!])
+          })
         }).doInstallAsync();
-        if (outcome === 'accepted') {
-          await result;
-          expect(run).toHaveBeenCalledTimes(2);
-          expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-        } else {
-          await expect(result).rejects.toThrow(
-            outcome === 'rejected' ? 'stale manifest' : 'lockfile changed'
-          );
-          expect(run).toHaveBeenCalledTimes(1);
+        const accepted: boolean = outcome === 'accepted';
+        await (accepted
+          ? result
+          : expect(result).rejects.toThrow(outcome === 'rejected' ? 'stale manifest' : 'lockfile changed'));
+        expect(run).toHaveBeenCalledTimes(accepted ? 2 : 1);
+        expect(await JsonFile.loadAsync(variantFile)).toEqual({ variant: accepted ? null : 'canary' });
+        if (!accepted) {
           expect(purge).not.toHaveBeenCalled();
           expect(await FileSystem.readFileAsync(wanted)).toBe('wanted');
           expect(await FileSystem.readFileAsync(preinstall)).toBe('previous');
           expect(await FileSystem.readFileAsync(installed)).toBe('installed');
           expect(await flag.isValidAsync()).toBe(true);
           expect(await JsonFile.loadAsync(linkFlag)).toEqual({});
-          expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: 'canary' });
         }
       }
     );
