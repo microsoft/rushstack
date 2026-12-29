@@ -4,6 +4,11 @@
       "packageName": "@microsoft/rush",
       "comment": "Handle versioned selectors in `globalOverrides` during pnpm shrinkwrap comparison.",
       "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Allow pnpm `link:` dependencies on folders that are not Rush projects. Rush does not track the linked files as build inputs; if a build depends on them, list them in the `dependsOnAdditionalFiles` setting of `rush-project.json`.",
+      "type": "patch"
     }
   ],
   "packageName": "@microsoft/rush"
