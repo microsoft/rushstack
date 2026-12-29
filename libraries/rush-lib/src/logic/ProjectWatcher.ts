@@ -289,18 +289,21 @@ export class ProjectWatcher {
     const sessionAbortSignal: AbortSignal = this.#graph.abortController.signal;
     const repoRoot: string = Path.convertToSlashes(this.#rushConfiguration.rushJsonFolder);
     const useNativeRecursiveWatch: boolean = os.platform() === 'win32' || os.platform() === 'darwin';
-    const operations: ReadonlySet<Operation> = this.#graph.operations;
+
+    const projects: Set<RushConfigurationProject> = new Set();
+    for (const { associatedProject } of this.#graph.operations) {
+      projects.add(associatedProject);
+    }
 
     const projectFolders: Set<string> = new Set();
-    for (const op of operations) {
-      projectFolders.add(Path.convertToSlashes(op.associatedProject.projectFolder));
+    for (const project of projects) {
+      projectFolders.add(Path.convertToSlashes(project.projectFolder));
     }
 
     // Derive nested folder list if on Linux (no native recursive) and snapshot available
     let foldersToWatch: Set<string> = new Set();
     if (!useNativeRecursiveWatch && this.#lastSnapshot) {
-      for (const op of operations) {
-        const { associatedProject: rushProject } = op;
+      for (const rushProject of projects) {
         const tracked: ReadonlyMap<string, string> | undefined =
           this.#lastSnapshot.getTrackedFileHashesForOperation(rushProject);
         if (!tracked) {
