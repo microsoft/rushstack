@@ -350,12 +350,7 @@ importers:
         });
         expect(configQuery).toHaveBeenCalledWith(
           expect.objectContaining({
-            args: [
-              'config',
-              'list',
-              '--json',
-              ...(Number.parseInt(pnpmVersion, 10) <= 10 ? ['--ignore-workspace'] : [])
-            ],
+            args: ['config', 'list', '--json'],
             workingDirectory: subspace.getSubspaceTempFolderPath()
           })
         );
@@ -560,7 +555,9 @@ importers:
         await expect(
           createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
         ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
-        expect(configQuery).toHaveBeenCalledTimes(1);
+        expect(configQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ args: ['config', 'list', '--json'] })
+        );
 
         configQuery.mockResolvedValue(configResult({ [packageLock]: false }));
         await expect(
@@ -569,20 +566,92 @@ importers:
       }
     );
 
-    it.each(['9.15.9', '10.27.0'])(
-      'checks only .npmrc and environment lockfile settings on PNPM %s',
-      async (pnpmVersion) => {
+    // "pnpm config list" reports settings from pnpm-workspace.yaml in place of .npmrc and environment settings.
+    function mockPnpmConfig(reported: object, npmrc: object): void {
+      configQuery.mockImplementation(async ({ args }: { args: string[] }) =>
+        configResult(args.includes('--ignore-workspace') ? npmrc : reported)
+      );
+    }
+
+    it.each([
+      {
+        pnpmVersion: '9.15.9',
+        settings: 'internal options in .npmrc',
+        npmrc: { 'save-lockfile': false, 'use-lockfile': false },
+        reported: { 'save-lockfile': false, 'use-lockfile': false },
+        error: undefined
+      },
+      {
+        pnpmVersion: '10.27.0',
+        settings: 'internal options in .npmrc',
+        npmrc: { 'save-lockfile': false, 'use-lockfile': false },
+        reported: { 'save-lockfile': false, 'use-lockfile': false },
+        error: undefined
+      },
+      {
+        pnpmVersion: '10.27.0',
+        settings: 'sharedWorkspaceLockfile=true in pnpm-workspace.yaml over .npmrc',
+        npmrc: { 'shared-workspace-lockfile': false },
+        reported: { 'shared-workspace-lockfile': true },
+        error: undefined
+      },
+      {
+        pnpmVersion: '10.27.0',
+        settings: 'lockfile=true in pnpm-workspace.yaml with package-lock=false in .npmrc',
+        npmrc: { 'package-lock': false },
+        reported: { lockfile: true, 'package-lock': false },
+        error: 'The "packageLock" setting'
+      }
+    ])(
+      'checks $settings on PNPM $pnpmVersion where PNPM reads them',
+      async ({ pnpmVersion, npmrc, reported, error }) => {
         const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
         const subspace: Subspace = config.defaultSubspace;
-        // PNPM 9 and 10 only honor these internal options in pnpm-workspace.yaml.
-        configQuery.mockResolvedValue(configResult({ 'save-lockfile': false, 'use-lockfile': false }));
-        await expect(
-          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
-        ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
-        // PNPM 9 and 10 report lockfile settings from pnpm-workspace.yaml that they don't use.
-        expect(configQuery).toHaveBeenCalledWith(
-          expect.objectContaining({ args: ['config', 'list', '--json', '--ignore-workspace'] })
+        mockPnpmConfig(reported, npmrc);
+        const result: Promise<unknown> = createInstallManager(config).prepareCommonTempForTestAsync(
+          subspace,
+          getShrinkwrapFile('18.2.0')
         );
+        if (error) {
+          await expect(result).rejects.toThrow(error);
+        } else {
+          await expect(result).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        }
+      }
+    );
+
+    it.each([
+      { setting: 'saveLockfile', npmrc: {} },
+      { setting: 'useLockfile', npmrc: {} },
+      { setting: 'sharedWorkspaceLockfile', npmrc: {} },
+      // PNPM 10 ignores this .npmrc setting, but not the same setting in pnpm-workspace.yaml.
+      { setting: 'saveLockfile', npmrc: { 'save-lockfile': false } }
+    ])(
+      'rejects a beforeInstall hook adding $setting=false to pnpm-workspace.yaml on PNPM 10 (.npmrc: $npmrc)',
+      async ({ setting, npmrc }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('10.27.0');
+        const subspace: Subspace = config.defaultSubspace;
+        const staleLockfile: string = getShrinkwrapText('18.2.0');
+        await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), staleLockfile);
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        mockPnpmConfig(npmrc, npmrc);
+        const beforeInstallAsync = jest.fn(async () => {
+          await FileSystem.appendToFileAsync(
+            `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`,
+            `\n${setting}: false\n`
+          );
+          const reportedSetting: string = setting.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+          mockPnpmConfig({ ...npmrc, [reportedSetting]: false }, npmrc);
+        });
+
+        await expect(
+          createInstallManager(config, subspace, undefined, { beforeInstallAsync }).doInstallAsync()
+        ).rejects.toThrow(`The "${setting}" setting`);
+
+        expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
+        expect(install).not.toHaveBeenCalled();
+        expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(staleLockfile);
       }
     );
 

@@ -89,6 +89,22 @@ export interface IResolvedPnpmSettings {
   configuredPackageExtensions: typeof PnpmOptionsConfiguration.prototype.globalPackageExtensions;
 }
 
+/**
+ * The lockfile settings from each source that PNPM 9 and 10 read separately. "pnpm config list" doesn't report
+ * which source each setting came from.
+ */
+export interface IPnpmLockfileSettingSources {
+  /**
+   * The output of "pnpm config list --json --ignore-workspace", from .npmrc files and environment variables.
+   */
+  npmrcSettings: Record<string, unknown>;
+
+  /**
+   * The settings in pnpm-workspace.yaml.
+   */
+  workspaceSettings: Record<string, unknown>;
+}
+
 export class InstallHelpers {
   public static async generateCommonPackageJsonAsync(
     subspace: Subspace,
@@ -434,14 +450,26 @@ export class InstallHelpers {
     pnpmVersion: string,
     workspaceDir: string,
     source: string,
-    includesWorkspaceFile: boolean = true
+    sources?: IPnpmLockfileSettingSources
   ): void {
     const pnpmMajor: number = semver.major(pnpmVersion);
     if (pnpmMajor <= 10) {
       // Older versions report npmrc keys in kebab-case, unlike pnpm-workspace.yaml.
-      settings = Object.fromEntries(
-        Object.entries(settings).map(([key, value]) => [toCamelCase(key), value])
-      );
+      settings = toCamelCaseKeys(settings);
+      if (sources) {
+        // PNPM 9 and 10 only honor "lockfile" and "package-lock" in .npmrc files and environment variables.
+        // PNPM 10 only honors "saveLockfile" and "useLockfile" in pnpm-workspace.yaml, and PNPM 9 doesn't
+        // read settings from that file.
+        const { lockfile, packageLock } = toCamelCaseKeys(sources.npmrcSettings);
+        const workspaceSettings: Record<string, unknown> = pnpmMajor === 10 ? sources.workspaceSettings : {};
+        settings = {
+          ...settings,
+          lockfile,
+          packageLock,
+          saveLockfile: workspaceSettings.saveLockfile,
+          useLockfile: workspaceSettings.useLockfile
+        };
+      }
     }
     const { lockfile, lockfileDir, mergeGitBranchLockfilesBranchPattern } = settings;
     const lockfileOptions: object | undefined =
@@ -449,10 +477,10 @@ export class InstallHelpers {
     // PNPM 10 can disable writes using either internal option, but only in pnpm-workspace.yaml.
     // PNPM 11 still honors saveLockfile.
     const requiredSettings: string[] = ['lockfile', 'packageLock', 'sharedWorkspaceLockfile'];
-    if (includesWorkspaceFile && pnpmMajor <= 11) {
+    if (pnpmMajor <= 11) {
       requiredSettings.push('saveLockfile');
     }
-    if (includesWorkspaceFile && pnpmMajor <= 10) {
+    if (pnpmMajor <= 10) {
       requiredSettings.push('useLockfile');
     }
     // PNPM versions interpret string booleans differently, even when quoted in the workspace YAML.
@@ -814,6 +842,10 @@ function warnAboutIgnoredNpmrcSettings(
 
 function toCamelCase(settingName: string): string {
   return settingName.replace(/-([a-z])/g, (match: string, letter: string) => letter.toUpperCase());
+}
+
+function toCamelCaseKeys(settings: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(settings).map(([key, value]) => [toCamelCase(key), value]));
 }
 
 function formatEnvironmentValue(name: string, value: string | undefined): string | undefined {
