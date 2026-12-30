@@ -69,7 +69,7 @@ export type IPnpmLog = pnpmKitV8.logger.LogBase & {
  */
 export interface IPnpmfileHooks {
   afterAllResolved?: (lockfile: IPnpmShrinkwrapYaml, context: IPnpmfileContext) => IPnpmShrinkwrapYaml;
-  readPackage?: (pkg: IPackageJson, context: IPnpmfileContext) => IPackageJson;
+  readPackage?: (pkg: IPackageJson, context: IPnpmfileContext) => IPackageJson | Promise<IPackageJson>;
   /**
    * @remarks
    * This function is not supported by PNPM versions before 6.17.0.

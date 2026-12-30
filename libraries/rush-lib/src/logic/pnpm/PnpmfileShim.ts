@@ -4,7 +4,7 @@
 // The "rush install" or "rush update" commands will copy this template to
 // "common/temp/<pnpmfile.js|.pnpmfile.cjs>" so that it can implement Rush-specific features such as
 // implicitly preferred versions. It reads its input data from "common/temp/pnpmfileSettings.json".
-// The pnpmfile is required directly by this shim and is called after Rush's transformations are applied.
+// The pnpmfile is required directly by this shim and is called before Rush applies preferred versions.
 
 // This file can use "import type" but otherwise should not reference any other modules, since it will
 // be run from the "common/temp" directory
@@ -148,6 +148,22 @@ function setPreferredVersions(dependencies: { [dependencyName: string]: string }
   });
 }
 
+// Refine the dependency ranges to preferredVersions, since this is just supposed to act as if pnpm "prefers"
+// these resolutions during calculation.
+function refinePackage(pkg: IPackageJson): IPackageJson {
+  setPreferredVersions(pkg.dependencies);
+  if (workspaceVersions && workspaceVersions.get(pkg.name) === pkg.version) {
+    // devDependencies are only installed for workspace packages, so the rest of the time we can save the trouble of scanning.
+    setPreferredVersions(pkg.devDependencies);
+  }
+  setPreferredVersions(pkg.optionalDependencies);
+  return pkg;
+}
+
+function isThenable(value: IPackageJson | PromiseLike<IPackageJson>): value is PromiseLike<IPackageJson> {
+  return 'then' in value && typeof value.then === 'function';
+}
+
 export const hooks: IPnpmfileHooks = {
   // Call the original pnpmfile (if it exists)
   afterAllResolved: (lockfile: IPnpmShrinkwrapYaml, context: IPnpmfileContext) => {
@@ -155,21 +171,15 @@ export const hooks: IPnpmfileHooks = {
     return userPnpmfile?.hooks?.afterAllResolved?.(lockfile, context) ?? lockfile;
   },
 
-  // Set the preferred versions in the package, then call the original pnpmfile (if it exists)
   readPackage: (pkg: IPackageJson, context: IPnpmfileContext) => {
     context = init(context);
     // Apply the user pnpmfile readPackage hook first, in case it moves dependencies around, and so that it sees the true package.json
-    pkg = userPnpmfile?.hooks?.readPackage?.(pkg, context) ?? pkg;
-
-    // Then do version refinement of preferredVersions, since this is just supposed to act as if pnpm "prefers" these resolutions during
-    // calculation.
-    setPreferredVersions(pkg.dependencies);
-    if (workspaceVersions && workspaceVersions.get(pkg.name) === pkg.version) {
-      // devDependencies are only installed for workspace packages, so the rest of the time we can save the trouble of scanning.
-      setPreferredVersions(pkg.devDependencies);
+    const result: IPackageJson | Promise<IPackageJson> =
+      userPnpmfile?.hooks?.readPackage?.(pkg, context) ?? pkg;
+    if (isThenable(result)) {
+      return Promise.resolve(result).then((resolved) => refinePackage(resolved ?? pkg));
     }
-    setPreferredVersions(pkg.optionalDependencies);
-    return pkg;
+    return refinePackage(result);
   },
 
   // Call the original pnpmfile (if it exists)

@@ -14,6 +14,7 @@ import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageMan
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { Utilities } from '../../utilities/Utilities';
+import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
 import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
@@ -52,18 +53,8 @@ export async function getPnpmLinkExclusionAsync(
   const version: string = rushConfiguration.packageManagerToolVersion;
   const major: number = semver.major(version);
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-  const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
-    suppressOutput: true,
-    npmrcFolder: npmrcText === undefined ? undefined : workingDirectory
-  });
-  const env: NodeJS.ProcessEnv = getPnpmConfigEnvironment(
-    environment,
-    InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
-  );
-
-  const workspace: Settings = semver.gte(version, '10.6.0')
-    ? (getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings ?? {})
-    : {};
+  const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
+  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
   let value: unknown;
   let npmrc: Settings = {};
   let globalSettings: Settings = {};
@@ -90,19 +81,15 @@ export async function getPnpmLinkExclusionAsync(
   if (local !== undefined) {
     value = local;
   }
-  let unknown: boolean = false;
-  let hooks: boolean = false;
-  if (workspace.include && semver.gte(version, '12.15.0')) {
-    const included: IIncludedSetting = await readIncludedSettingAsync(
-      workspace,
-      workingDirectory,
-      version,
-      env
-    );
-    ({ unknown, hooks } = included);
-    if (included.value !== undefined) {
-      value = included.value;
-    }
+  const included: IIncludedSetting = await readIncludedSettingAsync(
+    workspace,
+    workingDirectory,
+    version,
+    env,
+    settingName
+  );
+  if (included.value !== undefined) {
+    value = included.value;
   }
   const override: boolean | undefined = getPnpmBooleanOverride(
     version,
@@ -110,16 +97,16 @@ export async function getPnpmLinkExclusionAsync(
   );
   if (override !== undefined) {
     value = override;
-    unknown = false;
   }
   if (value === undefined && npmrcText !== undefined) {
     value = false;
   }
   // Read everything first, so that invalid configuration is still reported.
   if (
-    unknown ||
+    (included.unknown && override === undefined) ||
     (semver.gte(version, '10.8.0') &&
-      (hooks || hasConfigHooks(rushConfiguration, workspace, npmrc, globalSettings, workingDirectory, env)))
+      (included.hooks ||
+        hasConfigHooks(rushConfiguration, workspace, npmrc, globalSettings, workingDirectory, env)))
   ) {
     return undefined;
   }
@@ -129,7 +116,120 @@ export async function getPnpmLinkExclusionAsync(
   throw new Error(`Invalid PNPM "${settingName}" setting.`);
 }
 
+export interface IPnpmInstallSettings {
+  /** Undefined if Rush cannot determine the setting. PNPM then verifies the recorded setting. */
+  autoInstallPeers: boolean | undefined;
+  ignorePnpmfile: boolean;
+}
+
+/**
+ * Resolves the settings that change which dependencies PNPM reads from a manifest. Before PNPM 11, a project
+ * .npmrc can set them, and Rush lets PNPM read "auto-install-peers" from .npmrc when its subspace .npmrc sets it.
+ * Without a prepared .npmrc, a setting that only .npmrc can provide is unknown, and hooks are applied.
+ */
+export async function getPnpmInstallSettingsAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  npmrcText?: string,
+  terminal?: ITerminal
+): Promise<IPnpmInstallSettings> {
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  const legacyNpmrc: boolean = semver.major(version) < 11;
+  const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+  const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
+  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+  let npmrc: Settings = {};
+  if (npmrcText !== undefined && legacyNpmrc) {
+    npmrc = await readPnpmConfigFilesAsync({
+      version,
+      env,
+      cwd: workingDirectory,
+      workspaceFolder: workingDirectory,
+      npmrcText,
+      terminal
+    });
+  }
+
+  const included: IIncludedSetting = await readIncludedSettingAsync(
+    workspace,
+    workingDirectory,
+    version,
+    env,
+    'ignorePnpmfile'
+  );
+  const ignorePnpmfile: boolean = isPnpmfileIgnored(version, env, workspace, npmrc, included);
+
+  let autoInstallPeers: boolean | undefined = rushConfiguration.pnpmOptions.autoInstallPeers;
+  if (autoInstallPeers === undefined) {
+    const fromNpmrc: unknown = npmrc['auto-install-peers'];
+    if (
+      !legacyNpmrc ||
+      !isVariableSetInNpmrcFile(subspace.getSubspaceConfigFolderPath(), 'auto-install-peers', true)
+    ) {
+      // BaseInstallManager passes "--config.auto-install-peers=false".
+      autoInstallPeers = false;
+    } else if (
+      typeof fromNpmrc === 'boolean' &&
+      !(
+        semver.gte(version, '10.8.0') &&
+        hasConfigHooks(rushConfiguration, workspace, npmrc, {}, workingDirectory, env)
+      )
+    ) {
+      autoInstallPeers = fromNpmrc;
+    }
+  }
+  return { autoInstallPeers, ignorePnpmfile };
+}
+
+function getPnpmEnvironment(
+  rushConfiguration: RushConfiguration,
+  workingDirectory: string,
+  npmrcText: string | undefined
+): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
+    suppressOutput: true,
+    npmrcFolder: npmrcText === undefined ? undefined : workingDirectory
+  });
+  return getPnpmConfigEnvironment(
+    environment,
+    InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
+  );
+}
+
+function getWorkspaceSettings(rushConfiguration: RushConfiguration, subspace: Subspace): Settings {
+  return semver.gte(rushConfiguration.packageManagerToolVersion, '10.6.0')
+    ? (getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings ?? {})
+    : {};
+}
+
+/** Global config.yaml can supply globalPnpmfile, but cannot disable a workspace's hooks. */
+export function isPnpmfileIgnored(
+  version: string,
+  env: NodeJS.ProcessEnv,
+  workspace: Settings,
+  external: Settings,
+  included?: IIncludedSetting
+): boolean {
+  const local: unknown = getYamlSetting(workspace, version, env, 'ignorePnpmfile', true);
+  // JS PNPM tests truthiness (even an interpolated "false"); PNPM 12 parses YAML booleans.
+  return !!(
+    getPnpmBooleanOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE) ??
+    included?.value ??
+    local ??
+    (semver.major(version) < 11 && external['ignore-pnpmfile'])
+  );
+}
+
 const pnpmfileSettings: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
+// @pnpm/npm-conf reads an empty value of a boolean setting as true.
+const booleanNpmrcSettings: ReadonlySet<string> = new Set([
+  npmrcName,
+  'auto-install-peers',
+  'ignore-pnpmfile',
+  'ignore-scripts',
+  'ignore-dep-scripts',
+  'dangerously-allow-all-builds'
+]);
 
 export function getPnpmBooleanOverride(version: string, value: string | undefined): boolean | undefined {
   // Rush normalizes both prefixes to uppercase. Earlier PNPM 11 enumerates only lowercase keys.
@@ -414,25 +514,29 @@ async function readIncludedSettingAsync(
   workspace: Settings,
   cwd: string,
   version: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  name: typeof settingName | 'ignorePnpmfile'
 ): Promise<IIncludedSetting> {
+  const result: IIncludedSetting = { unknown: false, hooks: false };
+  if (!workspace.include || semver.lt(version, '12.15.0')) {
+    return result;
+  }
   if (!isMapping(workspace.include)) {
     throw new Error('Expected a mapping for "include" in pnpm-workspace.yaml.');
   }
-  const result: IIncludedSetting = { unknown: false, hooks: false };
   let claimed: boolean = false;
   const claim = (): void => {
-    if (claimed || Object.hasOwn(workspace, settingName)) {
-      throw new Error(`Multiple sources own "${settingName}" in pnpm-workspace.yaml.`);
+    if (claimed || Object.hasOwn(workspace, name)) {
+      throw new Error(`Multiple sources own "${name}" in pnpm-workspace.yaml.`);
     }
     claimed = true;
   };
   for (const [source, keys] of Object.entries(workspace.include)) {
     const all: boolean = keys === '*';
     const names: unknown[] = Array.isArray(keys) ? keys : [];
-    const owns: boolean = all || names.includes(settingName);
+    const owns: boolean = all || names.includes(name);
     const pnpmfiles: boolean =
-      all || names.some((name) => typeof name === 'string' && isPnpmfileSetting(name));
+      name === settingName && (all || names.some((key) => typeof key === 'string' && isPnpmfileSetting(key)));
     if (!owns && !pnpmfiles) {
       continue;
     }
@@ -445,9 +549,9 @@ async function readIncludedSettingAsync(
       ) {
         result.hooks = true;
       }
-      if (owns && (!all || Object.hasOwn(settings, settingName))) {
+      if (owns && (!all || Object.hasOwn(settings, name))) {
         claim();
-        result.value = getYamlSetting(settings, version, env, settingName);
+        result.value = getYamlSetting(settings, version, env, name);
       }
     } else if (
       PackageName.isValidName(source) &&
@@ -463,7 +567,7 @@ async function readIncludedSettingAsync(
         result.unknown = true;
       }
     } else if (owns) {
-      throw new Error(`Invalid PNPM configuration source for "${settingName}".`);
+      throw new Error(`Invalid PNPM configuration source for "${name}".`);
     }
   }
   return result;
@@ -490,10 +594,7 @@ function parseNpmrcFields(fields: Settings, env: NodeJS.ProcessEnv): Settings {
         value = JSON.parse(text);
       } else if (text === 'undefined') {
         value = undefined;
-      } else if (
-        !text &&
-        [npmrcName, 'ignore-scripts', 'ignore-dep-scripts', 'dangerously-allow-all-builds'].includes(key)
-      ) {
+      } else if (!text && booleanNpmrcSettings.has(key)) {
         value = true;
       } else {
         value = expandSetting(text, env);

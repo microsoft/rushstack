@@ -47,7 +47,12 @@ import {
   PnpmShrinkwrapFile,
   type TransformPnpmProject
 } from '../pnpm/PnpmShrinkwrapFile';
-import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
+import {
+  getPnpmInstallSettingsAsync,
+  getPnpmLinkExclusionAsync,
+  type IPnpmInstallSettings,
+  type PnpmLinkExclusion
+} from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import { PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifier';
@@ -587,6 +592,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
     const excludeLinksFromLockfile: boolean =
       shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
+    const installSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
+      this.rushConfiguration,
+      subspace,
+      npmrcText ?? '',
+      this._terminal
+    );
+    // PNPM 8+ auto-installs peers by default.
+    const autoInstallPeers: boolean =
+      shrinkwrapFile?.getEffectiveAutoInstallPeers(installSettings.autoInstallPeers) ??
+      installSettings.autoInstallPeers ??
+      true;
 
     // Overlapping selectors can change precedence even when only their declaration order changed.
     const overrides: PnpmOverrides = new PnpmOverrides(configuredOverrideEntries, pnpmVersion);
@@ -599,12 +615,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const transformProject: TransformPnpmProject = await createPnpmProjectTransformerAsync(
       this.rushConfiguration,
       subspace,
-      variant
+      variant,
+      installSettings.ignorePnpmfile
     );
     let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
     for (const rushProject of subspace.getProjects()) {
       // Validate the same post-hook dependencies even for "update --full" or a missing importer.
-      const editor: PackageJsonEditor = transformProject(rushProject);
+      const editor: PackageJsonEditor = await transformProject(rushProject);
       const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
       const validateLink = (
         dependency: PackageJsonDependency,
@@ -695,7 +712,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           }
         }
         const type: DependencyType | undefined = overrides.getDependencyType(dependency, override);
-        if (type === DependencyType.Peer && !this.rushConfiguration.pnpmOptions.autoInstallPeers) {
+        if (type === DependencyType.Peer && !autoInstallPeers) {
           continue;
         }
         if (type === DependencyType.Peer || type === undefined) {
@@ -722,6 +739,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           overrides,
           resolveOverride,
           excludeLinksFromLockfile,
+          autoInstallPeers,
           onNonLinkResolution: (name) => {
             invalidLink = name;
           }

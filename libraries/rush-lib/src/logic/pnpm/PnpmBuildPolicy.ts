@@ -26,6 +26,7 @@ import {
   getYamlSetting,
   hasConfigHooks,
   type IPnpmConfigFileOptions,
+  isPnpmfileIgnored,
   readLocalPnpmIncludeAsync,
   readPnpmConfigFilesAsync
 } from './PnpmLinkExclusion';
@@ -269,14 +270,9 @@ async function checkScriptSettingsAsync(
   const getSetting = (name: string, npmrcName: string): unknown =>
     getYamlSetting(workspace, version, env, name, true) ??
     (major < 11 ? external[npmrcName] : getYamlSetting(external, version, env, name));
-  // Global config.yaml may specify globalPnpmfile, but not a project's pnpmfile or ignorePnpmfile.
-  const ignorePnpmfile: unknown =
-    getPnpmBooleanOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE) ??
-    getYamlSetting(workspace, version, env, 'ignorePnpmfile', true) ??
-    (major === 10 && external['ignore-pnpmfile']);
   if (
     semver.gte(version, '10.8.0') &&
-    !ignorePnpmfile &&
+    !isPnpmfileIgnored(version, env, workspace, external) &&
     (hasConfigHooks(
       rushConfiguration,
       workspace,

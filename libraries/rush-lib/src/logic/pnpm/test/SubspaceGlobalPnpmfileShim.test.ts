@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { isPromise } from 'node:util/types';
+
 import type { IPackageJson } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../../../api/RushConfiguration';
@@ -20,7 +22,11 @@ describe('SubspaceGlobalPnpmfileShim', () => {
       log: () => {},
       splitWorkspacePnpmfileShimSettings: settings
     } as IPnpmfileContext;
-    return hooks.readPackage!(pkg, context);
+    const result = hooks.readPackage!(pkg, context);
+    if (isPromise(result)) {
+      throw new Error('The subspace shim should be synchronous without a user hook.');
+    }
+    return result;
   }
 
   function getPackageJson(packageName: string): IPackageJson {
