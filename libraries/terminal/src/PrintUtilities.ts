@@ -160,54 +160,32 @@ export class PrintUtilities {
         wrappedLines.push(linePrefix + line);
       } else {
         const lineAdditionalPrefix: string = line.match(/^\s*/)?.[0] || '';
-        const whitespaceRegexp: RegExp = /\s+/g;
-        let currentWhitespaceMatch: RegExpExecArray | null = null;
-        let previousWhitespaceMatch: RegExpExecArray | undefined;
+        const fullPrefix: string = linePrefix + lineAdditionalPrefix;
+        const maxContentLength: number = maxLineLength - fullPrefix.length;
+        const wordRegexp: RegExp = /\S+/g;
+        let currentWordMatch: RegExpExecArray | null = null;
         let currentLineStartIndex: number = lineAdditionalPrefix.length;
-        let previousBreakRanOver: boolean = false;
-        while ((currentWhitespaceMatch = whitespaceRegexp.exec(line)) !== null) {
-          if (currentWhitespaceMatch.index + linePrefixLength - currentLineStartIndex > maxLineLength) {
-            let whitespaceToSplitAt: RegExpExecArray | undefined;
-            if (
-              !previousWhitespaceMatch ||
-              // Handle the case where there are two words longer than the maxLineLength in a row
-              previousBreakRanOver
-            ) {
-              whitespaceToSplitAt = currentWhitespaceMatch;
-            } else {
-              whitespaceToSplitAt = previousWhitespaceMatch;
-            }
-
-            wrappedLines.push(
-              linePrefix +
-                lineAdditionalPrefix +
-                line.substring(currentLineStartIndex, whitespaceToSplitAt.index)
-            );
-            previousBreakRanOver = whitespaceToSplitAt.index - currentLineStartIndex > maxLineLength;
-            currentLineStartIndex = whitespaceToSplitAt.index + whitespaceToSplitAt[0].length;
-          } else {
-            previousBreakRanOver = false;
+        let previousWordEndIndex: number = currentLineStartIndex;
+        while ((currentWordMatch = wordRegexp.exec(line)) !== null) {
+          const currentWordEndIndex: number = currentWordMatch.index + currentWordMatch[0].length;
+          // Break before this word if it doesn't fit, unless it is the first word on the line. A word that is
+          // longer than the maximum length gets its own line.
+          if (
+            currentWordEndIndex - currentLineStartIndex > maxContentLength &&
+            previousWordEndIndex > currentLineStartIndex
+          ) {
+            wrappedLines.push(fullPrefix + line.substring(currentLineStartIndex, previousWordEndIndex));
+            currentLineStartIndex = currentWordMatch.index;
           }
 
-          previousWhitespaceMatch = currentWhitespaceMatch;
+          previousWordEndIndex = currentWordEndIndex;
         }
 
-        if (
-          previousWhitespaceMatch &&
-          line.length + linePrefixLength - currentLineStartIndex > maxLineLength
-        ) {
-          const whitespaceToSplitAt: RegExpExecArray = previousWhitespaceMatch;
-
-          wrappedLines.push(
-            linePrefix +
-              lineAdditionalPrefix +
-              line.substring(currentLineStartIndex, whitespaceToSplitAt.index)
-          );
-          currentLineStartIndex = whitespaceToSplitAt.index + whitespaceToSplitAt[0].length;
-        }
-
-        if (currentLineStartIndex < line.length) {
-          wrappedLines.push(linePrefix + lineAdditionalPrefix + line.substring(currentLineStartIndex));
+        if (previousWordEndIndex > currentLineStartIndex) {
+          // Keep the whitespace at the end of the text if it fits
+          const lastLineEndIndex: number =
+            line.length - currentLineStartIndex <= maxContentLength ? line.length : previousWordEndIndex;
+          wrappedLines.push(fullPrefix + line.substring(currentLineStartIndex, lastLineEndIndex));
         }
       }
     }

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/terminal",
+      "comment": "Fix an issue where `PrintUtilities.wrapWords()` and `PrintUtilities.wrapWordsToLines()` could return lines longer than the maximum length, or extra blank lines, when the text was indented or contained long words.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/terminal"
+}
