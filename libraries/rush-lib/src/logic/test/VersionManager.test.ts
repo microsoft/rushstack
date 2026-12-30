@@ -42,10 +42,10 @@ describe(VersionManager.name, () => {
   });
 
   /* eslint-disable dot-notation */
-  describe(VersionManager.prototype.ensure.name, () => {
-    it('fixes lock step versions', () => {
-      versionManager.ensure('testPolicy1');
-      versionManager.ensure('lockStepWithoutNextBump');
+  describe('ensure', () => {
+    it('fixes lock step versions', async () => {
+      await versionManager.ensureAsync('testPolicy1');
+      await versionManager.ensureAsync('lockStepWithoutNextBump');
       const updatedPackages: Map<string, IPackageJson> = versionManager.updatedProjects;
 
       expect(updatedPackages.size).toEqual(7);
@@ -80,8 +80,8 @@ describe(VersionManager.name, () => {
       expect(_getChanges(changeFiles, 'h')![1].changeType).toEqual(ChangeType.dependency);
     });
 
-    it('fixes major version for individual version policy', () => {
-      versionManager.ensure('testPolicy2');
+    it('fixes major version for individual version policy', async () => {
+      await versionManager.ensureAsync('testPolicy2');
       const updatedPackages: Map<string, IPackageJson> = versionManager.updatedProjects;
       expect(updatedPackages.size).toEqual(2);
       expect(updatedPackages.get('c')!.version).toEqual('5.0.0');
@@ -90,8 +90,8 @@ describe(VersionManager.name, () => {
       expect(updatedPackages.get('e')!.dependencies!['c']).toEqual('~5.0.0');
     });
 
-    it('does not change packageJson if not needed by individual version policy', () => {
-      versionManager.ensure('testPolicy3');
+    it('does not change packageJson if not needed by individual version policy', async () => {
+      await versionManager.ensureAsync('testPolicy3');
       const updatedPackages: Map<string, IPackageJson> = versionManager.updatedProjects;
       expect(updatedPackages.size).toEqual(0);
     });
@@ -150,10 +150,10 @@ describe(`${VersionManager.name} (workspace)`, () => {
   });
 
   /* eslint-disable dot-notation */
-  describe(VersionManager.prototype.ensure.name, () => {
-    it('fixes lock step versions', () => {
-      versionManager.ensure('testPolicy1');
-      versionManager.ensure('lockStepWithoutNextBump');
+  describe('ensure', () => {
+    it('fixes lock step versions', async () => {
+      await versionManager.ensureAsync('testPolicy1');
+      await versionManager.ensureAsync('lockStepWithoutNextBump');
       const updatedPackages: Map<string, IPackageJson> = versionManager.updatedProjects;
 
       expect(updatedPackages.size).toEqual(7);
@@ -188,8 +188,8 @@ describe(`${VersionManager.name} (workspace)`, () => {
       expect(_getChanges(changeFiles, 'h')![1].changeType).toEqual(ChangeType.dependency);
     });
 
-    it('fixes major version for individual version policy', () => {
-      versionManager.ensure('testPolicy2');
+    it('fixes major version for individual version policy', async () => {
+      await versionManager.ensureAsync('testPolicy2');
       const updatedPackages: Map<string, IPackageJson> = versionManager.updatedProjects;
       expect(updatedPackages.size).toEqual(2);
       expect(updatedPackages.get('c')!.version).toEqual('5.0.0');
@@ -198,8 +198,8 @@ describe(`${VersionManager.name} (workspace)`, () => {
       expect(updatedPackages.get('e')!.dependencies!['c']).toEqual('workspace:~5.0.0');
     });
 
-    it('does not change packageJson if not needed by individual version policy', () => {
-      versionManager.ensure('testPolicy3');
+    it('does not change packageJson if not needed by individual version policy', async () => {
+      await versionManager.ensureAsync('testPolicy3');
       const updatedPackages: Map<string, IPackageJson> = versionManager.updatedProjects;
       expect(updatedPackages.size).toEqual(0);
     });

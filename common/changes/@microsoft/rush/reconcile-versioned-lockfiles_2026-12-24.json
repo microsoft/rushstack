@@ -1,0 +1,16 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Keep `rush version` and `rush publish --apply` compatible with frozen PNPM installs by updating affected lockfiles and `repo-state.json` without changing dependency resolutions. Include those updates in automatic commits.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Allow version operations on repositories already versioned with Rush 5.182.x without requiring another version bump or dependency update.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "iclanton@users.noreply.github.com"
+}
