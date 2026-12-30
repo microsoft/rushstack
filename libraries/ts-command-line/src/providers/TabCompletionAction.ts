@@ -8,10 +8,8 @@ import type { IRequiredCommandLineStringParameter } from '../parameters/CommandL
 import {
   CommandLineParameterKind,
   type CommandLineParameterBase,
-  CommandLineParameterWithArgument,
   type CommandLineParameter
 } from '../parameters/BaseClasses';
-import { CommandLineChoiceParameter } from '../parameters/CommandLineChoiceParameter';
 import { CommandLineAction } from './CommandLineAction';
 import { CommandLineConstants } from '../Constants';
 
@@ -182,19 +180,8 @@ export class TabCompleteAction extends CommandLineAction {
     ) {
       choiceParameterValues = parameter.alternatives;
     } else if (parameter.kind !== CommandLineParameterKind.Flag) {
-      let parameterWithArgumentOrChoices:
-        | CommandLineParameterWithArgument
-        | CommandLineChoiceParameter
-        | undefined = undefined;
-      if (
-        parameter instanceof CommandLineParameterWithArgument ||
-        parameter instanceof CommandLineChoiceParameter
-      ) {
-        parameterWithArgumentOrChoices = parameter;
-      }
-
       const completionValues: ReadonlyArray<string> | ReadonlySet<string> | undefined =
-        await parameterWithArgumentOrChoices?.getCompletionsAsync?.();
+        await parameter.getCompletionsAsync?.();
       choiceParameterValues = completionValues instanceof Set ? completionValues : new Set(completionValues);
     }
 
