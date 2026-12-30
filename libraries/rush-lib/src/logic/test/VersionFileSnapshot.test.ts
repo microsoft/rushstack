@@ -23,7 +23,7 @@ describe(VersionFileSnapshot.name, () => {
   });
 
   it('restores version-owned edits, deletions and new files without restoring unrelated source files', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const oldChange: string = path.join(fixture.configuration.changesFolder, 'plugin', 'old.json');
     const newChange: string = path.join(fixture.configuration.changesFolder, 'new folder', 'new.json');
     const manifest: string = path.join(fixture.folder, 'tool', 'package.json');

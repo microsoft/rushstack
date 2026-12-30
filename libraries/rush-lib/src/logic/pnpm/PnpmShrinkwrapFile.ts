@@ -29,7 +29,7 @@ import { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier } from '../DependencySpecifier';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { IShrinkwrapFilePolicyValidatorOptions } from '../policy/ShrinkwrapFilePolicy';
-import { parsePnpmYaml, serializePnpmYaml } from './PnpmYamlUtilities';
+import { PnpmYamlUtilities } from './PnpmYamlUtilities';
 import { RushConstants } from '../RushConstants';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
 import { DependencyType, type PackageJsonDependency, PackageJsonEditor } from '../../api/PackageJsonEditor';
@@ -326,10 +326,17 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   readonly #shrinkwrapJson: IPnpmShrinkwrapYaml;
   readonly #integrities: Map<string, Map<string, string>>;
   #pnpmfileConfiguration: PnpmfileConfiguration | undefined;
+  readonly #yaml: PnpmYamlUtilities;
 
-  private constructor(shrinkwrapJson: IPnpmShrinkwrapYaml, hash: string, subspaceHasNoProjects: boolean) {
+  private constructor(
+    shrinkwrapJson: IPnpmShrinkwrapYaml,
+    hash: string,
+    subspaceHasNoProjects: boolean,
+    yaml: PnpmYamlUtilities
+  ) {
     super();
     this.hash = hash;
+    this.#yaml = yaml;
     this.#shrinkwrapJson = shrinkwrapJson;
     cacheByLockfileHash.set(hash, this);
 
@@ -399,13 +406,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     cacheByLockfileHash.clear();
   }
 
-  public static loadFromFile(
+  public static async loadFromFileAsync(
     shrinkwrapYamlFilePath: string,
     options: ILoadFromFileOptions
-  ): PnpmShrinkwrapFile | undefined {
+  ): Promise<PnpmShrinkwrapFile | undefined> {
     try {
-      const shrinkwrapContent: string = FileSystem.readFile(shrinkwrapYamlFilePath);
-      return PnpmShrinkwrapFile.loadFromString(shrinkwrapContent, options);
+      const shrinkwrapContent: string = await FileSystem.readFileAsync(shrinkwrapYamlFilePath);
+      return await PnpmShrinkwrapFile.loadFromStringAsync(shrinkwrapContent, options);
     } catch (error) {
       if (FileSystem.isNotExistError(error as Error)) {
         return undefined; // file does not exist
@@ -414,18 +421,19 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     }
   }
 
-  public static loadFromString(
+  public static async loadFromStringAsync(
     shrinkwrapContent: string,
     options: ILoadFromStringOptions
-  ): PnpmShrinkwrapFile {
+  ): Promise<PnpmShrinkwrapFile> {
     const hash: string = crypto.createHash('sha-256').update(shrinkwrapContent, 'utf8').digest('hex');
+    const yaml: PnpmYamlUtilities = await PnpmYamlUtilities.createAsync();
     const cached: PnpmShrinkwrapFile | undefined = cacheByLockfileHash.get(hash);
     if (cached) {
       return cached;
     }
 
     const { subspaceHasNoProjects } = options;
-    const shrinkwrapJson: IPnpmShrinkwrapYaml = parsePnpmYaml(shrinkwrapContent) as IPnpmShrinkwrapYaml;
+    const shrinkwrapJson: IPnpmShrinkwrapYaml = yaml.parse(shrinkwrapContent) as IPnpmShrinkwrapYaml;
     const shrinkwrapFileMajorVersion: number = parseInt(String(shrinkwrapJson.lockfileVersion), 10);
     // PNPM can omit snapshots when the lockfile contains only workspace links.
     if (shrinkwrapFileMajorVersion >= ShrinkwrapFileMajorVersion.V9) {
@@ -457,10 +465,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
       }
 
-      return new PnpmShrinkwrapFile(lockfile, hash, subspaceHasNoProjects);
+      return new PnpmShrinkwrapFile(lockfile, hash, subspaceHasNoProjects, yaml);
     }
 
-    return new PnpmShrinkwrapFile(shrinkwrapJson, hash, subspaceHasNoProjects);
+    return new PnpmShrinkwrapFile(shrinkwrapJson, hash, subspaceHasNoProjects, yaml);
   }
 
   public getShrinkwrapHash(experimentsConfig?: IExperimentsJson): string {
@@ -1407,6 +1415,6 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       }
     }
 
-    return serializePnpmYaml(shrinkwrapToSerialize);
+    return this.#yaml.serialize(shrinkwrapToSerialize);
   }
 }

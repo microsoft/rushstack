@@ -8,7 +8,7 @@ import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { RushConfiguration } from '../../../api/RushConfiguration';
 import { PnpmLockfileEditor, type IPnpmNativeLockfile } from '../PnpmLockfileEditor';
 import { PnpmVersionBumpReconciler } from '../PnpmVersionBumpReconciler';
-import { parsePnpmYaml, serializePnpmYaml } from '../PnpmYamlUtilities';
+import { PnpmYamlUtilities } from '../PnpmYamlUtilities';
 import {
   createVersionBumpFixture,
   updateFixturePackage,
@@ -19,24 +19,25 @@ import {
 describe(PnpmVersionBumpReconciler.name, () => {
   const folders: string[] = [];
 
-  function editLock(
+  async function editLock(
     fixture: IVersionBumpFixture,
     subspace: string,
     edit: (lock: IPnpmNativeLockfile & Record<string, unknown>) => void
-  ): void {
+  ): Promise<void> {
     const filePath: string = fixture.configuration.getSubspace(subspace).getCommittedShrinkwrapFilePath();
-    const lock = parsePnpmYaml(FileSystem.readFile(filePath)) as IPnpmNativeLockfile &
-      Record<string, unknown>;
+    const lock = (await PnpmYamlUtilities.createAsync()).parse(
+      FileSystem.readFile(filePath)
+    ) as IPnpmNativeLockfile & Record<string, unknown>;
     edit(lock);
-    FileSystem.writeFile(filePath, serializePnpmYaml(lock));
+    FileSystem.writeFile(filePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
   }
 
-  function refresh(fixture: IVersionBumpFixture): RushConfiguration {
+  async function refresh(fixture: IVersionBumpFixture): Promise<RushConfiguration> {
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(fixture.folder, 'rush.json')
     );
     for (const subspace of configuration.subspaces) {
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
     }
     return configuration;
   }
@@ -56,7 +57,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   it.each([5, 6, 9])(
     'preserves every resolution and unrelated byte in lockfile format %s',
     async (format) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, format);
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders, format);
       const before: string = FileSystem.readFile(fixture.lockfilePath);
       const defaultPath: string = fixture.configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
       const beforeDefault: string = FileSystem.readFile(defaultPath);
@@ -79,17 +80,17 @@ describe(PnpmVersionBumpReconciler.name, () => {
   );
 
   it('keeps cross-subspace file references stable when workspace ranges are bumped', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'consumer', (manifest) => {
       manifest.dependencies!.tool = 'workspace:^1.0.0';
     });
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(fixture.folder, 'rush.json')
     );
-    configuration
+    await configuration
       .getSubspace('tests')
       .getRepoState()
-      .refreshState(configuration, configuration.getSubspace('tests'));
+      .refreshStateAsync(configuration, configuration.getSubspace('tests'));
     const before: string = FileSystem.readFile(fixture.lockfilePath);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
     updateFixturePackage(fixture, 'consumer', (manifest) => {
@@ -102,12 +103,14 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('updates same-subspace importer specifiers without selecting another dependency', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.devDependencies!.bootstrap = 'workspace:^1.0.0';
     });
     const lockfilePath: string = fixture.configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(FileSystem.readFile(lockfilePath));
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(
+      FileSystem.readFile(lockfilePath)
+    );
     editor.updateScalar(
       ['importers', '../../../plugin', 'devDependencies', 'bootstrap', 'specifier'],
       'workspace:^1.0.0'
@@ -118,7 +121,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
       path.join(fixture.folder, 'rush.json')
     );
     for (const subspace of configuration.subspaces) {
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
     }
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
@@ -136,7 +139,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('keeps catalog-backed relative workspace aliases bound to their owning subspace', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     JsonFile.save(
       {
         useWorkspaces: true,
@@ -150,37 +153,39 @@ describe(PnpmVersionBumpReconciler.name, () => {
       manifest.dependencies!.alias = 'catalog:';
     });
     const defaultPath: string = fixture.configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
-    const defaultLock: IPnpmNativeLockfile = parsePnpmYaml(
+    const defaultLock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
       FileSystem.readFile(defaultPath)
     ) as IPnpmNativeLockfile;
     defaultLock.importers!['../../../plugin'].dependencies!.alias = {
       specifier: 'catalog:',
       version: 'link:../tool'
     };
-    FileSystem.writeFile(defaultPath, serializePnpmYaml(defaultLock));
-    const testsLock: IPnpmNativeLockfile = parsePnpmYaml(
+    FileSystem.writeFile(defaultPath, (await PnpmYamlUtilities.createAsync()).serialize(defaultLock));
+    const testsLock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     testsLock.snapshots!['plugin@file:../../../plugin(tool@file:../../../tool)'].dependencies!.alias =
       'file:../../../tool';
-    const before: string = serializePnpmYaml(testsLock);
+    const before: string = (await PnpmYamlUtilities.createAsync()).serialize(testsLock);
     FileSystem.writeFile(fixture.lockfilePath, before);
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(fixture.folder, 'rush.json')
     );
     for (const subspace of configuration.subspaces) {
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
     }
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
 
     await reconciler.reconcileAsync(applyFixtureVersionBump(fixture));
 
     expect(FileSystem.readFile(fixture.lockfilePath)).toBe(before.replace('tool: 1.0.0', 'tool: 1.0.1'));
-    expect(FileSystem.readFile(defaultPath)).toBe(serializePnpmYaml(defaultLock));
+    expect(FileSystem.readFile(defaultPath)).toBe(
+      (await PnpmYamlUtilities.createAsync()).serialize(defaultLock)
+    );
   });
 
   it('leaves locks and hashes unchanged when a peer requires a new resolution, and can restore version files', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, 9, '0.9.9');
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders, 9, '0.9.9');
     const before: string = FileSystem.readFile(fixture.lockfilePath);
     const state: string = FileSystem.readFile(fixture.statePath);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
@@ -207,7 +212,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects pre-existing injected dependency changes instead of acknowledging their hash', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.dependencies!.external = '~3.0.0';
     });
@@ -221,7 +226,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects workspace alias retargeting', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
       fixture.configuration
     );
@@ -238,7 +243,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects installation-setting changes during a version operation', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
       fixture.configuration
     );
@@ -259,17 +264,19 @@ describe(PnpmVersionBumpReconciler.name, () => {
   it.each(['lockfile', 'state'])(
     'rejects a concurrent change to a snapshotted %s with no planned edits',
     async (kind: string) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       updateFixturePackage(fixture, 'plugin', (manifest) => {
         manifest.peerDependencies!.tool = 'workspace:^1.0.0';
       });
-      const editor: PnpmLockfileEditor = new PnpmLockfileEditor(FileSystem.readFile(fixture.lockfilePath));
+      const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(
+        FileSystem.readFile(fixture.lockfilePath)
+      );
       editor.updateScalar(['packages', 'plugin@file:../../../plugin', 'peerDependencies', 'tool'], '^1.0.0');
       FileSystem.writeFile(fixture.lockfilePath, editor.serialize());
       const configPath: string = path.join(fixture.folder, 'rush.json');
       const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(configPath);
       for (const subspace of configuration.subspaces) {
-        subspace.getRepoState().refreshState(configuration, subspace);
+        await subspace.getRepoState().refreshStateAsync(configuration, subspace);
       }
       const beforeState: string = FileSystem.readFile(fixture.statePath);
       const reconciler: PnpmVersionBumpReconciler =
@@ -298,18 +305,20 @@ describe(PnpmVersionBumpReconciler.name, () => {
     { version: '1.0.0-beta.0', compatible: true },
     { version: '2.0.0-beta.0', compatible: false }
   ])('uses PNPM peer compatibility for $version', async ({ version, compatible }) => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.peerDependencies!.tool = '^1.0.0';
     });
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(FileSystem.readFile(fixture.lockfilePath));
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(
+      FileSystem.readFile(fixture.lockfilePath)
+    );
     editor.updateScalar(['packages', 'plugin@file:../../../plugin', 'peerDependencies', 'tool'], '^1.0.0');
     const before: string = editor.serialize();
     FileSystem.writeFile(fixture.lockfilePath, before);
     const configPath: string = path.join(fixture.folder, 'rush.json');
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(configPath);
     for (const subspace of configuration.subspaces) {
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
     }
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
     updateFixturePackage(fixture, 'tool', (manifest) => {
@@ -328,7 +337,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('restores an earlier lockfile write if saving its state fails', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const before: string = FileSystem.readFile(fixture.lockfilePath);
     const state: string = FileSystem.readFile(fixture.statePath);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
@@ -349,7 +358,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects a missing protected hash instead of leaving installation state unusable', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const state: Record<string, string> = JsonFile.load(fixture.statePath);
     delete state.pnpmShrinkwrapHash;
     JsonFile.save(state, fixture.statePath, { updateExistingFile: true });
@@ -360,7 +369,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it.each(['globalOverrides', 'globalPackageExtensions'])('rejects stale %s settings', async (setting) => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     editOptions(fixture, {
       [setting]:
         setting === 'globalOverrides'
@@ -375,7 +384,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects a pre-existing non-injected importer dependency change', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'consumer', (manifest) => {
       manifest.dependencies!.external = '~2.0.0';
     });
@@ -387,30 +396,32 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects an already-incompatible workspace destination before accepting the baseline', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.devDependencies!.bootstrap = 'workspace:^1.0.0';
     });
     updateFixturePackage(fixture, 'bootstrap', (manifest) => {
       manifest.version = '2.0.0';
     });
-    editLock(fixture, 'default', (lock) => {
+    await editLock(fixture, 'default', (lock) => {
       lock.importers!['../../../plugin'].devDependencies!.bootstrap = {
         specifier: 'workspace:^1.0.0',
         version: 'link:../bootstrap'
       };
     });
 
-    await expect(PnpmVersionBumpReconciler.createAsync(refresh(fixture))).rejects.toThrow('incompatible');
+    await expect(PnpmVersionBumpReconciler.createAsync(await refresh(fixture))).rejects.toThrow(
+      'incompatible'
+    );
     expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
   });
 
   it('rejects a hook redirecting an importer to another same-version project', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.devDependencies!.bootstrap = 'file:../bootstrap';
     });
-    editLock(fixture, 'default', (lock) => {
+    await editLock(fixture, 'default', (lock) => {
       lock.importers!['../../../plugin'].devDependencies!.bootstrap = {
         specifier: 'file:../bootstrap',
         version: 'file:../../../bootstrap'
@@ -431,7 +442,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
       } } };`,
       { ensureFolderExists: true }
     );
-    const configuration: RushConfiguration = refresh(fixture);
+    const configuration: RushConfiguration = await refresh(fixture);
     const lockfilePath: string = configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
     const before: string = FileSystem.readFile(lockfilePath);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
@@ -450,10 +461,10 @@ describe(PnpmVersionBumpReconciler.name, () => {
   it.each([true, false])(
     'rejects stale peer-only importer presence (auto-install=%s)',
     async (autoInstall) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       editOptions(fixture, { autoInstallPeers: autoInstall });
       for (const name of ['default', 'tests']) {
-        editLock(fixture, name, (lock) => {
+        await editLock(fixture, name, (lock) => {
           lock.settings = { autoInstallPeers: autoInstall, excludeLinksFromLockfile: false };
           if (name === 'default' && !autoInstall) {
             lock.importers!['../../../plugin'].dependencies!.tool = {
@@ -464,15 +475,15 @@ describe(PnpmVersionBumpReconciler.name, () => {
         });
       }
 
-      await expect(PnpmVersionBumpReconciler.createAsync(refresh(fixture))).rejects.toThrow('importer');
+      await expect(PnpmVersionBumpReconciler.createAsync(await refresh(fixture))).rejects.toThrow('importer');
     }
   );
 
   it('updates existing auto-installed peer importer entries without moving their bucket or resolution', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     editOptions(fixture, { autoInstallPeers: true });
     for (const name of ['default', 'tests']) {
-      editLock(fixture, name, (lock) => {
+      await editLock(fixture, name, (lock) => {
         lock.settings = { autoInstallPeers: true, excludeLinksFromLockfile: false };
         if (name === 'default') {
           lock.importers!['../../../plugin'].dependencies!.tool = {
@@ -482,13 +493,15 @@ describe(PnpmVersionBumpReconciler.name, () => {
         }
       });
     }
-    const configuration: RushConfiguration = refresh(fixture);
+    const configuration: RushConfiguration = await refresh(fixture);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
 
     await reconciler.reconcileAsync(applyFixtureVersionBump(fixture));
 
     const filePath: string = configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
-    const lock = parsePnpmYaml(FileSystem.readFile(filePath)) as IPnpmNativeLockfile;
+    const lock = (await PnpmYamlUtilities.createAsync()).parse(
+      FileSystem.readFile(filePath)
+    ) as IPnpmNativeLockfile;
     expect(lock.importers!['../../../plugin'].dependencies!.tool).toEqual({
       specifier: '1.0.1',
       version: 'link:../tool'
@@ -496,18 +509,18 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects unchanged optional workspace ranges when their local target becomes incompatible', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'consumer', (manifest) => {
       delete manifest.dependencies!.tool;
       manifest.optionalDependencies = { tool: 'workspace:^1.0.0' };
     });
-    editLock(fixture, 'tests', (lock) => {
+    await editLock(fixture, 'tests', (lock) => {
       const importer = lock.importers!['../../../consumer'];
       const tool = importer.dependencies!.tool;
       delete importer.dependencies!.tool;
       importer.optionalDependencies = { tool };
     });
-    const configuration: RushConfiguration = refresh(fixture);
+    const configuration: RushConfiguration = await refresh(fixture);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
     updateFixturePackage(fixture, 'tool', (manifest) => {
       manifest.version = '2.0.0';
@@ -524,12 +537,12 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('uses the consuming subspace root for snapshot link references', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
-    editLock(fixture, 'tests', (lock) => {
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
+    await editLock(fixture, 'tests', (lock) => {
       lock.snapshots!['plugin@file:../../../plugin(tool@file:../../../tool)'].dependencies!.tool =
         'link:../../../tool';
     });
-    const configuration: RushConfiguration = refresh(fixture);
+    const configuration: RushConfiguration = await refresh(fixture);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
 
     await expect(reconciler.reconcileAsync(applyFixtureVersionBump(fixture))).resolves.toContain(
@@ -538,7 +551,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('honors effective overrides instead of rejecting a valid importer specifier', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     editOptions(fixture, { globalOverrides: { bootstrap: '1.0.1' } });
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.devDependencies!.bootstrap = 'workspace:^1.0.0';
@@ -547,7 +560,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
       manifest.version = '1.0.1';
     });
     for (const name of ['default', 'tests']) {
-      editLock(fixture, name, (lock) => {
+      await editLock(fixture, name, (lock) => {
         lock.overrides = { bootstrap: '1.0.1' };
         if (name === 'default') {
           lock.importers!['../../../plugin'].devDependencies!.bootstrap = {
@@ -557,7 +570,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
         }
       });
     }
-    const configuration: RushConfiguration = refresh(fixture);
+    const configuration: RushConfiguration = await refresh(fixture);
     const before: string = FileSystem.readFile(
       configuration.defaultSubspace.getCommittedShrinkwrapFilePath()
     );
@@ -576,7 +589,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   it.each(['hook', 'override'])(
     'uses consuming-subspace %s requirements for injected snapshots',
     async (kind) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       updateFixturePackage(fixture, 'plugin', (manifest) => {
         manifest.dependencies!.tool = 'workspace:^1.0.0';
         delete manifest.peerDependencies!.tool;
@@ -594,7 +607,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
         );
       }
       for (const name of ['default', 'tests']) {
-        editLock(fixture, name, (lock) => {
+        await editLock(fixture, name, (lock) => {
           if (kind === 'override') {
             lock.overrides = { tool: '1.0.0' };
             for (const importer of Object.values(lock.importers!)) {
@@ -625,7 +638,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
           }
         });
       }
-      const configuration: RushConfiguration = refresh(fixture);
+      const configuration: RushConfiguration = await refresh(fixture);
       const before: string = FileSystem.readFile(fixture.lockfilePath);
       const reconciler: PnpmVersionBumpReconciler =
         await PnpmVersionBumpReconciler.createAsync(configuration);
@@ -648,7 +661,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   it.each(['tool@*', 'consumer@1>tool', 'tool@>=1.0.0', 'plugin@2>external', 'extension'])(
     'refuses unsupported workspace rules before version writes: %s',
     async (rule) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       const overrides: Record<string, string> = rule === 'extension' ? {} : { [rule]: '1.0.0' };
       editOptions(
         fixture,
@@ -657,12 +670,14 @@ describe(PnpmVersionBumpReconciler.name, () => {
           : { globalOverrides: overrides }
       );
       for (const name of ['default', 'tests']) {
-        editLock(fixture, name, (lock) => {
+        await editLock(fixture, name, (lock) => {
           lock.overrides = overrides;
         });
       }
 
-      await expect(PnpmVersionBumpReconciler.createAsync(refresh(fixture))).rejects.toThrow('not supported');
+      await expect(PnpmVersionBumpReconciler.createAsync(await refresh(fixture))).rejects.toThrow(
+        'not supported'
+      );
       expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
     }
   );
@@ -670,7 +685,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   it.each(['optional', 'injection', 'excluded-links', 'pnpm12'])(
     'refuses unsupported frozen settings before version writes: %s',
     async (kind) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       if (kind === 'optional') {
         editOptions(fixture, { globalIgnoredOptionalDependencies: ['external'] });
       } else if (kind === 'pnpm12') {
@@ -683,7 +698,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
           }
         });
         for (const name of ['default', 'tests']) {
-          editLock(fixture, name, (lock) => {
+          await editLock(fixture, name, (lock) => {
             lock.settings = {
               autoInstallPeers: false,
               excludeLinksFromLockfile: kind === 'excluded-links',
@@ -692,7 +707,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
           });
         }
       }
-      const configuration: RushConfiguration = refresh(fixture);
+      const configuration: RushConfiguration = await refresh(fixture);
       const before: string = FileSystem.readFile(fixture.lockfilePath);
       const beforeState: string = FileSystem.readFile(fixture.statePath);
 
@@ -705,7 +720,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   );
 
   it('refuses environment-driven frozen link settings', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const previous: string | undefined = process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
     process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'true';
     try {
@@ -723,7 +738,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it.each([undefined, 'false'])('reads shared npmrc with subspace precedence (%s)', async (override) => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     FileSystem.writeFile(
       path.join(fixture.configuration.commonRushConfigFolder, '.npmrc'),
       'exclude-links-from-lockfile=true\n'
@@ -748,23 +763,23 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('ignores workspace settings below the installer version gate', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     editOptions(fixture, { pnpmWorkspaceSettings: { excludeLinksFromLockfile: true } });
     const filePath: string = path.join(fixture.folder, 'rush.json');
     JsonFile.save({ ...JsonFile.load(filePath), pnpmVersion: '9.0.0' }, filePath);
 
-    await expect(PnpmVersionBumpReconciler.createAsync(refresh(fixture))).resolves.toBeDefined();
+    await expect(PnpmVersionBumpReconciler.createAsync(await refresh(fixture))).resolves.toBeDefined();
   });
 
   it('accepts a v6 frozen baseline that does not record optional settings', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, 6);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders, 6);
     for (const name of ['default', 'tests']) {
-      editLock(fixture, name, (lock) => {
+      await editLock(fixture, name, (lock) => {
         delete lock.settings;
       });
     }
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
-      refresh(fixture)
+      await refresh(fixture)
     );
 
     await expect(reconciler.reconcileAsync(applyFixtureVersionBump(fixture))).resolves.toContain(
@@ -775,13 +790,13 @@ describe(PnpmVersionBumpReconciler.name, () => {
   it.each(['directory', 'archive'])(
     'distinguishes local directories from file archives: %s',
     async (kind) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       const specifier: string = kind === 'directory' ? 'file:../bootstrap' : 'file:../vendor/bootstrap.tgz';
       const directory: string = kind === 'directory' ? '../../../bootstrap' : '../../../vendor/bootstrap.tgz';
       updateFixturePackage(fixture, 'plugin', (manifest) => {
         manifest.devDependencies!.bootstrap = specifier;
       });
-      editLock(fixture, 'default', (lock) => {
+      await editLock(fixture, 'default', (lock) => {
         lock.importers!['../../../plugin'].devDependencies!.bootstrap = {
           specifier,
           version: `file:${directory}`
@@ -793,7 +808,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
         lock.snapshots![`bootstrap@file:${directory}`] = { dependencies: { tool: '0.9.9' } };
       });
       const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
-        refresh(fixture)
+        await refresh(fixture)
       );
       updateFixturePackage(fixture, 'bootstrap', (manifest) => {
         manifest.version = '2.0.0';
@@ -808,7 +823,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   );
 
   it.each(['narrow', 'bucket'])('validates effective readPackage changes: %s', async (kind) => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     FileSystem.writeFile(
       fixture.configuration.defaultSubspace.getPnpmfilePath(),
       `module.exports = { hooks: { readPackage(pkg) { if (pkg.name === 'plugin') {
@@ -821,7 +836,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
       { ensureFolderExists: true }
     );
     if (kind === 'narrow') {
-      editLock(fixture, 'default', (lock) => {
+      await editLock(fixture, 'default', (lock) => {
         lock.importers!['../../../plugin'].devDependencies!.bootstrap = {
           specifier: 'workspace:^1.0.0',
           version: 'link:../bootstrap'
@@ -829,7 +844,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
       });
     }
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
-      refresh(fixture)
+      await refresh(fixture)
     );
     updateFixturePackage(fixture, kind === 'narrow' ? 'bootstrap' : 'plugin', (manifest) => {
       manifest.version = '2.0.0';
@@ -845,7 +860,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   it.each([true, false])(
     'uses the root protected-hash policy, not the subspace policy (%s)',
     async (rootPolicy) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       editOptions(fixture, { preventManualShrinkwrapChanges: rootPolicy });
       JsonFile.save(
         { useWorkspaces: true, preventManualShrinkwrapChanges: !rootPolicy },
@@ -854,7 +869,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
           'pnpm-config.json'
         )
       );
-      const configuration: RushConfiguration = refresh(fixture);
+      const configuration: RushConfiguration = await refresh(fixture);
       const state: Record<string, string> = JsonFile.load(fixture.statePath);
       delete state.pnpmShrinkwrapHash;
       JsonFile.save(state, fixture.statePath, { updateExistingFile: true });
@@ -870,14 +885,14 @@ describe(PnpmVersionBumpReconciler.name, () => {
   );
 
   it('rejects stale metadata on a project outside the injected dependency graph', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       delete manifest.devDependencies!.bootstrap;
     });
-    editLock(fixture, 'default', (lock) => {
+    await editLock(fixture, 'default', (lock) => {
       delete lock.importers!['../../../plugin'].devDependencies!.bootstrap;
     });
-    refresh(fixture);
+    await refresh(fixture);
     updateFixturePackage(fixture, 'bootstrap', (manifest) => {
       manifest.dependenciesMeta = { tool: { injected: false } };
     });
@@ -890,7 +905,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects changes to frozen peer-install settings during versioning', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
       fixture.configuration
     );
@@ -904,7 +919,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects protected-hash policy changes during versioning', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
       fixture.configuration
     );
@@ -920,7 +935,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   it.each(['10.27.0', '11.27.1'])(
     'honors the version-dependent npmrc peer setting (%s)',
     async (pnpmVersion) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       const configPath: string = path.join(fixture.folder, 'rush.json');
       JsonFile.save({ ...JsonFile.load(configPath), pnpmVersion }, configPath);
       const optionsPath: string = path.join(fixture.folder, 'common/config/rush/pnpm-config.json');
@@ -933,7 +948,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
           path.join(subspace.getSubspaceConfigFolderPath(), '.npmrc'),
           'auto-install-peers = true\n'
         );
-        editLock(fixture, name, (lock) => {
+        await editLock(fixture, name, (lock) => {
           lock.settings = { autoInstallPeers: pnpmVersion === '10.27.0', excludeLinksFromLockfile: false };
           if (name === 'default' && pnpmVersion === '10.27.0') {
             lock.importers!['../../../plugin'].dependencies!.tool = {
@@ -944,12 +959,12 @@ describe(PnpmVersionBumpReconciler.name, () => {
         });
       }
 
-      await expect(PnpmVersionBumpReconciler.createAsync(refresh(fixture))).resolves.toBeDefined();
+      await expect(PnpmVersionBumpReconciler.createAsync(await refresh(fixture))).resolves.toBeDefined();
     }
   );
 
   it('refuses dependent subspaces without a committed frozen baseline', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     FileSystem.deleteFile(fixture.lockfilePath);
 
     await expect(PnpmVersionBumpReconciler.createAsync(fixture.configuration)).rejects.toThrow(
@@ -959,7 +974,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('refuses multiple existing variant lockfiles before applying any version edits', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const configPath: string = path.join(fixture.folder, 'rush.json');
     JsonFile.save(
       { ...JsonFile.load(configPath), variants: [{ variantName: 'other', description: 'Other variant' }] },
@@ -983,15 +998,15 @@ describe(PnpmVersionBumpReconciler.name, () => {
     { peer: 'tool-alias', reference: 'file:../../../tool' },
     { peer: 'tool-alias', reference: 'link:../../../tool' }
   ])('refuses registry peer $peer bound to $reference', async ({ peer, reference }) => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
-    const lock: IPnpmNativeLockfile = parsePnpmYaml(
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
+    const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     lock.packages!['registry@2.0.0'] = { peerDependencies: { [peer]: '^1.0.0' } };
     lock.snapshots![`registry@2.0.0(${peer}@${reference})`] = {
       dependencies: { [peer]: reference }
     };
-    FileSystem.writeFile(fixture.lockfilePath, serializePnpmYaml(lock));
+    FileSystem.writeFile(fixture.lockfilePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
 
     await expect(PnpmVersionBumpReconciler.createAsync(fixture.configuration)).rejects.toThrow(
       'registry peer contexts'
@@ -999,17 +1014,17 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('does not treat an unrelated file peer as a workspace binding because of its name', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
-    const lock: IPnpmNativeLockfile = parsePnpmYaml(
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
+    const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     lock.packages!['registry@2.0.0'] = { peerDependencies: { tool: '^1.0.0' } };
     lock.snapshots!['registry@2.0.0(tool@file:../../../external-file)'] = {
       dependencies: { tool: 'file:../../../external-file' }
     };
-    FileSystem.writeFile(fixture.lockfilePath, serializePnpmYaml(lock));
+    FileSystem.writeFile(fixture.lockfilePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
     for (const subspace of fixture.configuration.subspaces) {
-      subspace.getRepoState().refreshState(fixture.configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(fixture.configuration, subspace);
     }
 
     await expect(PnpmVersionBumpReconciler.createAsync(fixture.configuration)).resolves.toBeInstanceOf(
@@ -1018,11 +1033,11 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('rejects workspace/registry alias protocol switches without modifying frozen files', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.devDependencies!.bootstrap = 'npm:bootstrap@^1.0.0';
     });
-    editLock(fixture, 'default', (lock) => {
+    await editLock(fixture, 'default', (lock) => {
       lock.importers!['../../../plugin'].devDependencies!.bootstrap = {
         specifier: 'npm:bootstrap@^1.0.0',
         version: 'link:../bootstrap'
@@ -1032,7 +1047,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
       path.join(fixture.folder, 'rush.json')
     );
     for (const subspace of configuration.subspaces) {
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
     }
     const before: string = FileSystem.readFile(fixture.lockfilePath);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
@@ -1049,7 +1064,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
   });
 
   it('restores every attempted metadata write even if one rollback also reports failure', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const lockfile: string = FileSystem.readFile(fixture.lockfilePath);
     const state: string = FileSystem.readFile(fixture.statePath);
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(
