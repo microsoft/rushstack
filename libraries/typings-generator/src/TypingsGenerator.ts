@@ -233,6 +233,40 @@ export class TypingsGenerator<TFileContents = string> {
     await this.#reprocessFilesAsync(relativeFilePaths!, checkFilePaths);
   }
 
+  /**
+   * Delete generated files for explicitly supplied inputs, relative to `srcFolder`.
+   * Includes declarations, enabled declaration maps, secondary copies and additional outputs.
+   * Missing outputs are ignored, and an empty array is a no-op.
+   *
+   * @remarks
+   * The caller determines which inputs were removed. No files are discovered, no folders are
+   * emptied, and dependent inputs are not regenerated. Additional outputs must belong to this
+   * generator. Input paths must be downward-relative file paths.
+   */
+  public async deleteTypingsAsync(relativeFilePaths: readonly string[]): Promise<void> {
+    const outputFilePaths: Set<string> = new Set();
+    for (const rawPath of relativeFilePaths) {
+      const relativePath: string = Path.convertToSlashes(rawPath);
+      if (
+        !relativePath ||
+        !Path.isDownwardRelative(relativePath) ||
+        path.win32.parse(relativePath).root ||
+        path.posix.normalize(relativePath) === '.' ||
+        relativePath.endsWith('/')
+      ) {
+        throw new Error(`"${rawPath}" must be a downward-relative input file path`);
+      }
+
+      for (const output of this.getOutputFilePaths(relativePath)) {
+        outputFilePaths.add(output);
+      }
+    }
+
+    await Async.forEachAsync(outputFilePaths, (output) => FileSystem.deleteFileAsync(output), {
+      concurrency: 20
+    });
+  }
+
   public async runWatcherAsync(): Promise<void> {
     await FileSystem.ensureFolderAsync(this._options.generatedTsFolder);
 
