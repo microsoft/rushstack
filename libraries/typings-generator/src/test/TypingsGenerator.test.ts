@@ -61,7 +61,9 @@ describe('TypingsGenerator filename suffix', () => {
     await sized.generateTypingsAsync();
     expect(sized.getOutputFilePaths(INPUT)).toEqual([
       `${generatedTsFolder}/${INPUT}.sized.d.ts`,
-      `${secondaryGeneratedTsFolders[0]}/${INPUT}.sized.d.ts`
+      `${secondaryGeneratedTsFolders[0]}/${INPUT}.sized.d.ts`,
+      `${generatedTsFolder}/${INPUT}.sized.d.ts.map`,
+      `${secondaryGeneratedTsFolders[0]}/${INPUT}.sized.d.ts.map`
     ]);
     for (const folder of [generatedTsFolder, ...secondaryGeneratedTsFolders]) {
       await expect(FileSystem.readFileAsync(`${folder}/${INPUT}.d.ts`)).resolves.toContain('image: string');

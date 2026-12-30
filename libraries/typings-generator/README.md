@@ -118,6 +118,13 @@ object for logging. If one isn't provided, logs will go to the console.
 Optionally, provide an array of globs matching files that should be ignored. These globs are evaluated
 under [`srcFolder`](#srcFolder--)
 
+### Declaration-map output enumeration
+
+When `generateDeclarationMaps` is enabled, `getOutputFilePaths()` includes possible `.d.ts.map` paths
+alongside declarations and additional outputs, for every configured output folder. A listed map may
+not exist if the parser did not provide declaration positions. The standalone watcher's unlink cleanup
+uses this enumeration to remove maps together with their declarations.
+
 ## Batch and watch behavior
 
 `generateTypingsAsync()` discovers all matching inputs. Passing an empty array also performs a full scan;
