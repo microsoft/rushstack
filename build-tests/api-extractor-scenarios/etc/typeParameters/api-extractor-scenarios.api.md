@@ -11,6 +11,14 @@ export class ClassWithGenericMethod {
 }
 
 // @public (undocumented)
+export class ClassWithMemberNamedLikeTypeParameter<T> {
+    // (undocumented)
+    other: T;
+    // @internal (undocumented)
+    T: string;
+}
+
+// @public (undocumented)
 export class GenericClass<T> {
 }
 
@@ -42,6 +50,14 @@ export interface InterfaceWithGenericCallSignature {
 export interface InterfaceWithGenericConstructSignature {
     // (undocumented)
     new <T>(): T;
+}
+
+// @public (undocumented)
+export interface InterfaceWithMemberNamedLikeTypeParameter<T> {
+    // (undocumented)
+    other: T;
+    // (undocumented)
+    T: Extract<T, string>;
 }
 
 // (No @packageDocumentation comment for this package)

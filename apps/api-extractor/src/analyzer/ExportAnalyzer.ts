@@ -387,6 +387,13 @@ export class ExportAnalyzer {
       return undefined;
     }
 
+    // eslint-disable-next-line no-bitwise
+    if ((symbol.flags & ts.SymbolFlags.TypeParameter) !== 0) {
+      // References to a type parameter are not interesting.  Check this before calling fetchAstSymbol(), because
+      // the symbol may be merged with a member that has the same name, which is not what is being referenced.
+      return undefined;
+    }
+
     let current: ts.Symbol = symbol;
 
     if (referringModuleIsExternal) {

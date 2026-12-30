@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Fix an issue where a class or interface member with the same name as a type parameter caused the error \"Child declaration not found for the specified node\".",
+      "type": "patch",
+      "packageName": "@microsoft/api-extractor"
+    }
+  ],
+  "packageName": "@microsoft/api-extractor",
+  "email": "274848961+TejasDubey009@users.noreply.github.com"
+}
