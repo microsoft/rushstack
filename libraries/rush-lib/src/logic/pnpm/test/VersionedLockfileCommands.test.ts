@@ -45,13 +45,13 @@ describe('Versioned lockfile commands', () => {
     bootstrap.dependencies!.external = '^3.0.0';
     JsonFile.save(bootstrap, bootstrapPath);
     const lockPath: string = fixture.configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
-    const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+    const lock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(lockPath)
     ) as IPnpmNativeLockfile;
     lock.importers!['../../../bootstrap'].dependencies!.external = { specifier: '^3.0.0', version: '3.0.1' };
     lock.packages!['external@3.0.1'] = structuredClone(lock.packages!['external@2.0.1']);
     lock.snapshots!['external@3.0.1'] = {};
-    FileSystem.writeFile(lockPath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
+    FileSystem.writeFile(lockPath, (await PnpmLockfileEditor.loadYamlAsync()).serialize(lock));
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushPath);
     for (const subspace of configuration.subspaces) {
       await subspace.getRepoState().refreshStateAsync(configuration, subspace);

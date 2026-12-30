@@ -14,8 +14,7 @@ import { ChangeFiles } from '../ChangeFiles';
 import { ChangelogGenerator } from '../ChangelogGenerator';
 import { VersionManager } from '../VersionManager';
 import { VersionFileSnapshot } from '../VersionFileSnapshot';
-import { PnpmYamlUtilities } from '../pnpm/PnpmYamlUtilities';
-import type { IPnpmNativeLockfile } from '../pnpm/PnpmLockfileEditor';
+import { PnpmLockfileEditor, type IPnpmNativeLockfile } from '../pnpm/PnpmLockfileEditor';
 import {
   createVersionBumpFixture,
   updateFixturePackage,
@@ -231,7 +230,7 @@ describe('Version-file ownership and rollback', () => {
       }
       for (const name of ['default', 'tests']) {
         const filePath: string = fixture.configuration.getSubspace(name).getCommittedShrinkwrapFilePath();
-        const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+        const lock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
           FileSystem.readFile(filePath)
         ) as IPnpmNativeLockfile;
         if (name === 'default') {
@@ -245,7 +244,7 @@ describe('Version-file ownership and rollback', () => {
           lock.snapshots!['bootstrap@file:../../../bootstrap'] = { dependencies: { tool: '0.9.9' } };
           lock.snapshots!['tool@file:../../../tool'].dependencies = { bootstrap: 'file:../../../bootstrap' };
         }
-        FileSystem.writeFile(filePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
+        FileSystem.writeFile(filePath, (await PnpmLockfileEditor.loadYamlAsync()).serialize(lock));
       }
       const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         path.join(fixture.folder, 'rush.json')

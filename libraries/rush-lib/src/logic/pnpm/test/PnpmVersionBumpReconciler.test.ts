@@ -587,7 +587,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
 
     await reconciler.reconcileAsync(applyFixtureVersionBump(fixture));
 
-    const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+    const lock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(configuration.defaultSubspace.getCommittedShrinkwrapFilePath())
     ) as IPnpmNativeLockfile;
     expect(lock.importers!['../../../plugin'].devDependencies!.tool).toEqual({
