@@ -514,6 +514,41 @@ describe(Async.name, () => {
       expect(maxRunning).toEqual(9);
     });
 
+    it('waits for operations with a weight of 0 to finish', async () => {
+      const array: INumberWithWeight[] = [
+        { n: 1, weight: 1 },
+        { n: 2, weight: 0 },
+        { n: 3, weight: 0 }
+      ];
+      const finished: number[] = [];
+
+      await Async.forEachAsync(
+        array,
+        async (item) => {
+          // The operations with a weight of 0 finish last
+          await Async.sleepAsync(item.weight === 0 ? 20 : 0);
+          finished.push(item.n);
+        },
+        { concurrency: 3, weighted: true }
+      );
+      expect(finished).toEqual([1, 2, 3]);
+    });
+
+    it('rejects if an operation with a weight of 0 rejects', async () => {
+      const array: INumberWithWeight[] = [{ n: 1, weight: 0 }];
+
+      await expect(() =>
+        Async.forEachAsync(
+          array,
+          async () => {
+            await Async.sleepAsync(0);
+            throw new Error('Something broke');
+          },
+          { concurrency: 3, weighted: true }
+        )
+      ).rejects.toThrow('Something broke');
+    });
+
     it('does not exceed the maxiumum concurrency for an async iterator when weighted', async () => {
       let waitingIterators: number = 0;
 

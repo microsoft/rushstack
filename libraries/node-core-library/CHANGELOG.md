@@ -1,6 +1,16 @@
 # Change Log - @rushstack/node-core-library
 
-This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+This log was last generated on Wed, 30 Dec 2026 00:16:38 GMT and should not be manually modified.
+
+## 5.26.1
+Wed, 30 Dec 2026 00:16:38 GMT
+
+### Patches
+
+- Fix `FileSystem.copyFiles` and `FileSystem.copyFilesAsync` failing when `dereferenceSymlinks` is enabled.
+- Fix an issue where `Text.ensureTrailingNewline()` appended the text "os" instead of a newline when called with `NewlineKind.OsDefault`.
+- Fix an issue where `Text.readLinesFromIterable()` and `Text.readLinesFromIterableAsync()` returned an extra empty line when a "\r\n" newline was split across two chunks.
+- Fix an issue where `Async.runWithTimeoutAsync` never timed out.
 
 ## 5.26.0
 Mon, 21 Dec 2026 01:01:45 GMT

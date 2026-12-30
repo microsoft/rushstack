@@ -32,7 +32,7 @@ import { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier } from '../DependencySpecifier';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { IShrinkwrapFilePolicyValidatorOptions } from '../policy/ShrinkwrapFilePolicy';
-import { PNPM_SHRINKWRAP_YAML_FORMAT } from './PnpmYamlCommon';
+import { PnpmLockfileEditor, type IPnpmYamlCodec } from './PnpmLockfileEditor';
 import { RushConstants } from '../RushConstants';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
@@ -56,7 +56,6 @@ import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
 import { convertLockfileV9ToLockfileObject } from './PnpmShrinkWrapFileConverters';
 
-const yamlModule: typeof import('js-yaml') = Import.lazy('js-yaml', require);
 const pnpmKitV8: typeof import('@rushstack/rush-pnpm-kit-v8') = Import.lazy(
   '@rushstack/rush-pnpm-kit-v8',
   require
@@ -590,15 +589,18 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   readonly #environmentIntegrity: string | undefined;
   readonly #integrities: Map<string, Map<string, string>>;
   #transformProject: TransformPnpmProject | undefined;
+  readonly #yaml: IPnpmYamlCodec;
 
   private constructor(
     shrinkwrapJson: IPnpmShrinkwrapYaml,
     hash: string,
     subspaceHasNoProjects: boolean,
+    yaml: IPnpmYamlCodec,
     environmentLockfile?: LockfileFileV9
   ) {
     super();
     this.hash = hash;
+    this.#yaml = yaml;
     this.#shrinkwrapJson = shrinkwrapJson;
     this.#environmentLockfile = environmentLockfile;
     // Configuration dependencies can change how PNPM installs every importer.
@@ -676,13 +678,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     cacheByLockfileHash.clear();
   }
 
-  public static loadFromFile(
+  public static async loadFromFileAsync(
     shrinkwrapYamlFilePath: string,
     options: ILoadFromFileOptions
-  ): PnpmShrinkwrapFile | undefined {
+  ): Promise<PnpmShrinkwrapFile | undefined> {
     try {
-      const shrinkwrapContent: string = FileSystem.readFile(shrinkwrapYamlFilePath);
-      return PnpmShrinkwrapFile.loadFromString(shrinkwrapContent, options);
+      const shrinkwrapContent: string = await FileSystem.readFileAsync(shrinkwrapYamlFilePath);
+      return await PnpmShrinkwrapFile.loadFromStringAsync(shrinkwrapContent, options);
     } catch (error) {
       if (FileSystem.isNotExistError(error as Error)) {
         return undefined; // file does not exist
@@ -691,18 +693,19 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     }
   }
 
-  public static loadFromString(
+  public static async loadFromStringAsync(
     shrinkwrapContent: string,
     options: ILoadFromStringOptions
-  ): PnpmShrinkwrapFile {
+  ): Promise<PnpmShrinkwrapFile> {
     const hash: string = crypto.createHash('sha-256').update(shrinkwrapContent, 'utf8').digest('hex');
+    const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
     const cached: PnpmShrinkwrapFile | undefined = cacheByLockfileHash.get(hash);
     if (cached) {
       return cached;
     }
 
     const { subspaceHasNoProjects } = options;
-    const documents: unknown[] = yamlModule.loadAll(shrinkwrapContent);
+    const documents: unknown[] = yaml.parseAll(shrinkwrapContent);
     const shrinkwrapJson: IPnpmShrinkwrapYaml = documents.pop() as IPnpmShrinkwrapYaml;
     let environmentLockfile: LockfileFileV9 | undefined;
     if (documents.length > 0) {
@@ -757,10 +760,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         }
       }
 
-      return new PnpmShrinkwrapFile(lockfile, hash, subspaceHasNoProjects, environmentLockfile);
+      return new PnpmShrinkwrapFile(lockfile, hash, subspaceHasNoProjects, yaml, environmentLockfile);
     }
 
-    return new PnpmShrinkwrapFile(shrinkwrapJson, hash, subspaceHasNoProjects);
+    return new PnpmShrinkwrapFile(shrinkwrapJson, hash, subspaceHasNoProjects, yaml);
   }
 
   public hasEnvironmentLockfileChanges(other: PnpmShrinkwrapFile): boolean {
@@ -1796,16 +1799,20 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   }
 
   #serializeInternal(omitImporters: boolean = false): string {
-    const workspace: string = serializeDocument(this.#shrinkwrapJson, omitImporters);
+    const workspace: string = serializeDocument(this.#yaml, this.#shrinkwrapJson, omitImporters);
     if (!this.#environmentLockfile) {
       return workspace;
     }
-    const environment: string = serializeDocument(this.#environmentLockfile, omitImporters);
+    const environment: string = serializeDocument(this.#yaml, this.#environmentLockfile, omitImporters);
     return `---\n${environment}---\n${workspace}`;
   }
 }
 
-function serializeDocument(document: IPnpmShrinkwrapYaml | LockfileFileV9, omitImporters: boolean): string {
+function serializeDocument(
+  yaml: IPnpmYamlCodec,
+  document: IPnpmShrinkwrapYaml | LockfileFileV9,
+  omitImporters: boolean
+): string {
   // Omit empty top-level properties populated by Rush but not written by PNPM.
   const shrinkwrapToSerialize: { [key: string]: unknown } = {};
   for (const [key, value] of Object.entries(document)) {
@@ -1818,5 +1825,5 @@ function serializeDocument(document: IPnpmShrinkwrapYaml | LockfileFileV9, omitI
     }
   }
 
-  return yamlModule.dump(shrinkwrapToSerialize, PNPM_SHRINKWRAP_YAML_FORMAT);
+  return yaml.serialize(shrinkwrapToSerialize);
 }

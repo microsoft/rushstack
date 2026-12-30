@@ -5425,6 +5425,9 @@ importers:
         specifier: workspace:*
         version: link:../../libraries/rush-sdk
     devDependencies:
+      '@microsoft/rush-lib':
+        specifier: workspace:*
+        version: link:../../libraries/rush-lib
       '@rushstack/heft':
         specifier: workspace:*
         version: link:../../apps/heft
