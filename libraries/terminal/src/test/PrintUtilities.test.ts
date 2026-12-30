@@ -115,6 +115,11 @@ describe(PrintUtilities.name, () => {
         'word another'
       ]);
     });
+
+    it('keeps the whitespace at the end of the text if it fits', () => {
+      expect(PrintUtilities.wrapWordsToLines('aaa bbb ccc  ', 7)).toEqual(['aaa bbb', 'ccc  ']);
+      expect(PrintUtilities.wrapWordsToLines('aaa bbb ccc     ', 7)).toEqual(['aaa bbb', 'ccc']);
+    });
   });
 
   describe(PrintUtilities.printMessageInBox.name, () => {

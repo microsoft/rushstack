@@ -182,7 +182,10 @@ export class PrintUtilities {
         }
 
         if (previousWordEndIndex > currentLineStartIndex) {
-          wrappedLines.push(fullPrefix + line.substring(currentLineStartIndex, previousWordEndIndex));
+          // Keep the whitespace at the end of the text if it fits
+          const lastLineEndIndex: number =
+            line.length - currentLineStartIndex <= maxContentLength ? line.length : previousWordEndIndex;
+          wrappedLines.push(fullPrefix + line.substring(currentLineStartIndex, lastLineEndIndex));
         }
       }
     }
