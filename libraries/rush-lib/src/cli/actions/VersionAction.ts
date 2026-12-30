@@ -112,6 +112,11 @@ export class VersionAction extends BaseRushAction {
 
     this.#validateInput();
     if (this.#targetBranch.value) {
+      await PublishGit.assertTargetBranchAvailableAsync(
+        git,
+        this.rushConfiguration,
+        this.#targetBranch.value
+      );
       await PublishGit.assertCleanVersionInputsAsync(git, this.rushConfiguration, currentlyInstalledVariant);
     }
     const versionManagerModule: typeof VersionManagerType = await import(
@@ -279,6 +284,9 @@ export class VersionAction extends BaseRushAction {
     updatedFiles: ReadonlySet<string>,
     changelogCommitFiles: ReadonlySet<string>
   ): Promise<void> {
+    if (updatedFiles.size === 0) {
+      return;
+    }
     const git: Git = new Git(this.rushConfiguration);
     const publishGit: PublishGit = new PublishGit(git, targetBranch);
 

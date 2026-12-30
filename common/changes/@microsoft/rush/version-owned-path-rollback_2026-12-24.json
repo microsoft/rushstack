@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix automatic version and publish commits in linked Git worktrees and on Windows so that all modified release manifests are included. Restore release inputs after failed versioning or publishing operations.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

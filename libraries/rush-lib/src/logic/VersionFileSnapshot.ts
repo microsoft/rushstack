@@ -51,18 +51,26 @@ export class VersionFileSnapshot {
   }
 
   public async restoreAsync(files: Iterable<string>): Promise<void> {
+    const errors: unknown[] = [];
     for (const inputPath of files) {
       const filePath: string = path.resolve(inputPath);
-      if (this.#files.has(filePath)) {
-        const contents: string | undefined = this.#files.get(filePath);
-        if (contents === undefined) {
+      try {
+        if (this.#files.has(filePath)) {
+          const contents: string | undefined = this.#files.get(filePath);
+          if (contents === undefined) {
+            await FileSystem.deleteFileAsync(filePath, { throwIfNotExists: false });
+          } else {
+            await FileSystem.writeFileAsync(filePath, contents);
+          }
+        } else if (filePath.startsWith(path.resolve(this.#changesFolder) + path.sep)) {
           await FileSystem.deleteFileAsync(filePath, { throwIfNotExists: false });
-        } else {
-          await FileSystem.writeFileAsync(filePath, contents);
         }
-      } else if (filePath.startsWith(path.resolve(this.#changesFolder) + path.sep)) {
-        await FileSystem.deleteFileAsync(filePath, { throwIfNotExists: false });
+      } catch (error) {
+        errors.push(error);
       }
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, 'Could not restore all version files.');
     }
   }
 }

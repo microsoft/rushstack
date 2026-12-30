@@ -549,6 +549,54 @@ describe(PnpmVersionBumpReconciler.name, () => {
     );
   });
 
+  it('preserves explicit dev dependencies over an overlapping peer requirement', async () => {
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
+    updateFixturePackage(fixture, 'plugin', (manifest) => {
+      manifest.devDependencies!.tool = 'workspace:*';
+    });
+    await editLock(fixture, 'default', (lock) => {
+      lock.importers!['../../../plugin'].devDependencies!.tool = {
+        specifier: 'workspace:*',
+        version: 'link:../tool'
+      };
+    });
+    const configuration: RushConfiguration = await refresh(fixture);
+    const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
+
+    await expect(reconciler.reconcileAsync(applyFixtureVersionBump(fixture))).resolves.toContain(
+      fixture.lockfilePath
+    );
+  });
+
+  it('updates explicit dev ranges without moving them into the peer-only bucket', async () => {
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
+    updateFixturePackage(fixture, 'plugin', (manifest) => {
+      manifest.devDependencies!.tool = 'workspace:^1.0.0';
+    });
+    await editLock(fixture, 'default', (lock) => {
+      lock.importers!['../../../plugin'].devDependencies!.tool = {
+        specifier: 'workspace:^1.0.0',
+        version: 'link:../tool'
+      };
+    });
+    const configuration: RushConfiguration = await refresh(fixture);
+    const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
+    updateFixturePackage(fixture, 'plugin', (manifest) => {
+      manifest.devDependencies!.tool = 'workspace:^1.0.1';
+    });
+
+    await reconciler.reconcileAsync(applyFixtureVersionBump(fixture));
+
+    const lock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
+      FileSystem.readFile(configuration.defaultSubspace.getCommittedShrinkwrapFilePath())
+    ) as IPnpmNativeLockfile;
+    expect(lock.importers!['../../../plugin'].devDependencies!.tool).toEqual({
+      specifier: 'workspace:^1.0.1',
+      version: 'link:../tool'
+    });
+    expect(lock.importers!['../../../plugin'].dependencies!.tool).toBeUndefined();
+  });
+
   it('honors effective overrides instead of rejecting a valid importer specifier', async () => {
     const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     editOptions(fixture, { globalOverrides: { bootstrap: '1.0.1' } });

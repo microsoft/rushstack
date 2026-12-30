@@ -10,7 +10,7 @@ import type {
   CommandLineStringParameter,
   CommandLineChoiceParameter
 } from '@rushstack/ts-command-line';
-import { Async, FileSystem } from '@rushstack/node-core-library';
+import { FileSystem } from '@rushstack/node-core-library';
 import { Colorize } from '@rushstack/terminal';
 
 import { type IChangeInfo, ChangeType } from '../../api/ChangeManagement';
@@ -301,6 +301,11 @@ export class PublishAction extends BaseRushAction {
       }
       const variant: string | undefined = await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
       if (this.#targetBranch.value) {
+        await PublishGit.assertTargetBranchAvailableAsync(
+          git,
+          this.rushConfiguration,
+          this.#targetBranch.value
+        );
         await PublishGit.assertCleanVersionInputsAsync(git, this.rushConfiguration, variant);
       }
       const reconciler: PnpmVersionBumpReconciler | undefined = this.rushConfiguration.isPnpm
@@ -310,11 +315,11 @@ export class PublishAction extends BaseRushAction {
       const tempBranchName: string = `publish-${Date.now()}`;
       let configuration: RushConfiguration = this.rushConfiguration;
       try {
-        await this.#setDependenciesBeforePublishAsync(configuration);
+        await this.#setDependenciesBeforePublishAsync(configuration, changeManager.updatedFiles);
         await changeManager.applyAsync(true, false);
         await changeManager.updateChangelogAsync(this.terminal, true);
         configuration = RushConfiguration.loadFromConfigurationFile(this.rushConfiguration.rushJsonFile);
-        await this.#setDependenciesBeforeCommitAsync(configuration);
+        await this.#setDependenciesBeforeCommitAsync(configuration, changeManager.updatedFiles);
         if (reconciler) {
           configuration = RushConfiguration.loadFromConfigurationFile(this.rushConfiguration.rushJsonFile);
           for (const filePath of await reconciler.reconcileAsync(configuration)) {
@@ -322,7 +327,7 @@ export class PublishAction extends BaseRushAction {
           }
         }
       } catch (error) {
-        await reconciler?.restoreVersionFilesAsync(changeManager.updatedFiles);
+        await reconciler?.restoreVersionFilesAsync(changeManager.updatedFiles, error);
         throw error;
       }
 
@@ -338,7 +343,7 @@ export class PublishAction extends BaseRushAction {
         try {
           await publishGit.checkoutAsync(tempBranchName, true);
         } catch (error) {
-          await reconciler?.restoreVersionFilesAsync(changeManager.updatedFiles);
+          await reconciler?.restoreVersionFilesAsync(changeManager.updatedFiles, error);
           throw error;
         }
       }
@@ -613,31 +618,37 @@ export class PublishAction extends BaseRushAction {
   }
 
   async #setDependenciesBeforePublishAsync(
-    rushConfiguration: RushConfiguration = this.rushConfiguration
+    rushConfiguration: RushConfiguration = this.rushConfiguration,
+    updatedFiles?: Set<string>
   ): Promise<void> {
-    await Async.forEachAsync(
-      rushConfiguration.projects,
-      async ({ versionPolicy, versionPolicyName, packageName }) => {
-        if (!this.#versionPolicy.value || this.#versionPolicy.value === versionPolicyName) {
-          await versionPolicy?.setDependenciesBeforePublishAsync(packageName, rushConfiguration);
-        }
-      },
-      { concurrency: 10 }
-    );
+    for (const {
+      versionPolicy,
+      versionPolicyName,
+      packageName,
+      projectFolder
+    } of rushConfiguration.projects) {
+      if (versionPolicy && (!this.#versionPolicy.value || this.#versionPolicy.value === versionPolicyName)) {
+        updatedFiles?.add(path.join(projectFolder, 'package.json'));
+        await versionPolicy.setDependenciesBeforePublishAsync(packageName, rushConfiguration);
+      }
+    }
   }
 
   async #setDependenciesBeforeCommitAsync(
-    rushConfiguration: RushConfiguration = this.rushConfiguration
+    rushConfiguration: RushConfiguration = this.rushConfiguration,
+    updatedFiles?: Set<string>
   ): Promise<void> {
-    await Async.forEachAsync(
-      rushConfiguration.projects,
-      async ({ versionPolicy, versionPolicyName, packageName }) => {
-        if (!this.#versionPolicy.value || this.#versionPolicy.value === versionPolicyName) {
-          await versionPolicy?.setDependenciesBeforeCommitAsync(packageName, rushConfiguration);
-        }
-      },
-      { concurrency: 10 }
-    );
+    for (const {
+      versionPolicy,
+      versionPolicyName,
+      packageName,
+      projectFolder
+    } of rushConfiguration.projects) {
+      if (versionPolicy && (!this.#versionPolicy.value || this.#versionPolicy.value === versionPolicyName)) {
+        updatedFiles?.add(path.join(projectFolder, 'package.json'));
+        await versionPolicy.setDependenciesBeforeCommitAsync(packageName, rushConfiguration);
+      }
+    }
   }
 
   #addNpmPublishHome(supportEnvVarFallbackSyntax: boolean): void {

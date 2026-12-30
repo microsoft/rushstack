@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Prevent automatic releases from targeting branches in use by another Git worktree. Report which release files could not be restored after a failure, while continuing to restore the remaining files.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
