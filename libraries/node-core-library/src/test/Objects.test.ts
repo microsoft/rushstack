@@ -3,7 +3,7 @@
 
 import { Objects } from '../Objects';
 
-describe(Objects.name, () => {
+describe('Objects', () => {
   describe(Objects.areDeepEqual.name, () => {
     it('distinguishes arrays from objects with the same own properties in either order', () => {
       const array: number[] = [1];
