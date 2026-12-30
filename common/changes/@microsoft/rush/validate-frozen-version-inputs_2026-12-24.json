@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Reject version updates when committed PNPM installation metadata is already stale or a retained dependency would become incompatible, instead of leaving a repository that fails `rush install`.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

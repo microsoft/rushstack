@@ -37,6 +37,7 @@ export interface IPnpmNativePackageSnapshot {
 
 export interface IPnpmNativeImporter {
   specifiers?: Record<string, string>;
+  dependenciesMeta?: Record<string, { injected?: boolean }>;
   dependencies?: Record<string, string | { specifier: string; version: string }>;
   devDependencies?: Record<string, string | { specifier: string; version: string }>;
   optionalDependencies?: Record<string, string | { specifier: string; version: string }>;
@@ -44,6 +45,12 @@ export interface IPnpmNativeImporter {
 
 export interface IPnpmNativeLockfile {
   lockfileVersion: string | number;
+  settings?: {
+    autoInstallPeers?: boolean;
+    excludeLinksFromLockfile?: boolean;
+    injectWorkspacePackages?: boolean;
+  };
+  ignoredOptionalDependencies?: string[];
   importers?: Record<string, IPnpmNativeImporter>;
   packages?: Record<string, IPnpmNativePackageSnapshot>;
   snapshots?: Record<string, IPnpmNativePackageSnapshot>;

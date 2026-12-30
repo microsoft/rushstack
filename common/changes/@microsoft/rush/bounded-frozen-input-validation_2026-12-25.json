@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fail before modifying release files for unsupported PNPM configurations, including PNPM 12, multiple variant lockfiles, qualified workspace overrides, workspace package extensions, ignored optional dependencies, omitted links, automatic workspace injection, and environment-driven link settings, rather than partially applying version changes.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
