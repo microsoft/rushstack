@@ -22,8 +22,12 @@ import { FlagFile } from '../../api/FlagFile';
 import { LastInstallFlag } from '../../api/LastInstallFlag';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
-import { getEffectiveAllowBuilds, type PnpmCatalogs } from './EffectivePnpmOptions';
-import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
+import {
+  getEffectiveAllowBuilds,
+  getEffectivePatchedDependencies,
+  type PnpmCatalogs
+} from './EffectivePnpmOptions';
+import { normalizePatchedDependencies, type PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import { PNPM_WORKSPACE_YAML_FORMAT } from './PnpmYamlCommon';
 
 /**
@@ -959,6 +963,36 @@ export async function checkPnpm10PatchRemovalAsync(
         );
       }
     }
+  }
+}
+
+/** PNPM 10 and older also read mappings from "unsupportedPackageJsonSettings", which take precedence. */
+export function checkPatchOverrides(
+  options: PnpmOptionsConfiguration,
+  pnpmMajor: number,
+  tempFolder: string,
+  previous: Record<string, string> | undefined,
+  next: Record<string, string> | undefined
+): void {
+  if (pnpmMajor >= 11) return;
+  const { unsupportedPackageJsonSettings } = options;
+  const overrides: Record<string, string> | undefined = normalizePatchedDependencies(
+    getEffectivePatchedDependencies(
+      { globalPatchedDependencies: undefined, unsupportedPackageJsonSettings },
+      pnpmMajor
+    ),
+    tempFolder
+  );
+  const overridden: string[] = Object.keys({ ...previous, ...next }).filter(
+    (key) =>
+      previous?.[key] !== next?.[key] && overrides?.[key] !== undefined && overrides[key] !== next?.[key]
+  );
+  if (overridden.length) {
+    throw new Error(
+      `"unsupportedPackageJsonSettings" in ${options.jsonFilename ?? RushConstants.pnpmConfigFilename} sets ` +
+        `the patches of ${overridden.map((key) => `"${key}"`).join(', ')}, which would override this change. ` +
+        'Change them there instead, then run "rush update".'
+    );
   }
 }
 

@@ -376,24 +376,23 @@ export class InstallHelpers {
             `Set the corresponding packages to false in "globalAllowBuilds" in ${pnpmConfigLocation} instead.`
         );
       }
-      if (allowBuilds && Array.isArray(pnpmWorkspaceSettings.ignoredBuiltDependencies)) {
-        // PNPM 10 merges "allowBuilds" with "ignoredBuiltDependencies" rather than reporting the contradiction,
-        // and runs the build scripts that an "allowBuilds" key selects even when an ignored entry selects them too.
+      if (Array.isArray(pnpmWorkspaceSettings.ignoredBuiltDependencies)) {
+        // PNPM 10 runs approved scripts even when an ignored entry selects the same package.
+        const approvals: readonly string[] = allowBuilds
+          ? Object.keys(allowBuilds).filter((selector) => allowBuilds[selector])
+          : (onlyBuiltDependencies ?? []);
         const ignoredEntries: string[] = pnpmWorkspaceSettings.ignoredBuiltDependencies.filter(
           (entry: unknown): entry is string => typeof entry === 'string'
         );
-        const contradictions: string[] = Object.entries(allowBuilds)
-          .filter(
-            ([selector, allowed]: [string, boolean]) =>
-              allowed === true &&
-              ignoredEntries.some((entry: string) => InstallHelpers.doBuildSelectorsOverlap(selector, entry))
-          )
-          .map(([selector]: [string, boolean]) => selector);
+        const contradictions: string[] = approvals.filter((selector) =>
+          ignoredEntries.some((entry) => InstallHelpers.doBuildSelectorsOverlap(selector, entry))
+        );
         if (contradictions.length > 0) {
+          const setting: string = allowBuilds ? 'globalAllowBuilds' : 'globalOnlyBuiltDependencies';
           throw new Error(
-            `The "globalAllowBuilds" setting allows build scripts for ${contradictions.map((name) => `"${name}"`).join(', ')}, ` +
+            `The "${setting}" setting allows build scripts for ${contradictions.map((name) => `"${name}"`).join(', ')}, ` +
               `which "pnpmWorkspaceSettings.ignoredBuiltDependencies" ignores, in ${pnpmConfigLocation}. ` +
-              'Set these entries to false in "globalAllowBuilds" or remove the matching packages from "ignoredBuiltDependencies".'
+              `Remove or narrow the conflicting approvals in "${setting}".`
           );
         }
       }

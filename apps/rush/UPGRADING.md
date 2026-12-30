@@ -18,7 +18,9 @@ the new field.
    To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
    and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
    The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
-   `extends` unchanged. Use a separate file, not the common fallback or a symbolic or hard link to
+   `extends` unchanged. If the child has no `globalAllowBuilds` of its own, Rush saves only the new
+   decisions with `"$globalAllowBuilds.inheritanceType": "merge"` so later parent revocations apply.
+   Use a separate file, not the common fallback or a symbolic or hard link to
    a shared file. Rush also checks whether the common configuration or another subspace inherits
    the affected settings through `extends`. If Rush cannot determine who inherits the policy, it
    blocks approvals and identifies the configuration to fix.
@@ -31,10 +33,16 @@ the new field.
    injected dependencies from other subspaces. After PNPM runs, the next daemon build discards
    previous incremental results even if the policy is unchanged, since PNPM can rebuild pending packages.
    Run `rush update` after changing approvals, denials or `pnpmWorkspaceSettings.ignoreScripts`.
-   Rush checks for stale permissions before PNPM can rebuild a previously approved package without
-   prompting. This includes PNPM 10 decisions in `package.json` that workspace settings override:
-   otherwise answering the prompt again can leave no detectable change. With `ignoreScripts: true`,
-   edit approvals manually on PNPM 10 and 11, where `approve-builds` can still run scripts.
+   Naming a package in `approve-builds` cannot override an existing denial, even for a specific
+   version or local tarball. If PNPM still lists a denied package as pending, run `rush install --purge`.
+   Rush checks for stale decisions, including PNPM 10 lists in `package.json` that workspace settings
+   override, before PNPM can rebuild a previously approved package without prompting.
+   On PNPM 10 and 11, edit approvals manually when `ignoreScripts` is in effect, including via the
+   environment or PNPM 10's `.npmrc`. The approval command can run scripts despite that setting.
+   Move PNPM 10 `only-built-dependencies[]` grants from `.npmrc` to `pnpm-config.json` to avoid
+   importing unrelated approvals. On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
+   `npm_config_allow_builds` alias: they replace the workspace policy, even during a regular install.
+   Keep build settings out of `include` when using `approve-builds`.
    On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules to
    `globalAllowBuilds`, remove `permissions` and run
    `rush update` before using `approve-builds`.
@@ -72,7 +80,7 @@ the new field.
    rechecks the source for edits before replacing `pnpm-config.json` with a completed copy in the same
    folder. External editors do not take the Rush lock, so avoid simultaneous edits. Before running PNPM,
    Rush checks that the file is writable and that it can create and remove a copy in that folder.
-   It retries removing its own temporary file if it is busy and reports a persistent failure.
+   If cleanup still fails after retries, Rush reports the temporary file path and the original save error.
    If saving a PNPM 10 denial fails, previously saved approvals stay intact.
    An explicit empty list or map is saved as such, because it is not the same as no setting.
    See the credential migration below for private registries.
@@ -159,12 +167,15 @@ out of date. Run `rush update` for that installation once to remove the hash.
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
 Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
 plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
-packages. Local links and pnpm-sync metadata also stay unchanged unless a `beforeInstall` plugin runs.
-Rush removes packages linked by `rush link-package` or `rush bridge-package` before running the plugin,
-because a cache restore could otherwise overwrite the linked projects' files. If a `beforeInstall` plugin ran,
-Rush cannot rule out changes to installed packages, so it invalidates both the install and link
-flags when restoring the temporary lockfiles. In this case, run `rush install` before running `rush link`
-or building again. If Rush was interrupted or could not restore the files, run `rush install --purge`
+packages. Rush stages the temporary lockfiles before removing packages linked by `rush link-package`
+or `rush bridge-package` for a `beforeInstall` plugin. This prevents a cache restore from overwriting
+the linked projects' files. If staging fails, the links and pnpm-sync metadata stay intact.
+
+PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check, resolution-only run
+or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both
+the install and link flags if PNPM could have changed these configuration packages or if Rush started
+removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
+building again in these cases. If Rush was interrupted or could not restore the files, run `rush install --purge`
 instead: the remaining success flags may not describe the installed packages.
 
 `rush-pnpm` now takes the repository lock even for queries. Wait for other Rush commands to finish

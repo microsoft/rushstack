@@ -947,6 +947,28 @@ describe(InstallHelpers.name, () => {
     });
 
     it.each([
+      ['10.12.1', 'esbuild', 'esbuild'],
+      ['10.27.0', '@scope/probe@1.0.0 || 2.0.0', '@scope/probe@2.0.0'],
+      ['10.34.9', 'probe@file:../../probe.tgz', 'probe']
+    ])('rejects overlapping legacy build lists on PNPM %s: %s and %s', (version, approved, denied) => {
+      expect(() =>
+        resolveWithBuildSettings(version, {
+          globalOnlyBuiltDependencies: [approved],
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: [denied] }
+        })
+      ).toThrow(/globalOnlyBuiltDependencies.*ignoredBuiltDependencies/);
+    });
+
+    it('keeps disjoint versions in the legacy PNPM 10 build lists', () => {
+      const { resolved } = resolveWithBuildSettings('10.27.0', {
+        globalOnlyBuiltDependencies: ['probe@2.0.0'],
+        pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['probe@1.0.0'] }
+      });
+      expect(resolved.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['probe@2.0.0']);
+      expect(resolved.workspaceFile.additionalSettings?.ignoredBuiltDependencies).toEqual(['probe@1.0.0']);
+    });
+
+    it.each([
       ['a version union', 'nx@21.6.4 || 21.6.5', 'nx'],
       ['a scoped package version', '@nx/nx-win32-x64-msvc@21.6.4', '@nx/nx-win32-x64-msvc'],
       ['a dependency path', 'rush-probe-build@file:../../probe.tgz', 'rush-probe-build'],

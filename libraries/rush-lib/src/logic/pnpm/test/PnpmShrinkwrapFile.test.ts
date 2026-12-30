@@ -200,37 +200,6 @@ importers:
     });
   });
 
-  describe('hasOutdatedPatches', () => {
-    it('cannot check patches that PNPM may take from included settings or hooks', () => {
-      const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
-        "lockfileVersion: '9.0'\nimporters:\n  .: {}\npatchedDependencies:\n  a@1.0.0: abc\n",
-        { subspaceHasNoProjects: true }
-      );
-      const check = (
-        pnpmMajor: number,
-        include?: unknown,
-        settingsMayChange?: boolean
-      ): boolean | undefined =>
-        lockfile.hasOutdatedPatches(
-          os.tmpdir(),
-          pnpmMajor,
-          PnpmOptionsConfiguration.loadFromJsonObject(
-            { pnpmWorkspaceSettings: include ? { include } : undefined },
-            os.tmpdir()
-          ),
-          settingsMayChange
-        );
-      expect(check(12)).toBe(true);
-      expect(check(12, { '@scope/config': ['patchedDependencies'] })).toBeUndefined();
-      expect(check(12, { './shared.yaml': '*' })).toBeUndefined();
-      expect(check(12, { './shared.yaml': ['catalog'] })).toBe(true);
-      // Earlier versions ignore the setting.
-      expect(check(11, { './shared.yaml': '*' })).toBe(true);
-      // For example, an updateConfig hook can add patches.
-      expect(check(11, undefined, true)).toBeUndefined();
-    });
-  });
-
   describe(parsePnpmDependencyKey.name, () => {
     it('Does not support file:// specifiers', () => {
       const parsedSpecifier: DependencySpecifier | undefined = parsePnpmDependencyKey(
@@ -1112,6 +1081,78 @@ snapshots:
       );
       jest.spyOn(subspace, 'getPnpmOptions').mockReturnValue(options);
     }
+
+    it.each([
+      ['9.15.9', 'link:../new', {}, 'link:../new', false],
+      ['9.15.9', '2.1.1', { ms: 'link:../vendor/ms' }, link, false],
+      ['11.29.0', 'link:../new', {}, 'link:../new', true],
+      ['12.24.0', 'link:../new', {}, 'link:../new', true],
+      ['12.24.0', 'link:../new', { 'ms:peer': 'link:../vendor/ms' }, 'link:../new', true],
+      ['12.24.0', 'catalog:', {}, link, true]
+    ] as const)(
+      'validates a PNPM %s auto-installed peer %s with overrides %j',
+      async (pnpmVersion, peer, overrides, expected, checksTarget) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        jest.replaceProperty(project.rushConfiguration.pnpmOptions, 'autoInstallPeers', true);
+        mockCatalogLink(project.subspace, false);
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          peerDependencies: { ms: peer }
+        });
+        const modified = (specifier: string, version: string): Promise<boolean> =>
+          PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              overrides,
+              settings: { autoInstallPeers: true },
+              importers: { '../../apps/app-a': { dependencies: { ms: { specifier, version } } } }
+            }),
+            { subspaceHasNoProjects: false }
+          ).isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
+        const specifier = peer === 'catalog:' ? peer : expected;
+        await expect(modified(specifier, expected)).resolves.toBe(false);
+        await expect(modified('link:../old', expected)).resolves.toBe(true);
+        await expect(modified(specifier, 'link:../old')).resolves.toBe(checksTarget);
+        await expect(modified(specifier, '2.1.1')).resolves.toBe(true);
+      }
+    );
+
+    it.each([
+      [false, false, undefined, omitted],
+      [true, true, undefined, omitted],
+      [true, false, '2.1.3', dev],
+      [true, false, '^3', retained]
+    ] as const)(
+      'checks an omitted or dev-supplied peer link with auto=%s, exclusion=%s, dev=%s',
+      async (autoInstallPeers, excludeLinksFromLockfile, provider, expected) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '12.24.0');
+        jest.replaceProperty(project.rushConfiguration.pnpmOptions, 'autoInstallPeers', autoInstallPeers);
+        mockLinkExclusion(project.subspace, excludeLinksFromLockfile);
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          peerDependencies: { ms: link },
+          ...(provider && { devDependencies: { ms: provider } })
+        });
+        for (const importer of new Set([expected, auto, retained])) {
+          const lockfile = PnpmShrinkwrapFile.loadFromString(
+            JSON.stringify({
+              lockfileVersion: '9.0',
+              settings: { autoInstallPeers, excludeLinksFromLockfile },
+              overrides: { 'ms@3': '-' },
+              importers: { '../../apps/app-a': importer }
+            }),
+            { subspaceHasNoProjects: false }
+          );
+          await expect(
+            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
+          ).resolves.toBe(importer !== expected);
+        }
+      }
+    );
 
     const catalogLinkModifiedAsync = async (
       pnpmVersion: string,

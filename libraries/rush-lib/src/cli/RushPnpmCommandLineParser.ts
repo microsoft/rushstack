@@ -58,6 +58,7 @@ import {
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import {
+  checkPatchOverrides,
   checkPnpm10PatchRemovalAsync,
   deletePatchFilesAsync,
   getPatchFileHash,
@@ -111,7 +112,8 @@ import {
   getLegacyBuildDecisions,
   mergeAllowBuildsDecisions,
   checkCanSaveDecisions,
-  checkInstalledBuildPolicy,
+  checkApprovalCommandAsync,
+  checkSavedApprovalEnvironmentAsync,
   checkCanApproveBuildsAsync,
   EMPTY_BUILD_POLICY_SNAPSHOT,
   getRuntimeSettingsAdvice,
@@ -305,11 +307,14 @@ export class RushPnpmCommandLineParser {
   readonly #rushConfiguration: RushConfiguration;
   readonly #pnpmArgs: string[];
   #commandName: string | undefined;
+  // The position of the command verb in #pnpmArgs, after any options or dispatch prefixes.
+  #commandIndex: number = 0;
   readonly #debugEnabled: boolean;
   #subspace: Subspace;
   readonly #doRushUpdateAsyncOverride: (() => Promise<void>) | undefined;
   // The generated build settings as they were before PNPM ran "approve-builds"
   #approveBuildsBaseline: IBuildPolicySnapshot | undefined;
+  #approvalIgnoreScripts: boolean = false;
   #approvalInputs: IApprovalInputs | undefined;
   #mayHaveChangedOutputs: boolean = false;
   #rollback: IRushPnpmRollback | undefined;
@@ -787,7 +792,7 @@ export class RushPnpmCommandLineParser {
           await checkPnpm10PatchRemovalAsync(folder, Object.keys(before.patchedDependencies ?? {}), targets);
           const next: Record<string, string> = { ...before.patchedDependencies };
           for (const target of targets) delete next[target];
-          _checkPatchOverrides(this.#getRequiredPnpmOptions(), 10, folder, before.patchedDependencies, next);
+          checkPatchOverrides(this.#getRequiredPnpmOptions(), 10, folder, before.patchedDependencies, next);
         }
       }
       const files: string[] = [RushConstants.pnpmWorkspaceFileName, FileConstants.PackageJson];
@@ -944,6 +949,7 @@ export class RushPnpmCommandLineParser {
       });
       const commandName: string = pnpmArgs[commandIndex];
       this.#commandName = commandName;
+      this.#commandIndex = commandIndex;
       if (commandIndex === 0) {
         _addDefaultRecursiveFlagIfNeeded(commandName, pnpmArgs);
       }
@@ -1218,7 +1224,7 @@ export class RushPnpmCommandLineParser {
         'PNPM_CONFIG_AUTO_INSTALL_PEERS',
         String(rushConfiguration.pnpmOptions.autoInstallPeers ?? false)
       );
-      if (this.#approveBuildsBaseline?.ignoreScripts) {
+      if (this.#approveBuildsBaseline?.workspace.ignoreScripts === true) {
         // An environment variable can override even a matching ignoreScripts in pnpm-workspace.yaml.
         pnpmEnvironmentMap.set('PNPM_CONFIG_IGNORE_SCRIPTS', 'true');
       }
@@ -1263,13 +1269,16 @@ export class RushPnpmCommandLineParser {
 
     const environment: NodeJS.ProcessEnv = pnpmEnvironmentMap.toObject();
     clearPhasedCommandEnvironment(environment);
+    const workingDirectory: string = process.cwd();
     if (this.#commandName === 'approve-builds') {
       if (this.#approveBuildsBaseline) {
-        checkInstalledBuildPolicy(
+        // Configured environment variables must not redirect approval to another subspace.
+        environment.NPM_CONFIG_WORKSPACE_DIR = workspaceFolder;
+        this.#approvalIgnoreScripts = await checkApprovalCommandAsync(
           this.#approveBuildsBaseline,
-          getApproveBuildsPnpmOptionsOrThrow(this.#subspace, this.#rushConfiguration),
-          this.#rushConfiguration,
-          await import('semver')
+          { args: this.#pnpmArgs, commandIndex: this.#commandIndex, cwd: workingDirectory, env: environment },
+          { rushConfiguration, subspace: this.#subspace, approvalInputs: this.#approvalInputs },
+          this.#terminal
         );
       }
       checkApprovalInputs(
@@ -1288,7 +1297,7 @@ export class RushPnpmCommandLineParser {
       const { exitCode } = await Utilities.executeCommandAsync({
         command: rushConfiguration.packageManagerToolFilename,
         args: this.#pnpmArgs,
-        workingDirectory: process.cwd(),
+        workingDirectory,
         environment,
         keepEnvironment: true,
         useShell: InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration).useShell,
@@ -1410,7 +1419,7 @@ export class RushPnpmCommandLineParser {
           await checkPnpm10PatchRemovalAsync(subspaceTempFolder, keys, new Set(keys.filter(wasRemoved)));
         }
         const rushPnpmPatchesFolder: string = this.#subspace.getSubspacePnpmPatchesFolderPath();
-        _checkPatchOverrides(pnpmOptions, pnpmMajor, subspaceTempFolder, previous, patchedDependencies);
+        checkPatchOverrides(pnpmOptions, pnpmMajor, subspaceTempFolder, previous, patchedDependencies);
         // Settings on the command line, in the environment or in the workspace can change where PNPM writes
         // patches. Rush publishes only the folder that it generates, so check where PNPM actually wrote them.
         const generatedPatchesFolder: string = path.join(
@@ -1547,7 +1556,7 @@ export class RushPnpmCommandLineParser {
           subspaceTempFolder
         );
         checkConflicts(latestCurrent, latest.jsonFilename);
-        _checkPatchOverrides(latest, pnpmMajor, subspaceTempFolder, previous, patchedDependencies);
+        checkPatchOverrides(latest, pnpmMajor, subspaceTempFolder, previous, patchedDependencies);
         const updated: Record<string, string> = { ...latestCurrent };
         for (const [name, file] of changes) {
           if (file === undefined) {
@@ -1873,6 +1882,12 @@ export class RushPnpmCommandLineParser {
         subspace: this.#subspace,
         approvalInputs: this.#approvalInputs
       });
+      await checkSavedApprovalEnvironmentAsync(
+        rushConfiguration,
+        this.#subspace.subspaceName,
+        this.#terminal,
+        this.#approvalIgnoreScripts
+      );
     }
     const subspace: Subspace = rushConfiguration.getSubspace(this.#subspace.subspaceName);
     const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
@@ -1920,36 +1935,6 @@ interface IPnpmSyncSettings {
   catalogs?: PnpmCatalogs;
   patchedDependencies?: Record<string, string>;
   patchFiles?: Record<string, string>;
-}
-
-// PNPM 10 and older also read mappings from "unsupportedPackageJsonSettings", which take precedence.
-function _checkPatchOverrides(
-  options: PnpmOptionsConfiguration,
-  pnpmMajor: number,
-  tempFolder: string,
-  previous: Record<string, string> | undefined,
-  next: Record<string, string> | undefined
-): void {
-  if (pnpmMajor >= 11) return;
-  const { unsupportedPackageJsonSettings } = options;
-  const overrides: Record<string, string> | undefined = normalizePatchedDependencies(
-    getEffectivePatchedDependencies(
-      { globalPatchedDependencies: undefined, unsupportedPackageJsonSettings },
-      pnpmMajor
-    ),
-    tempFolder
-  );
-  const overridden: string[] = Object.keys({ ...previous, ...next }).filter(
-    (key) =>
-      previous?.[key] !== next?.[key] && overrides?.[key] !== undefined && overrides[key] !== next?.[key]
-  );
-  if (overridden.length) {
-    throw new Error(
-      `"unsupportedPackageJsonSettings" in ${options.jsonFilename ?? RushConstants.pnpmConfigFilename} sets ` +
-        `the patches of ${overridden.map((key) => `"${key}"`).join(', ')}, which would override this change. ` +
-        'Change them there instead, then run "rush update".'
-    );
-  }
 }
 
 function _getOperands(pnpmArgs: readonly string[], commandIndex: number): string[] {

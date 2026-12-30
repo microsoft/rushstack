@@ -23,11 +23,12 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     shrinkwrapFile?: PnpmShrinkwrapFile,
     npmrcText?: string
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
-    const { shrinkwrapIsUpToDate, shrinkwrapWarnings } = await super.prepareCommonTempAsync(
+    const { shrinkwrapIsUpToDate, shrinkwrapWarnings, validation } = await super.prepareCommonTempAsync(
       subspace,
       shrinkwrapFile,
       npmrcText
     );
+    await validation?.validateBeforeSyncAsync?.();
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
   }
 
@@ -48,21 +49,11 @@ export const configResult = (settings: object): IWaitForExitResult<string> => ({
 });
 
 export async function setupWorkspaceTestAsync(tempFolderPath: string): Promise<jest.SpyInstance> {
-  jest.replaceProperty(process, 'env', { ...process.env });
-  delete process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-  delete process.env.pnpm_config_exclude_links_from_lockfile;
-  delete process.env.NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-  delete process.env.npm_config_exclude_links_from_lockfile;
-  delete process.env.npm_config_userconfig;
-  delete process.env.NPM_CONFIG_USERCONFIG;
-  delete process.env.PNPM_CONFIG_HOME;
-  delete process.env.PNPM_CONFIG_GLOBAL_PNPMFILE;
-  delete process.env.PNPM_CONFIG_PNPMFILE;
-  delete process.env.npm_config_global_pnpmfile;
-  delete process.env.npm_config_pnpmfile;
-  delete process.env.npm_config_globalconfig;
-  delete process.env.npm_config_prefix;
-  delete process.env.npm_config_workspace_prefix;
+  jest.replaceProperty(
+    process,
+    'env',
+    Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^p?npm_config_/i.test(key)))
+  );
   delete process.env.MISSING_SCOPE;
   delete process.env.MISSING_ROOT;
   delete process.env.NOT_SET;

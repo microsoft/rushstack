@@ -983,6 +983,28 @@ describe(PnpmOptionsConfiguration.name, () => {
       expect((await JsonFile.loadAsync(testConfigPath)).globalOnlyBuiltDependencies).toEqual(['esbuild']);
     });
 
+    it('reports the save error, cleanup error and leftover file if cleanup cannot finish', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({
+        globalAllowBuilds: { old: false }
+      });
+      const saveError = new Error('ENOSPC: disk full');
+      const cleanupError = new Error('EPERM: still in use');
+      const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValueOnce(saveError);
+      const remove = jest.spyOn(FileSystem, 'deleteFileAsync').mockRejectedValue(cleanupError);
+      try {
+        const save = pnpmConfiguration.updateGlobalAllowBuildsAsync({ old: false, probe: true });
+        await expect(save).rejects.toThrow(/ENOSPC: disk full.*\.pnpm-config-.*\.tmp.*EPERM: still in use/);
+        const [temporary] = remove.mock.calls[0];
+        await expect(save).rejects.toThrow(temporary);
+        expect(FileSystem.exists(temporary)).toBe(true);
+        expect((await JsonFile.loadAsync(testConfigPath)).globalAllowBuilds).toEqual({ old: false });
+        expect(pnpmConfiguration.globalAllowBuilds?.probe).toBeUndefined();
+      } finally {
+        remove.mockRestore();
+        rename.mockRestore();
+      }
+    });
+
     it('refuses to save a legacy list next to globalAllowBuilds', async () => {
       const { pnpmConfiguration } = await loadConfigAsync({ globalAllowBuilds: { esbuild: true } });
 
@@ -1080,8 +1102,8 @@ describe(PnpmOptionsConfiguration.name, () => {
         expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
           extends: '../base.json',
           minimumReleaseAgeMinutes: 0,
-          // The map of a file replaces the one of the file that it extends
-          globalAllowBuilds: { 'unrelated-script': false, probe: true }
+          '$globalAllowBuilds.inheritanceType': 'merge',
+          globalAllowBuilds: { probe: true }
         });
         expect(await FileSystem.readFileAsync(PARENT_CONFIG_PATH)).toEqual(parentContent);
 
@@ -1099,6 +1121,33 @@ describe(PnpmOptionsConfiguration.name, () => {
         expect(TestUtilities.stripAnnotations(reloaded.pnpmWorkspaceSettings)).toEqual({
           strictDepBuilds: false
         });
+      });
+
+      it.each<Record<string, boolean> | undefined>([undefined, {}, { existing: true }])(
+        'keeps inheriting changes to %j after the first local decision',
+        async (globalAllowBuilds) => {
+          const pnpmConfiguration = await loadChildAsync(globalAllowBuilds ? { globalAllowBuilds } : {});
+          await pnpmConfiguration.updateGlobalAllowBuildsAsync({ ...globalAllowBuilds, probe: true });
+          await JsonFile.saveAsync(
+            { globalAllowBuilds: { existing: false, later: false } },
+            PARENT_CONFIG_PATH
+          );
+          expect(TestUtilities.stripAnnotations(loadChild().globalAllowBuilds)).toEqual({
+            existing: false,
+            later: false,
+            probe: true
+          });
+        }
+      );
+
+      it('keeps a replacement map separate from later parent decisions', async () => {
+        const pnpmConfiguration = await loadChildAsync(
+          { globalAllowBuilds: { old: true } },
+          { '$globalAllowBuilds.inheritanceType': 'replace', globalAllowBuilds: {} }
+        );
+        await pnpmConfiguration.updateGlobalAllowBuildsAsync({ probe: true });
+        await JsonFile.saveAsync({ globalAllowBuilds: { old: false, later: true } }, PARENT_CONFIG_PATH);
+        expect(TestUtilities.stripAnnotations(loadChild().globalAllowBuilds)).toEqual({ probe: true });
       });
 
       it('does not change the file when the inherited map would have to be removed', async () => {
@@ -1231,6 +1280,7 @@ describe(PnpmOptionsConfiguration.name, () => {
         expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
           extends: '../base.json',
           globalOnlyBuiltDependencies: null,
+          '$globalAllowBuilds.inheritanceType': 'merge',
           globalAllowBuilds: { probe: true }
         });
         const reloaded: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
@@ -1297,6 +1347,7 @@ describe(PnpmOptionsConfiguration.name, () => {
 
         expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
           extends: '../base.json',
+          '$globalAllowBuilds.inheritanceType': 'merge',
           globalAllowBuilds: { esbuild: true, probe: true }
         });
       });
@@ -1357,6 +1408,7 @@ describe(PnpmOptionsConfiguration.name, () => {
 
         expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
           extends: '../base.json',
+          '$globalAllowBuilds.inheritanceType': 'merge',
           globalAllowBuilds: { esbuild: true, probe: true }
         });
         expect(() =>
