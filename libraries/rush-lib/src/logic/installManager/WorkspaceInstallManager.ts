@@ -1114,7 +1114,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
   #recycleNodeModulesFolder(folder: string): void {
     // A clean install must not discard unsaved "rush-pnpm patch" edits, which PNPM keeps here.
-    if (FileSystem.exists(`${folder}/${PNPM_PATCH_EDITS_FOLDER_NAME}`)) {
+    const edits: string = `${folder}/${PNPM_PATCH_EDITS_FOLDER_NAME}`;
+    if (FileSystem.exists(edits)) {
+      // Keeping the edits means emptying the folder itself, which for a link would delete what it points to.
+      if (FileSystem.getLinkStatistics(folder).isSymbolicLink()) {
+        throw new Error(
+          `Reinstalling would remove the link to unfinished "pnpm patch" edits in "${edits}". Move them outside` +
+            ` the Rush temp folder, or delete them, then run the command again.`
+        );
+      }
       Utilities.createFolderWithRetry(this.installRecycler.recyclerFolder);
       Utilities.retryUntilTimeout(
         () => this.installRecycler.moveAllItemsInFolder(folder, [PNPM_PATCH_EDITS_FOLDER_NAME]),

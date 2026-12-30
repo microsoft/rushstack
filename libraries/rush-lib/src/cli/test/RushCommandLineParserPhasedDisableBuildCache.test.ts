@@ -242,4 +242,46 @@ describe('RushCommandLineParser phased command with disableBuildCache', () => {
     expect(first[0]).toMatch(new RegExp(`^${process.pid}-[a-f0-9-]{36}$`));
     expect([...first, ...second]).toEqual(Array(4).fill(first[0]));
   });
+
+  it.each([true, false])(
+    'identifies the packs of the operations of a CLI command (safe to run simultaneously: %s)',
+    async (safe) => {
+      const { repoPath } = await getCommandLineParserInstanceAsync(REPO_NAME, 'ship');
+      const commandLineFile: string = `${repoPath}/common/config/rush/command-line.json`;
+      const commandLine: { commands: { name: string; safeForSimultaneousRushProcesses?: boolean }[] } =
+        await JsonFile.loadAsync(commandLineFile);
+      commandLine.commands.find(({ name }) => name === 'ship')!.safeForSimultaneousRushProcesses = safe;
+      await JsonFile.saveAsync(commandLine, commandLineFile);
+      const { RushCommandLineParser: Parser } = await import('../RushCommandLineParser');
+      EnvironmentConfiguration.reset();
+      const parser: RushCommandLineParser = new Parser({ cwd: repoPath });
+      (parser.rushConfiguration as { isPnpm: boolean }).isPnpm = true;
+      process.argv = ['pretend-this-is-node.exe', 'pretend-this-is-rush', 'ship'];
+      const spawnMock: jest.Mock = setSpawnMock();
+      // The repo has no PNPM shrinkwrap files, so run the operations without diffing them, without a warning.
+      const snapshotSpy: jest.SpiedFunction<ProjectChangeAnalyzer['_tryGetSnapshotProviderAsync']> = jest
+        .spyOn(ProjectChangeAnalyzer.prototype, '_tryGetSnapshotProviderAsync')
+        .mockResolvedValue(undefined);
+      try {
+        await expect(parser.executeAsync()).resolves.toEqual(true);
+      } finally {
+        snapshotSpy.mockRestore();
+      }
+
+      const id = expect.stringMatching(new RegExp(`^${process.pid}-[a-f0-9-]{36}$`));
+      // Without the repository lock, a command has no proof that "rush-pnpm pack" in its operations could
+      // share it, so they take turns at it instead.
+      const expected: { lock: unknown; turn: unknown } = safe
+        ? { lock: process.env._RUSH_PHASED_COMMAND_LOCK_ID, turn: id }
+        : { lock: id, turn: undefined };
+      const identities: { lock: unknown; turn: unknown }[] = spawnMock.mock.calls.map(
+        (spawnCall: SpawnMockCall) => {
+          const { env } = spawnCall[2] as SpawnOptions;
+          return { lock: env?._RUSH_PHASED_COMMAND_LOCK_ID, turn: env?._RUSH_PHASED_COMMAND_TURN_ID };
+        }
+      );
+      expect(identities).toEqual([expected, expected]);
+      expect(identities[1]).toEqual(identities[0]);
+    }
+  );
 });

@@ -11,6 +11,7 @@ import { InstallManagerFactory } from '../InstallManagerFactory';
 import { SetupChecks } from '../SetupChecks';
 import { PurgeManager } from '../PurgeManager';
 import { VersionMismatchFinder } from '../versionMismatch/VersionMismatchFinder';
+import { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { withRushPnpmLockAsync } from '../pnpm/RushPnpmSyncState';
@@ -69,8 +70,20 @@ function _getInstallInputs(rushConfiguration: RushConfiguration): string {
           getPnpmOptions(rushConfiguration.pnpmOptions),
           ...rushConfiguration.subspaces.map((subspace) => getPnpmOptions(subspace.getPnpmOptions()))
         ]
-      : undefined
+      : undefined,
+    packageManagerOptions: rushConfiguration.isPnpm ? undefined : rushConfiguration.packageManagerOptions
   });
+}
+
+// The settings of common-versions.json that the install applies, including the default from rush.json for
+// ensureConsistentVersions.
+function _getCommonVersionsInputs(commonVersions: CommonVersionsConfiguration): string {
+  return JSON.stringify([
+    commonVersions.ensureConsistentVersions,
+    commonVersions.implicitlyPreferredVersions,
+    [...commonVersions.preferredVersions],
+    [...commonVersions.allowedAlternativeVersions]
+  ]);
 }
 
 async function _doBasicInstallAsync(options: IRunInstallOptions): Promise<void> {
@@ -90,7 +103,15 @@ async function _doBasicInstallAsync(options: IRunInstallOptions): Promise<void> 
     const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       rushConfiguration.rushJsonFile
     );
-    if (_getInstallInputs(current) !== _getInstallInputs(rushConfiguration)) {
+    // A subspace loads common-versions.json only once, possibly for another variant, so compare the
+    // settings that the install will use with what that file has now.
+    const commonVersions: CommonVersionsConfiguration = subspace.getCommonVersions(variant);
+    if (
+      _getInstallInputs(current) !== _getInstallInputs(rushConfiguration) ||
+      _getCommonVersionsInputs(
+        await CommonVersionsConfiguration.loadFromFileAsync(commonVersions.filePath, current)
+      ) !== _getCommonVersionsInputs(commonVersions)
+    ) {
       throw new Error(
         'The Rush configuration changed after this command started, for example because "rush-pnpm"' +
           ' saved new settings. Run the command again.'

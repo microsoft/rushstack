@@ -1,18 +1,21 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { FileSystem, LockFile } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
+import { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import type { BaseInstallManager } from '../base/BaseInstallManager';
 import { doBasicInstallAsync } from '../installManager/doBasicInstallAsync';
 import { InstallManagerFactory } from '../InstallManagerFactory';
+import { NpmOptionsConfiguration } from '../npm/NpmOptionsConfiguration';
 import { PurgeManager } from '../PurgeManager';
 import { SetupChecks } from '../SetupChecks';
 import { VersionMismatchFinder } from '../versionMismatch/VersionMismatchFinder';
+import { YarnOptionsConfiguration } from '../yarn/YarnOptionsConfiguration';
 import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import {
   isRushPnpmLockHeldByParent,
@@ -28,7 +31,16 @@ describe(doBasicInstallAsync.name, () => {
     pnpmVersion: string = '11.29.0',
     settings: IPnpmOptionsJson = {}
   ): RushConfiguration {
-    const subspace: Subspace = { subspaceName: 'default', getPnpmOptions: () => undefined } as Subspace;
+    let commonVersions: CommonVersionsConfiguration | undefined;
+    const subspace: Subspace = {
+      subspaceName: 'default',
+      getPnpmOptions: () => undefined,
+      // Like a subspace, keep the file of the first variant that is requested.
+      getCommonVersions: (variant?: string) =>
+        (commonVersions ??= CommonVersionsConfiguration.loadFromFile(
+          `${folder}/${variant ? `${variant}/` : ''}common-versions.json`
+        ))
+    } as unknown as Subspace;
     return {
       commonTempFolder: folder,
       rushJsonFile: `${folder}/rush.json`,
@@ -170,6 +182,85 @@ describe(doBasicInstallAsync.name, () => {
     // A variant that the command requested, or the same installed one, is installed.
     await install(false, undefined);
     await install(true, 'canary');
+    expect(doInstallAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses package manager options and version policies that changed while it waited', async () => {
+    await FileSystem.ensureEmptyFolderAsync(folder);
+    jest.spyOn(VersionMismatchFinder, 'ensureConsistentVersions').mockImplementation(() => undefined);
+    jest.spyOn(SetupChecks, 'validate').mockImplementation(() => undefined);
+    jest.spyOn(PurgeManager.prototype, 'startDeleteAllAsync').mockResolvedValue(undefined);
+    const doInstallAsync: jest.Mock = jest.fn();
+    jest
+      .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
+      .mockResolvedValue({ doInstallAsync } as unknown as BaseInstallManager);
+    const load: jest.SpyInstance = jest.spyOn(RushConfiguration, 'loadFromConfigurationFile');
+    const install = (loaded: RushConfiguration, saved: object, variant?: string): Promise<void> => {
+      load.mockReturnValue({ ...loaded, ...saved });
+      return doBasicInstallAsync({
+        rushConfiguration: loaded,
+        rushGlobalFolder: { path: folder } as RushGlobalFolder,
+        isDebug: false,
+        isUnlocked: true,
+        terminal: new Terminal(new StringBufferTerminalProvider()),
+        variant,
+        subspace: loaded.subspaces[0]
+      });
+    };
+    const changed: string = 'The Rush configuration changed after this command started';
+
+    const yarn: RushConfiguration = {
+      ...createConfiguration('1.0.0'),
+      isPnpm: false,
+      packageManager: 'yarn',
+      packageManagerOptions: new YarnOptionsConfiguration({})
+    } as unknown as RushConfiguration;
+    await expect(
+      install(yarn, { packageManagerOptions: new YarnOptionsConfiguration({ ignoreEngines: true }) })
+    ).rejects.toThrow(changed);
+    const npm: RushConfiguration = {
+      ...createConfiguration('1.0.0'),
+      isPnpm: false,
+      packageManager: 'npm',
+      packageManagerOptions: new NpmOptionsConfiguration({})
+    } as unknown as RushConfiguration;
+    const environmentVariables: NpmOptionsConfiguration['environmentVariables'] = { A: { value: 'b' } };
+    await expect(
+      install(npm, { packageManagerOptions: new NpmOptionsConfiguration({ environmentVariables }) })
+    ).rejects.toThrow(changed);
+    // Without subspaces, rush.json usually enables the consistency checks.
+    await expect(
+      install(createConfiguration('1.0.0'), { _ensureConsistentVersionsJsonValue: true })
+    ).rejects.toThrow(changed);
+
+    const filePath: string = `${folder}/common-versions.json`;
+    await JsonFile.saveAsync({ preferredVersions: { one: '1.0.0' } }, filePath);
+    const loaded: RushConfiguration = createConfiguration('1.0.0');
+    // The command read the file when it checked the versions of the projects that it selected.
+    loaded.subspaces[0].getCommonVersions();
+    await JsonFile.saveAsync({ preferredVersions: { one: '2.0.0' } }, filePath);
+    await expect(install(loaded, {})).rejects.toThrow(changed);
+    await JsonFile.saveAsync(
+      { preferredVersions: { one: '1.0.0' }, ensureConsistentVersions: true },
+      filePath
+    );
+    await expect(install(loaded, {})).rejects.toThrow(changed);
+    expect(doInstallAsync).not.toHaveBeenCalled();
+    await JsonFile.saveAsync({ preferredVersions: { one: '1.0.0' } }, filePath);
+    await install(loaded, {});
+    expect(doInstallAsync).toHaveBeenCalledTimes(1);
+
+    // A subspace keeps the file that it loaded first, possibly for another variant, which the install then uses.
+    await JsonFile.saveAsync(
+      { preferredVersions: { one: '3.0.0' } },
+      `${folder}/canary/common-versions.json`,
+      {
+        ensureFolderExists: true
+      }
+    );
+    const other: RushConfiguration = createConfiguration('1.0.0');
+    other.subspaces[0].getCommonVersions();
+    await install(other, {}, 'canary');
     expect(doInstallAsync).toHaveBeenCalledTimes(2);
   });
 

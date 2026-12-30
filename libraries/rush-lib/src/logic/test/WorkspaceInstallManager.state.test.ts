@@ -427,6 +427,51 @@ describe('WorkspaceInstallManager install state', () => {
     expect(await FileSystem.readFileAsync(`${edits}/b/index.js`)).toBe('edit');
   });
 
+  it.each(['clean install', 'retry', 'link without edits'])(
+    'does not empty the target of a linked node_modules folder on a %s',
+    async (scenario) => {
+      const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
+      const modules: string = `${subspace.getSubspaceTempFolderPath()}/node_modules`;
+      // For example, the folder is on another drive.
+      const target: string = `${tempFolderPath}/linked-node_modules`;
+      await FileSystem.moveAsync({ sourcePath: modules, destinationPath: target });
+      if (scenario !== 'link without edits') {
+        await FileSystem.writeFileAsync(`${target}/.pnpm_patches/b/index.js`, 'edit', {
+          ensureFolderExists: true
+        });
+      }
+      const link = (): Promise<void> =>
+        FileSystem.createSymbolicLinkJunctionAsync({ linkTargetPath: target, newLinkPath: modules });
+      if (scenario !== 'retry') await link();
+      await FileSystem.deleteFileAsync(flag.path);
+      const execute: jest.SpyInstance = jest
+        .spyOn(Utilities, 'executeCommandAsync')
+        .mockImplementation(async () => {
+          if (scenario === 'retry' && execute.mock.calls.length === 1) {
+            // The next attempt starts with a new folder.
+            await FileSystem.deleteFolderAsync(modules);
+            await link();
+          }
+          throw new Error('install failed');
+        });
+      const install: Promise<void> = createInstallManager(config, subspace, 'canary', {
+        maxInstallAttempts: 2
+      }).doInstallAsync();
+      if (scenario === 'link without edits') {
+        await expect(install).rejects.toThrow('install failed');
+        expect(FileSystem.getLinkStatistics(modules).isSymbolicLink()).toBe(false);
+      } else {
+        await expect(install).rejects.toThrow(
+          'Reinstalling would remove the link to unfinished "pnpm patch" edits'
+        );
+        expect(execute).toHaveBeenCalledTimes(scenario === 'retry' ? 1 : 0);
+        expect(FileSystem.getLinkStatistics(modules).isSymbolicLink()).toBe(true);
+        expect(await FileSystem.readFileAsync(`${target}/.pnpm_patches/b/index.js`)).toBe('edit');
+      }
+      expect(await FileSystem.readFileAsync(`${target}/.pnpm/lock.yaml`)).toBe('installed');
+    }
+  );
+
   it.each(['fresh install', 'variant switch'])(
     'exposes the requested lockfiles to beforeInstall on a PNPM 12 %s',
     async (scenario) => {

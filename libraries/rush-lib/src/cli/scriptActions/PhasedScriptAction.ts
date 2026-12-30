@@ -47,7 +47,8 @@ import type { IPhasedCommandTelemetryFields } from '../../logic/operations/Phase
 import { RushConstants } from '../../logic/RushConstants';
 import {
   beginPhasedExecutionAsync,
-  setPhasedCommandEnvironment
+  setPhasedCommandEnvironment,
+  setPhasedCommandTurnEnvironment
 } from '../../logic/operations/PhasedCommandLock';
 import { EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
@@ -1157,15 +1158,21 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
 
       const graph: OperationGraph = new OperationGraph(operations, graphOptions);
       ownedGraph = graph;
-      // An engine lease always holds the repository lock and the proof, even for a command that is safe to run
-      // simultaneously, so its operations need the proof's identity to run "rush-pnpm pack".
-      if (this.rushConfiguration.isPnpm && (onEngine || !this.command.safeForSimultaneousRushProcesses)) {
+      if (this.rushConfiguration.isPnpm) {
         const folder: string = this.rushConfiguration.commonTempFolder;
-        if (!onEngine) {
+        // An engine lease always holds the repository lock and the proof, even for a command that is safe to run
+        // simultaneously, so its operations need the proof's identity to run "rush-pnpm pack". Without the lock,
+        // the packs of a command's operations take turns at it.
+        const holdsLock: boolean = !!onEngine || !this.command.safeForSimultaneousRushProcesses;
+        if (holdsLock && !onEngine) {
           endPhasedExecution = await beginPhasedExecutionAsync(graph, folder);
         }
         graph.hooks.createEnvironmentForOperation.tap('PhasedScriptAction', (environment) => {
-          setPhasedCommandEnvironment(graph, folder, environment);
+          if (holdsLock) {
+            setPhasedCommandEnvironment(graph, folder, environment);
+          } else {
+            setPhasedCommandTurnEnvironment(graph, environment);
+          }
           return environment;
         });
       }

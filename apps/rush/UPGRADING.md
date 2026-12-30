@@ -195,10 +195,13 @@ scripts for commands such as `build --help`. Only standalone `-h`, `--help`, `-v
 skip locking. A phased command that already holds the lock can still run `rush-pnpm pack` in
 parallel across projects while that command is active, including from persistent workers that
 are reused between runs and from the operations of a daemon's execution lease, even for a command that
-is safe to run alongside other Rush commands. Rush keeps the lock through any follow-up update and reports a failure
+is safe to run alongside other Rush commands. When run from the command line, such a command doesn't hold
+the lock, so `rush-pnpm pack` in its operations waits for the packs of its other operations instead.
+Rush keeps the lock through any follow-up update and reports a failure
 if that update fails even if PNPM succeeded. Automatic installs of commands that run alongside other
 Rush commands (`safeForSimultaneousRushProcesses`) wait for `rush-pnpm`, other installs and purges.
-If the package manager version or settings such as catalogs or build approvals changed, or another command
+If the package manager version or settings such as catalogs, build approvals, npm or Yarn options,
+`ensureConsistentVersions` or preferred versions changed, or another command
 installed a different variant, the waiting command stops to avoid installing with stale settings. Run it again. `rush-pnpm`, `rush install`,
 `rush update`, `rush add`, `rush remove`, `rush upgrade-interactive` and `rush purge` stop while such an
 automatic install is running. A Rush command that
@@ -277,7 +280,9 @@ folders: clean installs and `rush purge` keep `node_modules/.pnpm_patches` in th
 Purging stops instead if the edits, or Rush's records of lockfiles that a patch change has not been applied
 to, are reachable only through a symbolic link or junction in the Rush temp folder, which purging would
 remove. Move the edits outside the temp folder, or run `rush update` for the recorded lockfiles, then
-purge again. PNPM 10
+purge again. A clean install or its retry also stops if the subspace's `node_modules` is itself such a link
+and contains the edits, since keeping them would empty the folder that it links to; move or delete the
+edits and run the command again. PNPM 10
 leaves the edit folder occupied even after `patch-commit`. To avoid blocking a future `patch`,
 `rush-pnpm patch-remove` refuses to remove a patch while a matching default edit folder is nonempty.
 This also applies to version ranges, package-wide patches and the folders that PNPM names after

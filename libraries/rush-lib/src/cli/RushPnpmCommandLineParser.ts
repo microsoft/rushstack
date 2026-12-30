@@ -31,7 +31,8 @@ import { PurgeManager } from '../logic/PurgeManager';
 import { acquireRepositoryLockAsync } from '../logic/RepositoryLockWait';
 import {
   clearPhasedCommandEnvironment,
-  hasActivePhasedCommandAsync
+  hasActivePhasedCommandAsync,
+  takePhasedCommandTurnAsync
 } from '../logic/operations/PhasedCommandLock';
 import type { IBuiltInPluginConfiguration } from '../pluginFramework/PluginLoader/BuiltInPluginLoader';
 import type { BaseInstallManager } from '../logic/base/BaseInstallManager';
@@ -562,41 +563,46 @@ export class RushPnpmCommandLineParser {
       // Rush installs can temporarily stage another variant's lockfiles, and even "rush install --check-only"
       // regenerates the files in which PNPM records its answers to "approve-builds". Hold the same lock
       // through both PNPM and any Rush update triggered by synchronizing its changes.
-      const { lock } = await acquireRepositoryLockAsync({
-        lockFolder: this.#rushConfiguration.commonTempFolder,
-        wait: undefined,
-        terminal: this.#terminal
-      });
-      if (!lock) {
-        // Phased commands already hold this repository's lock while packing projects in parallel.
-        if (
-          this.#pnpmArgs[0] === 'pack' &&
-          (await hasActivePhasedCommandAsync(this.#rushConfiguration.commonTempFolder))
-        ) {
-          await this.#executeAsync();
-          return;
-        }
-        throw new Error('Another Rush command is already running in this repository.');
-      }
+      const folder: string = this.#rushConfiguration.commonTempFolder;
+      const isPack: boolean = this.#pnpmArgs[0] === 'pack';
+      const endTurn: (() => void) | undefined = isPack ? await takePhasedCommandTurnAsync(folder) : undefined;
       try {
-        await withRushPnpmLockAsync(this.#rushConfiguration.commonTempFolder, async () => {
-          this.#holdsInstallLock = true;
-          try {
-            if (this.#commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(this.#commandName)) {
-              // Refuse before PNPM mutates the workspace if Rush cannot save its decisions. For "approve-builds", the
-              // settings are also merged with what the file has at this point, which the answers of PNPM must not
-              // overwrite if the file is changed while PNPM waits for them, so load them before PNPM runs
-              this.#getRequiredPnpmOptions();
-            }
-            await this.#executeAndSyncAsync();
-          } finally {
-            this.#holdsInstallLock = false;
-          }
+        const { lock } = await acquireRepositoryLockAsync({
+          lockFolder: folder,
+          wait: undefined,
+          terminal: this.#terminal
         });
+        if (!lock) {
+          // Phased commands already hold this repository's lock while packing projects in parallel.
+          if (isPack && (await hasActivePhasedCommandAsync(folder))) {
+            await this.#executeAsync();
+            return;
+          }
+          throw new Error('Another Rush command is already running in this repository.');
+        }
+        try {
+          await withRushPnpmLockAsync(folder, async () => {
+            this.#holdsInstallLock = true;
+            try {
+              if (this.#commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(this.#commandName)) {
+                // Refuse before PNPM mutates the workspace if Rush cannot save its decisions. For
+                // "approve-builds", the settings are also merged with what the file has at this point, which
+                // the answers of PNPM must not overwrite if the file is changed while PNPM waits for them, so
+                // load them before PNPM runs
+                this.#getRequiredPnpmOptions();
+              }
+              await this.#executeAndSyncAsync();
+            } finally {
+              this.#holdsInstallLock = false;
+            }
+          });
+        } finally {
+          // The daemon uses a leftover lock file to invalidate its incremental builds. Preserve
+          // that signal from earlier native commands as well as from this command and its update.
+          lock.release(!lock.dirtyWhenAcquired && !this.#mayHaveChangedOutputs);
+        }
       } finally {
-        // The daemon uses a leftover lock file to invalidate its incremental builds. Preserve
-        // that signal from earlier native commands as well as from this command and its update.
-        lock.release(!lock.dirtyWhenAcquired && !this.#mayHaveChangedOutputs);
+        endTurn?.();
       }
     } catch (error) {
       // PNPM may have succeeded, but the command also needs to record and apply its decisions.

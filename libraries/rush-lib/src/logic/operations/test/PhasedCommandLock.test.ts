@@ -10,8 +10,11 @@ import type { IOperationGraph } from '../IOperationGraph';
 import { PhasedCommandEngineExecution } from '../PhasedCommandEngineExecution';
 import {
   beginPhasedExecutionAsync,
+  clearPhasedCommandEnvironment,
   hasActivePhasedCommandAsync,
-  setPhasedCommandEnvironment
+  setPhasedCommandEnvironment,
+  setPhasedCommandTurnEnvironment,
+  takePhasedCommandTurnAsync
 } from '../PhasedCommandLock';
 
 describe('PhasedCommandLock', () => {
@@ -93,6 +96,58 @@ describe('PhasedCommandLock', () => {
       endSecondLease();
     }
     expect(await hasActivePhasedCommandAsync(folder)).toBe(false);
+  });
+
+  it('makes the packs of a command that runs alongside other Rush commands take turns', async () => {
+    const graph: IOperationGraph = Object.create(null);
+    const operation: NodeJS.ProcessEnv = {};
+    setPhasedCommandTurnEnvironment(graph, operation);
+    expect(operation).toEqual({
+      _RUSH_PHASED_COMMAND_TURN_ID: expect.stringMatching(new RegExp(`^${process.pid}-[a-f0-9-]{36}$`))
+    });
+    useEnvironment({ ...operation, _RUSH_PHASED_COMMAND_LOCK_FOLDER: folder });
+    // Without the repository lock, the command has no proof that would let its packs share it.
+    expect(await hasActivePhasedCommandAsync(folder)).toBe(false);
+
+    const endTurn: (() => void) | undefined = await takePhasedCommandTurnAsync(folder);
+    expect(endTurn).toBeDefined();
+    let endNextTurn: (() => void) | undefined;
+    const nextTurn: Promise<void> = takePhasedCommandTurnAsync(folder).then((end) => {
+      endNextTurn = end;
+    });
+    await Async.sleepAsync(300);
+    expect(endNextTurn).toBeUndefined();
+    endTurn!();
+    await nextTurn;
+    expect(endNextTurn).toBeDefined();
+
+    // Each command has its own turns.
+    const otherOperation: NodeJS.ProcessEnv = {};
+    setPhasedCommandTurnEnvironment(Object.create(null), otherOperation);
+    process.env._RUSH_PHASED_COMMAND_TURN_ID = otherOperation._RUSH_PHASED_COMMAND_TURN_ID;
+    (await takePhasedCommandTurnAsync(folder))!();
+    process.env._RUSH_PHASED_COMMAND_TURN_ID = 'id';
+    expect(await takePhasedCommandTurnAsync(folder)).toBeUndefined();
+    endNextTurn!();
+
+    // A command that holds the lock and runs in such an operation gives its own operations its proof instead.
+    const nestedGraph: IOperationGraph = Object.create(null);
+    const endExecution: () => void = await beginPhasedExecutionAsync(nestedGraph, folder);
+    try {
+      const nested: NodeJS.ProcessEnv = { ...operation };
+      setPhasedCommandEnvironment(nestedGraph, folder, nested);
+      expect(nested).toEqual({
+        _RUSH_PHASED_COMMAND_LOCK_FOLDER: folder,
+        _RUSH_PHASED_COMMAND_LOCK_ID: expect.stringMatching(new RegExp(`^${process.pid}-[a-f0-9-]{36}$`))
+      });
+    } finally {
+      endExecution();
+    }
+
+    // For example, PNPM's lifecycle scripts must not wait for the turn of the pack that runs them.
+    const child: NodeJS.ProcessEnv = { ...operation, PATH: 'bin' };
+    clearPhasedCommandEnvironment(child);
+    expect(child).toEqual({ PATH: 'bin' });
   });
 
   it('does not accept a proof that another check briefly holds after its owner abandoned it', async () => {
