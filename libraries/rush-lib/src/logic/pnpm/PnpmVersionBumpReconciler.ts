@@ -26,7 +26,7 @@ import {
   type IPnpmNativePackageSnapshot
 } from './PnpmLockfileEditor';
 import { PnpmShrinkwrapFile, parsePnpm9DependencyKey, parsePnpmDependencyKey } from './PnpmShrinkwrapFile';
-import { parsePnpmYaml } from './PnpmYamlUtilities';
+import { PnpmYamlUtilities } from './PnpmYamlUtilities';
 
 const DEPENDENCY_FIELDS: readonly ['dependencies', 'devDependencies', 'optionalDependencies'] = [
   'dependencies',
@@ -132,7 +132,9 @@ export class PnpmVersionBumpReconciler {
           );
         }
       }
-      const native: IPnpmNativeLockfile = parsePnpmYaml(lockfileContents) as IPnpmNativeLockfile;
+      const native: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+        lockfileContents
+      ) as IPnpmNativeLockfile;
       const majorVersion: number = Math.floor(Number(native.lockfileVersion));
       const workspaceReferences: string[] = configuration.projects.flatMap((project) => {
         const directory: string = path
@@ -175,7 +177,7 @@ export class PnpmVersionBumpReconciler {
         }
       }
 
-      const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(lockfileContents, {
+      const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(lockfileContents, {
         subspaceHasNoProjects: subspace.getProjects().length === 0
       });
       const statePath: string = subspace.getRepoStateFilePath();
@@ -230,7 +232,7 @@ export class PnpmVersionBumpReconciler {
           `Installation settings changed while updating subspace "${subspace.subspaceName}".`
         );
       }
-      const editor: PnpmLockfileEditor = new PnpmLockfileEditor(lockfileContents);
+      const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(lockfileContents);
       const majorVersion: number = Math.floor(Number(editor.data.lockfileVersion));
       if (![5, 6, 9].includes(majorVersion)) {
         throw this.#error(`Lockfile format "${editor.data.lockfileVersion}" is not supported.`);
@@ -391,9 +393,11 @@ export class PnpmVersionBumpReconciler {
       }
       const stateJson: IRepoStateJson = { ...state };
       if (state.pnpmShrinkwrapHash !== undefined) {
-        stateJson.pnpmShrinkwrapHash = PnpmShrinkwrapFile.loadFromString(contents, {
-          subspaceHasNoProjects: updatedSubspace.getProjects().length === 0
-        }).getShrinkwrapHash(configuration.experimentsConfiguration.configuration);
+        stateJson.pnpmShrinkwrapHash = (
+          await PnpmShrinkwrapFile.loadFromStringAsync(contents, {
+            subspaceHasNoProjects: updatedSubspace.getProjects().length === 0
+          })
+        ).getShrinkwrapHash(configuration.experimentsConfiguration.configuration);
       }
       const injectedHash: string | undefined = updatedSubspace.getPackageJsonInjectedDependenciesHash(
         this.#variant
