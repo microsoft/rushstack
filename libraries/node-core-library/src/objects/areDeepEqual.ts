@@ -31,6 +31,8 @@ export function areDeepEqual<TObject>(a: TObject, b: TObject): boolean {
 
             return true;
           }
+        } else if (Array.isArray(b)) {
+          return false;
         } else {
           const aObjectProperties: Set<string> = new Set(Object.getOwnPropertyNames(a));
           const bObjectProperties: Set<string> = new Set(Object.getOwnPropertyNames(b));
