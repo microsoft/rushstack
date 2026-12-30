@@ -43,6 +43,7 @@ import { BaseProjectShrinkwrapFile } from '../base/BaseProjectShrinkwrapFile';
 import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../api/CustomTipsConfiguration';
 import { getPnpmLinkTarget, PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
+import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import { PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
@@ -713,20 +714,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings, recommendFullUpdate };
   }
 
-  #getPackageManagerEnvironment(subspace: Subspace): NodeJS.ProcessEnv {
-    return InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, {
-      ...this.options,
-      npmrcFolder: subspace.getSubspaceTempFolderPath()
-    });
-  }
-
   /**
    * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
    * installation will use. The effective configuration is not printed, since it can contain credentials.
    */
   async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-    const environment: NodeJS.ProcessEnv = this.#getPackageManagerEnvironment(subspace);
+    const environment: NodeJS.ProcessEnv = await getPnpmWorkspaceInstallEnvironmentAsync(
+      this.rushConfiguration,
+      subspace,
+      this.options
+    );
     const { stdout, exitCode } = await Utilities.executeCommandAndCaptureOutputAsync({
       command: this.rushConfiguration.packageManagerToolFilename,
       args: ['config', 'list', '--json'],
@@ -798,7 +796,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const packageManagerFilename: string = this.rushConfiguration.packageManagerToolFilename;
 
     const packageManagerEnv: NodeJS.ProcessEnv =
-      this.#validatedEnvironment ?? this.#getPackageManagerEnvironment(subspace);
+      this.#validatedEnvironment ??
+      (await getPnpmWorkspaceInstallEnvironmentAsync(this.rushConfiguration, subspace, this.options));
     const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
       InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration);
     if (ConsoleTerminalProvider.supportsColor) {

@@ -128,21 +128,11 @@ describe(WorkspaceInstallManager.name, () => {
     });
 
     beforeEach(async () => {
-      jest.replaceProperty(process, 'env', { ...process.env });
-      delete process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-      delete process.env.pnpm_config_exclude_links_from_lockfile;
-      delete process.env.NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-      delete process.env.npm_config_exclude_links_from_lockfile;
-      delete process.env.npm_config_userconfig;
-      delete process.env.NPM_CONFIG_USERCONFIG;
-      delete process.env.PNPM_CONFIG_HOME;
-      delete process.env.PNPM_CONFIG_GLOBAL_PNPMFILE;
-      delete process.env.PNPM_CONFIG_PNPMFILE;
-      delete process.env.npm_config_global_pnpmfile;
-      delete process.env.npm_config_pnpmfile;
-      delete process.env.npm_config_globalconfig;
-      delete process.env.npm_config_prefix;
-      delete process.env.npm_config_workspace_prefix;
+      jest.replaceProperty(
+        process,
+        'env',
+        Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^p?npm_config_/i.test(key)))
+      );
       delete process.env.MISSING_SCOPE;
       delete process.env.MISSING_ROOT;
       delete process.env.NOT_SET;
@@ -490,6 +480,52 @@ importers:
       jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
       return { config, subspace, installedLockfile };
     }
+
+    it('rejects a PNPM 12 environment grant overriding a subspace denial before querying PNPM', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        environmentVariables: { PNPM_CONFIG_ALLOW_BUILDS: { value: '{"probe":true}', override: true } }
+      });
+      const subspace = config.defaultSubspace;
+      await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+      const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
+      await expect(manager.prepareCommonTempForTestAsync(subspace, undefined)).rejects.toThrow(
+        'PNPM_CONFIG_ALLOW_BUILDS'
+      );
+      expect(configQuery).not.toHaveBeenCalled();
+    });
+
+    it('rejects PNPM 10 .npmrc grants that override subspace ignoredBuiltDependencies', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.34.9',
+        workspaceSettings: { ignoredBuiltDependencies: ['probe'] }
+      });
+      const subspace = config.defaultSubspace;
+      const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
+      const npmrc = 'only-built-dependencies[]=probe@file:../../probe.tgz\n';
+      FileSystem.writeFile(`${subspace.getSubspaceTempFolderPath()}/.npmrc`, npmrc);
+      await expect(manager.prepareCommonTempForTestAsync(subspace, undefined, npmrc)).rejects.toThrow(
+        /only-built-dependencies.*ignoredBuiltDependencies/
+      );
+      expect(configQuery).not.toHaveBeenCalled();
+    });
+
+    it('preserves PNPM 12 workspace script suppression in the install environment', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.29.0',
+        workspaceSettings: { ignoreScripts: true },
+        environmentVariables: { PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'false', override: true } }
+      });
+      const manager = createInstallManager(config, config.defaultSubspace, undefined, {
+        recheckShrinkwrap: true
+      });
+      await manager.prepareCommonTempForTestAsync(config.defaultSubspace, undefined);
+      expect(configQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environment: expect.objectContaining({ PNPM_CONFIG_IGNORE_SCRIPTS: 'true' })
+        })
+      );
+    });
 
     it.each(['missing lockfile', 'successful check-only'])(
       'preserves the installed variant and lockfiles on a %s',

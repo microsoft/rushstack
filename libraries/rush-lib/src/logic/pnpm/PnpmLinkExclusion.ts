@@ -56,41 +56,37 @@ export async function getPnpmLinkExclusionAsync(
     suppressOutput: true,
     npmrcFolder: npmrcText === undefined ? undefined : workingDirectory
   });
-  const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
-    InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration);
-  const env: NodeJS.ProcessEnv = normalizeWindowsEnvironment(
-    executionOptions.keepEnvironment
-      ? environment
-      : Utilities.createEnvironmentForRushCommand({
-          initialEnvironment: environment,
-          preserveNpmUserConfig: executionOptions.preserveNpmUserConfig
-        })
+  const env: NodeJS.ProcessEnv = getPnpmConfigEnvironment(
+    environment,
+    InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
   );
 
   const workspace: Settings = semver.gte(version, '10.6.0')
     ? (getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings ?? {})
     : {};
-  const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
   let value: unknown;
   let npmrc: Settings = {};
   let globalSettings: Settings = {};
-  if (npmrcText !== undefined && major >= 8) {
+  if (npmrcText !== undefined && major >= 8 && (major < 12 || semver.gte(version, '12.22.0'))) {
+    const settings: Settings = await readPnpmConfigFilesAsync({
+      version,
+      env,
+      cwd: workingDirectory,
+      workspaceFolder: workingDirectory,
+      npmrcText,
+      terminal
+    });
     if (major < 11) {
-      const configDir: string = path.resolve(workingDirectory, getConfigDir(version, env, home));
-      npmrc = await readNpmrcAsync(npmrcText, env, version, workingDirectory, home, configDir, terminal);
+      npmrc = settings;
       value = npmrc[npmrcName];
-    } else if (major === 11 || semver.gte(version, '12.22.0')) {
-      const configDir: string = path.resolve(workingDirectory, getConfigDir(version, env, home));
-      const globalFile: string = path.join(configDir, 'config.yaml');
-      if (await FileSystem.existsAsync(globalFile)) {
-        globalSettings = await readYamlAsync(globalFile);
-        value = getYamlSetting(globalSettings, version, env);
-      }
+    } else {
+      globalSettings = settings;
+      value = getYamlSetting(globalSettings, version, env, settingName);
     }
   }
 
   // Rush sorts top-level workspace keys before PNPM expands them. The last spelling wins.
-  const local: unknown = getYamlSetting(workspace, version, env, true);
+  const local: unknown = getYamlSetting(workspace, version, env, settingName, true);
   if (local !== undefined) {
     value = local;
   }
@@ -108,17 +104,13 @@ export async function getPnpmLinkExclusionAsync(
       value = included.value;
     }
   }
-  // Rush normalizes both prefixes to uppercase. Earlier PNPM 11 enumerates only lowercase keys.
-  if (semver.gte(version, '11.0.6')) {
-    // Unlike PNPM 11, PNPM 12 trims the value.
-    const override: string | undefined =
-      major >= 12
-        ? env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE?.trim()
-        : env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-    if (override === 'true' || override === 'false') {
-      value = override === 'true';
-      unknown = false;
-    }
+  const override: boolean | undefined = getPnpmBooleanOverride(
+    version,
+    env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE
+  );
+  if (override !== undefined) {
+    value = override;
+    unknown = false;
   }
   if (value === undefined && npmrcText !== undefined) {
     value = false;
@@ -139,11 +131,27 @@ export async function getPnpmLinkExclusionAsync(
 
 const pnpmfileSettings: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
 
+export function getPnpmBooleanOverride(version: string, value: string | undefined): boolean | undefined {
+  // Rush normalizes both prefixes to uppercase. Earlier PNPM 11 enumerates only lowercase keys.
+  if (semver.lt(version, '11.0.6')) return undefined;
+  if (semver.major(version) >= 12) value = value?.trim();
+  return value === 'true' ? true : value === 'false' ? false : undefined;
+}
+
 /**
- * Windows variable names are case-insensitive, but a copied environment is not. When names differ only by
- * case, Node passes the first in sorted order to child processes. URL-scoped settings keep their spelling.
+ * Apply the same filtering as Utilities.executeCommandAsync. When Windows names differ only by case,
+ * Node passes the first in sorted order to child processes. URL-scoped settings keep their spelling.
  */
-function normalizeWindowsEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function getPnpmConfigEnvironment(
+  environment: NodeJS.ProcessEnv,
+  {
+    keepEnvironment,
+    preserveNpmUserConfig
+  }: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions>
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = keepEnvironment
+    ? environment
+    : Utilities.createEnvironmentForRushCommand({ initialEnvironment: environment, preserveNpmUserConfig });
   if (process.platform !== 'win32') {
     return env;
   }
@@ -327,18 +335,48 @@ async function readYamlAsync(filename: string): Promise<Settings> {
   return settings;
 }
 
-function getYamlSetting(
+export interface IPnpmConfigFileOptions {
+  version: string;
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  workspaceFolder: string;
+  npmrcText?: string;
+  terminal?: ITerminal;
+}
+
+/** Read the sources below pnpm-workspace.yaml without invoking PNPM or installing config dependencies. */
+export async function readPnpmConfigFilesAsync(options: IPnpmConfigFileOptions): Promise<Settings> {
+  const { version, env, cwd } = options;
+  const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
+  const configDir: string = path.resolve(cwd, getConfigDir(version, env, home));
+  if (semver.major(version) < 11) {
+    return await readNpmrcAsync(options, home, configDir);
+  }
+  const globalFile: string = path.join(configDir, 'config.yaml');
+  return (await FileSystem.existsAsync(globalFile)) ? await readYamlAsync(globalFile) : {};
+}
+
+/** Includes from config dependencies are not available until PNPM installs them. */
+export async function readLocalPnpmIncludeAsync(cwd: string, source: string): Promise<Settings | undefined> {
+  if (/^\.\.?\//.test(source) && /\.ya?ml$/.test(source)) {
+    return await readYamlAsync(path.resolve(getRealFolder(cwd), source));
+  }
+  return undefined;
+}
+
+export function getYamlSetting(
   settings: Settings,
   version: string,
   env: NodeJS.ProcessEnv,
+  name: string,
   sortKeys: boolean = false
 ): unknown {
   const rust: boolean = semver.major(version) >= 12;
-  let value: unknown = settings[settingName];
+  let value: unknown = settings[name];
   if (!rust && semver.gte(version, '10.7.0')) {
     const keys: string[] = Object.keys(settings);
     for (const key of sortKeys ? keys.sort() : keys) {
-      if (expandSetting(key, env) === settingName) {
+      if (expandSetting(key, env) === name) {
         value = settings[key];
       }
     }
@@ -353,7 +391,7 @@ function getYamlSetting(
     return value ?? undefined;
   }
   if (value !== 'true' && value !== 'false') {
-    throw new Error(`PNPM requires a boolean for "pnpmWorkspaceSettings.${settingName}".`);
+    throw new Error(`PNPM requires a boolean for "pnpmWorkspaceSettings.${name}".`);
   }
   return value === 'true';
 }
@@ -369,7 +407,6 @@ async function readIncludedSettingAsync(
   }
   const result: IIncludedSetting = { unknown: false, hooks: false };
   let claimed: boolean = false;
-  let workspaceFolder: string | undefined;
   const claim = (): void => {
     if (claimed || Object.hasOwn(workspace, settingName)) {
       throw new Error(`Multiple sources own "${settingName}" in pnpm-workspace.yaml.`);
@@ -385,9 +422,8 @@ async function readIncludedSettingAsync(
     if (!owns && !pnpmfiles) {
       continue;
     }
-    if (/^\.\.?\//.test(source) && /\.ya?ml$/.test(source)) {
-      workspaceFolder ??= getRealFolder(cwd);
-      const settings: Settings = await readYamlAsync(path.resolve(workspaceFolder, source));
+    const settings: Settings | undefined = await readLocalPnpmIncludeAsync(cwd, source);
+    if (settings) {
       if (
         Object.keys(settings).some(
           (key) => isPnpmfileSetting(key) && (all || names.includes(key)) && settings[key] != null
@@ -397,7 +433,7 @@ async function readIncludedSettingAsync(
       }
       if (owns && (!all || Object.hasOwn(settings, settingName))) {
         claim();
-        result.value = getYamlSetting(settings, version, env);
+        result.value = getYamlSetting(settings, version, env, settingName);
       }
     } else if (
       PackageName.isValidName(source) &&
@@ -440,7 +476,10 @@ function parseNpmrcFields(fields: Settings, env: NodeJS.ProcessEnv): Settings {
         value = JSON.parse(text);
       } else if (text === 'undefined') {
         value = undefined;
-      } else if (!text && key === npmrcName) {
+      } else if (
+        !text &&
+        [npmrcName, 'ignore-scripts', 'ignore-dep-scripts', 'dangerously-allow-all-builds'].includes(key)
+      ) {
         value = true;
       } else {
         value = expandSetting(text, env);
@@ -451,14 +490,31 @@ function parseNpmrcFields(fields: Settings, env: NodeJS.ProcessEnv): Settings {
   return parsed;
 }
 
+// @pnpm/npm-conf looks up a project independently of NPM_CONFIG_WORKSPACE_DIR.
+function getNpmrcProjectFolder(cwd: string): string {
+  let folder: string = cwd;
+  while (path.basename(folder) === RushConstants.nodeModulesFolderName) {
+    folder = path.dirname(folder);
+  }
+  if (folder !== cwd) return folder;
+  const markers: string[] = [
+    RushConstants.nodeModulesFolderName,
+    'package.json',
+    'package.json5',
+    'package.yaml',
+    RushConstants.pnpmWorkspaceFileName
+  ];
+  while (path.dirname(folder) !== folder) {
+    if (markers.some((marker) => FileSystem.exists(path.join(folder, marker)))) return folder;
+    folder = path.dirname(folder);
+  }
+  return cwd;
+}
+
 async function readNpmrcAsync(
-  projectText: string,
-  env: NodeJS.ProcessEnv,
-  version: string,
-  cwd: string,
+  { npmrcText: projectText, version, env, cwd, workspaceFolder, terminal }: IPnpmConfigFileOptions,
   home: string,
-  configDir: string,
-  terminal: ITerminal | undefined
+  configDir: string
 ): Promise<Settings> {
   const overrides: Settings = Object.create(null);
   for (const [name, value] of Object.entries(env)) {
@@ -476,7 +532,7 @@ async function readNpmrcAsync(
       if (error instanceof UnresolvedVariableError) {
         terminal?.writeWarningLine(`Ignoring "${filename}" because an environment variable is undefined.`);
       } else if (!FileSystem.isNotExistError(error) && error.code !== 'EISDIR') {
-        terminal?.writeWarningLine(`Unable to read "${filename}" while checking "${settingName}".`);
+        terminal?.writeWarningLine(`Unable to read "${filename}" while checking PNPM settings.`);
       }
       return {};
     }
@@ -488,9 +544,15 @@ async function readNpmrcAsync(
         ? path.resolve(home, value.slice(2))
         : path.resolve(cwd, value);
 
-  const project: Settings = await readAsync(path.join(cwd, '.npmrc'), projectText);
-  const prefix: string = resolve(environment['workspace-prefix'] ?? project['workspace-prefix'], cwd);
-  const workspace: Settings = Path.isEqual(prefix, cwd) ? {} : await readAsync(path.join(prefix, '.npmrc'));
+  const projectFolder: string = projectText === undefined ? getNpmrcProjectFolder(cwd) : cwd;
+  const project: Settings = await readAsync(path.join(projectFolder, '.npmrc'), projectText);
+  const prefix: string = resolve(
+    environment['workspace-prefix'] ?? project['workspace-prefix'],
+    workspaceFolder
+  );
+  const workspace: Settings = Path.isEqual(prefix, projectFolder)
+    ? {}
+    : await readAsync(path.join(prefix, '.npmrc'));
   const local: Settings = { ...workspace, ...project, ...environment };
   // npm-conf 3.0.3 snapshots trusted paths before loading the project and workspace.
   const trustedPaths: boolean = semver.gte(version, '10.34.3');
