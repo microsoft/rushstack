@@ -14,7 +14,7 @@ import { ChangeFiles } from '../ChangeFiles';
 import { ChangelogGenerator } from '../ChangelogGenerator';
 import { VersionManager } from '../VersionManager';
 import { VersionFileSnapshot } from '../VersionFileSnapshot';
-import { parsePnpmYaml, serializePnpmYaml } from '../pnpm/PnpmYamlUtilities';
+import { PnpmYamlUtilities } from '../pnpm/PnpmYamlUtilities';
 import type { IPnpmNativeLockfile } from '../pnpm/PnpmLockfileEditor';
 import {
   createVersionBumpFixture,
@@ -46,7 +46,7 @@ describe('Version-file ownership and rollback', () => {
   }
 
   it.each(['manifest', 'changefile'])('restores partial %s writes', async (failure) => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const save: typeof JsonFile.save = JsonFile.save.bind(JsonFile);
     jest.spyOn(JsonFile, 'save').mockImplementation((object, filename, options) => {
       const result: boolean = save(object, filename, options);
@@ -75,7 +75,7 @@ describe('Version-file ownership and rollback', () => {
   });
 
   it.each(['changelog', 'deletion'])('restores partial %s processing', async (failure) => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const changePaths: string[] = [addChange(fixture, 'a.json'), addChange(fixture, 'b.json')];
     const original: string[] = changePaths.map((filePath) => FileSystem.readFile(filePath));
     const snapshot: VersionFileSnapshot = await VersionFileSnapshot.createAsync(fixture.configuration);
@@ -116,7 +116,7 @@ describe('Version-file ownership and rollback', () => {
   });
 
   it('attempts the remaining restorations and reports the original failure when rollback also fails', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const toolPath: string = path.join(fixture.folder, 'tool/package.json');
     const pluginPath: string = path.join(fixture.folder, 'plugin/package.json');
     const save: typeof JsonFile.save = JsonFile.save.bind(JsonFile);
@@ -155,8 +155,8 @@ describe('Version-file ownership and rollback', () => {
     expect(JsonFile.load(toolPath).version).toBe('1.0.1');
   });
 
-  it('restores generated release files when a post-checkout hook rejects the publishing branch', () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+  it('restores generated release files when a post-checkout hook rejects the publishing branch', async () => {
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const changePath: string = addChange(fixture, 'checkout.json');
     const manifestPath: string = path.join(fixture.folder, 'plugin/package.json');
     const manifest: string = FileSystem.readFile(manifestPath);
@@ -208,8 +208,8 @@ describe('Version-file ownership and rollback', () => {
 
   it.each([false, true])(
     'tracks policy-hook manifests and preserves the branch on reconciliation failure (%s)',
-    (fail) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    async (fail) => {
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       const policyPath: string = fixture.configuration.versionPolicyConfigurationFilePath;
       const policies: Array<Record<string, unknown>> = JsonFile.load(policyPath);
       policies[0].dependencies = { versionFormatForPublish: 'original', versionFormatForCommit: 'wildcard' };
@@ -231,7 +231,9 @@ describe('Version-file ownership and rollback', () => {
       }
       for (const name of ['default', 'tests']) {
         const filePath: string = fixture.configuration.getSubspace(name).getCommittedShrinkwrapFilePath();
-        const lock: IPnpmNativeLockfile = parsePnpmYaml(FileSystem.readFile(filePath)) as IPnpmNativeLockfile;
+        const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+          FileSystem.readFile(filePath)
+        ) as IPnpmNativeLockfile;
         if (name === 'default') {
           lock.importers!['../../../tool'].dependencies = {
             bootstrap: { specifier: 'workspace:^1.0.0', version: 'link:../bootstrap' }
@@ -243,13 +245,13 @@ describe('Version-file ownership and rollback', () => {
           lock.snapshots!['bootstrap@file:../../../bootstrap'] = { dependencies: { tool: '0.9.9' } };
           lock.snapshots!['tool@file:../../../tool'].dependencies = { bootstrap: 'file:../../../bootstrap' };
         }
-        FileSystem.writeFile(filePath, serializePnpmYaml(lock));
+        FileSystem.writeFile(filePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
       }
       const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         path.join(fixture.folder, 'rush.json')
       );
       for (const subspace of configuration.subspaces) {
-        subspace.getRepoState().refreshState(configuration, subspace);
+        await subspace.getRepoState().refreshStateAsync(configuration, subspace);
       }
       const change: string = addChange(fixture, 'publish.json', fail ? 'patch' : 'none');
       const remote: string = fs.mkdtempSync(path.join(__dirname, 'policy-remote-'));

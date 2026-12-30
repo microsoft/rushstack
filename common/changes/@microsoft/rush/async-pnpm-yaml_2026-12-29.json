@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Load PNPM lockfile YAML asynchronously and share its codec with lossless editing. Replace the beta RepoStateFile.refreshState() API with refreshStateAsync(); callers must await the returned promise.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

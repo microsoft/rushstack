@@ -14,7 +14,7 @@ import { ChangeFiles } from '../../ChangeFiles';
 import { ChangelogGenerator } from '../../ChangelogGenerator';
 import { RushConfiguration } from '../../../api/RushConfiguration';
 import { BumpType } from '../../../api/VersionPolicy';
-import { parsePnpmYaml, serializePnpmYaml } from '../PnpmYamlUtilities';
+import { PnpmYamlUtilities } from '../PnpmYamlUtilities';
 import type { IPnpmNativeLockfile } from '../PnpmLockfileEditor';
 import { createVersionBumpFixture, type IVersionBumpFixture } from './PnpmVersionBumpTestRepo';
 
@@ -28,8 +28,8 @@ describe('Versioned lockfile commands', () => {
     }
   });
 
-  it('keeps a no-op policy check from validating unrelated pre-existing version mismatches', () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+  it('keeps a no-op policy check from validating unrelated pre-existing version mismatches', async () => {
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const rushPath: string = path.join(fixture.folder, 'rush.json');
     JsonFile.save(
       { ensureConsistentVersions: true },
@@ -46,14 +46,16 @@ describe('Versioned lockfile commands', () => {
     bootstrap.dependencies!.external = '^3.0.0';
     JsonFile.save(bootstrap, bootstrapPath);
     const lockPath: string = fixture.configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
-    const lock: IPnpmNativeLockfile = parsePnpmYaml(FileSystem.readFile(lockPath)) as IPnpmNativeLockfile;
+    const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+      FileSystem.readFile(lockPath)
+    ) as IPnpmNativeLockfile;
     lock.importers!['../../../bootstrap'].dependencies!.external = { specifier: '^3.0.0', version: '3.0.1' };
     lock.packages!['external@3.0.1'] = structuredClone(lock.packages!['external@2.0.1']);
     lock.snapshots!['external@3.0.1'] = {};
-    FileSystem.writeFile(lockPath, serializePnpmYaml(lock));
+    FileSystem.writeFile(lockPath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushPath);
     for (const subspace of configuration.subspaces) {
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
     }
     const git = (...args: string[]): string =>
       execFileSync('git', args, {
@@ -97,8 +99,8 @@ describe('Versioned lockfile commands', () => {
 
   it.each([false, true])(
     'does not rewrite pending inputs without --apply (publish=%s)',
-    (publish) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    async (publish) => {
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       const policyPath: string = fixture.configuration.versionPolicyConfigurationFilePath;
       const policies: Array<Record<string, unknown>> = JsonFile.load(policyPath);
       policies[0].dependencies = { versionFormatForPublish: 'exact', versionFormatForCommit: 'original' };
@@ -120,7 +122,7 @@ describe('Versioned lockfile commands', () => {
         path.join(fixture.folder, 'rush.json')
       );
       for (const subspace of configuration.subspaces) {
-        subspace.getRepoState().refreshState(configuration, subspace);
+        await subspace.getRepoState().refreshStateAsync(configuration, subspace);
       }
       const git = (...args: string[]): string =>
         execFileSync('git', args, {
@@ -169,8 +171,8 @@ describe('Versioned lockfile commands', () => {
     30_000
   );
 
-  it('does not let policy editors overwrite bumped versions with cached manifest data', () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+  it('does not let policy editors overwrite bumped versions with cached manifest data', async () => {
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const policies: Array<Record<string, unknown>> = JsonFile.load(
       fixture.configuration.versionPolicyConfigurationFilePath
     );
@@ -185,7 +187,9 @@ describe('Versioned lockfile commands', () => {
     JsonFile.save(plugin, pluginPath);
     for (const name of ['default', 'tests']) {
       const filePath: string = fixture.configuration.getSubspace(name).getCommittedShrinkwrapFilePath();
-      const lock: IPnpmNativeLockfile = parsePnpmYaml(FileSystem.readFile(filePath)) as IPnpmNativeLockfile;
+      const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+        FileSystem.readFile(filePath)
+      ) as IPnpmNativeLockfile;
       if (name === 'default') {
         lock.importers!['../../../tool'].dependencies = {
           bootstrap: { specifier: 'workspace:^1.0.0', version: 'link:../bootstrap' }
@@ -198,13 +202,13 @@ describe('Versioned lockfile commands', () => {
         lock.snapshots!['bootstrap@file:../../../bootstrap'] = { dependencies: { tool: '0.9.9' } };
         lock.snapshots!['tool@file:../../../tool'].dependencies = { bootstrap: 'file:../../../bootstrap' };
       }
-      FileSystem.writeFile(filePath, serializePnpmYaml(lock));
+      FileSystem.writeFile(filePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
     }
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(fixture.folder, 'rush.json')
     );
     for (const subspace of configuration.subspaces) {
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
     }
     JsonFile.save(
       { packageName: 'tool', changes: [{ packageName: 'tool', type: 'patch', comment: 'Update tool' }] },
@@ -241,7 +245,7 @@ describe('Versioned lockfile commands', () => {
   }, 30_000);
 
   it.each([5, 6, 9])('integrates applied version policies with native lockfile format %s', async (format) => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, format);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders, format);
     const lockfile: string = FileSystem.readFile(fixture.lockfilePath);
     const manager: VersionManager = new VersionManager(
       fixture.configuration,
@@ -257,7 +261,7 @@ describe('Versioned lockfile commands', () => {
   });
 
   it('does not mutate lockfiles or state during a version dry run', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const lockfile: string = FileSystem.readFile(fixture.lockfilePath);
     const state: string = FileSystem.readFile(fixture.statePath);
     const manager: VersionManager = new VersionManager(
@@ -275,7 +279,7 @@ describe('Versioned lockfile commands', () => {
   });
 
   it('restores generated version files when a peer cannot use the frozen resolution', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, 9, '0.9.9');
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders, 9, '0.9.9');
     const lockfile: string = FileSystem.readFile(fixture.lockfilePath);
     const state: string = FileSystem.readFile(fixture.statePath);
     const manager: VersionManager = new VersionManager(
@@ -296,7 +300,7 @@ describe('Versioned lockfile commands', () => {
   });
 
   it('restores earlier changelogs when a later changelog write fails', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const before: Map<string, string> = new Map(
       [
         fixture.lockfilePath,
@@ -353,8 +357,8 @@ describe('Versioned lockfile commands', () => {
     { command: 'publish', migration: true }
   ])(
     'automatically commits generated files without unrelated edits ($command, migration: $migration)',
-    ({ command, migration }) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    async ({ command, migration }) => {
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       if (migration) {
         for (const name of ['tool', 'plugin']) {
           const filePath: string = path.join(fixture.folder, name, 'package.json');
@@ -434,8 +438,8 @@ describe('Versioned lockfile commands', () => {
     { command: 'version', input: 'untracked-changefile' }
   ])(
     'rejects pre-existing $input edits before $command automatically commits anything',
-    ({ command, input }) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    async ({ command, input }) => {
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       JsonFile.save(
         {
           packageName: 'plugin',
@@ -510,8 +514,8 @@ describe('Versioned lockfile commands', () => {
     30_000
   );
 
-  it('restores an overridden version policy when its new version cannot use the frozen peers', () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders, 9, '0.9.9');
+  it('restores an overridden version policy when its new version cannot use the frozen peers', async () => {
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders, 9, '0.9.9');
     const git = (...args: string[]): string =>
       execFileSync('git', args, {
         cwd: fixture.folder,

@@ -9,7 +9,7 @@ import { RushConfiguration } from '../../../api/RushConfiguration';
 import { getLegacyInjectedDependenciesHash } from '../LegacyInjectedDependenciesHash';
 import { PnpmLockfileEditor, type IPnpmNativeLockfile } from '../PnpmLockfileEditor';
 import { PnpmVersionBumpReconciler } from '../PnpmVersionBumpReconciler';
-import { parsePnpmYaml, serializePnpmYaml } from '../PnpmYamlUtilities';
+import { PnpmYamlUtilities } from '../PnpmYamlUtilities';
 import {
   createVersionBumpFixture,
   updateFixturePackage,
@@ -26,8 +26,8 @@ describe('Legacy injected fingerprint migration', () => {
     }
   });
 
-  function prepareLegacyFixture(): IVersionBumpFixture {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+  async function prepareLegacyFixture(): Promise<IVersionBumpFixture> {
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     applyFixtureVersionBump(fixture);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.version = '1.0.1';
@@ -39,7 +39,7 @@ describe('Legacy injected fingerprint migration', () => {
   }
 
   it('migrates an already-versioned repository without another bump or a new dependency selection', async () => {
-    const fixture: IVersionBumpFixture = prepareLegacyFixture();
+    const fixture: IVersionBumpFixture = await prepareLegacyFixture();
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(fixture.folder, 'rush.json')
     );
@@ -55,14 +55,16 @@ describe('Legacy injected fingerprint migration', () => {
     expect(configuration.getSubspace('tests').getRepoState().packageJsonInjectedDependenciesHash).toBe(
       configuration.getSubspace('tests').getPackageJsonInjectedDependenciesHash()
     );
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(FileSystem.readFile(fixture.lockfilePath));
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(
+      FileSystem.readFile(fixture.lockfilePath)
+    );
     expect(editor.data.packages!['tool@0.9.9'].resolution).toEqual({
       integrity: 'sha512-unchanged-bootstrap'
     });
   });
 
   it('does not use a historical fingerprint to acknowledge unrelated dependency changes', async () => {
-    const fixture: IVersionBumpFixture = prepareLegacyFixture();
+    const fixture: IVersionBumpFixture = await prepareLegacyFixture();
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.dependencies!.external = '~3.0.0';
     });
@@ -76,7 +78,7 @@ describe('Legacy injected fingerprint migration', () => {
   });
 
   it('rejects an injected alias even when its target is already an injected root', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     const state: Record<string, string> = JsonFile.load(fixture.statePath);
     state.packageJsonInjectedDependenciesHash = getLegacyInjectedDependenciesHash(
       fixture.configuration,
@@ -100,8 +102,8 @@ describe('Legacy injected fingerprint migration', () => {
     expect(JsonFile.load(path.join(fixture.folder, 'tool/package.json')).version).toBe('1.0.0');
   });
 
-  it('declines historical matching for catalog-backed fingerprint inputs', () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+  it('declines historical matching for catalog-backed fingerprint inputs', async () => {
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.dependencies!.external = 'catalog:';
     });
@@ -120,8 +122,8 @@ describe('Legacy injected fingerprint migration', () => {
 
   it.each(['alias', 'catalog-root', 'catalog-dev', 'retarget-peer'])(
     'declines unauthenticated historical edges: %s',
-    (kind) => {
-      const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    async (kind) => {
+      const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
       if (kind === 'alias') {
         updateFixturePackage(fixture, 'consumer', (manifest) => {
           delete manifest.dependencies!.plugin;
@@ -160,7 +162,7 @@ describe('Legacy injected fingerprint migration', () => {
   );
 
   it('validates unchanged local peer ranges during legacy migration', async () => {
-    const fixture: IVersionBumpFixture = createVersionBumpFixture(folders);
+    const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
     updateFixturePackage(fixture, 'tool', (manifest) => {
       manifest.version = '1.0.1';
     });
@@ -183,18 +185,18 @@ describe('Legacy injected fingerprint migration', () => {
     'repairs stale directory-package versions only for authenticated legacy state (%s)',
     async (legacy) => {
       const fixture: IVersionBumpFixture = legacy
-        ? prepareLegacyFixture()
-        : createVersionBumpFixture(folders);
-      const lock: IPnpmNativeLockfile = parsePnpmYaml(
+        ? await prepareLegacyFixture()
+        : await createVersionBumpFixture(folders);
+      const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
         FileSystem.readFile(fixture.lockfilePath)
       ) as IPnpmNativeLockfile;
       lock.packages!['tool@file:../../../tool'].version = legacy ? '1.0.0' : '0.9.9';
-      FileSystem.writeFile(fixture.lockfilePath, serializePnpmYaml(lock));
+      FileSystem.writeFile(fixture.lockfilePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
       const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         path.join(fixture.folder, 'rush.json')
       );
       for (const subspace of configuration.subspaces) {
-        subspace.getRepoState().refreshState(configuration, subspace);
+        await subspace.getRepoState().refreshStateAsync(configuration, subspace);
       }
       if (legacy) {
         const state: Record<string, string> = JsonFile.load(fixture.statePath);
@@ -210,7 +212,7 @@ describe('Legacy injected fingerprint migration', () => {
         await PnpmVersionBumpReconciler.createAsync(configuration);
       if (legacy) {
         await reconciler.reconcileAsync(configuration);
-        const after: IPnpmNativeLockfile = parsePnpmYaml(
+        const after: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
           FileSystem.readFile(fixture.lockfilePath)
         ) as IPnpmNativeLockfile;
         expect(after.packages!['tool@file:../../../tool'].version).toBe('1.0.1');
@@ -223,11 +225,11 @@ describe('Legacy injected fingerprint migration', () => {
   );
 
   it('preserves unchanged external peer requirements transformed by an install hook', async () => {
-    const fixture: IVersionBumpFixture = prepareLegacyFixture();
+    const fixture: IVersionBumpFixture = await prepareLegacyFixture();
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.peerDependencies!['external-peer'] = '^2.0.0';
     });
-    const lock: IPnpmNativeLockfile = parsePnpmYaml(
+    const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     lock.packages!['plugin@file:../../../plugin'].peerDependencies!['external-peer'] = '~2.0.0';
@@ -235,12 +237,12 @@ describe('Legacy injected fingerprint migration', () => {
     lock.snapshots!['external-peer@2.0.1'] = {};
     lock.snapshots!['plugin@file:../../../plugin(tool@file:../../../tool)'].dependencies!['external-peer'] =
       '2.0.1';
-    FileSystem.writeFile(fixture.lockfilePath, serializePnpmYaml(lock));
+    FileSystem.writeFile(fixture.lockfilePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(fixture.folder, 'rush.json')
     );
     for (const subspace of configuration.subspaces) {
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
     }
     const state: Record<string, string> = JsonFile.load(fixture.statePath);
     state.packageJsonInjectedDependenciesHash = getLegacyInjectedDependenciesHash(
@@ -251,7 +253,7 @@ describe('Legacy injected fingerprint migration', () => {
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
 
     await expect(reconciler.reconcileAsync(configuration)).resolves.toContain(fixture.statePath);
-    const after: IPnpmNativeLockfile = parsePnpmYaml(
+    const after: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     expect(after.packages!['plugin@file:../../../plugin'].peerDependencies!['external-peer']).toBe('~2.0.0');
