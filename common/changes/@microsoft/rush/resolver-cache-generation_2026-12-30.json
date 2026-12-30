@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix the resolver-cache plugin's cache generation after PNPM installation when using the updated Rush lockfile APIs.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
