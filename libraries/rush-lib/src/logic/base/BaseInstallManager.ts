@@ -281,7 +281,7 @@ export abstract class BaseInstallManager {
 
       // Always update the state file if running "rush update"
       if (this.options.allowShrinkwrapUpdates) {
-        if (subspace.getRepoState().refreshState(this.rushConfiguration, subspace, variant)) {
+        if (await subspace.getRepoState().refreshStateAsync(this.rushConfiguration, subspace, variant)) {
           // eslint-disable-next-line no-console
           console.log(
             Colorize.yellow(
@@ -502,7 +502,7 @@ export abstract class BaseInstallManager {
     if (!this.options.fullUpgrade) {
       const shrinkwrapFilePath: string = subspace.getCommittedShrinkwrapFilePath(variant);
       try {
-        shrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
+        shrinkwrapFile = await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
           packageManager: this.rushConfiguration.packageManager,
           shrinkwrapFilePath,
           subspaceHasNoProjects: subspace.getProjects().length === 0
@@ -1248,7 +1248,7 @@ ${gitLfsHookHandling}
   ): Promise<boolean> {
     const { allowShrinkwrapUpdates } = this.options;
     if (allowShrinkwrapUpdates && !shrinkwrapIsUpToDate) {
-      this.#saveTempShrinkwrap(subspace, variant);
+      await this.#saveTempShrinkwrapAsync(subspace, variant);
     } else if (
       isPnpmLockfileDeterministic(this.rushConfiguration) &&
       (await this.#isTempShrinkwrapModifiedAsync(subspace, variant))
@@ -1265,7 +1265,7 @@ ${gitLfsHookHandling}
               'package.json file changed. The changes will be saved and must be committed to source control.'
           )
         );
-        this.#saveTempShrinkwrap(subspace, variant);
+        await this.#saveTempShrinkwrapAsync(subspace, variant);
       } else {
         this._terminal.writeWarningLine(
           `PNPM ${packageManagerToolVersion} changed the ${shrinkwrapFilePhrase} during installation, ` +
@@ -1281,15 +1281,17 @@ ${gitLfsHookHandling}
   /**
    * Copies (or deletes) common/temp/pnpm-lock.yaml --> common/config/rush/pnpm-lock.yaml
    */
-  #saveTempShrinkwrap(subspace: Subspace, variant: string | undefined): void {
+  async #saveTempShrinkwrapAsync(subspace: Subspace, variant: string | undefined): Promise<void> {
     const shrinkwrapFilePath: string = subspace.getCommittedShrinkwrapFilePath(variant);
     const tempShrinkwrapFilePath: string = subspace.getTempShrinkwrapFilename();
     const subspaceHasNoProjects: boolean = subspace.getProjects().length === 0;
-    const shrinkwrapFile: BaseShrinkwrapFile | undefined = ShrinkwrapFileFactory.getShrinkwrapFile({
-      packageManager: this.rushConfiguration.packageManager,
-      shrinkwrapFilePath: tempShrinkwrapFilePath,
-      subspaceHasNoProjects
-    });
+    const shrinkwrapFile: BaseShrinkwrapFile | undefined = await ShrinkwrapFileFactory.getShrinkwrapFileAsync(
+      {
+        packageManager: this.rushConfiguration.packageManager,
+        shrinkwrapFilePath: tempShrinkwrapFilePath,
+        subspaceHasNoProjects
+      }
+    );
     if (!shrinkwrapFile && !subspaceHasNoProjects && isPnpmLockfileDeterministic(this.rushConfiguration)) {
       throw new Error(
         `PNPM did not generate the shared workspace lockfile at "${tempShrinkwrapFilePath}". ` +
@@ -1332,11 +1334,10 @@ ${gitLfsHookHandling}
     // A filtered install can prune unrelated entries. Only compare the selected projects and
     // their dependency graphs, including workspace links that PNPM may have replaced with copies.
     const options: ILoadFromStringOptions = { subspaceHasNoProjects: subspace.getProjects().length === 0 };
-    const installed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(tempShrinkwrapContent, options);
-    const committed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
-      committedShrinkwrapContent,
-      options
-    );
+    const [installed, committed] = await Promise.all([
+      PnpmShrinkwrapFile.loadFromStringAsync(tempShrinkwrapContent, options),
+      PnpmShrinkwrapFile.loadFromStringAsync(committedShrinkwrapContent, options)
+    ]);
     if (!installed.isWorkspaceCompatible || !committed.isWorkspaceCompatible) {
       return true;
     }

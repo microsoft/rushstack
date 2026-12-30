@@ -163,13 +163,13 @@ export class RepoStateFile {
    * @param subspace - The subspace that repo-state.json was loaded from,
    * or `undefined` for the default subspace.
    *
-   * @returns true if the file was modified, otherwise false.
+   * @returns A promise resolving to true if the file was modified, otherwise false.
    */
-  public refreshState(
+  public async refreshStateAsync(
     rushConfiguration: RushConfiguration,
     subspace: Subspace | undefined,
     variant?: string
-  ): boolean {
+  ): Promise<boolean> {
     if (subspace === undefined) {
       subspace = rushConfiguration.defaultSubspace;
     }
@@ -180,7 +180,7 @@ export class RepoStateFile {
       rushConfiguration.pnpmOptions &&
       rushConfiguration.pnpmOptions.preventManualShrinkwrapChanges;
     if (preventShrinkwrapChanges) {
-      const pnpmShrinkwrapFile: PnpmShrinkwrapFile | undefined = PnpmShrinkwrapFile.loadFromFile(
+      const pnpmShrinkwrapFile: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
         subspace.getCommittedShrinkwrapFilePath(variant),
         { subspaceHasNoProjects: subspace.getProjects().length === 0 }
       );

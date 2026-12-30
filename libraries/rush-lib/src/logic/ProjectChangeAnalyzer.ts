@@ -274,10 +274,8 @@ export class ProjectChangeAnalyzer {
 
           if (rushConfiguration.isPnpm) {
             const subspaceHasNoProjects: boolean = subspaceProjects.length === 0;
-            const currentShrinkwrap: PnpmShrinkwrapFile | undefined = PnpmShrinkwrapFile.loadFromFile(
-              fullShrinkwrapPath,
-              { subspaceHasNoProjects }
-            );
+            const currentShrinkwrap: PnpmShrinkwrapFile | undefined =
+              await PnpmShrinkwrapFile.loadFromFileAsync(fullShrinkwrapPath, { subspaceHasNoProjects });
 
             if (!currentShrinkwrap) {
               throw new Error(`Unable to obtain current shrinkwrap file.`);
@@ -288,9 +286,12 @@ export class ProjectChangeAnalyzer {
               blobSpec: `${mergeCommit}:${relativeShrinkwrapFilePath}`,
               repositoryRoot: repoRoot
             });
-            const oldShrinkWrap: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(oldShrinkwrapText, {
-              subspaceHasNoProjects
-            });
+            const oldShrinkWrap: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
+              oldShrinkwrapText,
+              {
+                subspaceHasNoProjects
+              }
+            );
 
             for (const project of subspaceProjects) {
               if (
