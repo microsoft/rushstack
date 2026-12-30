@@ -3,7 +3,7 @@
 
 jest.mock('../externals', () => ({
   ...jest.requireActual('@rushstack/node-core-library'),
-  ...jest.requireActual('@rushstack/rush-sdk/lib/logic/pnpm/PnpmShrinkwrapFile'),
+  ...jest.requireActual('@microsoft/rush-lib/lib/logic/pnpm/PnpmShrinkwrapFile'),
   EnvironmentConfiguration: { enablePnpmGlobalVirtualStore: false },
   loadYaml: JSON.parse
 }));

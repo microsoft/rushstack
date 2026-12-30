@@ -44,6 +44,20 @@ describe(PnpmLockfileEditor.name, () => {
     expect(editor.serialize()).toBe(contents.replace('workspace:^1.0.0', 'workspace:^1.0.1'));
   });
 
+  it.each(['file:../new,build.tgz', 'file:../new[build].tgz', 'file:../new{build}.tgz'])(
+    'quotes flow-sensitive replacements for unquoted scalars: %s',
+    async (value: string) => {
+      const contents: string =
+        "lockfileVersion: '9.0'\nimporters:\n  ../consumer:\n" +
+        '    dependencies:\n      provider: {specifier: file:../old.tgz, version: link:../provider} # keep\n';
+      const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(contents);
+
+      editor.updateScalar(['importers', '../consumer', 'dependencies', 'provider', 'specifier'], value);
+
+      expect(editor.serialize()).toBe(contents.replace('file:../old.tgz', `'${value}'`));
+    }
+  );
+
   it('preserves an initial BOM when updating a scalar', async () => {
     const contents: string =
       "\uFEFFlockfileVersion: '9.0'\npackages:\n  local:\n    peerDependencies: {tool: '^1.0.0'}\n";
