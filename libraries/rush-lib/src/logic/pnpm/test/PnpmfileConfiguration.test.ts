@@ -1,10 +1,12 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { type IPackageJson, JsonFile, type JsonObject } from '@rushstack/node-core-library';
+import { FileSystem, type IPackageJson, JsonFile, type JsonObject } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../../../api/RushConfiguration';
+import type { IPnpmfileShimSettings } from '../IPnpmfile';
 import { PnpmfileConfiguration } from '../PnpmfileConfiguration';
+import * as pnpmfileShim from '../PnpmfileShim';
 
 describe(PnpmfileConfiguration.name, () => {
   const repoPath: string = `${__dirname}/repo`;
@@ -35,6 +37,29 @@ describe(PnpmfileConfiguration.name, () => {
   it('should override preferredVersions when per-project versions conflict', async () => {
     const shimJson: JsonObject = await JsonFile.loadAsync(shimPath);
     expect(shimJson.allPreferredVersions).toHaveProperty('find-up', '5.0.0');
+  });
+
+  it.each([false, true])('refines preferred versions after a user hook (async=%s)', async (isAsync) => {
+    const userPnpmfilePath: string = `${__dirname}/temp/PnpmfileShim/${isAsync ? 'async' : 'sync'}.cjs`;
+    await FileSystem.writeFileAsync(
+      userPnpmfilePath,
+      `module.exports = { hooks: { ${isAsync ? 'async ' : ''}readPackage(pkg) { return { ...pkg }; } } };`,
+      { ensureFolderExists: true }
+    );
+    pnpmfileShim.reset();
+    const pnpmfileShimSettings: IPnpmfileShimSettings = {
+      semverPath: require.resolve('semver'),
+      allPreferredVersions: { ms: '2.1.2' },
+      allowedAlternativeVersions: {},
+      workspaceVersions: {},
+      userPnpmfilePath
+    };
+    const result: IPackageJson | Promise<IPackageJson> = pnpmfileShim.hooks.readPackage!(
+      { name: 'app', version: '1.0.0', dependencies: { ms: '^2.0.0' } },
+      { log: () => {}, pnpmfileShimSettings }
+    );
+    expect(result instanceof Promise).toBe(isAsync);
+    expect((await result).dependencies).toEqual({ ms: '2.1.2' });
   });
 
   describe('with PNPM catalogs', () => {

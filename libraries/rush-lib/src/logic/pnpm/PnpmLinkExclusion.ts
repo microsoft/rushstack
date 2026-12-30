@@ -14,6 +14,7 @@ import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageMan
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { Utilities } from '../../utilities/Utilities';
+import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
 import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
@@ -52,33 +53,13 @@ export async function getPnpmLinkExclusionAsync(
   const version: string = rushConfiguration.packageManagerToolVersion;
   const major: number = semver.major(version);
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-  const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
-    suppressOutput: true,
-    npmrcFolder: npmrcText === undefined ? undefined : workingDirectory
-  });
-  const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
-    InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration);
-  const env: NodeJS.ProcessEnv = normalizeWindowsEnvironment(
-    executionOptions.keepEnvironment
-      ? environment
-      : Utilities.createEnvironmentForRushCommand({
-          initialEnvironment: environment,
-          preserveNpmUserConfig: executionOptions.preserveNpmUserConfig
-        })
-  );
-
-  const workspace: Settings = semver.gte(version, '10.6.0')
-    ? (getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings ?? {})
-    : {};
-  const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
+  const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
+  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
   let value: unknown;
   let npmrc: Settings = {};
   let globalSettings: Settings = {};
   if (npmrcText !== undefined && major >= 8) {
-    // Relative config directories use the child process's cwd. Windows keeps the junction path;
-    // on POSIX getcwd() follows symlinks before resolving "..".
-    const cwd: string = process.platform === 'win32' ? workingDirectory : getRealFolder(workingDirectory);
-    const configDir: string = path.resolve(cwd, getConfigDir(version, env, home));
+    const { cwd, home, configDir } = getConfigPaths(version, env, workingDirectory);
     if (major < 11) {
       npmrc = await readNpmrcAsync(npmrcText, env, version, cwd, home, configDir, terminal);
       value = npmrc[npmrcName];
@@ -110,17 +91,13 @@ export async function getPnpmLinkExclusionAsync(
       value = included.value;
     }
   }
-  // Rush normalizes both prefixes to uppercase. Earlier PNPM 11 enumerates only lowercase keys.
-  if (semver.gte(version, '11.0.6')) {
-    // Unlike PNPM 11, PNPM 12 trims the value.
-    const override: string | undefined =
-      major >= 12
-        ? env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE?.trim()
-        : env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-    if (override === 'true' || override === 'false') {
-      value = override === 'true';
-      unknown = false;
-    }
+  const override: boolean | undefined = getEnvironmentOverride(
+    version,
+    env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE
+  );
+  if (override !== undefined) {
+    value = override;
+    unknown = false;
   }
   if (value === undefined && npmrcText !== undefined) {
     value = false;
@@ -139,7 +116,119 @@ export async function getPnpmLinkExclusionAsync(
   throw new Error(`Invalid PNPM "${settingName}" setting.`);
 }
 
+export interface IPnpmInstallSettings {
+  /** Undefined if Rush cannot determine the setting. PNPM then verifies the recorded setting. */
+  autoInstallPeers: boolean | undefined;
+  ignorePnpmfile: boolean;
+}
+
+/**
+ * Resolves the settings that change which dependencies PNPM reads from a manifest. Before PNPM 11, a project
+ * .npmrc can set them, and Rush lets PNPM read "auto-install-peers" from .npmrc when its subspace .npmrc sets it.
+ * Without a prepared .npmrc, a setting that only .npmrc can provide is unknown, and hooks are applied.
+ */
+export async function getPnpmInstallSettingsAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  npmrcText?: string,
+  terminal?: ITerminal
+): Promise<IPnpmInstallSettings> {
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  const legacyNpmrc: boolean = semver.major(version) < 11;
+  const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+  const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
+  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+  let npmrc: Settings = {};
+  if (npmrcText !== undefined && legacyNpmrc) {
+    const { cwd, home, configDir } = getConfigPaths(version, env, workingDirectory);
+    npmrc = await readNpmrcAsync(npmrcText, env, version, cwd, home, configDir, terminal);
+  }
+
+  const ignorePnpmfile: unknown =
+    getEnvironmentOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE) ??
+    workspace.ignorePnpmfile ??
+    npmrc['ignore-pnpmfile'];
+
+  let autoInstallPeers: boolean | undefined = rushConfiguration.pnpmOptions.autoInstallPeers;
+  if (autoInstallPeers === undefined) {
+    const fromNpmrc: unknown = npmrc['auto-install-peers'];
+    if (
+      !legacyNpmrc ||
+      !isVariableSetInNpmrcFile(subspace.getSubspaceConfigFolderPath(), 'auto-install-peers', true)
+    ) {
+      // BaseInstallManager passes "--config.auto-install-peers=false".
+      autoInstallPeers = false;
+    } else if (
+      typeof fromNpmrc === 'boolean' &&
+      !(
+        semver.gte(version, '10.8.0') &&
+        hasConfigHooks(rushConfiguration, workspace, npmrc, {}, workingDirectory, env)
+      )
+    ) {
+      autoInstallPeers = fromNpmrc;
+    }
+  }
+  return { autoInstallPeers, ignorePnpmfile: ignorePnpmfile === true };
+}
+
+function getPnpmEnvironment(
+  rushConfiguration: RushConfiguration,
+  workingDirectory: string,
+  npmrcText: string | undefined
+): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
+    suppressOutput: true,
+    npmrcFolder: npmrcText === undefined ? undefined : workingDirectory
+  });
+  const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
+    InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration);
+  return normalizeWindowsEnvironment(
+    executionOptions.keepEnvironment
+      ? environment
+      : Utilities.createEnvironmentForRushCommand({
+          initialEnvironment: environment,
+          preserveNpmUserConfig: executionOptions.preserveNpmUserConfig
+        })
+  );
+}
+
+function getWorkspaceSettings(rushConfiguration: RushConfiguration, subspace: Subspace): Settings {
+  return semver.gte(rushConfiguration.packageManagerToolVersion, '10.6.0')
+    ? (getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings ?? {})
+    : {};
+}
+
+function getConfigPaths(
+  version: string,
+  env: NodeJS.ProcessEnv,
+  workingDirectory: string
+): { cwd: string; home: string; configDir: string } {
+  const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
+  // Relative config directories use the child process's cwd. Windows keeps the junction path;
+  // on POSIX getcwd() follows symlinks before resolving "..".
+  const cwd: string = process.platform === 'win32' ? workingDirectory : getRealFolder(workingDirectory);
+  return { cwd, home, configDir: path.resolve(cwd, getConfigDir(version, env, home)) };
+}
+
+// Rush normalizes both prefixes to uppercase. Earlier PNPM 11 enumerates only lowercase keys.
+function getEnvironmentOverride(version: string, value: string | undefined): boolean | undefined {
+  if (semver.gte(version, '11.0.6')) {
+    // Unlike PNPM 11, PNPM 12 trims the value.
+    const override: string | undefined = semver.major(version) >= 12 ? value?.trim() : value;
+    if (override === 'true' || override === 'false') {
+      return override === 'true';
+    }
+  }
+  return undefined;
+}
+
 const pnpmfileSettings: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
+// @pnpm/npm-conf reads an empty value of a boolean setting as true.
+const booleanNpmrcSettings: ReadonlySet<string> = new Set([
+  npmrcName,
+  'auto-install-peers',
+  'ignore-pnpmfile'
+]);
 
 /**
  * Windows variable names are case-insensitive, but a copied environment is not. When names differ only by
@@ -442,7 +531,7 @@ function parseNpmrcFields(fields: Settings, env: NodeJS.ProcessEnv): Settings {
         value = JSON.parse(text);
       } else if (text === 'undefined') {
         value = undefined;
-      } else if (!text && key === npmrcName) {
+      } else if (!text && booleanNpmrcSettings.has(key)) {
         value = true;
       } else {
         value = expandSetting(text, env);

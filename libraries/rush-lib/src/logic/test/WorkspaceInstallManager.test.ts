@@ -3,7 +3,13 @@
 
 import * as path from 'node:path';
 
-import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
+import {
+  AlreadyReportedError,
+  FileSystem,
+  type IPackageJson,
+  JsonFile,
+  Path
+} from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
@@ -141,6 +147,11 @@ describe(WorkspaceInstallManager.name, () => {
       delete process.env.PNPM_CONFIG_PNPMFILE;
       delete process.env.npm_config_global_pnpmfile;
       delete process.env.npm_config_pnpmfile;
+      for (const name of ['ignore_pnpmfile', 'auto_install_peers']) {
+        for (const prefix of ['npm_config_', 'NPM_CONFIG_', 'pnpm_config_', 'PNPM_CONFIG_']) {
+          delete process.env[prefix + name];
+        }
+      }
       delete process.env.npm_config_globalconfig;
       delete process.env.npm_config_prefix;
       delete process.env.npm_config_workspace_prefix;
@@ -1276,9 +1287,17 @@ importers:
       );
     });
 
-    async function expectProjectLinkGuardAsync(config: RushConfiguration, rejected: boolean): Promise<void> {
+    async function expectProjectLinkGuardAsync(
+      config: RushConfiguration,
+      rejected: boolean,
+      npmrcText?: string
+    ): Promise<void> {
       const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      const result = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
+      const result = createInstallManager(config).prepareCommonTempForTestAsync(
+        config.defaultSubspace,
+        undefined,
+        npmrcText
+      );
       if (rejected) {
         await expect(result).rejects.toThrow(AlreadyReportedError);
         expect(log).toHaveBeenCalledWith(expect.stringContaining('links to the Rush project "b"'));
@@ -1374,6 +1393,49 @@ importers:
         dependencies: { alias: 'link:../b' }
       }));
       await expectLinkExclusionAsync(config, false);
+    });
+
+    it.each([
+      ['9.15.9', 'ignore-pnpmfile=true', undefined, true],
+      ['10.27.0', 'ignore-pnpmfile=', undefined, true],
+      ['11.29.0', '', 'true', true],
+      ['12.24.0', '', ' true ', true],
+      ['9.15.9', '', undefined, false],
+      ['9.15.9', '', 'true', false],
+      ['11.29.0', 'ignore-pnpmfile=true', undefined, false],
+      ['12.24.0', 'ignore-pnpmfile=true', 'false', false]
+    ] as const)(
+      'honors PNPM %s ignore-pnpmfile from .npmrc "%s" or PNPM_CONFIG_IGNORE_PNPMFILE=%s',
+      async (pnpmVersion, npmrcText, environment, ignored) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion });
+        if (environment !== undefined) {
+          process.env.PNPM_CONFIG_IGNORE_PNPMFILE = environment;
+        }
+        const initialize = jest.spyOn(PnpmfileConfiguration, 'initializeAsync');
+        jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation((pkg) => ({
+          ...pkg,
+          dependencies: { ...pkg.dependencies, ...(pkg.name === 'a' && { alias: 'link:../b' }) }
+        }));
+        await expectProjectLinkGuardAsync(config, !ignored, npmrcText);
+        // An ignored pnpmfile might require a config dependency that is not installed yet.
+        expect(initialize).toHaveBeenCalledTimes(ignored ? 0 : 1);
+      }
+    );
+
+    it.each([false, true])('awaits an async pnpmfile that adds a link=%s', async (addsLink) => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
+      jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation(
+        (pkg) =>
+          Promise.resolve({
+            ...pkg,
+            dependencies: { ...pkg.dependencies, ...(addsLink && pkg.name === 'a' && { alias: 'link:../b' }) }
+          }) as unknown as IPackageJson
+      );
+      if (addsLink) {
+        await expectProjectLinkGuardAsync(config, true);
+      } else {
+        await expectLinkExclusionAsync(config, false);
+      }
     });
 
     it.each(['catalog:', 'npm:d@*'])('allows the subspace shim to rewrite %s to a link', async (version) => {
@@ -1492,6 +1554,27 @@ importers:
           packageJsonEditor.addOrUpdateDependency('alias', dev, DependencyType.Dev);
         }
         await expectProjectLinkGuardAsync(config, rejected);
+      }
+    );
+
+    it.each([
+      ['9.15.9', 'auto-install-peers=true', undefined, true],
+      ['9.15.9', 'auto-install-peers=false', undefined, false],
+      ['9.15.9', 'auto-install-peers=true', false, false],
+      ['11.29.0', 'auto-install-peers=true', undefined, false]
+    ] as const)(
+      'checks a PNPM %s peer link with .npmrc "%s" and autoInstallPeers=%s',
+      async (pnpmVersion, npmrcText, configured, rejected) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion });
+        jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', configured);
+        await FileSystem.writeFileAsync(
+          `${config.defaultSubspace.getSubspaceConfigFolderPath()}/.npmrc`,
+          npmrcText
+        );
+        config
+          .getProjectByName('a')!
+          .packageJsonEditor.addOrUpdateDependency('alias', 'link:../b', DependencyType.Peer);
+        await expectProjectLinkGuardAsync(config, rejected, npmrcText);
       }
     );
 
