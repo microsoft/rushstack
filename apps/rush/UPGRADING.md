@@ -165,18 +165,19 @@ dependencies hash after the injected dependencies were removed, `rush install` n
 out of date. Run `rush update` for that installation once to remove the hash.
 
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
-Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
-plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
-packages. Rush stages the temporary lockfiles before removing packages linked by `rush link-package`
-or `rush bridge-package` for a `beforeInstall` plugin. This prevents a cache restore from overwriting
+Whether `--resolution-only` succeeds or fails, Rush restores the previous temporary lockfiles and does
+not run `afterInstall` plugins. The resolved result is not saved in `common/temp/pnpm-lock.yaml` or
+the corresponding subspace file. Rush stages the temporary lockfiles before removing packages linked by
+`rush link-package` or `rush bridge-package` for a `beforeInstall` plugin. This prevents a cache restore from overwriting
 the linked projects' files. If staging fails, the links and pnpm-sync metadata stay intact.
 
 PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check, resolution-only run
 or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both
 the install and link flags if PNPM could have changed these configuration packages or if Rush started
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
-building again in these cases. If Rush was interrupted or could not restore the files, run `rush install --purge`
-instead: the remaining success flags may not describe the installed packages.
+building again in these cases. Builds check the link flag for each selected subspace. To repair one
+subspace, run `rush install --subspace <name>`. If Rush was interrupted or could not restore the files,
+run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
