@@ -20,7 +20,7 @@ import {
 import { PurgeManager } from '../PurgeManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
-import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
+import type { IPnpmOptionsJson, PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
@@ -167,6 +167,10 @@ describe(WorkspaceInstallManager.name, () => {
       workspaceSettings?: Record<string, unknown>;
       environmentVariables?: IConfigurationEnvironment;
       globalOverrides?: Record<string, string>;
+      buildSettings?: Pick<
+        IPnpmOptionsJson,
+        'globalNeverBuiltDependencies' | 'unsupportedPackageJsonSettings'
+      >;
     }): Promise<RushConfiguration> {
       const repoPath: string = `${tempFolderPath}/repo`;
       await FileSystem.copyFilesAsync({
@@ -200,10 +204,11 @@ describe(WorkspaceInstallManager.name, () => {
       }
       await JsonFile.saveAsync(commonPnpmConfigJson, commonPnpmConfigPath, { updateExistingFile: true });
 
-      const { workspaceSettings, excludeLinksFromLockfile, globalOverrides } = options;
-      if (workspaceSettings || excludeLinksFromLockfile !== undefined || globalOverrides) {
+      const { workspaceSettings, excludeLinksFromLockfile, globalOverrides, buildSettings } = options;
+      if (workspaceSettings || excludeLinksFromLockfile !== undefined || globalOverrides || buildSettings) {
         const subspacePnpmConfigPath: string = `${repoPath}/common/config/subspaces/default/pnpm-config.json`;
         const subspacePnpmConfig: Record<string, unknown> = await JsonFile.loadAsync(subspacePnpmConfigPath);
+        Object.assign(subspacePnpmConfig, buildSettings);
         if (workspaceSettings || excludeLinksFromLockfile !== undefined) {
           subspacePnpmConfig.pnpmWorkspaceSettings = workspaceSettings ?? { excludeLinksFromLockfile };
         }
@@ -511,22 +516,86 @@ importers:
       expect(configQuery).not.toHaveBeenCalled();
     });
 
-    it('preserves PNPM 12 workspace script suppression in the install environment', async () => {
+    it.each([
+      { globalNeverBuiltDependencies: ['probe'] },
+      { unsupportedPackageJsonSettings: { pnpm: { onlyBuiltDependencies: ['other'] } } }
+    ])('ignores shadowed PNPM 10 .npmrc grants with %j', async (buildSettings) => {
       const config = await prepareFixtureRepoAsync({
-        pnpmVersion: '12.29.0',
-        workspaceSettings: { ignoreScripts: true },
-        environmentVariables: { PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'false', override: true } }
+        pnpmVersion: '10.27.0',
+        workspaceSettings: { ignoredBuiltDependencies: ['probe'] },
+        buildSettings
       });
-      const manager = createInstallManager(config, config.defaultSubspace, undefined, {
-        recheckShrinkwrap: true
-      });
-      await manager.prepareCommonTempForTestAsync(config.defaultSubspace, undefined);
-      expect(configQuery).toHaveBeenCalledWith(
-        expect.objectContaining({
-          environment: expect.objectContaining({ PNPM_CONFIG_IGNORE_SCRIPTS: 'true' })
-        })
-      );
+      FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'only-built-dependencies[]=probe\n');
+      const subspace = config.defaultSubspace;
+      const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
+      await manager.prepareCommonTempForTestAsync(subspace, undefined);
+      expect(configQuery).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['10.12.1', '10.13.0'])(
+      'checks if an explicit false supersedes .npmrc grants in PNPM %s',
+      async (pnpmVersion) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { ignoredBuiltDependencies: ['probe'], dangerouslyAllowAllBuilds: false }
+        });
+        FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'only-built-dependencies[]=probe\n');
+        const subspace = config.defaultSubspace;
+        const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
+        const prepared = manager.prepareCommonTempForTestAsync(subspace, undefined);
+        if (pnpmVersion === '10.12.1') {
+          await expect(prepared).rejects.toThrow(/only-built-dependencies.*ignoredBuiltDependencies/);
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await prepared;
+          expect(configQuery).toHaveBeenCalledTimes(1);
+        }
+      }
+    );
+
+    it.each(['11.0.6', '12.8.0', '12.29.0'])(
+      'rejects an ambient blanket override only when it can bypass an explicit PNPM %s policy',
+      async (pnpmVersion) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion });
+        process.env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS = 'true';
+        const subspace = config.defaultSubspace;
+        const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
+        await manager.prepareCommonTempForTestAsync(subspace, undefined);
+        await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+        await expect(manager.prepareCommonTempForTestAsync(subspace, undefined)).rejects.toThrow(
+          'PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS'
+        );
+        expect(configQuery).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each([
+      ['12.29.0', true, 'true', 'true'],
+      ['12.8.0', '${BLOCK_BUILDS}', 'true', 'true'],
+      ['12.29.0', '${BLOCK_BUILDS}', 'false', 'false'],
+      ['11.29.0', '${BLOCK_BUILDS}', 'true', 'true']
+    ] as const)(
+      'preserves PNPM %s ignoreScripts=%s with BLOCK_BUILDS=%s',
+      async (pnpmVersion, ignoreScripts, value, expected) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { ignoreScripts },
+          environmentVariables: {
+            BLOCK_BUILDS: { value, override: true },
+            PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'false', override: true }
+          }
+        });
+        const manager = createInstallManager(config, config.defaultSubspace, undefined, {
+          recheckShrinkwrap: true
+        });
+        await manager.prepareCommonTempForTestAsync(config.defaultSubspace, undefined);
+        expect(configQuery).toHaveBeenCalledWith(
+          expect.objectContaining({
+            environment: expect.objectContaining({ PNPM_CONFIG_IGNORE_SCRIPTS: expected })
+          })
+        );
+      }
+    );
 
     it.each(['missing lockfile', 'successful check-only'])(
       'preserves the installed variant and lockfiles on a %s',

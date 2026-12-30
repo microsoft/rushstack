@@ -39,10 +39,14 @@ the new field.
    override, before PNPM can rebuild a previously approved package without prompting.
    On PNPM 10 and 11, edit approvals manually when `ignoreScripts` is in effect, including via the
    environment or PNPM 10's `.npmrc`. The approval command can run scripts despite that setting.
-   Move PNPM 10 `only-built-dependencies[]` grants from `.npmrc` to `pnpm-config.json` to avoid
-   importing unrelated approvals. On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
+   On PNPM 10, move build rules from `unsupportedPackageJsonSettings.pnpm` and active
+   `only-built-dependencies[]` grants from `.npmrc` to the dedicated fields in `pnpm-config.json`.
+   Remove any `lockfile-dir` or `lockfileDir` setting that redirects approvals to another workspace.
+   On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
    `npm_config_allow_builds` alias: they replace the workspace policy, even during a regular install.
-   Keep build settings out of `include` when using `approve-builds`.
+   Keep build settings and hooks out of `include` when using `approve-builds`. If a PNPM plugin
+   or custom pnpmfile can change settings through `updateConfig`, edit the decisions manually
+   and run `rush update`. Rush's generated pnpmfile shims do not expose `updateConfig`.
    On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules to
    `globalAllowBuilds`, remove `permissions` and run
    `rush update` before using `approve-builds`.

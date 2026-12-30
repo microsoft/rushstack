@@ -186,37 +186,44 @@ function isPnpmfileSetting(key: string): boolean {
  * Since PNPM 10.8, updateConfig hooks can change any setting. Rush's generated pnpmfile shims
  * have no updateConfig hook, so only other pnpmfiles and config dependency plugins matter.
  */
-function hasConfigHooks(
+export function hasConfigHooks(
   rushConfiguration: RushConfiguration,
   workspace: Settings,
   npmrc: Settings,
   globalSettings: Settings,
   cwd: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  commandCwd: string = cwd
 ): boolean {
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  // Rust PNPM resolves relative environment and global pnpmfile paths from the command directory.
+  const externalBase: string = semver.major(version) >= 12 ? commandCwd : cwd;
   const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
   const shims: string[] = [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename].map((filename) =>
     path.join(cwd, filename)
   );
-  const isUserPnpmfile = (value: unknown): boolean =>
+  const isUserPnpmfile = (value: unknown, base: string): boolean =>
     Array.isArray(value)
-      ? value.some(isUserPnpmfile)
+      ? value.some((entry) => isUserPnpmfile(entry, base))
       : !!value &&
-        (typeof value !== 'string' || !shims.some((shim) => Path.isEqual(path.resolve(cwd, value), shim)));
-  const hasUserPnpmfile = (settings: Settings, expandKeys: boolean = false): boolean =>
+        (typeof value !== 'string' || !shims.some((shim) => Path.isEqual(path.resolve(base, value), shim)));
+  const hasUserPnpmfile = (settings: Settings, base: string, expandKeys: boolean = false): boolean =>
     Object.keys(settings).some(
-      (key) => isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key])
+      (key) =>
+        isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key], base)
     );
 
-  const version: string = rushConfiguration.packageManagerToolVersion;
-  const { configDependencies } = workspace;
+  const configDependencies: unknown =
+    semver.major(version) >= 12
+      ? workspace.configDependencies
+      : getYamlSetting(workspace, version, env, 'configDependencies', true);
   return (
     // The legacy .npmrc view already includes the npm_config_* environment overrides.
-    hasUserPnpmfile(npmrc) ||
-    hasUserPnpmfile(globalSettings) ||
-    hasUserPnpmfile(workspace, semver.satisfies(version, '>=10.7.0 <12')) ||
+    hasUserPnpmfile(npmrc, cwd) ||
+    hasUserPnpmfile(globalSettings, externalBase) ||
+    hasUserPnpmfile(workspace, cwd, semver.satisfies(version, '>=10.7.0 <12')) ||
     Object.keys(env).some(
-      (name) => /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) && isUserPnpmfile(env[name])
+      (name) => /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) && isUserPnpmfile(env[name], externalBase)
     ) ||
     (semver.gte(version, '10.13.0') &&
       isMapping(configDependencies) &&
@@ -344,13 +351,16 @@ export interface IPnpmConfigFileOptions {
   terminal?: ITerminal;
 }
 
+// Windows keeps the junction path; POSIX getcwd() follows symlinks before resolving "..".
+export function getPnpmConfigCwd(cwd: string): string {
+  return process.platform === 'win32' ? cwd : getRealFolder(cwd);
+}
+
 /** Read the sources below pnpm-workspace.yaml without invoking PNPM or installing config dependencies. */
 export async function readPnpmConfigFilesAsync(options: IPnpmConfigFileOptions): Promise<Settings> {
   const { version, env } = options;
   const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
-  // Relative config directories use the child process's cwd. Windows keeps the junction path;
-  // on POSIX getcwd() follows symlinks before resolving "..".
-  const cwd: string = process.platform === 'win32' ? options.cwd : getRealFolder(options.cwd);
+  const cwd: string = getPnpmConfigCwd(options.cwd);
   const configDir: string = path.resolve(cwd, getConfigDir(version, env, home));
   if (semver.major(version) < 11) {
     const workspaceFolder: string = options.cwd === options.workspaceFolder ? cwd : options.workspaceFolder;

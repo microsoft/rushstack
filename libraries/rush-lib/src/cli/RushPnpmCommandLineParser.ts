@@ -45,6 +45,7 @@ import {
 } from '../logic/pnpm/PnpmOptionsConfiguration';
 import {
   getCommonPnpmConfigFilePath,
+  getEffectiveAllowBuilds,
   getEffectivePnpmOptions,
   getOtherSubspacesSharingPnpmConfig,
   mergePnpmCatalogs,
@@ -52,6 +53,7 @@ import {
 } from '../logic/pnpm/EffectivePnpmOptions';
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import { checkPnpmApprovalEnvironmentAsync } from '../logic/pnpm/PnpmBuildPolicy';
+import { getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
 import { readPnpmModulesManifestAsync } from '../logic/pnpm/checkExternalVirtualStoreLayout';
 import { EnvironmentVariableNames } from '../api/EnvironmentConfiguration';
 import { initializeDotEnv } from '../logic/dotenv';
@@ -89,6 +91,11 @@ const APPROVAL_POLICY_OPTIONS: ReadonlySet<string> = new Set([
   'globalconfig',
   'lockfiledir',
   'modulesdir',
+  'pnpmfile',
+  'globalpnpmfile',
+  'ignorepnpmfile',
+  'configdependencies',
+  'include',
   'allowbuilds',
   'onlybuiltdependencies',
   'onlybuiltdependenciesfile',
@@ -711,7 +718,7 @@ export class RushPnpmCommandLineParser {
             ) {
               // The legacy lists become "globalAllowBuilds" entries, which fails if another file defines them
               await approveBuildsPnpmOptions._checkGlobalAllowBuildsUpdateAsync(
-                getCurrentAllowBuilds(approveBuildsPnpmOptions)
+                getEffectiveAllowBuilds(approveBuildsPnpmOptions)
               );
             }
           } else {
@@ -771,7 +778,8 @@ export class RushPnpmCommandLineParser {
   async #executeAsync(): Promise<void> {
     const rushConfiguration: RushConfiguration = this.#rushConfiguration;
     const workspaceFolder: string = this.#subspace.getSubspaceTempFolderPath();
-    const isPnpm11OrNewer: boolean = parseInt(rushConfiguration.packageManagerToolVersion, 10) >= 11;
+    const version: string = rushConfiguration.packageManagerToolVersion;
+    const isPnpm11OrNewer: boolean = parseInt(version, 10) >= 11;
     const npmConfigAliases: Map<string, string> = new Map();
     const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(
       isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env, npmConfigAliases) : process.env
@@ -795,27 +803,28 @@ export class RushPnpmCommandLineParser {
             )
           : rushConfiguration.pnpmOptions.environmentVariables;
       for (const [envKey, { value: envValue, override }] of Object.entries(environmentVariables)) {
-        if (override) {
+        if (override || pnpmEnvironmentMap.get(envKey) === undefined) {
           pnpmEnvironmentMap.set(envKey, envValue);
-        } else {
-          if (undefined === pnpmEnvironmentMap.get(envKey)) {
-            pnpmEnvironmentMap.set(envKey, envValue);
-          }
         }
       }
     }
 
     if (isPnpm11OrNewer) {
-      // "rush install" passes this setting on the command line (defaulting to false), which takes precedence over
-      // any environment variable, and PNPM 11 and newer reject a lockfile that was generated with a different value
-      // (ERR_PNPM_LOCKFILE_CONFIG_MISMATCH). So this must also replace a value from the inherited or configured
-      // environment variables.
+      // Match "rush install"'s CLI override even if the environment requests a different value.
       pnpmEnvironmentMap.set(
         'PNPM_CONFIG_AUTO_INSTALL_PEERS',
         String(rushConfiguration.pnpmOptions.autoInstallPeers ?? false)
       );
-      if (this.#approveBuildsBaseline?.workspace.ignoreScripts === true) {
-        // An environment variable can override even a matching ignoreScripts in pnpm-workspace.yaml.
+      if (
+        this.#approveBuildsBaseline &&
+        getYamlSetting(
+          this.#approveBuildsBaseline.workspace,
+          version,
+          pnpmEnvironmentMap.toObject(),
+          'ignoreScripts',
+          true
+        )
+      ) {
         pnpmEnvironmentMap.set('PNPM_CONFIG_IGNORE_SCRIPTS', 'true');
       }
     }
@@ -826,6 +835,17 @@ export class RushPnpmCommandLineParser {
       const value: string | undefined = pnpmEnvironmentMap.get(pnpmName);
       if (value !== undefined) {
         pnpmEnvironmentMap.set(npmName, value);
+      }
+    }
+    // PNPM 11.0.0-5 enumerates only lowercase names. Its frozen rebuild needs the same store and peer settings.
+    if (isPnpm11OrNewer && (await import('semver')).lt(version, '11.0.6')) {
+      for (const setting of ['AUTO_INSTALL_PEERS', 'STORE_DIR', 'CACHE_DIR', 'STATE_DIR']) {
+        const key: string = `PNPM_CONFIG_${setting}`;
+        const value: string | undefined = pnpmEnvironmentMap.get(key);
+        if (value !== undefined) {
+          pnpmEnvironmentMap.unset(key);
+          pnpmEnvironmentMap.set(key.toLowerCase(), value);
+        }
       }
     }
 
@@ -878,6 +898,8 @@ export class RushPnpmCommandLineParser {
             workspace: this.#approveBuildsBaseline.workspace
           }
         );
+        // PNPM 10 requires an absolute path to load the generated shim even for an equivalent relative root.
+        if (!isPnpm11OrNewer) environment.NPM_CONFIG_LOCKFILE_DIR = workspaceFolder;
         checkBuildSettingsUnchanged(this.#getApproveBuildsPnpmOptionsOrThrow(), 'before PNPM could start');
       }
       this.#checkApprovalInputs('before PNPM could start');
@@ -1229,6 +1251,7 @@ export class RushPnpmCommandLineParser {
     return {
       allowBuilds,
       hasAllowBuilds: !!entries,
+      hasManifestAllowBuilds: pnpmSection?.allowBuilds !== undefined,
       hasPermissions: Object.prototype.hasOwnProperty.call(yamlSettings, 'permissions'),
       // PNPM 10's package.json lists (including empty ones) supersede lists from .npmrc.
       workspace: this.#rushConfiguration.packageManagerToolVersion.startsWith('10.')
@@ -1266,6 +1289,7 @@ export class RushPnpmCommandLineParser {
     const baseline: IBuildPolicySnapshot = this.#approveBuildsBaseline ?? {
       allowBuilds: {},
       hasAllowBuilds: false,
+      hasManifestAllowBuilds: false,
       hasPermissions: false,
       workspace: {},
       hasOnlyBuiltDependenciesFile: false,
@@ -1405,7 +1429,7 @@ export class RushPnpmCommandLineParser {
 
     // PNPM 11+ ignores the legacy lists in pnpm-config.json, so Rush installed them as allowBuilds entries
     // and PNPM approved against those. Saving allowBuilds replaces the lists.
-    const currentAllowBuilds: Record<string, boolean> | undefined = getCurrentAllowBuilds(pnpmOptions);
+    const currentAllowBuilds: Record<string, boolean> | undefined = getEffectiveAllowBuilds(pnpmOptions);
 
     // The entries in pnpm-config.json win over what PNPM recorded, and approving never removes one, so a
     // mismatch cannot make the policy less restrictive.
@@ -1478,11 +1502,19 @@ export class RushPnpmCommandLineParser {
   #checkInstalledBuildPolicy(installed: IBuildPolicySnapshot, semver: typeof import('semver')): string[] {
     const pnpmOptions: PnpmOptionsConfiguration = this.#getApproveBuildsPnpmOptionsOrThrow();
     const version: string = this.#rushConfiguration.packageManagerToolVersion;
-    const ignoreScripts: boolean = pnpmOptions.pnpmWorkspaceSettings?.ignoreScripts === true;
-    if (ignoreScripts !== (installed.workspace.ignoreScripts === true)) {
+    if (
+      (pnpmOptions.pnpmWorkspaceSettings?.ignoreScripts ?? false) !==
+      (installed.workspace.ignoreScripts ?? false)
+    ) {
       throw new Error(
         'The generated pnpm-workspace.yaml does not match "pnpmWorkspaceSettings.ignoreScripts". ' +
           'Run "rush update" before approving builds.'
+      );
+    }
+    if (installed.hasManifestAllowBuilds && semver.satisfies(version, '>=10.26.0 <11')) {
+      throw new Error(
+        'The generated package.json still contains "allowBuilds". Move the decisions to "globalAllowBuilds" ' +
+          'in pnpm-config.json and run "rush update" before approving builds.'
       );
     }
     if (installed.hasOnlyBuiltDependenciesFile || getOnlyBuiltDependenciesFile(pnpmOptions) !== undefined) {
@@ -1498,7 +1530,7 @@ export class RushPnpmCommandLineParser {
           'current settings, then run "rush-pnpm approve-builds" again.'
       );
     }
-    const currentAllowBuilds: Record<string, boolean> | undefined = getCurrentAllowBuilds(pnpmOptions);
+    const currentAllowBuilds: Record<string, boolean> | undefined = getEffectiveAllowBuilds(pnpmOptions);
     const denials: string[] = [];
     const missing: string[] = [];
     if (this.#getBuildSettingsToUpdate(pnpmOptions, semver).includes('globalAllowBuilds')) {
@@ -1766,6 +1798,7 @@ interface IBuildPolicySnapshot {
   /** The boolean entries of "allowBuilds" in pnpm-workspace.yaml */
   allowBuilds: Record<string, boolean>;
   hasAllowBuilds: boolean;
+  hasManifestAllowBuilds: boolean;
   /** Even an empty "permissions" map changes where PNPM records decisions. */
   hasPermissions: boolean;
   workspace: Record<string, unknown>;
@@ -1851,7 +1884,7 @@ function getUnsavedDecisionsAdvice(
   settings: readonly PnpmBuildSetting[]
 ): string {
   // The current policy may have changed while PNPM was prompting. Never advise overriding a denial.
-  const current: Record<string, boolean> | undefined = pnpmOptions && getCurrentAllowBuilds(pnpmOptions);
+  const current: Record<string, boolean> | undefined = pnpmOptions && getEffectiveAllowBuilds(pnpmOptions);
   const configuredDenials: Set<string> = new Set(
     getStringArray(pnpmOptions?.pnpmWorkspaceSettings?.ignoredBuiltDependencies)
   );
@@ -1864,8 +1897,8 @@ function getUnsavedDecisionsAdvice(
   const approvals: string[] =
     pnpmOptions &&
     !hasPermissions &&
-    pnpmOptions.pnpmWorkspaceSettings?.ignoreScripts !== true &&
-    pnpmOptions.pnpmWorkspaceSettings?.dangerouslyAllowAllBuilds !== true &&
+    !pnpmOptions.pnpmWorkspaceSettings?.ignoreScripts &&
+    !pnpmOptions.pnpmWorkspaceSettings?.dangerouslyAllowAllBuilds &&
     getOnlyBuiltDependenciesFile(pnpmOptions) === undefined
       ? approved.filter(
           (name) =>
@@ -1903,30 +1936,6 @@ function getUnsavedDecisionsAdvice(
     }
   }
   return `${instructions.join('  ')}  Use only this subspace's own ${RushConstants.pnpmConfigFilename}; PNPM may not ask again.`;
-}
-
-/**
- * Returns the "allowBuilds" that Rush installs with: "globalAllowBuilds" or, because PNPM 11 and newer ignore the
- * legacy lists, the entries that Rush derives from them.
- */
-function getCurrentAllowBuilds(pnpmOptions: PnpmOptionsConfiguration): Record<string, boolean> | undefined {
-  if (pnpmOptions.globalAllowBuilds) {
-    return pnpmOptions.globalAllowBuilds;
-  }
-
-  const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
-  if (!globalOnlyBuiltDependencies && !globalNeverBuiltDependencies) {
-    return undefined;
-  }
-
-  const allowBuilds: Record<string, boolean> = {};
-  for (const packageName of globalOnlyBuiltDependencies ?? []) {
-    allowBuilds[packageName] = true;
-  }
-  for (const packageName of globalNeverBuiltDependencies ?? []) {
-    allowBuilds[packageName] = false;
-  }
-  return allowBuilds;
 }
 
 /**
