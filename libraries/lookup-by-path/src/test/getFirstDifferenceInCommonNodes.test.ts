@@ -46,11 +46,11 @@ describe(getFirstDifferenceInCommonNodes.name, () => {
     ).toBe(prefix);
   });
 
-  it('returns an absolute path if the items have absolute paths', () => {
-    const first: IReadonlyPathTrieNode<number> = new LookupByPath([['/foo/bar', 1]]).tree;
-    const second: IReadonlyPathTrieNode<number> = new LookupByPath([['/foo/bar', 2]]).tree;
+  it.each(['/foo/bar', '/', '//', 'foo//', ''])('returns the path "%s" unchanged', (path: string) => {
+    const first: IReadonlyPathTrieNode<number> = new LookupByPath([[path, 1]]).tree;
+    const second: IReadonlyPathTrieNode<number> = new LookupByPath([[path, 2]]).tree;
 
-    expect(getFirstDifferenceInCommonNodes({ first, second })).toBe('/foo/bar');
+    expect(getFirstDifferenceInCommonNodes({ first, second })).toBe(path);
   });
 
   it('detects no changes when both nodes are identical', () => {

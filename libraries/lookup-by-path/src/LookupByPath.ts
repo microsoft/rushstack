@@ -543,23 +543,22 @@ export class LookupByPath<TItem extends {}> implements IReadonlyLookupByPath<TIt
       root = this.#root;
     }
 
-    // The empty string is also the first segment of an absolute path, so track separately
-    // whether the children of a node need a delimiter.
-    const stack: [string, IPathTrieNode<TItem>, boolean][] = [
-      [query ?? '', root, !!query && !query.endsWith(delimiter)]
+    // Each item has the path of the node, and the prefix for the paths of its children.
+    const rootPath: string = query ?? '';
+    const stack: [string, string, IPathTrieNode<TItem>][] = [
+      [rootPath, rootPath && !rootPath.endsWith(delimiter) ? `${rootPath}${delimiter}` : rootPath, root]
     ];
     while (stack.length > 0) {
-      const [prefix, node, needsDelimiter] = stack.pop()!;
+      const [path, childPrefix, node] = stack.pop()!;
       if (node.value !== undefined) {
-        yield [prefix, node.value];
+        yield [path, node.value];
       }
       if (node.children) {
         for (const [segment, child] of node.children) {
-          stack.push([
-            needsDelimiter ? `${prefix}${delimiter}${segment}` : `${prefix}${segment}`,
-            child,
-            true
-          ]);
+          const childPath: string = `${childPrefix}${segment}`;
+          const grandchildPrefix: string = `${childPath}${delimiter}`;
+          // An empty last segment is only kept if a delimiter follows it, as in "/"
+          stack.push([segment ? childPath : grandchildPrefix, grandchildPrefix, child]);
         }
       }
     }

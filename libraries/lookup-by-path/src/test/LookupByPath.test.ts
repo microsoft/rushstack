@@ -306,6 +306,18 @@ describe(`${LookupByPath.prototype.entries.name} with absolute paths`, () => {
     }
   });
 
+  it('keeps the delimiter after an empty last segment', () => {
+    const paths: string[] = ['', '/', '//', 'foo', 'foo//', 'foo//bar'];
+    const tree: LookupByPath<string> = new LookupByPath(paths.map((path) => [path, path]));
+
+    expect([...tree].sort()).toEqual(paths.map((path) => [path, path]));
+    expect(Object.fromEntries(tree.entries('foo/'))).toEqual({
+      'foo/': 'foo',
+      'foo//': 'foo//',
+      'foo//bar': 'foo//bar'
+    });
+  });
+
   it('does not repeat a delimiter at the end of the query', () => {
     const tree: LookupByPath<number> = new LookupByPath([
       ['/foo/bar', 1],
