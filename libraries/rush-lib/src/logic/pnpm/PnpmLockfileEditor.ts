@@ -4,7 +4,7 @@
 import { Objects } from '@rushstack/node-core-library';
 
 import { PNPM_SHRINKWRAP_YAML_FORMAT } from './PnpmYamlCommon';
-import { parsePnpmYaml, serializePnpmYaml } from './PnpmYamlUtilities';
+import { PnpmYamlUtilities } from './PnpmYamlUtilities';
 
 interface IYamlNode {
   start: number;
@@ -52,15 +52,17 @@ export class PnpmLockfileEditor {
   readonly #contents: string;
   readonly #root: IYamlNode;
   readonly #edits: Map<number, IScalarEdit> = new Map();
+  readonly #yaml: PnpmYamlUtilities;
 
-  public constructor(contents: string) {
+  private constructor(contents: string, yaml: PnpmYamlUtilities) {
+    this.#yaml = yaml;
     this.#contents = contents;
     // js-yaml excludes an initial BOM from its listener positions.
     const positionOffset: number = contents.startsWith('\uFEFF') ? 1 : 0;
     const stack: IYamlNode[] = [];
     let root: IYamlNode | undefined;
 
-    this.data = parsePnpmYaml(contents, {
+    this.data = this.#yaml.parse(contents, {
       listener: (event, state) => {
         if (event === 'open') {
           stack.push({
@@ -89,6 +91,10 @@ export class PnpmLockfileEditor {
     }
 
     this.#root = root;
+  }
+
+  public static async createAsync(contents: string): Promise<PnpmLockfileEditor> {
+    return new PnpmLockfileEditor(contents, await PnpmYamlUtilities.createAsync());
   }
 
   /**
@@ -151,12 +157,14 @@ export class PnpmLockfileEditor {
       : scalar.startsWith('"')
         ? '"'
         : undefined;
-    const text: string = serializePnpmYaml(value, {
-      ...PNPM_SHRINKWRAP_YAML_FORMAT,
-      lineWidth: -1,
-      quotingType: quote ?? "'",
-      forceQuotes: quote !== undefined
-    }).trimEnd();
+    const text: string = this.#yaml
+      .serialize(value, {
+        ...PNPM_SHRINKWRAP_YAML_FORMAT,
+        lineWidth: -1,
+        quotingType: quote ?? "'",
+        forceQuotes: quote !== undefined
+      })
+      .trimEnd();
 
     this.#edits.set(node.start, {
       start: node.start + leading.length,
@@ -180,7 +188,7 @@ export class PnpmLockfileEditor {
       previousStart = edit.start;
     }
 
-    if (!Objects.areDeepEqual(parsePnpmYaml(result), this.data)) {
+    if (!Objects.areDeepEqual(this.#yaml.parse(result), this.data)) {
       throw new Error('The version update would make unrelated changes to the PNPM lockfile.');
     }
 

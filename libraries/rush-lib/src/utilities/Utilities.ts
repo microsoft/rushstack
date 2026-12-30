@@ -455,7 +455,7 @@ export class Utilities {
   public static async executeCommandWithRetryAsync(
     options: IExecuteCommandOptions,
     maxAttempts: number,
-    retryCallback?: () => void
+    retryCallback?: () => void | Promise<void>
   ): Promise<void> {
     if (maxAttempts < 1) {
       throw new Error('The maxAttempts parameter cannot be less than 1');
@@ -480,7 +480,7 @@ export class Utilities {
           // eslint-disable-next-line no-console
           console.log(`Trying again (attempt #${attemptNumber})...\n`);
           if (retryCallback) {
-            retryCallback();
+            await retryCallback();
           }
 
           continue;
