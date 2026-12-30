@@ -9,7 +9,6 @@ import { RushConfiguration } from '../../../api/RushConfiguration';
 import { getLegacyInjectedDependenciesHash } from '../LegacyInjectedDependenciesHash';
 import { PnpmLockfileEditor, type IPnpmNativeLockfile } from '../PnpmLockfileEditor';
 import { PnpmVersionBumpReconciler } from '../PnpmVersionBumpReconciler';
-import { PnpmYamlUtilities } from '../PnpmYamlUtilities';
 import {
   createVersionBumpFixture,
   updateFixturePackage,
@@ -187,11 +186,11 @@ describe('Legacy injected fingerprint migration', () => {
       const fixture: IVersionBumpFixture = legacy
         ? await prepareLegacyFixture()
         : await createVersionBumpFixture(folders);
-      const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+      const lock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
         FileSystem.readFile(fixture.lockfilePath)
       ) as IPnpmNativeLockfile;
       lock.packages!['tool@file:../../../tool'].version = legacy ? '1.0.0' : '0.9.9';
-      FileSystem.writeFile(fixture.lockfilePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
+      FileSystem.writeFile(fixture.lockfilePath, (await PnpmLockfileEditor.loadYamlAsync()).serialize(lock));
       const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
         path.join(fixture.folder, 'rush.json')
       );
@@ -212,7 +211,7 @@ describe('Legacy injected fingerprint migration', () => {
         await PnpmVersionBumpReconciler.createAsync(configuration);
       if (legacy) {
         await reconciler.reconcileAsync(configuration);
-        const after: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+        const after: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
           FileSystem.readFile(fixture.lockfilePath)
         ) as IPnpmNativeLockfile;
         expect(after.packages!['tool@file:../../../tool'].version).toBe('1.0.1');
@@ -229,7 +228,7 @@ describe('Legacy injected fingerprint migration', () => {
     updateFixturePackage(fixture, 'plugin', (manifest) => {
       manifest.peerDependencies!['external-peer'] = '^2.0.0';
     });
-    const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+    const lock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     lock.packages!['plugin@file:../../../plugin'].peerDependencies!['external-peer'] = '~2.0.0';
@@ -237,7 +236,7 @@ describe('Legacy injected fingerprint migration', () => {
     lock.snapshots!['external-peer@2.0.1'] = {};
     lock.snapshots!['plugin@file:../../../plugin(tool@file:../../../tool)'].dependencies!['external-peer'] =
       '2.0.1';
-    FileSystem.writeFile(fixture.lockfilePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
+    FileSystem.writeFile(fixture.lockfilePath, (await PnpmLockfileEditor.loadYamlAsync()).serialize(lock));
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(fixture.folder, 'rush.json')
     );
@@ -253,7 +252,7 @@ describe('Legacy injected fingerprint migration', () => {
     const reconciler: PnpmVersionBumpReconciler = await PnpmVersionBumpReconciler.createAsync(configuration);
 
     await expect(reconciler.reconcileAsync(configuration)).resolves.toContain(fixture.statePath);
-    const after: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+    const after: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     expect(after.packages!['plugin@file:../../../plugin'].peerDependencies!['external-peer']).toBe('~2.0.0');

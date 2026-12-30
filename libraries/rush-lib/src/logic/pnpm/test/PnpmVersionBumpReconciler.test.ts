@@ -8,7 +8,6 @@ import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { RushConfiguration } from '../../../api/RushConfiguration';
 import { PnpmLockfileEditor, type IPnpmNativeLockfile } from '../PnpmLockfileEditor';
 import { PnpmVersionBumpReconciler } from '../PnpmVersionBumpReconciler';
-import { PnpmYamlUtilities } from '../PnpmYamlUtilities';
 import {
   createVersionBumpFixture,
   updateFixturePackage,
@@ -25,11 +24,11 @@ describe(PnpmVersionBumpReconciler.name, () => {
     edit: (lock: IPnpmNativeLockfile & Record<string, unknown>) => void
   ): Promise<void> {
     const filePath: string = fixture.configuration.getSubspace(subspace).getCommittedShrinkwrapFilePath();
-    const lock = (await PnpmYamlUtilities.createAsync()).parse(
+    const lock = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(filePath)
     ) as IPnpmNativeLockfile & Record<string, unknown>;
     edit(lock);
-    FileSystem.writeFile(filePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
+    FileSystem.writeFile(filePath, (await PnpmLockfileEditor.loadYamlAsync()).serialize(lock));
   }
 
   async function refresh(fixture: IVersionBumpFixture): Promise<RushConfiguration> {
@@ -153,20 +152,20 @@ describe(PnpmVersionBumpReconciler.name, () => {
       manifest.dependencies!.alias = 'catalog:';
     });
     const defaultPath: string = fixture.configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
-    const defaultLock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+    const defaultLock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(defaultPath)
     ) as IPnpmNativeLockfile;
     defaultLock.importers!['../../../plugin'].dependencies!.alias = {
       specifier: 'catalog:',
       version: 'link:../tool'
     };
-    FileSystem.writeFile(defaultPath, (await PnpmYamlUtilities.createAsync()).serialize(defaultLock));
-    const testsLock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+    FileSystem.writeFile(defaultPath, (await PnpmLockfileEditor.loadYamlAsync()).serialize(defaultLock));
+    const testsLock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     testsLock.snapshots!['plugin@file:../../../plugin(tool@file:../../../tool)'].dependencies!.alias =
       'file:../../../tool';
-    const before: string = (await PnpmYamlUtilities.createAsync()).serialize(testsLock);
+    const before: string = (await PnpmLockfileEditor.loadYamlAsync()).serialize(testsLock);
     FileSystem.writeFile(fixture.lockfilePath, before);
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(fixture.folder, 'rush.json')
@@ -180,7 +179,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
 
     expect(FileSystem.readFile(fixture.lockfilePath)).toBe(before.replace('tool: 1.0.0', 'tool: 1.0.1'));
     expect(FileSystem.readFile(defaultPath)).toBe(
-      (await PnpmYamlUtilities.createAsync()).serialize(defaultLock)
+      (await PnpmLockfileEditor.loadYamlAsync()).serialize(defaultLock)
     );
   });
 
@@ -499,7 +498,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
     await reconciler.reconcileAsync(applyFixtureVersionBump(fixture));
 
     const filePath: string = configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
-    const lock = (await PnpmYamlUtilities.createAsync()).parse(
+    const lock = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(filePath)
     ) as IPnpmNativeLockfile;
     expect(lock.importers!['../../../plugin'].dependencies!.tool).toEqual({
@@ -1047,14 +1046,14 @@ describe(PnpmVersionBumpReconciler.name, () => {
     { peer: 'tool-alias', reference: 'link:../../../tool' }
   ])('refuses registry peer $peer bound to $reference', async ({ peer, reference }) => {
     const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
-    const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+    const lock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     lock.packages!['registry@2.0.0'] = { peerDependencies: { [peer]: '^1.0.0' } };
     lock.snapshots![`registry@2.0.0(${peer}@${reference})`] = {
       dependencies: { [peer]: reference }
     };
-    FileSystem.writeFile(fixture.lockfilePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
+    FileSystem.writeFile(fixture.lockfilePath, (await PnpmLockfileEditor.loadYamlAsync()).serialize(lock));
 
     await expect(PnpmVersionBumpReconciler.createAsync(fixture.configuration)).rejects.toThrow(
       'registry peer contexts'
@@ -1063,14 +1062,14 @@ describe(PnpmVersionBumpReconciler.name, () => {
 
   it('does not treat an unrelated file peer as a workspace binding because of its name', async () => {
     const fixture: IVersionBumpFixture = await createVersionBumpFixture(folders);
-    const lock: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+    const lock: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(fixture.lockfilePath)
     ) as IPnpmNativeLockfile;
     lock.packages!['registry@2.0.0'] = { peerDependencies: { tool: '^1.0.0' } };
     lock.snapshots!['registry@2.0.0(tool@file:../../../external-file)'] = {
       dependencies: { tool: 'file:../../../external-file' }
     };
-    FileSystem.writeFile(fixture.lockfilePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
+    FileSystem.writeFile(fixture.lockfilePath, (await PnpmLockfileEditor.loadYamlAsync()).serialize(lock));
     for (const subspace of fixture.configuration.subspaces) {
       await subspace.getRepoState().refreshStateAsync(fixture.configuration, subspace);
     }

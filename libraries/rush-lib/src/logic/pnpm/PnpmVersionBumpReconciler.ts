@@ -22,7 +22,6 @@ import { PnpmfileConfiguration } from './PnpmfileConfiguration';
 import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import type { IPnpmfileContext, ISubspacePnpmfileShimSettings } from './IPnpmfile';
 import * as subspacePnpmfile from './SubspaceGlobalPnpmfileShim';
-import { PnpmYamlUtilities } from './PnpmYamlUtilities';
 import { createObjectChecksumAsync, createObjectChecksumLegacy } from './PackageExtensionsChecksum';
 import {
   PnpmLockfileEditor,
@@ -159,7 +158,7 @@ export class PnpmVersionBumpReconciler {
           );
         }
       }
-      const native: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+      const native: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
         lockfileContents
       ) as IPnpmNativeLockfile;
       const majorVersion: number = Math.floor(Number(native.lockfileVersion));
@@ -371,7 +370,7 @@ export class PnpmVersionBumpReconciler {
         configuration,
         updatedSubspace,
         snapshot.shrinkwrap,
-        (await PnpmYamlUtilities.createAsync()).parse(lockfileContents) as IPnpmNativeLockfile
+        (await PnpmLockfileEditor.loadYamlAsync()).parse(lockfileContents) as IPnpmNativeLockfile
       );
       this.#pnpmfiles.set(
         subspace.subspaceName,
