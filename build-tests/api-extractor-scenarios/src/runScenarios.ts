@@ -20,6 +20,10 @@ export async function runAsync(runScriptOptions: IRunScriptOptions): Promise<voi
           'ae-unresolved-link': {
             logLevel: 'warning',
             addToApiReportFile: true
+          },
+          'ae-unresolved-name': {
+            logLevel: 'warning',
+            addToApiReportFile: true
           }
         }
       }

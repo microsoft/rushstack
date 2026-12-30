@@ -163,6 +163,7 @@ export enum ExtractorMessageId {
     UnresolvedInheritDocBase = "ae-unresolved-inheritdoc-base",
     UnresolvedInheritDocReference = "ae-unresolved-inheritdoc-reference",
     UnresolvedLink = "ae-unresolved-link",
+    UnresolvedName = "ae-unresolved-name",
     WrongInputFileType = "ae-wrong-input-file-type"
 }
 

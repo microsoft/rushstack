@@ -57,6 +57,17 @@ export class TypeScriptInternals {
   }
 
   /**
+   * Returns whether the provided Symbol is a placeholder that the TypeScript Checker creates for a type
+   * reference whose name could not be resolved.
+   */
+  public static isUnresolvedSymbol(symbol: ts.Symbol): boolean {
+    // Compiler internal:
+    // https://github.com/microsoft/TypeScript/blob/v6.0.3/src/compiler/checker.ts#L17133
+    // eslint-disable-next-line no-bitwise
+    return ((ts as any).getCheckFlags(symbol) & (ts as any).CheckFlags.Unresolved) !== 0;
+  }
+
+  /**
    * Retrieves the comment ranges associated with the specified node.
    */
   public static getJSDocCommentRanges(node: ts.Node, text: string): ts.CommentRange[] | undefined {
