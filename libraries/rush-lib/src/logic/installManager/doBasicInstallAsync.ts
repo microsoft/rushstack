@@ -55,6 +55,8 @@ function _getInstallInputs(rushConfiguration: RushConfiguration): string {
     ];
   return JSON.stringify({
     packageManager: [rushConfiguration.packageManager, rushConfiguration.packageManagerToolVersion],
+    // Subspaces move the temporary and configuration folders, even of a repository with only the default one.
+    subspacesFeatureEnabled: rushConfiguration.subspacesFeatureEnabled,
     projects: rushConfiguration.projects.map((project) => [
       project.packageName,
       project.projectRelativeFolder,

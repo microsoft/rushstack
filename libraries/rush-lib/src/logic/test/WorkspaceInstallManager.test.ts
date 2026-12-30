@@ -894,6 +894,40 @@ describe(WorkspaceInstallManager.name, () => {
       }
     });
 
+    it.each([false, true])(
+      'leaves patches that an updateConfig hook may add to PNPM (hook: %s)',
+      async (hook) => {
+        if (hook) process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = `${tempFolderPath}/settings.cjs`;
+        const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
+        const subspace = configuration.defaultSubspace;
+        subspace.getRepoState().refreshState(configuration, subspace);
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            importers: {
+              '.': {},
+              '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
+              '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } },
+              '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
+            },
+            // No Rush setting has this patch.
+            patchedDependencies: { 'foo@1.0.1': 'abc' }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        const { shrinkwrapIsUpToDate, shrinkwrapWarnings } = await createInstallManager(
+          configuration,
+          subspace,
+          undefined,
+          { allowShrinkwrapUpdates: false }
+        ).prepareCommonTempForTestAsync(subspace, lockfile, '');
+        expect(shrinkwrapWarnings).toEqual(
+          hook ? [] : ['The lockfile still needs to be refreshed after a PNPM patch change.']
+        );
+        expect(shrinkwrapIsUpToDate).toBe(hook);
+      }
+    );
+
     const otherImporters = {
       '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
       '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }

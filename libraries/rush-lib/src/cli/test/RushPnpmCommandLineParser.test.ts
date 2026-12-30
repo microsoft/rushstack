@@ -837,14 +837,17 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
           atSave = await FileSystem.readFileAsync(journal);
           if (saved) await save.call(this, decisions);
         });
+      // The record outlives the follow-up, so that a stop during the follow-up is recovered.
       const doRushUpdateAsync = jest.fn(async () => {
-        expect(await FileSystem.existsAsync(journal)).toBe(false);
+        expect(await FileSystem.existsAsync(journal)).toBe(true);
       });
       try {
         await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [
           `!${name}`
         ]);
         expect(process.exitCode).toBe(0);
+        expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.existsAsync(journal)).toBe(false);
         expect(JsonFile.parseString(atSave).allowBuilds).toEqual({ [name]: false });
         // Replay a process stop immediately before or after the pnpm-config.json write.
         await FileSystem.writeFileAsync(journal, atSave);
@@ -882,6 +885,52 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
       }
     }
   );
+
+  it('retires saved decisions before "list" and discards the PNPM metadata that the stop left unreadable', async () => {
+    await setPnpmVersionAsync('12.24.0');
+    const pnpmConfigFilename = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+    await JsonFile.saveAsync(
+      { useWorkspaces: true, globalAllowBuilds: { other: false } },
+      pnpmConfigFilename
+    );
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'list');
+    const temp = parserOptions.rushConfiguration.commonTempFolder;
+    const [modules, journal, flag] = [
+      'node_modules/.modules.yaml',
+      'rush-pnpm-rollback.json',
+      'last-install.flag'
+    ];
+    // The denial was saved, and PNPM was stopped while it rewrote its metadata.
+    await JsonFile.saveAsync(
+      {
+        files: { 'pnpm-workspace.yaml': '{}', [modules]: 'ignoredBuilds: [other]\n' },
+        allowBuilds: { other: false }
+      },
+      `${temp}/${journal}`
+    );
+    await FileSystem.writeFileAsync(`${temp}/${modules}`, 'broken: [', { ensureFolderExists: true });
+    await FileSystem.writeFileAsync(`${temp}/${flag}`, '{}');
+    const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const output = new StringBufferTerminalProvider();
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({
+        ...parserOptions,
+        terminal: new Terminal(output)
+      });
+      expect(process.exitCode).toBe(0);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(output.getWarningOutput()).toContain('Build decisions were saved before interruption.');
+      // The saved denial does not become pending again, and the next install replaces the installation.
+      for (const file of [modules, journal, flag]) {
+        expect(await FileSystem.existsAsync(`${temp}/${file}`)).toBe(false);
+      }
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
 
   it.each([
     'approve-builds -sh',

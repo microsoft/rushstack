@@ -282,11 +282,12 @@ describe('WorkspaceInstallManager install state', () => {
   );
 
   it.each([
-    ['11.29.0', ['consumer']],
-    ['12.24.0', []]
+    ['11.29.0', ['consumer'], false],
+    ['12.24.0', [], false],
+    ['12.24.0', [], true]
   ])(
-    'restores pending approvals before reading the PNPM %s layout of a real install (filter: %j)',
-    async (version, filter) => {
+    'restores pending approvals before reading the PNPM %s layout of a real install (filter: %j, saved: %s)',
+    async (version, filter, saved) => {
       const { config, subspace } = await prepareVariantSwitchAsync(version);
       const temp = subspace.getSubspaceTempFolderPath();
       const journal = `${temp}/rush-pnpm-rollback.json`;
@@ -296,12 +297,17 @@ describe('WorkspaceInstallManager install state', () => {
           files: {
             'pnpm-workspace.yaml': 'packages: []',
             'node_modules/.modules.yaml': 'ignoredBuilds: [a]'
-          }
+          },
+          ...(saved && { allowBuilds: { other: false } })
         },
         journal
       );
+      // Saved decisions are not restored, so the interrupted write itself must not stop the install.
+      if (saved) await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ other: false });
       // An interrupted PNPM write.
-      await FileSystem.writeFileAsync(modules, '{"layoutVersion": [', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(modules, saved ? 'broken: [' : '{"layoutVersion": [', {
+        ensureFolderExists: true
+      });
       jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
         expect(await FileSystem.existsAsync(journal)).toBe(false);
       });
@@ -310,6 +316,7 @@ describe('WorkspaceInstallManager install state', () => {
         pnpmFilterArgumentValues: filter
       }).doInstallAsync();
       expect(await FileSystem.existsAsync(journal)).toBe(false);
+      if (saved) expect(await FileSystem.existsAsync(modules)).toBe(false);
     }
   );
 

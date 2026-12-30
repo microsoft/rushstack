@@ -472,6 +472,82 @@ describe(restorePendingBuildsBeforeInstallAsync.name, () => {
     expect(await FileSystem.existsAsync(`${TEMP_FOLDER}/.pnpm-patch-refresh.flag`)).toBe(true);
     expect(await FileSystem.existsAsync(`${TEMP_FOLDER}/.pnpm-patch-refresh-canary.flag`)).toBe(true);
   });
+
+  it('discards PNPM metadata that a stopped command left unreadable, without restoring saved decisions', async () => {
+    const modules: string = `${TEMP_FOLDER}/node_modules/.modules.yaml`;
+    const record: IRushPnpmRollback = {
+      files: { 'pnpm-workspace.yaml': '', 'node_modules/.modules.yaml': 'ignoredBuilds: [other]\n' },
+      allowBuilds: { other: false }
+    };
+    await JsonFile.saveAsync(record, `${TEMP_FOLDER}/rush-pnpm-rollback.json`);
+    const subspace: Subspace = {
+      getSubspaceTempFolderPath: () => TEMP_FOLDER,
+      getSubspacePnpmPatchesFolderPath: () => `${TEMP_FOLDER}/pnpm-patches`
+    } as unknown as Subspace;
+    const restore = (): Promise<boolean> =>
+      restorePendingBuildsBeforeInstallAsync(
+        subspace,
+        // The decision was saved, so PNPM must not ask about the package again.
+        PnpmOptionsConfiguration.loadFromJsonObject({ globalAllowBuilds: { other: false } }, TEMP_FOLDER),
+        undefined,
+        [],
+        new Terminal(new StringBufferTerminalProvider())
+      );
+    await FileSystem.writeFileAsync(modules, 'ignoredBuilds: []\n', { ensureFolderExists: true });
+    expect(await restore()).toBe(true);
+    expect(await FileSystem.readFileAsync(modules)).toBe('ignoredBuilds: []\n');
+    // PNPM was stopped while it rewrote the file. Reading the installed layout would stop the install.
+    await FileSystem.writeFileAsync(modules, 'broken: [');
+    expect(await restore()).toBe(true);
+    expect(await FileSystem.existsAsync(modules)).toBe(false);
+  });
+
+  it.each([true, false])(
+    'keeps and restores the committed patch files that an included configuration may use (%s)',
+    async (includesPatches) => {
+      const committed: string = `${TEMP_FOLDER}/pnpm-patches`;
+      // The interrupted command was removing a.patch and adding b.patch, and PNPM deleted c.patch.
+      await FileSystem.writeFileAsync(`${committed}/a.patch`, 'A', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(`${committed}/b.patch`, 'B');
+      const c: string = path.resolve(committed, 'c.patch');
+      const record: IRushPnpmRollback = {
+        files: { 'pnpm-workspace.yaml': '' },
+        patchFiles: {},
+        publishingPatchFiles: ['a.patch', 'b.patch'],
+        publishingPatchFileHashes: { 'a.patch': getPatchFileHash('A'), 'b.patch': getPatchFileHash('B') },
+        protectedPatchFiles: { [c]: 'C' }
+      };
+      await JsonFile.saveAsync(record, `${TEMP_FOLDER}/rush-pnpm-rollback.json`);
+      const subspace: Subspace = {
+        getSubspaceTempFolderPath: () => TEMP_FOLDER,
+        getSubspacePnpmPatchesFolderPath: () => committed
+      } as unknown as Subspace;
+      const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+      // No saved mapping refers to the files.
+      await restorePendingBuildsBeforeInstallAsync(
+        subspace,
+        PnpmOptionsConfiguration.loadFromJsonObject({}, TEMP_FOLDER),
+        undefined,
+        [],
+        new Terminal(provider),
+        includesPatches
+      );
+      const warnings: string = provider.getWarningOutput({ normalizeSpecialCharacters: false });
+      if (includesPatches) {
+        expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual([
+          'a.patch',
+          'b.patch',
+          'c.patch'
+        ]);
+        expect(await FileSystem.readFileAsync(c)).toBe('C');
+        expect(warnings).toContain(`"${path.resolve(committed, 'a.patch')}"`);
+        expect(warnings).toContain(`"${c}", which an included PNPM configuration may refer to`);
+      } else {
+        expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual([]);
+        expect(warnings).toBe('');
+      }
+    }
+  );
 });
 
 describe(recoverPendingBuildsBeforeInstallAsync.name, () => {

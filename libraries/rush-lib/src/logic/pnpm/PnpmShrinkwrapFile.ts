@@ -47,6 +47,7 @@ import {
   getEffectivePatchedDependencies,
   getEffectivePnpmCatalogs,
   getEffectivePnpmOptions,
+  mayIncludePatchedDependencies,
   type PnpmCatalogs
 } from './EffectivePnpmOptions';
 import { tryGetPnpmCatalogVersion, tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
@@ -818,23 +819,18 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   }
 
   /**
+   * @param settingsMayChange - Whether PNPM hooks or configuration dependencies can change PNPM's settings, which
+   * Rush then cannot determine.
    * @returns Whether the lockfile records other patches than those configured, or `undefined` if PNPM can take
    * the patches from settings that Rush does not read.
    */
   public hasOutdatedPatches(
     tempFolder: string,
     pnpmMajor: number,
-    pnpmOptions: PnpmOptionsConfiguration
+    pnpmOptions: PnpmOptionsConfiguration,
+    settingsMayChange: boolean = false
   ): boolean | undefined {
-    // PNPM 12.15 and later can take "patchedDependencies" from an included file or configuration dependency.
-    const include: unknown = pnpmOptions.pnpmWorkspaceSettings?.include;
-    if (
-      pnpmMajor >= 12 &&
-      Objects.isRecord(include) &&
-      Object.values(include).some(
-        (keys) => keys === '*' || (Array.isArray(keys) && keys.includes('patchedDependencies'))
-      )
-    ) {
+    if (settingsMayChange || mayIncludePatchedDependencies(pnpmOptions, pnpmMajor)) {
       return undefined;
     }
     const configured: Record<string, string> = getEffectivePatchedDependencies(pnpmOptions, pnpmMajor) ?? {};
@@ -868,7 +864,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public override validateShrinkwrapAfterUpdate(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
-    terminal: ITerminal
+    terminal: ITerminal,
+    settingsMayChange?: boolean
   ): void {
     const pnpmOptions: PnpmOptionsConfiguration = getEffectivePnpmOptions(
       subspace,
@@ -886,7 +883,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     if (
       rushConfiguration.pnpmOptions.useWorkspaces &&
       pnpmMajor >= 9 &&
-      this.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions)
+      this.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions, settingsMayChange)
     ) {
       throw new Error(
         `PNPM left outdated patches in "${subspace.getTempShrinkwrapFilename()}". ` +

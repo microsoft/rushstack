@@ -509,6 +509,14 @@ export abstract class BaseInstallManager {
     // Only workspace installs restore an interrupted command's state.
   }
 
+  /**
+   * Whether hooks or configuration that Rush does not read can change the settings of the package manager, which
+   * a shrinkwrap file that it generated may then record.
+   */
+  protected packageManagerSettingsMayChange(subspace: Subspace): boolean {
+    return false;
+  }
+
   protected async canSkipInstallAsync(
     lastModifiedDate: Date,
     subspace: Subspace,
@@ -1438,7 +1446,12 @@ ${gitLfsHookHandling}
           `Rush will not overwrite "${shrinkwrapFilePath}".`
       );
     }
-    shrinkwrapFile?.validateShrinkwrapAfterUpdate(this.rushConfiguration, subspace, this._terminal);
+    shrinkwrapFile?.validateShrinkwrapAfterUpdate(
+      this.rushConfiguration,
+      subspace,
+      this._terminal,
+      this.packageManagerSettingsMayChange(subspace)
+    );
     Utilities.syncFile(tempShrinkwrapFilePath, shrinkwrapFilePath);
   }
 

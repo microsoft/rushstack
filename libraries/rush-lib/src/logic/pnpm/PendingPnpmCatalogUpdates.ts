@@ -104,8 +104,10 @@ export class PendingPnpmCatalogUpdates {
   /**
    * @param subspacesToUpdate - the subspaces the caller will run "rush update" for. Other subspaces sharing
    * a changed pnpm-config.json are reported, since their shrinkwrap files must be updated too.
+   * @returns whether any pnpm-config.json file was saved
    */
-  public async saveAsync(terminal: ITerminal, subspacesToUpdate: ReadonlySet<Subspace>): Promise<void> {
+  public async saveAsync(terminal: ITerminal, subspacesToUpdate: ReadonlySet<Subspace>): Promise<boolean> {
+    let saved: boolean = false;
     for (const pending of this.#pendingByPnpmConfigFilePath.values()) {
       const { pnpmOptions, pnpmConfigFilePath, catalogs, updates } = pending;
       if (updates.size === 0) {
@@ -113,6 +115,7 @@ export class PendingPnpmCatalogUpdates {
       }
 
       await pnpmOptions.updateGlobalCatalogsAsync(catalogs);
+      saved = true;
 
       terminal.writeLine(Colorize.green('Updated PNPM catalogs in ') + pnpmConfigFilePath);
       for (const { catalogName, packageName, oldVersion, newVersion } of updates.values()) {
@@ -139,6 +142,8 @@ export class PendingPnpmCatalogUpdates {
         );
       }
     }
+
+    return saved;
   }
 
   #getSubspacesUsingPnpmConfig(pnpmConfigFilePath: string): Subspace[] {

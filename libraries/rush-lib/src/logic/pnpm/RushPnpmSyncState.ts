@@ -289,15 +289,19 @@ export async function readProtectedPatchFilesAsync(
  *
  * @param variants - If specified, a protected file that changed, which is kept, marks the lockfiles of the default
  * variant and these variants for a patch refresh. PNPM 8 lockfiles cannot show their patches to be outdated.
+ * @param includesPatches - Whether PNPM can also take mappings from an included configuration, which can refer to
+ * any of the files. Then every deleted file is restored.
+ * @returns The files that were restored only because an included configuration may refer to them.
  */
 export async function restoreProtectedPatchFilesAsync(
   tempFolder: string,
   committedFolder: string,
   protectedFiles: Record<string, string> | undefined,
   patchedDependencies: Record<string, string> | undefined,
-  variants?: Iterable<string>
-): Promise<void> {
-  if (!protectedFiles) return;
+  variants?: Iterable<string>,
+  includesPatches: boolean = false
+): Promise<string[]> {
+  if (!protectedFiles) return [];
   const generated: string = path.join(tempFolder, RushConstants.pnpmPatchesFolderName);
   const referenced: Set<string> = new Set();
   for (const value of Object.values(patchedDependencies ?? {})) {
@@ -308,14 +312,50 @@ export async function restoreProtectedPatchFilesAsync(
       )
     );
   }
+  const restoredForIncludes: string[] = [];
   for (const [file, contents] of Object.entries(protectedFiles)) {
     if (referenced.has(_getPathKey(file))) {
       // A file that exists, including one created meanwhile, may contain newer edits.
       await writeFileIfAbsentAsync(file, contents);
+    } else if (includesPatches && (await writeFileIfAbsentAsync(file, contents))) {
+      restoredForIncludes.push(file);
     }
   }
   if (variants && (await haveProtectedPatchFilesChangedAsync(protectedFiles))) {
     await markPnpmPatchRefreshPendingAsync(tempFolder, variants);
+  }
+  return restoredForIncludes;
+}
+
+/**
+ * PNPM 12 can take patch mappings from an included configuration, which Rush does not read and which can refer to
+ * any committed patch file. Keeps these files that Rush would delete by adding them to the referenced ones, and
+ * reports those that exist.
+ */
+export async function keepIncludedPatchFilesAsync(
+  terminal: ITerminal,
+  committedFolder: string,
+  names: Iterable<string>,
+  referenced: Set<string>
+): Promise<void> {
+  const kept: string[] = [];
+  for (const name of names) {
+    const key: string = getPatchFileKey(name);
+    if (referenced.has(key)) continue;
+    referenced.add(key);
+    const file: string = path.resolve(committedFolder, name);
+    if (await FileSystem.existsAsync(file)) kept.push(file);
+  }
+  reportIncludedPatchFiles(terminal, kept);
+}
+
+/** Reports the patch files that Rush kept or restored only because an included PNPM configuration may use them. */
+export function reportIncludedPatchFiles(terminal: ITerminal, files: string[]): void {
+  if (files.length) {
+    terminal.writeWarningLine(
+      `Rush kept ${files.map((file) => `"${file}"`).join(', ')}, which an included PNPM configuration may refer ` +
+        'to. Delete them if they are not needed.'
+    );
   }
 }
 
@@ -335,15 +375,19 @@ export function getPatchFileKey(name: string): string {
   return process.platform === 'win32' ? key.toLowerCase() : key;
 }
 
-/** The committed patch files that these mappings refer to, directly or through their generated copies. */
+/**
+ * The committed patch files that these mappings refer to, directly or through their generated copies.
+ *
+ * @param directOnly - Whether to omit the generated copies. PNPM deletes the file that a removed mapping refers to.
+ */
 export function getReferencedPatchFiles(
   tempFolder: string,
   committedFolder: string,
-  patchedDependencies: Record<string, string> | undefined
+  patchedDependencies: Record<string, string> | undefined,
+  directOnly: boolean = false
 ): Set<string> {
-  const folders: string[] = [path.join(tempFolder, RushConstants.pnpmPatchesFolderName), committedFolder].map(
-    _getFolderIdentity
-  );
+  const generated: string[] = directOnly ? [] : [path.join(tempFolder, RushConstants.pnpmPatchesFolderName)];
+  const folders: string[] = [...generated, committedFolder].map(_getFolderIdentity);
   const referenced: Set<string> = new Set();
   for (const value of Object.values(patchedDependencies ?? {})) {
     const file: string = _getPathKey(path.resolve(tempFolder, value));
@@ -404,6 +448,46 @@ export function reportKeptPatchFiles(
         ' No patch mapping refers to them. Delete them if they are not needed.'
     );
   }
+}
+
+/**
+ * Discards the files of an interrupted publication that no saved mapping refers to, and restores the protected files
+ * that PNPM deleted while a saved mapping still refers to them.
+ *
+ * @param includesPatches - Whether an included PNPM configuration may refer to any of the files, so that Rush must
+ * keep and restore them all.
+ */
+export async function recoverInterruptedPatchFilesAsync(
+  terminal: ITerminal,
+  tempFolder: string,
+  committedFolder: string,
+  interrupted: IRushPnpmRollback,
+  patchedDependencies: Record<string, string> | undefined,
+  includesPatches: boolean,
+  variants?: Iterable<string>
+): Promise<void> {
+  const referenced: Set<string> = getReferencedPatchFiles(tempFolder, committedFolder, patchedDependencies);
+  if (includesPatches) {
+    // Rewritten files are never discarded.
+    const changed: Set<string> = new Set(interrupted.changedPatchFiles?.map(getPatchFileKey));
+    const names: string[] = (interrupted.publishingPatchFiles ?? []).filter(
+      (name) => !changed.has(getPatchFileKey(name))
+    );
+    await keepIncludedPatchFilesAsync(terminal, committedFolder, names, referenced);
+  }
+  const kept: string[] = await discardUnpublishedPatchFilesAsync(committedFolder, interrupted, referenced);
+  reportKeptPatchFiles(terminal, committedFolder, kept);
+  reportIncludedPatchFiles(
+    terminal,
+    await restoreProtectedPatchFilesAsync(
+      tempFolder,
+      committedFolder,
+      interrupted.protectedPatchFiles,
+      patchedDependencies,
+      variants,
+      includesPatches
+    )
+  );
 }
 
 export async function restoreRushPnpmRollbackAsync(
@@ -601,6 +685,7 @@ async function _restorePendingBuildsAsync(
  * A locked install reads the installed layout and copies the committed patches first, which an interrupted
  * command may have left unreadable, partially published or deleted.
  *
+ * @param includesPatches - Whether an included PNPM configuration may refer to any committed patch file.
  * @returns Whether an interrupted command left its state, after which the installation can't be trusted.
  */
 export async function restorePendingBuildsBeforeInstallAsync(
@@ -608,39 +693,58 @@ export async function restorePendingBuildsBeforeInstallAsync(
   options: PnpmOptionsConfiguration,
   patchedDependencies: Record<string, string> | undefined,
   variants: Iterable<string>,
-  terminal: ITerminal
+  terminal: ITerminal,
+  includesPatches: boolean = false
 ): Promise<boolean> {
   const folder: string = subspace.getSubspaceTempFolderPath();
   const interrupted: IRushPnpmRollback | undefined = await readRushPnpmRollbackAsync(folder);
   if (!interrupted) return false;
   await _restorePendingBuildsAsync(folder, interrupted, options);
+  // Only an approval records PNPM's metadata, which is not restored once its decisions are saved.
+  await _discardUnreadablePnpmMetadataAsync(folder);
   await _deleteGeneratedPatchFoldersAsync(path.join(folder, RushConstants.pnpmPatchesFolderName));
-  const committedFolder: string = subspace.getSubspacePnpmPatchesFolderPath();
-  const kept: string[] = await discardUnpublishedPatchFilesAsync(
-    committedFolder,
-    interrupted,
-    getReferencedPatchFiles(folder, committedFolder, patchedDependencies)
-  );
-  reportKeptPatchFiles(terminal, committedFolder, kept);
   // The install keeps a patch that PNPM rewrote.
-  await restoreProtectedPatchFilesAsync(
+  await recoverInterruptedPatchFilesAsync(
+    terminal,
     folder,
-    committedFolder,
-    interrupted.protectedPatchFiles,
+    subspace.getSubspacePnpmPatchesFolderPath(),
+    interrupted,
     patchedDependencies,
+    includesPatches,
     variants
   );
   return true;
 }
 
 /**
+ * PNPM rewrites its metadata in place, so a process that stops meanwhile can leave it unreadable. Reading the
+ * installed layout would then stop the next install before it can replace the installation.
+ */
+async function _discardUnreadablePnpmMetadataAsync(folder: string): Promise<void> {
+  const file: string = `${folder}/${RushConstants.nodeModulesFolderName}/${RushConstants.pnpmModulesFilename}`;
+  const contents: string | undefined = await tryReadFileAsync(file);
+  if (contents === undefined) return;
+  const yaml: typeof import('js-yaml') = await import('js-yaml');
+  let manifest: unknown;
+  try {
+    manifest = yaml.load(contents);
+  } catch {
+    manifest = undefined;
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    await FileSystem.deleteFileAsync(file);
+  }
+}
+
+/**
  * PNPM may have changed the installation before its command stopped, even if the command failed, for example by running
  * build scripts. Like an interrupted install, this removes the flags of the last successful one, so that the next install
- * runs PNPM instead of accepting the installation.
+ * runs PNPM instead of accepting the installation, and then discards PNPM's metadata if it is unreadable.
  */
 export async function invalidateInstallationAsync(tempFolder: string): Promise<void> {
   await new LastInstallFlag(tempFolder).clearAsync();
   await new FlagFile(tempFolder, RushConstants.lastLinkFlagFilename, {}).clearAsync();
+  await _discardUnreadablePnpmMetadataAsync(tempFolder);
 }
 
 /** Deletes the record of an interrupted command only after the installation that it may have changed is invalidated. */
@@ -858,11 +962,14 @@ export async function checkPnpm10PatchRemovalAsync(
   }
 }
 
+/** Records that a patch change has not been applied to the lockfile of a variant, in the subspace's temp folder. */
+export const PNPM_PATCH_REFRESH_FLAG_NAME: string = '.pnpm-patch-refresh';
+
 // Edits are shared, but each variant publishes a different lockfile.
 export function getPnpmPatchRefreshFlag(tempFolder: string, variant: string | undefined): FlagFile {
   return new FlagFile(
     tempFolder,
-    `.pnpm-patch-refresh${variant ? `-${encodeURIComponent(variant)}` : ''}`,
+    `${PNPM_PATCH_REFRESH_FLAG_NAME}${variant ? `-${encodeURIComponent(variant)}` : ''}`,
     {}
   );
 }

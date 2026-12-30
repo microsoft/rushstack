@@ -68,6 +68,7 @@ import {
   getEffectivePatchedDependencies,
   getEffectivePnpmCatalogs,
   getEffectivePnpmOptions,
+  mayIncludePatchedDependencies,
   type PnpmCatalogs
 } from '../pnpm/EffectivePnpmOptions';
 import { tryResolvePnpmCatalogReference } from '../pnpm/PnpmCatalogReference';
@@ -148,6 +149,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   // The subspaces in which an interrupted command may have changed the installation without changing any file
   // that a skip checks.
   readonly #recoveredSubspaces: Set<Subspace> = new Set();
+  // The subspaces whose PNPM settings hooks or configuration dependencies can change.
+  readonly #subspacesWithChangingSettings: Set<Subspace> = new Set();
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -192,20 +195,23 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // incomplete. Copying and checking the configured patches reads files that PNPM may have deleted, and
     // that an interrupted publication may have left without their mappings.
     const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
+    const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
     if (
       await restorePendingBuildsBeforeInstallAsync(
         subspace,
         pnpmOptions,
-        getEffectivePatchedDependencies(
-          pnpmOptions,
-          semver.major(this.rushConfiguration.packageManagerToolVersion)
-        ),
+        getEffectivePatchedDependencies(pnpmOptions, pnpmMajor),
         this.rushConfiguration.variants,
-        this._terminal
+        this._terminal,
+        mayIncludePatchedDependencies(pnpmOptions, pnpmMajor)
       )
     ) {
       this.#recoveredSubspaces.add(subspace);
     }
+  }
+
+  protected override packageManagerSettingsMayChange(subspace: Subspace): boolean {
+    return this.#subspacesWithChangingSettings.has(subspace);
   }
 
   /**
@@ -308,6 +314,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // Check inputs that can change without changing the dependency specifiers in package.json.
     const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
+    // Rush can't determine the setting when hooks or configuration dependencies may change PNPM's settings,
+    // which then also can supply patches.
+    const linkExclusion: PnpmLinkExclusion | undefined =
+      shrinkwrapFile || allowShrinkwrapUpdates
+        ? await getPnpmLinkExclusionAsync(this.rushConfiguration, subspace, npmrcText ?? '', this._terminal)
+        : undefined;
+    const settingsMayChange: boolean =
+      (!!shrinkwrapFile || allowShrinkwrapUpdates) && linkExclusion === undefined;
+    if (settingsMayChange) {
+      this.#subspacesWithChangingSettings.add(subspace);
+    } else {
+      this.#subspacesWithChangingSettings.delete(subspace);
+    }
     const patchRefresh: FlagFile = getPnpmPatchRefreshFlag(subspace.getSubspaceTempFolderPath(), variant);
     this.#pendingPatchRefresh = (await FileSystem.existsAsync(patchRefresh.path)) ? patchRefresh : undefined;
     // A local retry marker can be missing in a new checkout or left behind after a branch switch.
@@ -315,7 +334,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // settings that Rush does not read.
     const patchesChanged: boolean =
       (pnpmMajor >= 9
-        ? shrinkwrapFile?.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions)
+        ? shrinkwrapFile?.hasOutdatedPatches(
+            subspace.getSubspaceTempFolderPath(),
+            pnpmMajor,
+            pnpmOptions,
+            settingsMayChange
+          )
         : undefined) ?? !!this.#pendingPatchRefresh;
     if (patchesChanged) {
       shrinkwrapWarnings.push('The lockfile still needs to be refreshed after a PNPM patch change.');
@@ -737,12 +761,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     if (shrinkwrapFile) {
-      const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
-        this.rushConfiguration,
-        subspace,
-        npmrcText ?? '',
-        this._terminal
-      );
       if (shrinkwrapFile.isLinkExclusionModified(linkExclusion)) {
         shrinkwrapWarnings.push(
           'The excludeLinksFromLockfile setting does not match the current shrinkwrap.'

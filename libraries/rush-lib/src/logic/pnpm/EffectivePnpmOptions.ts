@@ -83,6 +83,26 @@ export function getEffectivePatchedDependencies(
   return manifest.pnpm?.patchedDependencies;
 }
 
+/**
+ * PNPM 12.15 and later can take "patchedDependencies" from an included file or configuration dependency, which
+ * Rush does not read. Their mappings can refer to any patch file, including the committed ones.
+ */
+export function mayIncludePatchedDependencies(
+  { pnpmWorkspaceSettings }: Pick<PnpmOptionsConfiguration, 'pnpmWorkspaceSettings'>,
+  pnpmMajor: number
+): boolean {
+  const include: unknown = pnpmWorkspaceSettings?.include;
+  return (
+    pnpmMajor >= 12 &&
+    typeof include === 'object' &&
+    include !== null &&
+    !Array.isArray(include) &&
+    Object.values(include).some(
+      (keys) => keys === '*' || (Array.isArray(keys) && keys.includes('patchedDependencies'))
+    )
+  );
+}
+
 /** PNPM 11 replaces the two legacy build lists with per-package decisions. */
 export function getEffectiveAllowBuilds({
   globalAllowBuilds,

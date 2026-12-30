@@ -51,6 +51,7 @@ import {
   getEffectivePatchedDependencies,
   getEffectivePnpmOptions,
   getOtherSubspacesSharingPnpmConfig,
+  mayIncludePatchedDependencies,
   mergePnpmCatalogs,
   type PnpmCatalogs
 } from '../logic/pnpm/EffectivePnpmOptions';
@@ -59,7 +60,6 @@ import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import {
   checkPnpm10PatchRemovalAsync,
   deletePatchFilesAsync,
-  discardUnpublishedPatchFilesAsync,
   getPatchFileHash,
   getPatchFileKey,
   getPnpmPatchRefreshFlag,
@@ -67,11 +67,14 @@ import {
   haveProtectedPatchFilesChangedAsync,
   invalidateInstallationAsync,
   type IRushPnpmRollback,
+  keepIncludedPatchFilesAsync,
   markPnpmPatchRefreshPendingAsync,
   readPatchFilesAsync,
   readProtectedPatchFilesAsync,
   readRushPnpmRollbackAsync,
   readWorkspaceCatalogsAsync,
+  recoverInterruptedPatchFilesAsync,
+  reportIncludedPatchFiles,
   reportKeptPatchFiles,
   restoreProtectedPatchFilesAsync,
   restoreRushPnpmRollbackAsync,
@@ -310,6 +313,8 @@ export class RushPnpmCommandLineParser {
   #approvalInputs: IApprovalInputs | undefined;
   #mayHaveChangedOutputs: boolean = false;
   #rollback: IRushPnpmRollback | undefined;
+  // The settings are saved, so the record of the command must not be restored, but it stays until the command ends.
+  #rollbackRetired: boolean = false;
   #pnpm10PatchRemovalTargets: Set<string> | undefined;
   #holdsInstallLock: boolean = false;
   // The times that Rush replaced to detect whether PNPM rewrote each patch, by path: [atime, mtime, sentinel].
@@ -613,16 +618,27 @@ export class RushPnpmCommandLineParser {
     this.#rollback = rollback;
   }
 
-  // Rush publishes patch files before the mappings that refer to them, and deletes files only afterward.
-  async #discardUnpublishedPatchFilesAsync(rollback: IRushPnpmRollback): Promise<void> {
-    if (!rollback.publishingPatchFiles?.length) return;
-    const folder: string = this.#subspace.getSubspacePnpmPatchesFolderPath();
-    const kept: string[] = await discardUnpublishedPatchFilesAsync(
-      folder,
-      rollback,
-      this.#getReferencedPatchFiles(this.#loadSavedPatchedDependencies())
+  /**
+   * Rush publishes patch files before the mappings that refer to them, and deletes files only afterward. PNPM may
+   * also have deleted a protected file that a saved mapping still refers to, or rewritten one, which Rush keeps.
+   */
+  async #recoverPatchFilesAsync(rollback: IRushPnpmRollback): Promise<void> {
+    if (!rollback.publishingPatchFiles?.length && !rollback.protectedPatchFiles) return;
+    const tempFolder: string = this.#subspace.getSubspaceTempFolderPath();
+    const options: PnpmOptionsConfiguration = this.#loadLatestPnpmOptions(
+      this.#getRequiredPnpmOptions(),
+      tempFolder
     );
-    reportKeptPatchFiles(this.#terminal, folder, kept);
+    const major: number = parseInt(this.#rushConfiguration.packageManagerToolVersion, 10);
+    await recoverInterruptedPatchFilesAsync(
+      this.#terminal,
+      tempFolder,
+      this.#subspace.getSubspacePnpmPatchesFolderPath(),
+      rollback,
+      getEffectivePatchedDependencies(options, major),
+      mayIncludePatchedDependencies(options, major),
+      this.#rushConfiguration.variants
+    );
   }
 
   /** Restores the committed files that this command rewrote, if it failed before saving the mappings. */
@@ -639,37 +655,17 @@ export class RushPnpmCommandLineParser {
     }
   }
 
-  /** The effective patch mappings as currently saved, relative to the subspace temp folder. */
-  #loadSavedPatchedDependencies(): Record<string, string> | undefined {
-    const tempFolder: string = this.#subspace.getSubspaceTempFolderPath();
-    const options: PnpmOptionsConfiguration = this.#loadLatestPnpmOptions(
-      this.#getRequiredPnpmOptions(),
-      tempFolder
-    );
-    const major: number = parseInt(this.#rushConfiguration.packageManagerToolVersion, 10);
-    return getEffectivePatchedDependencies(options, major);
-  }
-
   /** The committed patch files that these mappings refer to, directly or through their generated copies. */
-  #getReferencedPatchFiles(patchedDependencies: Record<string, string> | undefined): Set<string> {
+  #getReferencedPatchFiles(
+    patchedDependencies: Record<string, string> | undefined,
+    directOnly?: boolean
+  ): Set<string> {
     return getReferencedPatchFiles(
       this.#subspace.getSubspaceTempFolderPath(),
       this.#subspace.getSubspacePnpmPatchesFolderPath(),
-      patchedDependencies
+      patchedDependencies,
+      directOnly
     );
-  }
-
-  /** Also marks the lockfiles for a patch refresh if PNPM rewrote a protected patch, which Rush keeps. */
-  async #restoreProtectedPatchFilesAsync(protectedFiles: Record<string, string> | undefined): Promise<void> {
-    if (protectedFiles) {
-      await restoreProtectedPatchFilesAsync(
-        this.#subspace.getSubspaceTempFolderPath(),
-        this.#subspace.getSubspacePnpmPatchesFolderPath(),
-        protectedFiles,
-        this.#loadSavedPatchedDependencies(),
-        this.#rushConfiguration.variants
-      );
-    }
   }
 
   /**
@@ -732,10 +728,9 @@ export class RushPnpmCommandLineParser {
         return;
       }
       if (interrupted.patchFiles) {
-        await this.#discardUnpublishedPatchFilesAsync(interrupted);
         // A direct mapping and a generated copy may share the same deleted committed patch.
         // PNPM may have rewritten a protected patch, which the retry keeps, before Rush marked the lockfiles.
-        await this.#restoreProtectedPatchFilesAsync(interrupted.protectedPatchFiles);
+        await this.#recoverPatchFilesAsync(interrupted);
         // The save may have added or removed mappings and files before the journal was retired.
         // Use the committed state for both, including a retry that changes a patch back.
         interrupted.patchFiles =
@@ -862,16 +857,15 @@ export class RushPnpmCommandLineParser {
       // A failure can follow PNPM's changes to the installation, also after the saved settings retired the journal.
       if (!completed && tracked && this.#mayHaveChangedOutputs) await invalidateInstallationAsync(folder);
       await this.#restorePatchWriteTimesAsync();
-      if (this.#rollback) {
-        if (!completed) {
+      if (this.#rollback || this.#rollbackRetired) {
+        if (this.#rollback && !completed) {
           let restored: boolean = false;
           try {
             await this.#revertUnsavedPatchFilesAsync();
-            await this.#discardUnpublishedPatchFilesAsync(this.#rollback);
+            await this.#recoverPatchFilesAsync(this.#rollback);
             // An install that regenerated the inputs meanwhile recorded the newer settings.
             const recorded: IRushPnpmRollback = (await readRushPnpmRollbackAsync(folder)) ?? this.#rollback;
             await restoreRushPnpmRollbackAsync(folder, recorded);
-            await this.#restoreProtectedPatchFilesAsync(this.#rollback.protectedPatchFiles);
             restored = true;
           } finally {
             // PNPM does not ask about a package again while the generated files keep its decision.
@@ -1492,13 +1486,16 @@ export class RushPnpmCommandLineParser {
           }
         };
         // Publishing replaces committed files, so check for concurrent edits before publishing anything.
+        // PNPM deletes the committed file that a removed mapping refers to directly.
+        const deletedByPnpm: Set<string> = this.#getReferencedPatchFiles(
+          Object.fromEntries(Object.entries(previous ?? {}).filter(([name]) => wasRemoved(name))),
+          true
+        );
         const editedFiles: string[] = [];
         for (const name of this.#committedPatchFiles ? publishing : []) {
-          if (
-            (await tryReadFileAsync(`${rushPnpmPatchesFolder}/${name}`)) !== this.#committedPatchFiles?.[name]
-          ) {
-            editedFiles.push(name);
-          }
+          const contents: string | undefined = await tryReadFileAsync(`${rushPnpmPatchesFolder}/${name}`);
+          if (contents === undefined && deletedByPnpm.has(getPatchFileKey(name))) continue;
+          if (contents !== this.#committedPatchFiles?.[name]) editedFiles.push(name);
         }
         checkConflicts(
           normalizePatchedDependencies(
@@ -1565,6 +1562,14 @@ export class RushPnpmCommandLineParser {
         this.#unsavedPatchFiles = undefined;
         // Another mapping may share a removed patch file.
         const saved: Record<string, string> | undefined = getEffectivePatchedDependencies(latest, pnpmMajor);
+        const referenced: Set<string> = this.#getReferencedPatchFiles(saved);
+        const includesPatches: boolean = mayIncludePatchedDependencies(latest, pnpmMajor);
+        if (includesPatches) {
+          const removed: string[] = Object.keys(before?.patchFiles ?? {}).filter(
+            (name) => !Object.hasOwn(patchFiles ?? {}, name)
+          );
+          await keepIncludedPatchFilesAsync(this.#terminal, rushPnpmPatchesFolder, removed, referenced);
+        }
         reportKeptPatchFiles(
           this.#terminal,
           rushPnpmPatchesFolder,
@@ -1572,19 +1577,22 @@ export class RushPnpmCommandLineParser {
             rushPnpmPatchesFolder,
             before?.patchFiles,
             patchFiles,
-            this.#getReferencedPatchFiles(saved),
+            referenced,
             this.#committedPatchFiles
           ),
           'while "rush-pnpm" was running'
         );
-        if (this.#rollback?.protectedPatchFiles) {
+        reportIncludedPatchFiles(
+          this.#terminal,
           await restoreProtectedPatchFilesAsync(
             subspaceTempFolder,
             rushPnpmPatchesFolder,
-            this.#rollback.protectedPatchFiles,
-            saved
-          );
-        }
+            this.#rollback?.protectedPatchFiles,
+            saved,
+            undefined,
+            includesPatches
+          )
+        );
 
         await this.#doRushUpdateAsync();
 
@@ -1715,7 +1723,7 @@ export class RushPnpmCommandLineParser {
     );
     if (extensionAdvice) {
       // The saved decisions retire the rollback, which keeps PNPM's files for the user to compare.
-      if (changed) await this.#retireRollbackAsync();
+      if (changed) this.#retireRollback();
       throw new Error(
         (changed ? 'Rush saved the build decisions.  ' : '') +
           `Rush stopped before regenerating ${RushConstants.pnpmWorkspaceFileName}.  ${extensionAdvice}`
@@ -1796,7 +1804,7 @@ export class RushPnpmCommandLineParser {
         await pnpmOptions._addIgnoredBuiltDependenciesAsync(denials);
       } else if (denials.length > 0) {
         // The saved approvals retire the rollback, as for the "packageExtensions" stop.
-        if (approvals.length > 0) await this.#retireRollbackAsync();
+        if (approvals.length > 0) this.#retireRollback();
         throw new Error(
           (approvals.length > 0 ? 'Rush saved the approvals.  ' : '') + 'Rush could not save the denials.'
         );
@@ -1835,18 +1843,17 @@ export class RushPnpmCommandLineParser {
   }
 
   // Patches and decisions are now persisted. A later failure must not undo their generated inputs or resurrect an
-  // obsolete pending-build list.
-  async #retireRollbackAsync(): Promise<void> {
+  // obsolete pending-build list. The record stays until the command finishes, which first invalidates the installation
+  // if it fails, so that a process stopped before then is recovered from the saved settings.
+  #retireRollback(): void {
     if (this.#rollback && this.#commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(this.#commandName)) {
       this.#rollback = undefined;
-      await FileSystem.deleteFileAsync(
-        `${this.#subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`
-      );
+      this.#rollbackRetired = true;
     }
   }
 
   async #doRushUpdateAsync(): Promise<void> {
-    await this.#retireRollbackAsync();
+    this.#retireRollback();
     if (this.#doRushUpdateAsyncOverride) {
       await this.#doRushUpdateAsyncOverride();
       return;

@@ -529,34 +529,43 @@ function loadInheritedBuildSettings(filename: string, fileJson: JsonObject): IIn
 type PnpmSyncedSetting = 'globalPatchedDependencies' | 'globalCatalogs';
 type PnpmSyncedSettingValue = Record<string, unknown> | undefined;
 
+interface IFileSyncedSetting {
+  value: FileSetting<Record<string, unknown>>;
+  // Whether the file must start to merge its map with the inherited one
+  merges?: boolean;
+}
+
 function copySyncedSetting(value: PnpmSyncedSettingValue): PnpmSyncedSettingValue {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
 // Returns what the file itself must contain so that the map setting, after the file is merged with the files that
 // it extends, becomes `newValue`. A file that merges its map with an inherited one keeps its own entries, but does not
-// copy the inherited ones, so that later changes to them still apply. An entry that only an extended file defines
-// cannot be removed, which the verification of the merged setting reports.
+// copy the inherited ones, so that later changes to them still apply. For the same reason, a file without a map of
+// its own starts to merge one with the inherited map. An entry that only an extended file defines cannot be removed,
+// which the verification of the merged setting reports.
 function getFileSyncedSetting(
   filename: string,
   fileJson: JsonObject,
   settingName: PnpmSyncedSetting,
   newValue: PnpmSyncedSettingValue,
   normalize: (value: PnpmSyncedSettingValue) => PnpmSyncedSettingValue
-): FileSetting<Record<string, unknown>> {
+): IFileSyncedSetting {
   const fileValue: unknown = fileJson[settingName];
   if (newValue === undefined) {
     // Keep hiding an inherited map
-    return fileValue === null ? null : undefined;
+    return { value: fileValue === null ? null : undefined };
   }
 
+  const inheritanceType: string | undefined = getInheritanceType(fileJson, settingName);
+  const inheritsMap: boolean = fileValue === undefined && inheritanceType === undefined;
   if (
     fileValue === null ||
-    getInheritanceType(fileJson, settingName) !== 'merge' ||
+    (inheritanceType !== 'merge' && !inheritsMap) ||
     typeof fileJson.extends !== 'string' ||
     fileJson.extends === ''
   ) {
-    return newValue;
+    return { value: newValue };
   }
 
   const parentConfigFile: NonProjectConfigurationFile<Record<string, unknown>> =
@@ -568,12 +577,12 @@ function getFileSyncedSetting(
     resolveParentFilename(filename, fileJson.extends)
   )[settingName];
   if (!isRecord(inherited)) {
-    return newValue;
+    return { value: newValue };
   }
 
   const normalizedInherited: Record<string, unknown> = normalize(inherited) ?? {};
   const normalizedNew: Record<string, unknown> = normalize(newValue) ?? {};
-  return Object.fromEntries(
+  const value: Record<string, unknown> = Object.fromEntries(
     Object.entries(newValue).filter(
       ([key]) =>
         (isRecord(fileValue) && Object.prototype.hasOwnProperty.call(fileValue, key)) ||
@@ -581,6 +590,37 @@ function getFileSyncedSetting(
         !Objects.areDeepEqual(normalizedInherited[key], normalizedNew[key])
     )
   );
+  if (!inheritsMap) {
+    return { value };
+  }
+  // Without any entries of its own, the file keeps inheriting the whole map.
+  return Object.keys(value).length > 0 ? { value, merges: true } : { value: undefined };
+}
+
+// Whether the configuration still refers to the staged target, for example through the same link, and the target still
+// has the contents that the edit is based on.
+function isUnchangedSaveTarget(filename: string, target: string, previousJson: string): boolean {
+  try {
+    return (
+      Path.isEqual(fs.realpathSync.native(filename), target) && FileSystem.readFile(target) === previousJson
+    );
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) return false;
+    throw error;
+  }
+}
+
+// Deleting the staged copy can fail as well, for example while another process has it open. Report both problems.
+function deleteStagedFileAfterError(temporary: string, error: unknown): never {
+  try {
+    FileSystem.deleteFile(temporary);
+  } catch (cleanupError) {
+    throw new AggregateError(
+      [error, cleanupError],
+      `${(error as Error).message} Rush also could not delete ${temporary}: ${(cleanupError as Error).message}`
+    );
+  }
+  throw error;
 }
 
 // The same value, whichever order the packages of a list or the entries of a map have
@@ -1317,9 +1357,11 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * value back to a path relative to the common/temp folder (e.g. "patches/example\@1.0.0.patch") so the location
    * of the local checkout does not leak into pnpm-config.json.
    *
-   * Only this setting of the file itself changes. The save fails without changing the file if the setting no
-   * longer has the value that this object loaded, if the file changes while it is saved, or if the setting would
-   * not have the new value after the file is merged with the files that it extends.
+   * Only this setting of the file itself changes. If the file extends another file, it keeps only the entries that
+   * differ from the inherited ones, so that later changes of the other inherited entries still apply. The save fails
+   * without changing the file if the setting no longer has the value that this object loaded, if the file changes
+   * while it is saved, or if the setting would not have the new value after the file is merged with the files that
+   * it extends.
    */
   public updateGlobalPatchedDependencies(patchedDependencies: Record<string, string> | undefined): void {
     patchedDependencies = normalizePatchedDependencies(patchedDependencies, this.#commonTempFolder);
@@ -1340,7 +1382,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     let target: string;
     let temporary: string;
     try {
-      target = fs.realpathSync(filename);
+      target = fs.realpathSync.native(filename);
       fs.closeSync(fs.openSync(target, 'r+'));
       temporary = path.join(path.dirname(target), `.pnpm-config-${randomUUID()}.tmp`);
       fs.copyFileSync(target, temporary, fs.constants.COPYFILE_EXCL);
@@ -1368,13 +1410,19 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
         );
       }
 
-      const content: JsonObject = {
-        ...fileJson,
-        [settingName]: getFileSyncedSetting(filename, fileJson, settingName, value, normalize)
-      };
-      if (content[settingName] === undefined) {
+      const fileSetting: IFileSyncedSetting = getFileSyncedSetting(
+        filename,
+        fileJson,
+        settingName,
+        value,
+        normalize
+      );
+      const content: JsonObject = { ...fileJson, [settingName]: fileSetting.value };
+      if (fileSetting.value === undefined) {
         // The file cannot have the inheritance type of a setting that it does not have anymore
         content[getInheritanceTypeKey(settingName)] = undefined;
+      } else if (fileSetting.merges) {
+        content[getInheritanceTypeKey(settingName)] = 'merge';
       } else {
         replaceInheritanceOfHiddenSetting(content, fileJson, settingName);
       }
@@ -1397,15 +1445,14 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
 
       FileSystem.writeFile(temporary, updateJsonText(previousJson, content));
       // Nothing can yield between this check and the replacement.
-      if (FileSystem.readFile(target) !== previousJson) {
+      if (!isUnchangedSaveTarget(filename, target, previousJson)) {
         throw new Error(
           `Cannot save ${filename} because it changed while it was being saved. Run the command again.`
         );
       }
       fs.renameSync(temporary, target);
     } catch (error) {
-      FileSystem.deleteFile(temporary);
-      throw error;
+      deleteStagedFileAfterError(temporary, error);
     }
     this.#loadedSyncedSettings[settingName] = copySyncedSetting(value);
   }
@@ -1436,9 +1483,11 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * Updates globalCatalogs field of the PNPM options in the common/config/rush/pnpm-config.json file.
    *
    * @remarks
-   * Only this setting of the file itself changes. The save fails without changing the file if the setting no
-   * longer has the value that this object loaded, if the file changes while it is saved, or if the setting would
-   * not have the new value after the file is merged with the files that it extends.
+   * Only this setting of the file itself changes. If the file extends another file, it keeps only the catalogs that
+   * differ from the inherited ones, so that later changes of the other inherited catalogs still apply. The save fails
+   * without changing the file if the setting no longer has the value that this object loaded, if the file changes
+   * while it is saved, or if the setting would not have the new value after the file is merged with the files that
+   * it extends.
    */
   public async updateGlobalCatalogsAsync(
     catalogs: Record<string, Record<string, string>> | undefined

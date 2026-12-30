@@ -11,6 +11,7 @@ import { Rush } from '../../api/Rush';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { PurgeManager } from '../PurgeManager';
+import { RushConstants } from '../RushConstants';
 import { RUSH_PNPM_LOCK_NAME } from '../pnpm/RushPnpmSyncState';
 
 describe(PurgeManager.name, () => {
@@ -76,6 +77,51 @@ describe(PurgeManager.name, () => {
         EnvironmentConfiguration.reset();
         fs.rmSync(folder, { recursive: true, force: true });
       }
+    }
+  });
+
+  it('keeps the pending patch refreshes of every subspace and variant', async () => {
+    const folder: string = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(__dirname, 'rush-purge-refresh-'))
+    );
+    const commonTempFolder: string = path.join(folder, 'common/temp');
+    const originalTemp: string | undefined = process.env.RUSH_TEMP_FOLDER;
+    try {
+      fs.mkdirSync(path.join(commonTempFolder, 'other'), { recursive: true });
+      // An install creates the recycler folder, without which purge keeps subfolders.
+      fs.mkdirSync(path.join(commonTempFolder, RushConstants.rushRecyclerFolderName));
+      process.env.RUSH_TEMP_FOLDER = commonTempFolder;
+      EnvironmentConfiguration.reset();
+      const rushJsonFile: string = path.join(folder, 'rush.json');
+      fs.writeFileSync(
+        rushJsonFile,
+        JSON.stringify({ rushVersion: Rush.version, pnpmVersion: '10.27.0', projects: [] })
+      );
+      const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonFile);
+      const globalFolder: RushGlobalFolder = {
+        path: path.join(folder, 'global'),
+        nodeSpecificPath: path.join(folder, 'global/node')
+      };
+      // For example, "rush update" refreshed only the lockfile of the default variant after a patch change.
+      const flags: string[] = [
+        path.join(commonTempFolder, '.pnpm-patch-refresh-canary.flag'),
+        path.join(commonTempFolder, 'other', '.pnpm-patch-refresh.flag')
+      ];
+      for (const flag of flags) fs.writeFileSync(flag, '{}');
+      const obsoleteFile: string = path.join(commonTempFolder, 'other', 'obsolete.txt');
+      fs.writeFileSync(obsoleteFile, 'temporary contents');
+      const manager: PurgeManager = new PurgeManager(configuration, globalFolder);
+
+      manager.purgeNormal();
+      await manager.startDeleteAllAsync();
+
+      expect(fs.existsSync(obsoleteFile)).toBe(false);
+      for (const flag of flags) expect(fs.readFileSync(flag, 'utf8')).toBe('{}');
+    } finally {
+      if (originalTemp === undefined) delete process.env.RUSH_TEMP_FOLDER;
+      else process.env.RUSH_TEMP_FOLDER = originalTemp;
+      EnvironmentConfiguration.reset();
+      fs.rmSync(folder, { recursive: true, force: true });
     }
   });
 

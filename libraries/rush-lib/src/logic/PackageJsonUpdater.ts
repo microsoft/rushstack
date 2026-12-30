@@ -7,7 +7,7 @@ import type { INpmCheckPackageSummary } from '@rushstack/npm-check-fork';
 import { Colorize, type ITerminal } from '@rushstack/terminal';
 import { Async } from '@rushstack/node-core-library';
 
-import type { RushConfiguration } from '../api/RushConfiguration';
+import { RushConfiguration } from '../api/RushConfiguration';
 import type { BaseInstallManager } from './base/BaseInstallManager';
 import type { IInstallManagerOptions } from './base/BaseInstallManagerTypes';
 import { InstallManagerFactory } from './InstallManagerFactory';
@@ -395,11 +395,23 @@ export class PackageJsonUpdater {
     const subspacesToUpdate: ReadonlySet<Subspace> = skipUpdate
       ? new Set()
       : this.#getSubspacesToUpdate(projects);
-    await pendingCatalogUpdates.saveAsync(this.#terminal, subspacesToUpdate);
+    const saved: boolean = await pendingCatalogUpdates.saveAsync(this.#terminal, subspacesToUpdate);
+    // The saved files keep the settings that other processes changed after this command loaded them, for example a
+    // denied build script, so the update must use them instead of the loaded ones.
+    const rushConfiguration: RushConfiguration =
+      saved && subspacesToUpdate.size > 0
+        ? RushConfiguration.loadFromConfigurationFile(this.#rushConfiguration.rushJsonFile)
+        : this.#rushConfiguration;
 
     let remainingSubspaces: number = subspacesToUpdate.size;
-    for (const subspace of subspacesToUpdate) {
-      await this.#doUpdateAsync(debugInstall, subspace, variant, --remainingSubspaces > 0);
+    for (const { subspaceName } of subspacesToUpdate) {
+      await this.#doUpdateAsync(
+        rushConfiguration,
+        debugInstall,
+        rushConfiguration.getSubspace(subspaceName),
+        variant,
+        --remainingSubspaces > 0
+      );
     }
   }
 
@@ -412,6 +424,7 @@ export class PackageJsonUpdater {
   }
 
   async #doUpdateAsync(
+    rushConfiguration: RushConfiguration,
     debugInstall: boolean,
     subspace: Subspace,
     variant: string | undefined,
@@ -421,7 +434,7 @@ export class PackageJsonUpdater {
     this.#terminal.writeLine(Colorize.green('Running "rush update"'));
     this.#terminal.writeLine();
 
-    const purgeManager: PurgeManager = new PurgeManager(this.#rushConfiguration, this.#rushGlobalFolder);
+    const purgeManager: PurgeManager = new PurgeManager(rushConfiguration, this.#rushGlobalFolder);
     const installManagerOptions: IInstallManagerOptions = {
       debug: debugInstall,
       allowShrinkwrapUpdates: true,
@@ -436,14 +449,14 @@ export class PackageJsonUpdater {
       skipVariantUpdate,
       maxInstallAttempts: RushConstants.defaultMaxInstallAttempts,
       pnpmFilterArgumentValues: [],
-      selectedProjects: new Set(this.#rushConfiguration.projects),
+      selectedProjects: new Set(rushConfiguration.projects),
       checkOnly: false,
       subspace: subspace,
       terminal: this.#terminal
     };
 
     const installManager: BaseInstallManager = await InstallManagerFactory.getInstallManagerAsync(
-      this.#rushConfiguration,
+      rushConfiguration,
       this.#rushGlobalFolder,
       purgeManager,
       installManagerOptions

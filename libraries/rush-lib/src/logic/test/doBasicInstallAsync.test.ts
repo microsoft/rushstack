@@ -112,6 +112,15 @@ describe(doBasicInstallAsync.name, () => {
     );
     await expect(install(true)).rejects.toThrow('The Rush configuration changed after this command started');
     expect(doInstallAsync).toHaveBeenCalledTimes(1);
+    LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!.release();
+
+    // Subspaces move the folders of the default subspace, whose settings may be the same.
+    load.mockReturnValue({
+      ...createConfiguration('workspace:one@*'),
+      subspacesFeatureEnabled: true
+    } as unknown as RushConfiguration);
+    await expect(install(true)).rejects.toThrow('The Rush configuration changed after this command started');
+    expect(doInstallAsync).toHaveBeenCalledTimes(1);
 
     // Holding the repository lock does not by itself exclude a simultaneous automatic install.
     const automatic = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;

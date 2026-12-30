@@ -33,12 +33,15 @@ export abstract class BaseShrinkwrapFile {
   /**
    * Determine whether `pnpm-lock.yaml` complies with the rules specified in `common/config/rush/pnpm-config.schema.json`.
    *
+   * @param settingsMayChange - Whether hooks or configuration that Rush does not read can change the settings of the
+   * package manager.
    * @virtual
    */
   public validateShrinkwrapAfterUpdate(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
-    terminal: ITerminal
+    terminal: ITerminal,
+    settingsMayChange?: boolean
   ): void {}
 
   /**

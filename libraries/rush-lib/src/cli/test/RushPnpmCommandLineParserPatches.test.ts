@@ -447,6 +447,45 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     }
   });
 
+  it('removes both mappings of a committed patch file, which PNPM deletes directly', async () => {
+    await setPnpmVersionAsync('9.15.9');
+    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-remove');
+    const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+    const committed = `${TEST_TEMP_FOLDER}/common/pnpm-patches/x.patch`;
+    const generated = `${temp}/patches/x.patch`;
+    const mappings = { 'a@1.0.0': '../pnpm-patches/x.patch', 'b@1.0.0': 'patches/x.patch' };
+    await JsonFile.saveAsync(
+      { ...(await JsonFile.loadAsync(pnpmConfigFilename)), globalPatchedDependencies: mappings },
+      pnpmConfigFilename
+    );
+    await JsonFile.saveAsync({ pnpm: { patchedDependencies: mappings } }, `${temp}/package.json`);
+    await FileSystem.writeFileAsync(committed, 'shared', { ensureFolderExists: true });
+    await FileSystem.writeFileAsync(generated, 'shared', { ensureFolderExists: true });
+    // Like PNPM, delete the file of each removed patch, including the committed one.
+    const execute: jest.Mock = jest.fn(async () => {
+      await JsonFile.saveAsync({ pnpm: {} }, `${temp}/package.json`);
+      await FileSystem.deleteFileAsync(committed);
+      await FileSystem.deleteFileAsync(generated);
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const doRushUpdateAsync = jest.fn();
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [
+        'a@1.0.0',
+        'b@1.0.0'
+      ]);
+      expect(process.exitCode).toBe(0);
+      expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalPatchedDependencies).toBeUndefined();
+      expect(await FileSystem.existsAsync(committed)).toBe(false);
+      expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
   it('stops if the mapping of the same patch was saved while PNPM was running', async () => {
     await setPnpmVersionAsync('11.29.0');
     const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-commit');

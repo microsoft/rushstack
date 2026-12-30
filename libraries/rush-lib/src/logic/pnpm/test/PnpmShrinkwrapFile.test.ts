@@ -201,19 +201,24 @@ importers:
   });
 
   describe('hasOutdatedPatches', () => {
-    it('cannot check patches that PNPM 12 may take from included settings', () => {
+    it('cannot check patches that PNPM may take from included settings or hooks', () => {
       const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
         "lockfileVersion: '9.0'\nimporters:\n  .: {}\npatchedDependencies:\n  a@1.0.0: abc\n",
         { subspaceHasNoProjects: true }
       );
-      const check = (pnpmMajor: number, include?: unknown): boolean | undefined =>
+      const check = (
+        pnpmMajor: number,
+        include?: unknown,
+        settingsMayChange?: boolean
+      ): boolean | undefined =>
         lockfile.hasOutdatedPatches(
           os.tmpdir(),
           pnpmMajor,
           PnpmOptionsConfiguration.loadFromJsonObject(
             { pnpmWorkspaceSettings: include ? { include } : undefined },
             os.tmpdir()
-          )
+          ),
+          settingsMayChange
         );
       expect(check(12)).toBe(true);
       expect(check(12, { '@scope/config': ['patchedDependencies'] })).toBeUndefined();
@@ -221,6 +226,8 @@ importers:
       expect(check(12, { './shared.yaml': ['catalog'] })).toBe(true);
       // Earlier versions ignore the setting.
       expect(check(11, { './shared.yaml': '*' })).toBe(true);
+      // For example, an updateConfig hook can add patches.
+      expect(check(11, undefined, true)).toBeUndefined();
     });
   });
 
