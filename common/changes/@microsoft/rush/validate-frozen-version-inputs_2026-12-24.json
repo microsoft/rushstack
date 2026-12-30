@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Validate existing importer requirements, protected lockfile hashes, overrides, and package extensions before reconciling version changes. Preserve auto-installed peer entries and validate unchanged local ranges against bumped targets.",
+      "comment": "Reject version updates when committed PNPM installation metadata is already stale or a retained dependency would become incompatible, instead of leaving a repository that fails `rush install`.",
       "type": "patch"
     }
   ],
