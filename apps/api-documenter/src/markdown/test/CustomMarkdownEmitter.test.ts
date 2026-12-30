@@ -11,7 +11,9 @@ import {
   DocLinkTag,
   DocHtmlStartTag,
   DocHtmlEndTag,
-  DocBlockTag
+  DocBlockTag,
+  TSDocParser,
+  type ParserContext
 } from '@microsoft/tsdoc';
 
 import { CustomDocNodes } from '../../nodes/CustomDocNodeKind';
@@ -190,4 +192,35 @@ test('render Markdown from TSDoc', () => {
 
   expect(stringBuilder.toString()).toMatchSnapshot();
   console.log(stringBuilder.toString());
+});
+
+test('keeps the text of a link whose code destination cannot be resolved', () => {
+  const parserContext: ParserContext = new TSDocParser(CustomDocNodes.configuration).parseString(
+    [
+      '/**',
+      ' * Covers the {@link other-package#UrlConfig | shared_url',
+      ' * configuration} of the client. See {@link other-package#UrlConfig}.',
+      ' */'
+    ].join('\n')
+  );
+  expect(parserContext.log.messages).toHaveLength(0);
+
+  const consoleLogSpy: jest.SpyInstance = jest.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    const stringBuilder: StringBuilder = new StringBuilder();
+    new CustomMarkdownEmitter(new ApiModel()).emit(stringBuilder, parserContext.docComment.summarySection, {
+      contextApiItem: undefined,
+      onGetFilenameForApiItem: () => '#'
+    });
+
+    expect(stringBuilder.toString().trim()).toBe(
+      'Covers the shared\\_url configuration of the client. See other-package\\#UrlConfig<!-- -->.'
+    );
+    expect(consoleLogSpy).toHaveBeenCalledTimes(2);
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect.stringContaining('WARNING: Unable to resolve reference "other-package#UrlConfig"')
+    );
+  } finally {
+    consoleLogSpy.mockRestore();
+  }
 });

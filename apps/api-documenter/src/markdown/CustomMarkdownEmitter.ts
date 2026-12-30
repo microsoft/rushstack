@@ -196,6 +196,10 @@ export class CustomMarkdownEmitter extends MarkdownEmitter {
             result.errorMessage
         )
       );
+
+      // There is nothing to link to, but omitting the text would leave a gap in the sentence
+      const linkText: string = docLinkTag.linkText || docLinkTag.codeDestination!.emitAsTsdoc();
+      this.writePlainText(linkText.replace(/\s+/g, ' '), context);
     }
   }
 }
