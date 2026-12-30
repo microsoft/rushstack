@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/rush-resolver-cache-plugin",
+      "comment": "Await the asynchronous PNPM lockfile reader after installation.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/rush-resolver-cache-plugin"
+}
