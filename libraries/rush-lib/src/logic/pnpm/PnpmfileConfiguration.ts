@@ -1,8 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { type ChildProcess, fork } from 'node:child_process';
 import * as path from 'node:path';
-import { Worker } from 'node:worker_threads';
 
 import * as semver from 'semver';
 
@@ -18,7 +18,7 @@ import {
   pnpmfileTransformWorkerFilename,
   scriptsFolderPath
 } from '../../utilities/PathConstants';
-import type { IPnpmfileTransformInput } from './PnpmfileTransformWorker';
+import type { IPnpmfileTransformInput, PnpmfileTransformOutput } from './PnpmfileTransformWorker';
 import type { IPnpmfileContext, IPnpmfileShimSettings } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 
@@ -101,30 +101,46 @@ export class PnpmfileConfiguration {
     }
   }
 
-  /** PNPM can retarget .pnpm-config symlinks. Even deleting require.cache leaves Node's old resolutions. */
+  /**
+   * PNPM can retarget .pnpm-config symlinks. Even deleting require.cache leaves Node's old resolutions.
+   * Unlike a Worker's copy of process.env, a child process keeps the platform's environment semantics
+   * (such as case-insensitive names on Windows), as when PNPM runs the hook.
+   */
   public async transformInWorkerAsync(
     packages: IPackageJson[],
     globalPnpmfilePath: string | undefined
   ): Promise<IPackageJson[]> {
-    const workerData: IPnpmfileTransformInput = {
+    const input: IPnpmfileTransformInput = {
       packages,
       globalPnpmfilePath,
       pnpmfileShimSettings: this.#context?.pnpmfileShimSettings
     };
-    const worker: Worker = new Worker(path.join(scriptsFolderPath, pnpmfileTransformWorkerFilename), {
-      workerData,
-      env: process.env
+    const child: ChildProcess = fork(path.join(scriptsFolderPath, pnpmfileTransformWorkerFilename), [], {
+      env: process.env,
+      execArgv: [],
+      serialization: 'advanced',
+      stdio: ['ignore', 'inherit', 'inherit', 'ipc']
     });
     try {
-      return await new Promise<IPackageJson[]>((resolve, reject) => {
-        worker.once('message', resolve);
-        worker.once('error', reject);
-        worker.once('exit', (code) =>
-          reject(new Error(`PNPM hook worker exited without a result (code ${code}).`))
+      const output: PnpmfileTransformOutput = await new Promise((resolve, reject) => {
+        child.once('message', resolve);
+        child.once('error', reject);
+        child.once('exit', (code) =>
+          reject(new Error(`The PNPM hook process exited without a result (code ${code}).`))
         );
+        child.send(input);
       });
+      if ('error' in output) {
+        const { message, stack, ...details } = output.error;
+        const error: Error = Object.assign(new Error(message), details);
+        if (stack) {
+          error.stack = stack;
+        }
+        throw error;
+      }
+      return output.packages;
     } finally {
-      await worker.terminate();
+      child.kill();
     }
   }
 }

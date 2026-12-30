@@ -1,8 +1,6 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { parentPort, workerData } from 'node:worker_threads';
-
 import type { IPackageJson } from '@rushstack/node-core-library';
 
 import type { IPnpmfile, IPnpmfileContext, IPnpmfileShimSettings } from './IPnpmfile';
@@ -14,11 +12,20 @@ export interface IPnpmfileTransformInput {
   pnpmfileShimSettings: IPnpmfileShimSettings | undefined;
 }
 
+export interface IPnpmfileTransformError {
+  message: string;
+  stack?: string;
+  code?: unknown;
+  requireStack?: unknown;
+}
+
+export type PnpmfileTransformOutput = { packages: IPackageJson[] } | { error: IPnpmfileTransformError };
+
 async function transformAsync({
   packages,
   globalPnpmfilePath,
   pnpmfileShimSettings
-}: IPnpmfileTransformInput): Promise<void> {
+}: IPnpmfileTransformInput): Promise<IPackageJson[]> {
   const globalFile: IPnpmfile | undefined = globalPnpmfilePath && require(globalPnpmfilePath);
   const context: IPnpmfileContext = { log: () => {}, pnpmfileShimSettings };
   for (const [index, pkg] of packages.entries()) {
@@ -28,13 +35,20 @@ async function transformAsync({
       })) ?? pkg;
     packages[index] = (await hooks.readPackage!(transformed, context)) ?? transformed;
   }
-  parentPort!.postMessage(packages);
+  return packages;
 }
 
-void transformAsync(workerData).catch((error: unknown) => {
-  // The worker's error event preserves Node's code and requireStack. A structured clone of
-  // an Error drops them, and an unhandled rejection can be configured to only emit a warning.
-  queueMicrotask(() => {
-    throw error;
-  });
+// Keep listening so that the IPC channel keeps this process alive until the parent receives the result.
+process.on('message', (input: IPnpmfileTransformInput) => {
+  transformAsync(input).then(
+    (packages) => process.send!({ packages } satisfies PnpmfileTransformOutput),
+    (error: unknown) => {
+      // A serialized Error drops Node's code and requireStack, which identify a missing module.
+      const { message, stack, code, requireStack } =
+        error instanceof Error
+          ? (error as Error & { code?: unknown; requireStack?: unknown })
+          : { message: String(error), stack: undefined, code: undefined, requireStack: undefined };
+      process.send!({ error: { message, stack, code, requireStack } } satisfies PnpmfileTransformOutput);
+    }
+  );
 });

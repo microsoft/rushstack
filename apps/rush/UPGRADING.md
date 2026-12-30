@@ -187,7 +187,8 @@ A pnpmfile can load its hooks from a configuration dependency (`configDependenci
 Rush checks how these hooks change the projects using the packages PNPM actually installed, before accepting
 the installation or saving an updated lockfile. If a required import is missing or the installed configuration
 doesn't match the requested resolution, run `rush install` before `rush install --check-only`. A missing
-configuration package that the pnpmfile doesn't import does not prevent a lockfile check.
+configuration package that the pnpmfile doesn't import does not prevent a lockfile check, and `rush install`
+still runs PNPM to restore it.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

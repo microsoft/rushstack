@@ -79,6 +79,8 @@ interface ITransformedProjectsCheck {
   recommendFullUpdate: boolean;
 }
 
+type ConfigDependencyState = 'current' | 'missing' | 'outdated';
+
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
 }
@@ -780,11 +782,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // A pnpmfile need not import every configuration dependency. Try it even on a clean checkout,
     // but never validate against a known stale implementation.
     this.pnpmConfigDependenciesHash = configDependencies ? shrinkwrapFile?.environmentIntegrity : undefined;
+    const configDependencyState: ConfigDependencyState = configDependencies
+      ? await this.#getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile)
+      : 'current';
     let projects: ITransformedProjectsCheck | undefined;
-    if (
-      !configDependencies ||
-      !(await this.#isConfigDependencyOutdatedAsync(subspace, configDependencies, shrinkwrapFile))
-    ) {
+    if (configDependencyState !== 'outdated') {
       try {
         projects = await checkTransformedProjectsAsync();
       } catch (error) {
@@ -793,7 +795,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         }
       }
     }
-    this.#needsConfigDependencyInstall = !projects;
+    // Even when the hook doesn't need it, an installation must restore a missing configuration package.
+    this.#needsConfigDependencyInstall = !projects || configDependencyState === 'missing';
     // PNPM may replace the configuration graph even if an earlier hook was loadable.
     this.#checkProjectsAfterInstallAsync = configDependencies ? checkTransformedProjectsAsync : undefined;
     if (!projects) {
@@ -1282,19 +1285,25 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     console.log('');
   }
 
-  async #isConfigDependencyOutdatedAsync(
+  /**
+   * "outdated" means the hook must not run before PNPM replaces a package. "missing" means a package
+   * is absent, which the hook may not need.
+   */
+  async #getConfigDependencyStateAsync(
     subspace: Subspace,
     configDependencies: Record<string, unknown>,
     shrinkwrapFile: PnpmShrinkwrapFile | undefined
-  ): Promise<boolean> {
+  ): Promise<ConfigDependencyState> {
     const folder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm-config`;
     let compareLockfile: boolean = false;
+    let missing: boolean = false;
     for (const [name, specifier] of Object.entries(configDependencies)) {
       let installed: unknown;
       try {
         ({ version: installed } = await JsonFile.loadAsync(`${folder}/${name}/${FileConstants.PackageJson}`));
       } catch (error) {
         if (FileSystem.isNotExistError(error)) {
+          missing = true;
           continue;
         }
         throw error;
@@ -1308,19 +1317,21 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         (range !== undefined && !semver.satisfies(installed, range)) ||
         (locked && semver.valid(locked) && installed !== locked)
       ) {
-        return true;
+        return 'outdated';
       }
       compareLockfile ||= !!locked;
     }
     // lock.yaml omits the configuration document, and a refused install may have staged a different
     // wanted lockfile. Only a successful install can establish the previous resolution.
-    if (compareLockfile && shrinkwrapFile?.environmentIntegrity) {
-      const flag: LastInstallFlag = new LastInstallFlag(subspace.getSubspaceTempFolderPath());
-      return (
-        (await flag.tryLoadStateAsync())?.pnpmConfigDependenciesHash !== shrinkwrapFile.environmentIntegrity
-      );
+    if (
+      compareLockfile &&
+      shrinkwrapFile?.environmentIntegrity &&
+      (await new LastInstallFlag(subspace.getSubspaceTempFolderPath()).tryLoadStateAsync())
+        ?.pnpmConfigDependenciesHash !== shrinkwrapFile.environmentIntegrity
+    ) {
+      return 'outdated';
     }
-    return false;
+    return missing ? 'missing' : 'current';
   }
 
   #isFilteredLockfileCandidate(options: IInstallManagerOptions): boolean {

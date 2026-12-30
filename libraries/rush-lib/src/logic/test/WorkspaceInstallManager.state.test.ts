@@ -1054,6 +1054,61 @@ describe('WorkspaceInstallManager install state', () => {
       );
     });
 
+    it('restores a missing configuration package that the pnpmfile does not use', async () => {
+      const { config, subspace, configDependencyFolder, installConfigDependencyAsync } =
+        await prepareConfigHookAsync('12.24.0');
+      await FileSystem.writeFileAsync(
+        subspace.getPnpmfilePath(),
+        'exports.hooks = { readPackage: pkg => pkg };'
+      );
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockImplementation(installConfigDependencyAsync);
+      const runInstallAsync = (checkOnly: boolean = false): Promise<void> =>
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          checkOnly
+        }).doInstallAsync();
+      await runInstallAsync();
+      await runInstallAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+
+      await FileSystem.deleteFolderAsync(configDependencyFolder);
+      await runInstallAsync(true);
+      expect(install).toHaveBeenCalledTimes(1);
+      await runInstallAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(await FileSystem.existsAsync(`${configDependencyFolder}/package.json`)).toBe(true);
+    });
+
+    it('runs the hook with the platform environment semantics that PNPM uses', async () => {
+      const { config, subspace, configDependencyFolder, installConfigDependencyAsync } =
+        await prepareConfigHookAsync('12.24.0');
+      // Windows environment variable names are case-insensitive, also for the hook that PNPM runs.
+      const installHookAsync = async (): Promise<void> => {
+        await installConfigDependencyAsync();
+        await FileSystem.writeFileAsync(
+          `${configDependencyFolder}/index.js`,
+          `exports.readPackage = pkg => {
+  if (process.env.config_hook_case !== (process.platform === 'win32' ? '1' : undefined)) {
+    throw new Error('unexpected env case');
+  }
+  return pkg;
+};`
+        );
+      };
+      await installHookAsync();
+      process.env.CONFIG_HOOK_CASE = '1';
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockImplementation(installHookAsync);
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
+    });
+
     it.each([
       ["require('./missing-helper');", 'missing-helper'],
       ["exports.hooks = { async readPackage() { throw new Error('broken hook'); } };", 'broken hook']
