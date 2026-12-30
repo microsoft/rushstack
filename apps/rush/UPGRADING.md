@@ -179,6 +179,12 @@ building again in these cases. Builds check the link flag for each selected subs
 subspace, run `rush install --subspace <name>`. If Rush was interrupted or could not restore the files,
 run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
 
+A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
+If PNPM has not installed that dependency yet, or has installed a version that doesn't match, Rush checks how the
+hooks change the projects after PNPM installs it, but before accepting the installation. In this case,
+`rush update` saves the lockfile that PNPM resolves using the installed hooks, and `rush install --check-only`
+fails until `rush install` installs the configuration dependencies.
+
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
 resolution-only run, replaces older flags with a clean install, even if no variants are currently

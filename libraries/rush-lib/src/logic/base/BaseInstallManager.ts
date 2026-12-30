@@ -498,6 +498,35 @@ export abstract class BaseInstallManager {
 
   protected abstract postInstallAsync(subspace: Subspace): Promise<void>;
 
+  /** Reports why the shrinkwrap file does not match the workspace. */
+  protected reportShrinkwrapWarnings(shrinkwrapWarnings: readonly string[]): void {
+    if (shrinkwrapWarnings.length > 0) {
+      const terminal: ITerminal = this._terminal;
+      terminal.writeLine();
+      terminal.writeLine(
+        Colorize.yellow(
+          PrintUtilities.wrapWords(
+            `The ${this.rushConfiguration.shrinkwrapFilePhrase} contains the following issues:`
+          )
+        )
+      );
+
+      for (const shrinkwrapWarning of shrinkwrapWarnings) {
+        terminal.writeLine(Colorize.yellow('  ' + shrinkwrapWarning));
+      }
+
+      terminal.writeLine();
+    }
+  }
+
+  protected reportOutdatedShrinkwrap(recommendFullUpdate: boolean | undefined): void {
+    const command: string = recommendFullUpdate ? 'rush update --full' : 'rush update';
+    this._terminal.writeErrorLine();
+    this._terminal.writeErrorLine(
+      `The ${this.rushConfiguration.shrinkwrapFilePhrase} is out of date. You need to run "${command}".`
+    );
+  }
+
   protected async canSkipInstallAsync(
     lastModifiedDate: Date,
     subspace: Subspace,
@@ -775,32 +804,12 @@ export abstract class BaseInstallManager {
     const { shrinkwrapWarnings, validation } = preparation;
     const shrinkwrapIsUpToDate: boolean = preparation.shrinkwrapIsUpToDate && !this.options.recheckShrinkwrap;
 
-    // Write out the reported warnings
-    if (shrinkwrapWarnings.length > 0) {
-      terminal.writeLine();
-      terminal.writeLine(
-        Colorize.yellow(
-          PrintUtilities.wrapWords(
-            `The ${this.rushConfiguration.shrinkwrapFilePhrase} contains the following issues:`
-          )
-        )
-      );
-
-      for (const shrinkwrapWarning of shrinkwrapWarnings) {
-        terminal.writeLine(Colorize.yellow('  ' + shrinkwrapWarning));
-      }
-
-      terminal.writeLine();
-    }
+    this.reportShrinkwrapWarnings(shrinkwrapWarnings);
 
     let hasErrors: boolean = false;
     // Force update if the shrinkwrap is out of date
     if (!shrinkwrapIsUpToDate && !allowShrinkwrapUpdates) {
-      const command: string = preparation.recommendFullUpdate ? 'rush update --full' : 'rush update';
-      terminal.writeErrorLine();
-      terminal.writeErrorLine(
-        `The ${this.rushConfiguration.shrinkwrapFilePhrase} is out of date. You need to run "${command}".`
-      );
+      this.reportOutdatedShrinkwrap(preparation.recommendFullUpdate);
       hasErrors = true;
     }
 
