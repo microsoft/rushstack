@@ -159,7 +159,7 @@ export class PnpmVersionBumpReconciler {
           );
         }
       }
-      const native: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+      const native: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
         lockfileContents
       ) as IPnpmNativeLockfile;
       const majorVersion: number = Math.floor(Number(native.lockfileVersion));

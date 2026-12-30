@@ -1,10 +1,16 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import type { DumpOptions, LoadOptions } from 'js-yaml';
+
 import { Objects } from '@rushstack/node-core-library';
 
 import { PNPM_SHRINKWRAP_YAML_FORMAT } from './PnpmYamlCommon';
-import { PnpmYamlUtilities } from './PnpmYamlUtilities';
+
+export interface IPnpmYamlCodec {
+  parse(contents: string, options?: LoadOptions): unknown;
+  serialize(value: unknown, options?: DumpOptions): string;
+}
 
 interface IYamlNode {
   start: number;
@@ -59,9 +65,9 @@ export class PnpmLockfileEditor {
   readonly #contents: string;
   readonly #root: IYamlNode;
   readonly #edits: Map<number, IScalarEdit> = new Map();
-  readonly #yaml: PnpmYamlUtilities;
+  readonly #yaml: IPnpmYamlCodec;
 
-  private constructor(contents: string, yaml: PnpmYamlUtilities) {
+  private constructor(contents: string, yaml: IPnpmYamlCodec) {
     this.#yaml = yaml;
     this.#contents = contents;
     // js-yaml excludes an initial BOM from its listener positions.
@@ -101,7 +107,19 @@ export class PnpmLockfileEditor {
   }
 
   public static async createAsync(contents: string): Promise<PnpmLockfileEditor> {
-    return new PnpmLockfileEditor(contents, await PnpmYamlUtilities.createAsync());
+    return new PnpmLockfileEditor(contents, await PnpmLockfileEditor.loadYamlAsync());
+  }
+
+  /**
+   * Loads the shared codec for native edits and normalized lockfile hashing.
+   */
+  public static async loadYamlAsync(): Promise<IPnpmYamlCodec> {
+    const yaml: typeof import('js-yaml') = await import('js-yaml');
+    return {
+      parse: (contents: string, options?: LoadOptions): unknown => yaml.load(contents, options),
+      serialize: (value: unknown, options: DumpOptions = PNPM_SHRINKWRAP_YAML_FORMAT): string =>
+        yaml.dump(value, options)
+    };
   }
 
   /**

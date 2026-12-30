@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { FileSystem, JsonFile, type IPackageJson } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../../../api/RushConfiguration';
-import { PnpmYamlUtilities } from '../PnpmYamlUtilities';
+import { PnpmLockfileEditor } from '../PnpmLockfileEditor';
 
 export interface IVersionBumpFixture {
   folder: string;
@@ -150,7 +150,7 @@ export async function createVersionBumpFixture(
   ] as const) {
     FileSystem.writeFile(
       path.join(folder, 'common/config/subspaces', name, 'pnpm-lock.yaml'),
-      (await PnpmYamlUtilities.createAsync()).serialize(data),
+      (await PnpmLockfileEditor.loadYamlAsync()).serialize(data),
       { ensureFolderExists: true }
     );
   }
