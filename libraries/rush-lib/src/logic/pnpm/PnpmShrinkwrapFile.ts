@@ -29,7 +29,7 @@ import { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier } from '../DependencySpecifier';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { IShrinkwrapFilePolicyValidatorOptions } from '../policy/ShrinkwrapFilePolicy';
-import { PnpmYamlUtilities } from './PnpmYamlUtilities';
+import { PnpmLockfileEditor, type IPnpmYamlCodec } from './PnpmLockfileEditor';
 import { RushConstants } from '../RushConstants';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
 import { DependencyType, type PackageJsonDependency, PackageJsonEditor } from '../../api/PackageJsonEditor';
@@ -326,13 +326,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   readonly #shrinkwrapJson: IPnpmShrinkwrapYaml;
   readonly #integrities: Map<string, Map<string, string>>;
   #pnpmfileConfiguration: PnpmfileConfiguration | undefined;
-  readonly #yaml: PnpmYamlUtilities;
+  readonly #yaml: IPnpmYamlCodec;
 
   private constructor(
     shrinkwrapJson: IPnpmShrinkwrapYaml,
     hash: string,
     subspaceHasNoProjects: boolean,
-    yaml: PnpmYamlUtilities
+    yaml: IPnpmYamlCodec
   ) {
     super();
     this.hash = hash;
@@ -426,7 +426,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     options: ILoadFromStringOptions
   ): Promise<PnpmShrinkwrapFile> {
     const hash: string = crypto.createHash('sha-256').update(shrinkwrapContent, 'utf8').digest('hex');
-    const yaml: PnpmYamlUtilities = await PnpmYamlUtilities.createAsync();
+    const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
     const cached: PnpmShrinkwrapFile | undefined = cacheByLockfileHash.get(hash);
     if (cached) {
       return cached;
