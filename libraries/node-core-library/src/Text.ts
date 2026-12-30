@@ -84,7 +84,8 @@ function* readLinesFromChunk(
   if (!chunk) {
     return;
   }
-  let text: string = typeof chunk === 'string' ? chunk : state.decoder.write(chunk);
+  // The incomplete character of an earlier Buffer comes before the text of a string chunk
+  let text: string = typeof chunk === 'string' ? state.decoder.end() + chunk : state.decoder.write(chunk);
   if (!text) {
     return;
   }
