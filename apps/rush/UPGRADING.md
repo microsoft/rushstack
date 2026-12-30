@@ -217,6 +217,8 @@ selects another PNPM version, which can save changes where Rush does not read th
 The `upgrade` alias syncs catalog changes back to `pnpm-config.json`
 just like `update` and `up`. Rush applies only the entries PNPM changed on top of the current
 `pnpm-config.json`, preserving unrelated edits, including edits saved while PNPM was running.
+If such an edit changed or removed an entry that PNPM also changed, Rush stops without saving the catalogs;
+run `rush update`, then run the command again.
 Help and version requests do not copy stale patch, approval or catalog settings back to the configuration.
 
 If a catalog update, patch or build approval fails to save, fix the error and retry the same command.
@@ -271,7 +273,11 @@ fails and when retrying or installing after an interruption. On PNPM 10 and olde
 override the change; change the mapping there and run `rush update` instead.
 
 Rush does not move or delete PNPM's patch edit
-folders: clean installs keep `node_modules/.pnpm_patches` in the subspace's temp folder. PNPM 10
+folders: clean installs and `rush purge` keep `node_modules/.pnpm_patches` in the subspace's temp folder.
+Purging stops instead if the edits, or Rush's records of lockfiles that a patch change has not been applied
+to, are reachable only through a symbolic link or junction in the Rush temp folder, which purging would
+remove. Move the edits outside the temp folder, or run `rush update` for the recorded lockfiles, then
+purge again. PNPM 10
 leaves the edit folder occupied even after `patch-commit`. To avoid blocking a future `patch`,
 `rush-pnpm patch-remove` refuses to remove a patch while a matching default edit folder is nonempty.
 This also applies to version ranges, package-wide patches and the folders that PNPM names after
@@ -283,7 +289,8 @@ Move the reported folder outside the Rush temp folder to keep your edits, then r
 
 On PNPM 9 and newer, `rush install --check-only` compares each selected lockfile's patch hashes with
 the configured patches, including in a fresh checkout. For PNPM 9 and 10 this includes patch mappings
-from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. On PNPM 12, if `include` in
+from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. It skips this comparison on PNPM 12 while
+the `PNPM_CONFIG_PATCHED_DEPENDENCIES` environment variable replaces the configured patches. On PNPM 12, if `include` in
 `pnpmWorkspaceSettings` can supply `patchedDependencies`, Rush cannot check those patches and instead
 refreshes the lockfile after a patch command. Run `rush update` for each affected variant.
 If the follow-up install fails, retry the patch commit or run `rush update`. The retry compares your
