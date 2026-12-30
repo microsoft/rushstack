@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Keep `rush publish` previews read-only. Require `--apply --publish` when publishing pending change files, instead of silently skipping publication; use `--include-all --publish` for versions already prepared on disk.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

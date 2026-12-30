@@ -20,7 +20,7 @@ describe(ChangeManager.name, () => {
   it('can apply changes to the package.json files in the dictionary', async () => {
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/multipleChanges`;
     await changeManager.loadAsync();
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('2.0.0');
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.1');
@@ -36,7 +36,7 @@ describe(ChangeManager.name, () => {
   it('can update explicit version dependency', async () => {
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/explicitVersionChange`;
     await changeManager.loadAsync();
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('c')!.packageJson.version).toEqual('1.0.1');
     expect(changeManager.allPackages.get('d')!.packageJson.version).toEqual('1.0.1');
@@ -46,7 +46,7 @@ describe(ChangeManager.name, () => {
   it('can update a project using lockStepVersion policy with no nextBump from changefiles', async () => {
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/lockstepWithoutNextBump`;
     await changeManager.loadAsync();
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     const policy: LockStepVersionPolicy = rushConfiguration.versionPolicyConfiguration.getVersionPolicy(
       'lockStepWithoutNextBump'
@@ -60,7 +60,7 @@ describe(ChangeManager.name, () => {
   it('can update explicit cyclic dependency', async () => {
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/cyclicDepsExplicit`;
     await changeManager.loadAsync();
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('cyclic-dep-explicit-1')!.packageJson.version).toEqual('2.0.0');
     expect(
@@ -82,7 +82,7 @@ describe(ChangeManager.name, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/rootPatchChange`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('1.0.1-' + prereleaseName);
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.1-' + prereleaseName);
@@ -102,7 +102,7 @@ describe(ChangeManager.name, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/explicitVersionChange`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('1.0.0');
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.0');
@@ -120,7 +120,7 @@ describe(ChangeManager.name, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/cyclicDeps`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('cyclic-dep-1')!.packageJson.version).toEqual(
       '2.0.0-' + prereleaseName
@@ -142,7 +142,7 @@ describe(ChangeManager.name, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/rootPatchChange`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('1.0.0-' + suffix);
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.0-' + suffix);
@@ -158,7 +158,7 @@ describe(ChangeManager.name, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/explicitVersionChange`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('1.0.0');
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.0');
@@ -174,7 +174,7 @@ describe(ChangeManager.name, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/cyclicDeps`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('cyclic-dep-1')!.packageJson.version).toEqual('1.0.0-' + suffix);
     expect(changeManager.allPackages.get('cyclic-dep-1')!.packageJson.dependencies!['cyclic-dep-2']).toEqual(
@@ -202,7 +202,7 @@ describe(`${ChangeManager.name} (workspace)`, () => {
   it('can apply changes to the package.json files in the dictionary', async () => {
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/multipleChanges`;
     await changeManager.loadAsync();
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('2.0.0');
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.1');
@@ -226,7 +226,7 @@ describe(`${ChangeManager.name} (workspace)`, () => {
   it('can update explicit version dependency', async () => {
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/explicitVersionChange`;
     await changeManager.loadAsync();
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('c')!.packageJson.version).toEqual('1.0.1');
     expect(changeManager.allPackages.get('d')!.packageJson.version).toEqual('1.0.1');
@@ -236,7 +236,7 @@ describe(`${ChangeManager.name} (workspace)`, () => {
   it('can update explicit cyclic dependency', async () => {
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/cyclicDepsExplicit`;
     await changeManager.loadAsync();
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('cyclic-dep-explicit-1')!.packageJson.version).toEqual('2.0.0');
     expect(
@@ -258,7 +258,7 @@ describe(`${ChangeManager.name} (workspace)`, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/rootPatchChange`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('1.0.1-' + prereleaseName);
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.1-' + prereleaseName);
@@ -278,7 +278,7 @@ describe(`${ChangeManager.name} (workspace)`, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/explicitVersionChange`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('1.0.0');
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.0');
@@ -298,7 +298,7 @@ describe(`${ChangeManager.name} (workspace)`, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/cyclicDeps`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('cyclic-dep-1')!.packageJson.version).toEqual(
       '2.0.0-' + prereleaseName
@@ -320,7 +320,7 @@ describe(`${ChangeManager.name} (workspace)`, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/rootPatchChange`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('1.0.0-' + suffix);
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.0-' + suffix);
@@ -340,7 +340,7 @@ describe(`${ChangeManager.name} (workspace)`, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/explicitVersionChange`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('a')!.packageJson.version).toEqual('1.0.0');
     expect(changeManager.allPackages.get('b')!.packageJson.version).toEqual('1.0.0');
@@ -360,7 +360,7 @@ describe(`${ChangeManager.name} (workspace)`, () => {
 
     (rushConfiguration as { changesFolder: string }).changesFolder = `${__dirname}/cyclicDeps`;
     await changeManager.loadAsync(prereleaseToken);
-    changeManager.apply(false);
+    await changeManager.applyAsync(false);
 
     expect(changeManager.allPackages.get('cyclic-dep-1')!.packageJson.version).toEqual('1.0.0-' + suffix);
     expect(changeManager.allPackages.get('cyclic-dep-1')!.packageJson.dependencies!['cyclic-dep-2']).toEqual(
