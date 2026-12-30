@@ -1,0 +1,1 @@
+Original static asset fixture.

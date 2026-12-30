@@ -1,7 +1,220 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { hasChanges } from '../StaticAssetTypingsGenerator';
+import * as path from 'node:path';
+
+import type { GlobFn, IHeftTaskSession, IWatchedFileState, WatchGlobFn } from '@rushstack/heft';
+import { MockScopedLogger } from '@rushstack/heft/lib/pluginFramework/logging/MockScopedLogger';
+import { FileSystem, Path } from '@rushstack/node-core-library';
+import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
+
+import {
+  createTypingsGeneratorAsync,
+  hasChanges,
+  type IRunGeneratorOptions,
+  type IStaticAssetTypingsGenerator
+} from '../StaticAssetTypingsGenerator';
+
+const PROJECT_FOLDER: string = Path.convertToSlashes(path.resolve(__dirname, '../..'));
+const OUTPUT_RELATIVE_FOLDER: string = 'temp/static-asset-incremental-tests';
+const OUTPUT_FOLDER: string = `${PROJECT_FOLDER}/${OUTPUT_RELATIVE_FOLDER}`;
+const INPUT: string = 'nested/original.txt';
+const RENAMED: string = 'nested/renamed.txt';
+
+describe('Static asset incremental generation', () => {
+  let globAsync: jest.MockedFunction<GlobFn>;
+  let watchGlobAsync: jest.MockedFunction<WatchGlobFn>;
+  let emit: jest.Mock;
+  let version: string;
+
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(OUTPUT_FOLDER);
+    globAsync = jest.fn<ReturnType<GlobFn>, Parameters<GlobFn>>(async () => [INPUT]);
+    watchGlobAsync = jest.fn<ReturnType<WatchGlobFn>, Parameters<WatchGlobFn>>(
+      async () => new Map([[INPUT, { changed: true }]])
+    );
+    version = 'v1';
+    emit = jest.fn(async (filePath: string, relativePath: string, oldVersion: string | undefined) => {
+      if (oldVersion === version) {
+        return undefined;
+      }
+
+      for (const folder of ['cjs', 'esm']) {
+        await FileSystem.writeFileAsync(`${OUTPUT_FOLDER}/${folder}/${relativePath}.js`, version, {
+          ensureFolderExists: true
+        });
+      }
+
+      return version;
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(OUTPUT_FOLDER);
+  });
+
+  function runOptions(watch: boolean = true): IRunGeneratorOptions {
+    return {
+      abortSignal: new AbortController().signal,
+      globAsync,
+      watchGlobAsync: watch ? watchGlobAsync : undefined
+    };
+  }
+
+  async function createGeneratorAsync(): Promise<IStaticAssetTypingsGenerator> {
+    const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
+    const taskSession: Pick<IHeftTaskSession, 'logger' | 'tempFolderPath'> = {
+      logger: new MockScopedLogger(terminal),
+      tempFolderPath: `${OUTPUT_FOLDER}/task`
+    };
+    const generator: IStaticAssetTypingsGenerator | false = await createTypingsGeneratorAsync(
+      taskSession as IHeftTaskSession,
+      {
+        slashNormalizedBuildFolderPath: PROJECT_FOLDER,
+        tryGetConfigAsync: async () => ({
+          fileExtensions: ['.txt'],
+          sourceFolderPath: 'src/test/fixtures/static-assets',
+          generatedTsFolders: [`${OUTPUT_RELATIVE_FOLDER}/primary`, `${OUTPUT_RELATIVE_FOLDER}/secondary`]
+        }),
+        getAdditionalOutputFiles: (input) =>
+          ['cjs', 'esm'].map((folder) => `${OUTPUT_FOLDER}/${folder}/${input}.js`),
+        getVersionAndEmitOutputFilesAsync: emit
+      }
+    );
+    if (generator === false) {
+      throw new Error('Expected the configured static asset generator');
+    }
+
+    return generator;
+  }
+
+  function outputFiles(input: string): string[] {
+    return [
+      ...['primary', 'secondary'].map((folder) => `${OUTPUT_FOLDER}/${folder}/${input}.d.ts`),
+      ...['cjs', 'esm'].map((folder) => `${OUTPUT_FOLDER}/${folder}/${input}.js`)
+    ];
+  }
+
+  async function snapshotAsync(files: readonly string[]): Promise<unknown[]> {
+    return await Promise.all(
+      files.map(async (file) => [
+        file,
+        await FileSystem.readFileAsync(file),
+        (await FileSystem.getStatisticsAsync(file)).mtimeMs
+      ])
+    );
+  }
+
+  function setSnapshot(inputs: readonly string[], changed: boolean = false): void {
+    const snapshot: Map<string, IWatchedFileState> = new Map(inputs.map((input) => [input, { changed }]));
+    watchGlobAsync.mockResolvedValue(snapshot);
+  }
+
+  it('preserves unchanged outputs and content-version caching', async () => {
+    const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+    await generator.runIncrementalAsync(runOptions());
+    const files: string[] = outputFiles(INPUT);
+    const before: unknown[] = await snapshotAsync(files);
+    const write: jest.SpyInstance = jest.spyOn(FileSystem, 'writeFileAsync');
+    emit.mockClear();
+    setSnapshot([INPUT]);
+    await generator.runIncrementalAsync(runOptions());
+    expect(emit).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    await expect(snapshotAsync(files)).resolves.toEqual(before);
+
+    version = 'v2';
+    setSnapshot([INPUT], true);
+    await generator.runIncrementalAsync(runOptions());
+    expect(emit).toHaveBeenCalledTimes(1);
+    await expect(snapshotAsync(files.slice(0, 2))).resolves.toEqual(before.slice(0, 2));
+    await expect(FileSystem.readFileAsync(files[2])).resolves.toBe('v2');
+  });
+
+  it('cleans a rename and tracks a new input even without a changed flag', async () => {
+    const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+    await generator.runIncrementalAsync(runOptions());
+    setSnapshot([RENAMED]);
+    await generator.runIncrementalAsync(runOptions());
+    for (const file of outputFiles(INPUT)) {
+      await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
+    }
+
+    for (const file of outputFiles(RENAMED)) {
+      await expect(FileSystem.existsAsync(file)).resolves.toBe(true);
+    }
+  });
+
+  it('removes the last tracked input without touching another generator or rescanning', async () => {
+    const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+    await generator.runIncrementalAsync(runOptions());
+    const unrelated: string = `${OUTPUT_FOLDER}/primary/another-generator.d.ts`;
+    await FileSystem.writeFileAsync(unrelated, 'preserved');
+    emit.mockClear();
+    setSnapshot([]);
+    await generator.runIncrementalAsync(runOptions());
+    for (const file of outputFiles(INPUT)) {
+      await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
+    }
+
+    expect(emit).not.toHaveBeenCalled();
+    expect(globAsync).not.toHaveBeenCalled();
+    await expect(FileSystem.readFileAsync(unrelated)).resolves.toBe('preserved');
+    await expect(FileSystem.readFileAsync(`${OUTPUT_FOLDER}/task/static-assets.json`)).resolves.not.toContain(
+      INPUT
+    );
+  });
+
+  it('cleans cached removed inputs after restarting and regenerates them if re-added', async () => {
+    await (await createGeneratorAsync()).runIncrementalAsync(runOptions());
+    setSnapshot([]);
+    const restarted: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+    await restarted.runIncrementalAsync(runOptions());
+    for (const file of outputFiles(INPUT)) {
+      await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
+    }
+
+    setSnapshot([INPUT]);
+    await restarted.runIncrementalAsync(runOptions());
+    for (const file of outputFiles(INPUT)) {
+      await expect(FileSystem.existsAsync(file)).resolves.toBe(true);
+    }
+  });
+
+  it('uses the regular-build snapshot to clean removed inputs without a fallback full scan', async () => {
+    const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+    await generator.runIncrementalAsync(runOptions(false));
+    globAsync.mockResolvedValue([]);
+    emit.mockClear();
+    await generator.runIncrementalAsync(runOptions(false));
+    for (const file of outputFiles(INPUT)) {
+      await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
+    }
+
+    expect(emit).not.toHaveBeenCalled();
+    expect(watchGlobAsync).not.toHaveBeenCalled();
+  });
+
+  it('retains removal history after a deletion failure so the next run retries it', async () => {
+    const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+    await generator.runIncrementalAsync(runOptions());
+    const cache: string = await FileSystem.readFileAsync(`${OUTPUT_FOLDER}/task/static-assets.json`);
+    setSnapshot([]);
+    const failure: Error = new Error('Deletion denied');
+    const remove: jest.SpyInstance = jest.spyOn(FileSystem, 'deleteFileAsync').mockRejectedValue(failure);
+    await expect(generator.runIncrementalAsync(runOptions())).rejects.toBe(failure);
+    await expect(FileSystem.readFileAsync(`${OUTPUT_FOLDER}/task/static-assets.json`)).resolves.toBe(cache);
+    remove.mockRestore();
+    await generator.runIncrementalAsync(runOptions());
+    for (const file of outputFiles(INPUT)) {
+      await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
+    }
+  });
+});
 
 describe('hasChanges', () => {
   it('returns false for two empty maps', () => {

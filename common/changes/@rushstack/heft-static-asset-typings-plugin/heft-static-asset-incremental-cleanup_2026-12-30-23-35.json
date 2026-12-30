@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/heft-static-asset-typings-plugin",
+      "comment": "Use explicit typings batches and remove tracked declarations and JavaScript outputs when static assets are renamed or deleted, including deletion of the last input and removals between builds.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/heft-static-asset-typings-plugin"
+}

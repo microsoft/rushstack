@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 
 import type {
   HeftConfiguration,
+  IGlobOptions,
   IHeftTaskRunHookOptions,
   IHeftTaskRunIncrementalHookOptions,
   IHeftTaskSession,
@@ -243,34 +244,49 @@ async function runTypingsGeneratorIncrementalAsync(
 
   const originalFileVersions: ReadonlyMap<string, string> = new Map(fileVersions);
 
-  // If we have the incremental options, use them to determine which files to process.
-  // Otherwise, process all files. The typings generator also provides the file paths
-  // as relative paths from the sourceFolderPath.
-  let changedRelativeFilePaths: string[] | undefined;
-  const { watchGlobAsync } = heftRunOptions as IHeftTaskRunIncrementalHookOptions;
+  const globOptions: IGlobOptions = {
+    cwd: typingsGenerator.sourceFolderPath,
+    ignore: Array.from(typingsGenerator.ignoredFileGlobs),
+    absolute: false
+  };
+  let changedRelativeFilePaths: string[];
+  let currentRelativeFilePaths: ReadonlySet<string>;
+  const { globAsync, watchGlobAsync } = heftRunOptions;
   if (watchGlobAsync) {
     changedRelativeFilePaths = [];
     const relativeFilePaths: Map<string, IWatchedFileState> = await watchGlobAsync(
       typingsGenerator.inputFileGlob,
-      {
-        cwd: typingsGenerator.sourceFolderPath,
-        ignore: Array.from(typingsGenerator.ignoredFileGlobs),
-        absolute: false
-      }
+      globOptions
     );
+    currentRelativeFilePaths = new Set(relativeFilePaths.keys());
     for (const [relativeFilePath, { changed }] of relativeFilePaths) {
-      if (changed) {
+      if (changed || !fileVersions.has(relativeFilePath)) {
         changedRelativeFilePaths.push(relativeFilePath);
       }
     }
+  } else {
+    changedRelativeFilePaths = await globAsync(typingsGenerator.inputFileGlob, globOptions);
+    currentRelativeFilePaths = new Set(changedRelativeFilePaths);
+  }
 
-    if (changedRelativeFilePaths.length === 0) {
-      return;
+  const deletedRelativeFilePaths: string[] = [];
+  for (const relativeFilePath of fileVersions.keys()) {
+    if (!currentRelativeFilePaths.has(relativeFilePath)) {
+      deletedRelativeFilePaths.push(relativeFilePath);
     }
   }
 
+  if (changedRelativeFilePaths.length === 0 && deletedRelativeFilePaths.length === 0) {
+    return;
+  }
+
   terminal.writeLine('Processing static assets...');
-  await typingsGenerator.generateTypingsAsync(changedRelativeFilePaths);
+  await typingsGenerator.deleteTypingsAsync(deletedRelativeFilePaths);
+  for (const relativeFilePath of deletedRelativeFilePaths) {
+    fileVersions.delete(relativeFilePath);
+  }
+
+  await typingsGenerator.generateTypingsForFilesAsync(changedRelativeFilePaths);
 
   if (hasChanges(fileVersions, originalFileVersions)) {
     const fileVersionsArray: [string, string][] = Array.from(fileVersions);
