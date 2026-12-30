@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 
 import { getRepoRoot } from '@rushstack/package-deps-hash';
+import { getCleanGitEnvironment } from '@rushstack/package-deps-hash/lib/getRepoState';
 import { Executable } from '@rushstack/node-core-library';
 
 import { PublishUtilities } from './PublishUtilities';
@@ -15,6 +16,11 @@ import type { RushConfiguration } from '../api/RushConfiguration';
 import { ChangelogGenerator } from './ChangelogGenerator';
 
 const DUMMY_BRANCH_NAME: string = '-branch-name-';
+
+function normalizeVersionPath(filePath: string): string {
+  const normalized: string = path.resolve(filePath);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
 
 export interface IGeneratedVersionChanges {
   gitRoot: string;
@@ -45,17 +51,19 @@ export class PublishGit {
         managed.add(filePath);
       }
     }
+
     for (const subspace of configuration.subspaces) {
       managed.add(subspace.getCommittedShrinkwrapFilePath(variant));
       managed.add(subspace.getRepoStateFilePath());
     }
     const configFolders: string[] = [
-      path.resolve(configuration.commonRushConfigFolder) + path.sep,
-      ...[...configuration.subspaces].map(
-        (subspace) => path.resolve(subspace.getSubspaceConfigFolderPath()) + path.sep
-      )
+      normalizeVersionPath(configuration.commonRushConfigFolder) + path.sep,
+      ...[...configuration.subspaces].flatMap((subspace) => [
+        normalizeVersionPath(subspace.getSubspaceConfigFolderPath()) + path.sep,
+        normalizeVersionPath(subspace.getSubspacePnpmPatchesFolderPath()) + path.sep
+      ])
     ];
-    const normalizedManaged: Set<string> = new Set([...managed].map((filePath) => path.resolve(filePath)));
+    const normalizedManaged: Set<string> = new Set([...managed].map(normalizeVersionPath));
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
     for (const entry of await git.getGitStatusAsync(true)) {
       const filePath: string = entry.path;
@@ -65,11 +73,11 @@ export class PublishGit {
             'Commit or unstage those changes before using --target-branch.'
         );
       }
-      const absolute: string = path.resolve(gitRoot, filePath);
+      const absolute: string = normalizeVersionPath(path.resolve(gitRoot, filePath));
       if (
         normalizedManaged.has(absolute) ||
         configFolders.some((folder) => absolute.startsWith(folder)) ||
-        absolute.startsWith(path.resolve(configuration.changesFolder) + path.sep)
+        absolute.startsWith(normalizeVersionPath(configuration.changesFolder) + path.sep)
       ) {
         throw new Error(
           `Cannot automatically commit version changes with pre-existing edits to "${filePath}". ` +
@@ -86,14 +94,14 @@ export class PublishGit {
     changelogCommitFiles?: ReadonlySet<string>
   ): Promise<IGeneratedVersionChanges> {
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
-    const normalizedFiles: Set<string> = new Set([...updatedFiles].map((filePath) => path.resolve(filePath)));
+    const normalizedFiles: Set<string> = new Set([...updatedFiles].map(normalizeVersionPath));
     const normalizedChangelogs: Set<string> = new Set(
-      [...(changelogCommitFiles ?? [])].map((filePath) => path.resolve(filePath))
+      [...(changelogCommitFiles ?? [])].map(normalizeVersionPath)
     );
     const packageChanges: string[] = [];
     const changelogChanges: string[] = [];
     for (const filePath of await git.getUncommittedChangesAsync(true)) {
-      const absolute: string = path.resolve(gitRoot, filePath);
+      const absolute: string = normalizeVersionPath(path.resolve(gitRoot, filePath));
       if (normalizedFiles.has(absolute)) {
         (normalizedChangelogs.has(absolute) ? changelogChanges : packageChanges).push(filePath);
       }
@@ -207,6 +215,7 @@ export class PublishGit {
     if (this.#targetBranch) {
       const child: ChildProcess = Executable.spawn(this.#gitPath, args, {
         currentWorkingDirectory: gitRoot,
+        environment: getCleanGitEnvironment(),
         stdio: 'inherit'
       });
       await Executable.waitForExitAsync(child, {

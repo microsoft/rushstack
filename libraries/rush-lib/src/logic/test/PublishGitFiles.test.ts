@@ -6,12 +6,13 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { Executable } from '@rushstack/node-core-library';
+import { Executable, type IExecutableSpawnOptions } from '@rushstack/node-core-library';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import { ChangelogGenerator } from '../ChangelogGenerator';
 import { Git } from '../Git';
 import { PublishGit, type IGeneratedVersionChanges } from '../PublishGit';
+import { Utilities, type IExecuteCommandOptions } from '../../utilities/Utilities';
 
 describe('Generated version files', () => {
   let root: string;
@@ -166,6 +167,7 @@ describe('Generated version files', () => {
       subspaces: [
         {
           getSubspaceConfigFolderPath: () => configFolder,
+          getSubspacePnpmPatchesFolderPath: () => path.join(configFolder, 'pnpm-patches'),
           getCommittedShrinkwrapFilePath: () => path.join(configFolder, 'pnpm-lock.yaml'),
           getRepoStateFilePath: () => path.join(configFolder, 'repo-state.json')
         }
@@ -175,6 +177,105 @@ describe('Generated version files', () => {
     await expect(
       PublishGit.assertCleanVersionInputsAsync(new Git(splitConfiguration), splitConfiguration)
     ).rejects.toThrow('pre-existing edits');
+  });
+
+  it.each([false, true])('guards PNPM patch files (subspaces=%s)', async (subspaces) => {
+    const configFolder: string = subspaces
+      ? path.join(configuration.rushJsonFolder, 'common/config/subspaces/default')
+      : configuration.commonRushConfigFolder;
+    const patchesFolder: string = subspaces
+      ? path.join(configFolder, 'pnpm-patches')
+      : path.join(configuration.rushJsonFolder, 'common/pnpm-patches');
+    await fs.mkdir(patchesFolder, { recursive: true });
+    await fs.writeFile(path.join(patchesFolder, 'external.patch'), 'modified patch\n');
+    const patchConfiguration: RushConfiguration = {
+      ...configuration,
+      subspaces: [
+        {
+          getSubspaceConfigFolderPath: () => configFolder,
+          getSubspacePnpmPatchesFolderPath: () => patchesFolder,
+          getCommittedShrinkwrapFilePath: () => path.join(configFolder, 'pnpm-lock.yaml'),
+          getRepoStateFilePath: () => path.join(configFolder, 'repo-state.json')
+        }
+      ]
+    } as unknown as RushConfiguration;
+
+    await expect(
+      PublishGit.assertCleanVersionInputsAsync(new Git(patchConfiguration), patchConfiguration)
+    ).rejects.toThrow('pre-existing edits');
+  });
+
+  it('matches Windows path casing without changing Git path spelling', async () => {
+    await fs.writeFile(packagePath, '{"version":"1.0.1"}\n');
+    const configuredPath: string = packagePath.replace(
+      `${path.sep}packages${path.sep}`,
+      `${path.sep}Packages${path.sep}`
+    );
+    const windowsConfiguration: RushConfiguration = {
+      ...configuration,
+      projects: [{ projectFolder: path.dirname(configuredPath) }]
+    } as unknown as RushConfiguration;
+    const platform: PropertyDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const windowsGit: Git = new Git(windowsConfiguration);
+      const changes: IGeneratedVersionChanges = await PublishGit.getGeneratedChangesAsync(
+        windowsGit,
+        windowsConfiguration,
+        new Set([configuredPath])
+      );
+
+      expect(changes.packageChanges).toEqual([path.relative(root, packagePath).split(path.sep).join('/')]);
+      await expect(
+        PublishGit.assertCleanVersionInputsAsync(windowsGit, windowsConfiguration)
+      ).rejects.toThrow('pre-existing edits');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('cleans inherited hook environment for status and staging', async () => {
+    await fs.writeFile(packagePath, '{"version":"1.0.1"}\n');
+    const previousDir: string | undefined = process.env.GIT_DIR;
+    const previousWorkTree: string | undefined = process.env.GIT_WORK_TREE;
+    const capture: jest.SpyInstance = jest.spyOn(Utilities, 'executeCommandAndCaptureOutputAsync');
+    const spawn: jest.SpyInstance = jest.spyOn(Executable, 'spawn');
+    process.env.GIT_DIR = path.join(root, '.git');
+    process.env.GIT_WORK_TREE = root;
+    try {
+      const changes: IGeneratedVersionChanges = await PublishGit.getGeneratedChangesAsync(
+        git,
+        configuration,
+        new Set([packagePath])
+      );
+      await new PublishGit(git, 'main').addFilesAsync(changes.packageChanges, changes.gitRoot);
+
+      expect(changes.packageChanges).toEqual([path.relative(root, packagePath).split(path.sep).join('/')]);
+      const statusOptions: IExecuteCommandOptions = capture.mock.calls.find(
+        ([options]) => options.args[0] === 'status'
+      )![0];
+      expect(statusOptions.keepEnvironment).toBe(true);
+      expect(statusOptions.environment).not.toHaveProperty('GIT_DIR');
+      expect(statusOptions.environment).not.toHaveProperty('GIT_WORK_TREE');
+      const stageOptions: IExecutableSpawnOptions = spawn.mock.calls.find(
+        ([, args]) => args[0] === 'add'
+      )![2];
+      expect(stageOptions.environment).not.toHaveProperty('GIT_DIR');
+      expect(stageOptions.environment).not.toHaveProperty('GIT_WORK_TREE');
+    } finally {
+      if (previousDir === undefined) {
+        delete process.env.GIT_DIR;
+      } else {
+        process.env.GIT_DIR = previousDir;
+      }
+      if (previousWorkTree === undefined) {
+        delete process.env.GIT_WORK_TREE;
+      } else {
+        process.env.GIT_WORK_TREE = previousWorkTree;
+      }
+      capture.mockRestore();
+      spawn.mockRestore();
+    }
   });
 
   it('does not reject unrelated project source files beneath common/config', async () => {

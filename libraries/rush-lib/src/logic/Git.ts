@@ -10,6 +10,7 @@ import { trueCasePathSync } from 'true-case-path';
 import { Executable, AlreadyReportedError, Path, Async } from '@rushstack/node-core-library';
 import { Colorize, type ITerminal } from '@rushstack/terminal';
 import { ensureGitMinimumVersion } from '@rushstack/package-deps-hash';
+import { getCleanGitEnvironment } from '@rushstack/package-deps-hash/lib/getRepoState';
 
 import { Utilities } from '../utilities/Utilities';
 import * as GitEmailPolicy from './policy/GitEmailPolicy';
@@ -644,7 +645,9 @@ export class Git {
       return await Utilities.executeCommandAndCaptureOutputAsync({
         command: gitPath,
         args,
-        workingDirectory
+        workingDirectory,
+        environment: getCleanGitEnvironment(),
+        keepEnvironment: true
       });
     } catch (e) {
       ensureGitMinimumVersion(gitPath);
