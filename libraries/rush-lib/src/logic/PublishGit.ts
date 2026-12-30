@@ -6,7 +6,7 @@ import type { ChildProcess } from 'node:child_process';
 
 import { getRepoRoot } from '@rushstack/package-deps-hash';
 import { getCleanGitEnvironment } from '@rushstack/package-deps-hash/lib/getRepoState';
-import { Executable } from '@rushstack/node-core-library';
+import { Executable, FileConstants, FileSystem } from '@rushstack/node-core-library';
 
 import { PublishUtilities } from './PublishUtilities';
 import { Utilities } from '../utilities/Utilities';
@@ -14,12 +14,49 @@ import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import type { Git } from './Git';
 import type { RushConfiguration } from '../api/RushConfiguration';
 import { ChangelogGenerator } from './ChangelogGenerator';
+import type { IGitStatusEntry } from './GitStatusParser';
 
 const DUMMY_BRANCH_NAME: string = '-branch-name-';
 
 function normalizeVersionPath(filePath: string): string {
-  const normalized: string = path.resolve(filePath);
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  let ancestor: string = path.resolve(filePath);
+  const suffix: string[] = [];
+  // Deleted and newly created paths still need their existing symlinked ancestors resolved.
+  for (;;) {
+    try {
+      const normalized: string = [FileSystem.getRealPath(ancestor), ...suffix].join('/').replace(/\\/g, '/');
+      return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error as Error)) {
+        throw error;
+      }
+
+      const parent: string = path.dirname(ancestor);
+      if (parent === ancestor) {
+        throw error;
+      }
+
+      suffix.unshift(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
+}
+
+function assertNotSubmoduleInput(
+  entry: IGitStatusEntry,
+  absolute: string,
+  ownedFiles: ReadonlySet<string>
+): void {
+  if (
+    'isInSubmodule' in entry &&
+    entry.isInSubmodule &&
+    [...ownedFiles].some((filePath) => filePath.startsWith(`${absolute}/`))
+  ) {
+    throw new Error(
+      `Cannot automatically commit version changes inside Git submodule "${entry.path}". ` +
+        'Commit release changes from the submodule repository instead.'
+    );
+  }
 }
 
 export interface IGeneratedVersionChanges {
@@ -46,7 +83,7 @@ export class PublishGit {
   ): Promise<void> {
     const managed: Set<string> = new Set([configuration.rushJsonFile]);
     for (const project of configuration.projects) {
-      managed.add(path.join(project.projectFolder, 'package.json'));
+      managed.add(`${project.projectFolder}/${FileConstants.PackageJson}`);
       for (const filePath of Object.values(ChangelogGenerator.getChangelogPaths(project.projectFolder))) {
         managed.add(filePath);
       }
@@ -57,27 +94,40 @@ export class PublishGit {
       managed.add(subspace.getRepoStateFilePath());
     }
     const configFolders: string[] = [
-      normalizeVersionPath(configuration.commonRushConfigFolder) + path.sep,
-      ...[...configuration.subspaces].flatMap((subspace) => [
-        normalizeVersionPath(subspace.getSubspaceConfigFolderPath()) + path.sep,
-        normalizeVersionPath(subspace.getSubspacePnpmPatchesFolderPath()) + path.sep
-      ])
+      `${normalizeVersionPath(configuration.commonRushConfigFolder)}/`,
+      ...[...configuration.subspaces].map(
+        (subspace) => `${normalizeVersionPath(subspace.getSubspaceConfigFolderPath())}/`
+      )
     ];
+    const patchFolders: string[] = [...configuration.subspaces].map(
+      (subspace) => `${normalizeVersionPath(subspace.getSubspacePnpmPatchesFolderPath())}/`
+    );
+    const projectFolders: string[] = configuration.projects.map(
+      ({ projectFolder }) => `${normalizeVersionPath(projectFolder)}/`
+    );
     const normalizedManaged: Set<string> = new Set([...managed].map(normalizeVersionPath));
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
     for (const entry of await git.getGitStatusAsync(true)) {
       const filePath: string = entry.path;
+      const absolute: string = normalizeVersionPath(`${gitRoot}/${filePath}`);
+      assertNotSubmoduleInput(entry, absolute, normalizedManaged);
       if ('stagedChangeType' in entry && entry.stagedChangeType !== undefined) {
         throw new Error(
           `Cannot automatically commit version changes with pre-existing staged edits to "${filePath}". ` +
             'Commit or unstage those changes before using --target-branch.'
         );
       }
-      const absolute: string = normalizeVersionPath(path.resolve(gitRoot, filePath));
       if (
         normalizedManaged.has(absolute) ||
-        configFolders.some((folder) => absolute.startsWith(folder)) ||
-        absolute.startsWith(normalizeVersionPath(configuration.changesFolder) + path.sep)
+        configFolders.some(
+          (folder) =>
+            absolute.startsWith(folder) &&
+            !projectFolders.some(
+              (projectFolder) => projectFolder.startsWith(folder) && absolute.startsWith(projectFolder)
+            )
+        ) ||
+        patchFolders.some((folder) => absolute.startsWith(folder)) ||
+        absolute.startsWith(`${normalizeVersionPath(configuration.changesFolder)}/`)
       ) {
         throw new Error(
           `Cannot automatically commit version changes with pre-existing edits to "${filePath}". ` +
@@ -100,8 +150,10 @@ export class PublishGit {
     );
     const packageChanges: string[] = [];
     const changelogChanges: string[] = [];
-    for (const filePath of await git.getUncommittedChangesAsync(true)) {
-      const absolute: string = normalizeVersionPath(path.resolve(gitRoot, filePath));
+    for (const entry of await git.getGitStatusAsync(true)) {
+      const filePath: string = entry.path;
+      const absolute: string = normalizeVersionPath(`${gitRoot}/${filePath}`);
+      assertNotSubmoduleInput(entry, absolute, normalizedFiles);
       if (normalizedFiles.has(absolute)) {
         (normalizedChangelogs.has(absolute) ? changelogChanges : packageChanges).push(filePath);
       }

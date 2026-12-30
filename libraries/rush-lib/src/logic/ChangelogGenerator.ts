@@ -1,8 +1,6 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import * as path from 'node:path';
-
 import * as semver from 'semver';
 
 import { FileSystem, JsonFile, JsonSchema } from '@rushstack/node-core-library';
@@ -36,8 +34,8 @@ export class ChangelogGenerator {
 
   public static getChangelogPaths(projectFolder: string): IChangelogPaths {
     return {
-      jsonFilePath: path.resolve(projectFolder, CHANGELOG_JSON),
-      markdownFilePath: path.resolve(projectFolder, CHANGELOG_MD)
+      jsonFilePath: `${projectFolder}/${CHANGELOG_JSON}`,
+      markdownFilePath: `${projectFolder}/${CHANGELOG_MD}`
     };
   }
 
@@ -50,7 +48,23 @@ export class ChangelogGenerator {
     rushConfiguration: RushConfiguration,
     shouldCommit: boolean
   ): IChangelog[] {
-    const updatedChangeLogs: IChangelog[] = [];
+    return [
+      ...ChangelogGenerator.updateChangelogsByProject(
+        allChanges,
+        allProjects,
+        rushConfiguration,
+        shouldCommit
+      ).values()
+    ];
+  }
+
+  public static updateChangelogsByProject(
+    allChanges: IChangeRequests,
+    allProjects: ReadonlyMap<string, RushConfigurationProject>,
+    rushConfiguration: RushConfiguration,
+    shouldCommit: boolean
+  ): Map<RushConfigurationProject, IChangelog> {
+    const updatedChangeLogs: Map<RushConfigurationProject, IChangelog> = new Map();
 
     allChanges.packageChanges.forEach((change, packageName) => {
       const project: RushConfigurationProject | undefined = allProjects.get(packageName);
@@ -66,7 +80,7 @@ export class ChangelogGenerator {
         );
 
         if (changeLog) {
-          updatedChangeLogs.push(changeLog);
+          updatedChangeLogs.set(project, changeLog);
         }
       }
     });

@@ -214,10 +214,34 @@ export class PublishUtilities {
     prereleaseToken?: PrereleaseToken,
     projectsToExclude?: Set<string>
   ): Map<string, IPackageJson> {
-    const updatedPackages: Map<string, IPackageJson> = new Map<string, IPackageJson>();
+    return new Map(
+      [
+        ...PublishUtilities.updatePackagesByProject(
+          allChanges,
+          allPackages,
+          rushConfiguration,
+          shouldCommit,
+          prereleaseToken,
+          projectsToExclude
+        )
+      ].map(([, packageJson]) => [packageJson.name, packageJson])
+    );
+  }
+
+  public static updatePackagesByProject(
+    allChanges: IChangeRequests,
+    allPackages: ReadonlyMap<string, RushConfigurationProject>,
+    rushConfiguration: RushConfiguration,
+    shouldCommit: boolean,
+    prereleaseToken?: PrereleaseToken,
+    projectsToExclude?: Set<string>
+  ): Map<RushConfigurationProject, IPackageJson> {
+    const updatedPackages: Map<RushConfigurationProject, IPackageJson> = new Map();
 
     allChanges.packageChanges.forEach((change, packageName) => {
+      const project: RushConfigurationProject = allPackages.get(packageName)!;
       const updatedPackage: IPackageJson = _writePackageChanges(
+        project,
         change,
         allChanges,
         allPackages,
@@ -226,7 +250,7 @@ export class PublishUtilities {
         prereleaseToken,
         projectsToExclude
       );
-      updatedPackages.set(updatedPackage.name, updatedPackage);
+      updatedPackages.set(project, updatedPackage);
     });
 
     return updatedPackages;
@@ -432,6 +456,7 @@ export async function _updateCommitDetailsAsync(
 }
 
 function _writePackageChanges(
+  project: RushConfigurationProject,
   change: IChangeInfo,
   allChanges: IChangeRequests,
   allPackages: ReadonlyMap<string, RushConfigurationProject>,
@@ -440,7 +465,6 @@ function _writePackageChanges(
   prereleaseToken?: PrereleaseToken,
   projectsToExclude?: Set<string>
 ): IPackageJson {
-  const project: RushConfigurationProject = allPackages.get(change.packageName)!;
   const packageJson: IPackageJson = project.packageJson;
 
   const shouldSkipVersionBump: boolean =
@@ -463,7 +487,7 @@ function _writePackageChanges(
     );
   }
 
-  const packagePath: string = path.join(project.projectFolder, FileConstants.PackageJson);
+  const packagePath: string = `${project.projectFolder}/${FileConstants.PackageJson}`;
 
   packageJson.version = newVersion;
 

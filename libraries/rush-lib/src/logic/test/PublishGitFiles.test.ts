@@ -254,7 +254,7 @@ describe('Generated version files', () => {
       const statusOptions: IExecuteCommandOptions = capture.mock.calls.find(
         ([options]) => options.args[0] === 'status'
       )![0];
-      expect(statusOptions.keepEnvironment).toBe(true);
+      expect(statusOptions.keepEnvironment).toBeUndefined();
       expect(statusOptions.environment).not.toHaveProperty('GIT_DIR');
       expect(statusOptions.environment).not.toHaveProperty('GIT_WORK_TREE');
       const stageOptions: IExecutableSpawnOptions = spawn.mock.calls.find(
@@ -290,6 +290,90 @@ describe('Generated version files', () => {
     await fs.writeFile(filePath, 'export {};\n');
 
     await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).resolves.toBeUndefined();
+  });
+
+  it('permits project source nested inside a guarded config folder while guarding release inputs', async () => {
+    const projectFolder: string = `${configuration.commonRushConfigFolder}/tool`;
+    const source: string = `${projectFolder}/src/index.ts`;
+    const nestedConfiguration: RushConfiguration = {
+      ...configuration,
+      projects: [...configuration.projects, { projectFolder }]
+    } as unknown as RushConfiguration;
+    await fs.mkdir(path.dirname(source), { recursive: true });
+    await fs.writeFile(source, 'export {};\n');
+
+    await expect(
+      PublishGit.assertCleanVersionInputsAsync(new Git(nestedConfiguration), nestedConfiguration)
+    ).resolves.toBeUndefined();
+    await fs.writeFile(`${projectFolder}/package.json`, '{"name":"tool"}\n');
+    await expect(
+      PublishGit.assertCleanVersionInputsAsync(new Git(nestedConfiguration), nestedConfiguration)
+    ).rejects.toThrow('pre-existing edits');
+  });
+
+  it.each(['rush', 'project'])(
+    'selects created and deleted release files through a %s symlink',
+    async (kind) => {
+      const alias: string = `${root}/alias`;
+      const target: string = kind === 'rush' ? configuration.rushJsonFolder : path.dirname(packagePath);
+      await fs.symlink(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      const remap = (filePath: string): string =>
+        `${alias}/${path.relative(target, filePath).split(path.sep).join('/')}`;
+      const linkedConfiguration: RushConfiguration = {
+        ...configuration,
+        ...(kind === 'rush'
+          ? {
+              rushJsonFolder: alias,
+              rushJsonFile: remap(configuration.rushJsonFile),
+              commonRushConfigFolder: remap(configuration.commonRushConfigFolder),
+              changesFolder: remap(configuration.changesFolder)
+            }
+          : {}),
+        projects: [{ projectFolder: remap(path.dirname(packagePath)) }]
+      } as unknown as RushConfiguration;
+      const manifest: string = remap(packagePath);
+      const newChange: string = `${linkedConfiguration.changesFolder}/new/deep/change.json`;
+      await fs.writeFile(manifest, '{"version":"1.0.1"}\n');
+      await fs.unlink(changePath);
+      await fs.mkdir(path.dirname(newChange), { recursive: true });
+      await fs.writeFile(newChange, '{}\n');
+      const deletedChange: string = kind === 'rush' ? remap(changePath) : changePath;
+      const linkedGit: Git = new Git(linkedConfiguration);
+      const changes: IGeneratedVersionChanges = await PublishGit.getGeneratedChangesAsync(
+        linkedGit,
+        linkedConfiguration,
+        new Set([manifest, newChange, deletedChange])
+      );
+
+      expect(changes.packageChanges.sort()).toEqual(
+        [
+          path.relative(root, packagePath).split(path.sep).join('/'),
+          path.relative(root, changePath).split(path.sep).join('/'),
+          `${path.relative(root, configuration.changesFolder).split(path.sep).join('/')}/new/deep/change.json`
+        ].sort()
+      );
+      await expect(PublishGit.assertCleanVersionInputsAsync(linkedGit, linkedConfiguration)).rejects.toThrow(
+        'pre-existing edits'
+      );
+    }
+  );
+
+  it('rejects dirty submodule release inputs instead of silently omitting generated files', async () => {
+    const projectFolder: string = path.dirname(packagePath);
+    runGit('rm', '--cached', '-r', '--', projectFolder);
+    runGit('-C', projectFolder, 'init', '--initial-branch', 'main');
+    runGit('-C', projectFolder, 'add', '.');
+    runGit('-C', projectFolder, 'commit', '-m', 'Module files');
+    runGit('add', '--', projectFolder);
+    runGit('commit', '-m', 'Register module');
+    await fs.writeFile(packagePath, '{"version":"1.0.1"}\n');
+
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'Git submodule'
+    );
+    await expect(
+      PublishGit.getGeneratedChangesAsync(git, configuration, new Set([packagePath]))
+    ).rejects.toThrow('Git submodule');
   });
 
   it('rejects a staged rename of a managed input even when its destination is unrelated', async () => {

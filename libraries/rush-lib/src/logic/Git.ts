@@ -646,8 +646,7 @@ export class Git {
         command: gitPath,
         args,
         workingDirectory,
-        environment: getCleanGitEnvironment(),
-        keepEnvironment: true
+        environment: getCleanGitEnvironment()
       });
     } catch (e) {
       ensureGitMinimumVersion(gitPath);
