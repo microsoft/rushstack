@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Preserve the workspace's peer deduplication setting during filtered \"rush install\" on PNPM 12 so that injected workspace dependencies keep their locked peer resolutions.",
+      "type": "patch",
+      "packageName": "@microsoft/rush"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "5100938+bmiddha@users.noreply.github.com"
+}

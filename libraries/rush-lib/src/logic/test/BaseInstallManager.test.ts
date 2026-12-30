@@ -843,7 +843,12 @@ importers:
       expect(validation).not.toContain('--filter');
       expect(validation).not.toContain('--ignore-manifest-check');
       expect(install).toEqual(
-        expect.arrayContaining(['--frozen-lockfile', '--offline', '--ignore-manifest-check'])
+        expect.arrayContaining([
+          '--frozen-lockfile',
+          '--config.dedupe-peer-dependents=false',
+          '--offline',
+          '--ignore-manifest-check'
+        ])
       );
       expect(install.slice(-2)).toEqual(['--filter', 'app']);
       expect(install).not.toContain('--lockfile-only');
@@ -856,8 +861,19 @@ importers:
       expect(run).toHaveBeenCalledTimes(1);
       const { args } = run.mock.calls[0][0];
       expect(args).toEqual(expect.arrayContaining(['--no-frozen-lockfile', '--prefer-frozen-lockfile']));
+      expect(args).not.toContain('--config.dedupe-peer-dependents=false');
       expect(args.slice(-2)).toEqual(['--filter', 'app']);
       expect(args).not.toContain('--ignore-manifest-check');
+    });
+
+    it('keeps the frozen filter workaround for injected dependencies on PNPM 8', async () => {
+      const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      await createManager({ frozen: true, injected: true, pnpmVersion: '8.14.0' }).runAsync();
+      const { args } = run.mock.calls[0][0];
+      expect(args).toEqual(
+        expect.arrayContaining(['--frozen-lockfile', '--config.dedupe-peer-dependents=false'])
+      );
+      expect(args.slice(-2)).toEqual(['--filter', 'app']);
     });
 
     it.each([{ closure: true }, { pnpmVersion: '12.14.0' }])(
