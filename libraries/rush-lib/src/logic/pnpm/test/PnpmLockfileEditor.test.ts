@@ -4,7 +4,7 @@
 import { PnpmLockfileEditor } from '../PnpmLockfileEditor';
 
 describe(PnpmLockfileEditor.name, () => {
-  it('changes only the selected peer scalar, preserving comments and unrelated resolutions', () => {
+  it('changes only the selected peer scalar, preserving comments and unrelated resolutions', async () => {
     const contents: string = [
       "lockfileVersion: '9.0'",
       '',
@@ -20,7 +20,7 @@ describe(PnpmLockfileEditor.name, () => {
       '  external@1.2.3: {}',
       ''
     ].join('\n');
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(contents);
 
     editor.updateScalar(
       ['packages', '@scope/plugin@file:../plugin(with-parentheses)', 'peerDependencies', '@scope/tool'],
@@ -30,11 +30,11 @@ describe(PnpmLockfileEditor.name, () => {
     expect(editor.serialize()).toBe(contents.replace("'^1.0.0'", "'^1.0.1'"));
   });
 
-  it('preserves flow mappings and CRLF newlines when updating an importer', () => {
+  it('preserves flow mappings and CRLF newlines when updating an importer', async () => {
     const contents: string =
       "lockfileVersion: '9.0'\r\nimporters:\r\n  ../consumer:\r\n" +
       "    dependencies:\r\n      provider: {specifier: 'workspace:^1.0.0', version: link:../provider}\r\n";
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(contents);
 
     editor.updateScalar(
       ['importers', '../consumer', 'dependencies', 'provider', 'specifier'],
@@ -44,21 +44,21 @@ describe(PnpmLockfileEditor.name, () => {
     expect(editor.serialize()).toBe(contents.replace('workspace:^1.0.0', 'workspace:^1.0.1'));
   });
 
-  it('preserves an initial BOM when updating a scalar', () => {
+  it('preserves an initial BOM when updating a scalar', async () => {
     const contents: string =
       "\uFEFFlockfileVersion: '9.0'\npackages:\n  local:\n    peerDependencies: {tool: '^1.0.0'}\n";
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(contents);
 
     editor.updateScalar(['packages', 'local', 'peerDependencies', 'tool'], '^1.0.1');
 
     expect(editor.serialize()).toBe(contents.replace("'^1.0.0'", "'^1.0.1'"));
   });
 
-  it.each(['|-', '>-'])('rejects editing block-style scalars with header %s', (header: string) => {
+  it.each(['|-', '>-'])('rejects editing block-style scalars with header %s', async (header: string) => {
     const contents: string =
       "lockfileVersion: '9.0'\npackages:\n  local:\n    peerDependencies:\n" +
       `      tool: ${header} # keep this comment\n        ^1.0.0\n`;
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(contents);
 
     expect(() => editor.updateScalar(['packages', 'local', 'peerDependencies', 'tool'], '^1.0.1')).toThrow(
       'Cannot safely edit a block-style lockfile scalar'
@@ -66,8 +66,8 @@ describe(PnpmLockfileEditor.name, () => {
     expect(editor.serialize()).toBe(contents);
   });
 
-  it('rejects shared anchors rather than changing another dependency through an alias', () => {
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(
+  it('rejects shared anchors rather than changing another dependency through an alias', async () => {
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(
       "lockfileVersion: '9.0'\npackages:\n  local:\n    peerDependencies: &peers {tool: ^1.0.0}\n" +
         '  external:\n    peerDependencies: *peers\n'
     );
@@ -77,8 +77,8 @@ describe(PnpmLockfileEditor.name, () => {
     );
   });
 
-  it('rejects anchored mappings preceded by YAML comments', () => {
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(
+  it('rejects anchored mappings preceded by YAML comments', async () => {
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(
       "lockfileVersion: '9.0'\npackages:\n  local:\n" +
         '    peerDependencies: # preserve the shared mapping\n' +
         '      &peers {tool: ^1.0.0}\n  external:\n    peerDependencies: *peers\n'
@@ -89,10 +89,10 @@ describe(PnpmLockfileEditor.name, () => {
     );
   });
 
-  it('removes a pending scalar edit when the original value is requested again', () => {
+  it('removes a pending scalar edit when the original value is requested again', async () => {
     const contents: string =
       "lockfileVersion: '9.0'\npackages:\n  local:\n    peerDependencies: {tool: '^1.0.0'}\n";
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(contents);
     const field: string[] = ['packages', 'local', 'peerDependencies', 'tool'];
 
     editor.updateScalar(field, '^1.0.1');
@@ -101,19 +101,19 @@ describe(PnpmLockfileEditor.name, () => {
     expect(editor.serialize()).toBe(contents);
   });
 
-  it('preserves leading scalar comments and CRLF newlines', () => {
+  it('preserves leading scalar comments and CRLF newlines', async () => {
     const contents: string =
       "lockfileVersion: '9.0'\r\npackages:\r\n  local:\r\n    peerDependencies:\r\n" +
       "      tool: # keep this comment\r\n        '^1.0.0'\r\n";
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(contents);
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(contents);
 
     editor.updateScalar(['packages', 'local', 'peerDependencies', 'tool'], '^1.0.1');
 
     expect(editor.serialize()).toBe(contents.replace("'^1.0.0'", "'^1.0.1'"));
   });
 
-  it('rejects changes outside the selected scalar edits', () => {
-    const editor: PnpmLockfileEditor = new PnpmLockfileEditor(
+  it('rejects changes outside the selected scalar edits', async () => {
+    const editor: PnpmLockfileEditor = await PnpmLockfileEditor.createAsync(
       "lockfileVersion: '9.0'\npackages:\n  external@1.2.3: {version: 1.2.3}\n"
     );
     editor.data.packages!['external@1.2.3'].version = '1.2.4';
