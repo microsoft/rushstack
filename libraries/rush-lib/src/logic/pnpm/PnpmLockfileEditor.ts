@@ -169,7 +169,7 @@ export class PnpmLockfileEditor {
         ...PNPM_SHRINKWRAP_YAML_FORMAT,
         lineWidth: -1,
         quotingType: quote ?? "'",
-        forceQuotes: quote !== undefined
+        forceQuotes: quote !== undefined || /[,[\]{}]/.test(value)
       })
       .trimEnd();
 
