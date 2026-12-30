@@ -155,6 +155,21 @@ export class DtsEmitHelpers {
     }
   }
 
+  /**
+   * Given the span for a declaration keyword, adds the entity's name after it if the declaration is an unnamed
+   * default export (e.g. "export default function (): void;" or "export default class { }").
+   * These have no identifier for modifyIdentifierSpan() to rename, and without the "default" keyword
+   * the name is required.
+   */
+  public static addNameIfMissing(keywordSpan: Span, entity: CollectorEntity): void {
+    const declaration: ts.Node = keywordSpan.node.parent;
+    if ((ts.isFunctionDeclaration(declaration) || ts.isClassDeclaration(declaration)) && !declaration.name) {
+      keywordSpan.modification.suffix = ` ${getReferencedName(entity)}`;
+      // Write "function f()" instead of "function f ()"
+      keywordSpan.modification.omitSeparatorAfter = ts.isFunctionDeclaration(declaration);
+    }
+  }
+
   public static modifyImportTypeSpan(
     collector: Collector,
     span: Span,
