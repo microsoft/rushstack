@@ -51,6 +51,7 @@ import {
   PnpmShrinkwrapFile,
   type TransformPnpmProject
 } from '../pnpm/PnpmShrinkwrapFile';
+import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
 import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
@@ -942,7 +943,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     const runPnpmAsync = async (
       installArgs: string[],
-      { checkLockfile, recycleOnRetry = true }: { checkLockfile?: () => void; recycleOnRetry?: boolean } = {}
+      {
+        checkLockfile,
+        recycleOnRetry = true
+      }: { checkLockfile?: () => Promise<void>; recycleOnRetry?: boolean } = {}
     ): Promise<void> => {
       // Run "npm install" in the common folder
       // To ensure that the output is always colored, set the option "--color=always", even when it's piped.
@@ -1012,7 +1016,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         return modifiedChunk !== chunk ? modifiedChunk : undefined;
       };
       try {
-        checkLockfile?.();
+        await checkLockfile?.();
         await Utilities.executeCommandWithRetryAsync(
           {
             command: packageManagerFilename,
@@ -1024,8 +1028,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             onStdoutStreamChunk: onPnpmStdoutChunk
           },
           this.options.maxInstallAttempts,
-          () => {
-            checkLockfile?.();
+          async () => {
+            await checkLockfile?.();
             if (this.rushConfiguration.isPnpm && recycleOnRetry) {
               this._terminal.writeWarningLine(`Deleting the "node_modules" folder`);
               this.installRecycler.moveFolder(commonNodeModulesFolder);
@@ -1052,11 +1056,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     };
 
     const doInstallInternalAsync = async (options: IInstallManagerOptions): Promise<void> => {
-      const lockfile: PnpmShrinkwrapFile | undefined = this.#getFilteredLockfileToValidate(options);
+      const lockfile: PnpmShrinkwrapFile | undefined =
+        await this.#getFilteredLockfileToValidateAsync(options);
       const installArgs: string[] = ['install'];
       this.pushConfigurationArgs(installArgs, options, subspace, !!lockfile);
 
-      let checkLockfile: (() => void) | undefined;
+      let checkLockfile: (() => Promise<void>) | undefined;
       if (lockfile && installArgs.includes('--frozen-lockfile')) {
         // PNPM can't check excluded workspace targets outside common/temp. Validate with all
         // manifests visible, then install only the requested projects against that same lock.
@@ -1064,10 +1069,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         await runPnpmAsync([...installArgs, '--lockfile-only', '--ignore-scripts'], {
           recycleOnRetry: false
         });
-        checkLockfile = () => {
+        checkLockfile = async () => {
           const filename: string = subspace.getTempShrinkwrapFilename();
           if (
-            PnpmShrinkwrapFile.loadFromFile(filename, { subspaceHasNoProjects: false })?.hash !==
+            (await PnpmShrinkwrapFile.loadFromFileAsync(filename, { subspaceHasNoProjects: false }))?.hash !==
             lockfile.hash
           ) {
             throw new Error(`The PNPM lockfile changed during frozen validation: ${filename}`);
@@ -1081,7 +1086,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         }
       }
       await runPnpmAsync(installArgs, { checkLockfile });
-      checkLockfile?.();
+      await checkLockfile?.();
     };
 
     const { configuration: experiments } = this.rushConfiguration.experimentsConfiguration;
@@ -1106,7 +1111,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     if (this.#directLinks) {
       const projects: readonly RushConfigurationProject[] = subspace.getProjects();
-      const wanted: PnpmShrinkwrapFile | undefined = PnpmShrinkwrapFile.loadFromFile(
+      const wanted: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
         subspace.getTempShrinkwrapFilename(),
         { subspaceHasNoProjects: projects.length === 0 }
       );
@@ -1139,7 +1144,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     console.log('');
   }
 
-  #getFilteredLockfileToValidate(options: IInstallManagerOptions): PnpmShrinkwrapFile | undefined {
+  async #getFilteredLockfileToValidateAsync(
+    options: IInstallManagerOptions
+  ): Promise<PnpmShrinkwrapFile | undefined> {
     const { subspace, selectedProjects, pnpmFilterArgumentValues } = options;
     if (
       !this.rushConfiguration.isPnpm ||
@@ -1152,7 +1159,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       return undefined;
     }
 
-    const lockfile: PnpmShrinkwrapFile | undefined = PnpmShrinkwrapFile.loadFromFile(
+    const lockfile: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
       subspace.getTempShrinkwrapFilename(),
       { subspaceHasNoProjects: false }
     );
@@ -1173,11 +1180,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // more up-to-date than the checked-in shrinkwrap since filtered installs are not written back.
     // Note that if there are no projects, or if we're in PNPM workspace mode and there are no
     // projects with dependencies, a lockfile won't be generated.
-    const tempShrinkwrapFile: BaseShrinkwrapFile | undefined = ShrinkwrapFileFactory.getShrinkwrapFile({
-      packageManager: this.rushConfiguration.packageManager,
-      shrinkwrapFilePath: subspace.getTempShrinkwrapFilename(),
-      subspaceHasNoProjects: subspace.getProjects().length === 0
-    });
+    const tempShrinkwrapFile: BaseShrinkwrapFile | undefined =
+      await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+        packageManager: this.rushConfiguration.packageManager,
+        shrinkwrapFilePath: subspace.getTempShrinkwrapFilename(),
+        subspaceHasNoProjects: subspace.getProjects().length === 0
+      });
 
     if (tempShrinkwrapFile) {
       // Write or delete all project shrinkwraps related to the install
@@ -1375,8 +1383,8 @@ async function createObjectChecksumAsync(obj: Record<string, unknown>): Promise<
 async function readWorkspaceSettingsAsync(workspaceFilename: string): Promise<Record<string, unknown>> {
   let workspaceYaml: unknown;
   try {
-    const yaml: typeof import('js-yaml') = await import('js-yaml');
-    workspaceYaml = yaml.load(await FileSystem.readFileAsync(workspaceFilename));
+    const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
+    workspaceYaml = yaml.parse(await FileSystem.readFileAsync(workspaceFilename));
   } catch (error) {
     if (FileSystem.isNotExistError(error)) {
       return {};

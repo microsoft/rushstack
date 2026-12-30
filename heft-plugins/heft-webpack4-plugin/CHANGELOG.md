@@ -1,6 +1,11 @@
 # Change Log - @rushstack/heft-webpack4-plugin
 
-This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+This log was last generated on Wed, 30 Dec 2026 00:16:39 GMT and should not be manually modified.
+
+## 1.2.38
+Wed, 30 Dec 2026 00:16:39 GMT
+
+_Version update only_
 
 ## 1.2.37
 Mon, 21 Dec 2026 01:01:45 GMT

@@ -1,6 +1,10 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+jest.mock('@rushstack/rush-sdk/lib/logic/pnpm/PnpmShrinkwrapFile', () =>
+  jest.requireActual('@microsoft/rush-lib/lib/logic/pnpm/PnpmShrinkwrapFile')
+);
+
 import * as path from 'node:path';
 
 import { LookupByPath } from '@rushstack/lookup-by-path';
@@ -112,8 +116,8 @@ describe(computeResolverCacheFromLockfileAsync.name, () => {
     libc: 'glibc'
   };
 
-  function loadLockfile(lockfileName: string): PnpmShrinkwrapFile {
-    const lockfile: PnpmShrinkwrapFile | undefined = PnpmShrinkwrapFile.loadFromFile(
+  async function loadLockfileAsync(lockfileName: string): Promise<PnpmShrinkwrapFile> {
+    const lockfile: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
       `${collateralFolder}/${lockfileName}`,
       { subspaceHasNoProjects: false }
     );
@@ -146,7 +150,7 @@ describe(computeResolverCacheFromLockfileAsync.name, () => {
       const { workspaceRoot, commonPrefixToTrim, lockfileName, pnpmVersion, afterExternalPackagesAsync } =
         testCase;
 
-      const lockfile: PnpmShrinkwrapFile = loadLockfile(lockfileName);
+      const lockfile: PnpmShrinkwrapFile = await loadLockfileAsync(lockfileName);
 
       const snapshotName: string = `${lockfileName} (pnpm ${pnpmVersion})`;
 
@@ -170,7 +174,7 @@ describe(computeResolverCacheFromLockfileAsync.name, () => {
     virtualStoreDirMaxLength?: number
   ): Promise<IResolverCacheFile> {
     const commonPrefixToTrim: string = '/$root/';
-    const lockfile: PnpmShrinkwrapFile = loadLockfile('build-tests-subspace-v9.yaml');
+    const lockfile: PnpmShrinkwrapFile = await loadLockfileAsync('build-tests-subspace-v9.yaml');
     return await computeResolverCacheFromLockfileAsync({
       workspaceRoot: '/$root/common/temp/build-tests',
       commonPrefixToTrim,
@@ -190,7 +194,7 @@ describe(computeResolverCacheFromLockfileAsync.name, () => {
 
   it('marks packages that are copies of local folders', async () => {
     const commonPrefixToTrim: string = '/$root/';
-    const lockfile: PnpmShrinkwrapFile = loadLockfile('build-tests-subspace.yaml');
+    const lockfile: PnpmShrinkwrapFile = await loadLockfileAsync('build-tests-subspace.yaml');
     const localDirectoryRoots: string[] = [];
     let otherCount: number = 0;
     await computeResolverCacheFromLockfileAsync({
@@ -218,7 +222,7 @@ describe(computeResolverCacheFromLockfileAsync.name, () => {
   });
 
   it('identifies patches on the package, not on a peer', async () => {
-    const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+    const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
       JSON.stringify({
         lockfileVersion: '9.0',
         importers: {},
@@ -274,7 +278,7 @@ describe(computeResolverCacheFromLockfileAsync.name, () => {
   it.each(['/external/store', 'D:\\external\\store'])(
     'represents an external virtual store without corrupting paths (%s)',
     async (virtualStoreDir: string) => {
-      const lockfile: PnpmShrinkwrapFile = loadLockfile('build-tests-subspace-v9.yaml');
+      const lockfile: PnpmShrinkwrapFile = await loadLockfileAsync('build-tests-subspace-v9.yaml');
       const commonPrefixToTrim: string = '/$root/';
       const cache: IResolverCacheFile = await computeResolverCacheFromLockfileAsync({
         workspaceRoot: '/$root/common/temp/build-tests',

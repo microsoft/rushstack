@@ -42,6 +42,16 @@ export interface ITypingsGeneratorBaseOptions {
   terminal?: ITerminal;
 
   /**
+   * Optional suffix appended to the source-relative input filename before `.d.ts`.
+   * For example, `.sized` emits `nested/image.svg.sized.d.ts` for `nested/image.svg`.
+   * The source-relative folder layout is unchanged. Path separators and characters that
+   * are invalid in Windows filenames are not allowed, nor are Unicode line separators.
+   *
+   * @defaultValue An empty string.
+   */
+  typingsFileSuffix?: string;
+
+  /**
    * If true, a `.d.ts.map` file is emitted next to each generated `.d.ts` file whose parser
    * provided declaration positions. This allows editors to resolve "go to definition" to the
    * original source file instead of the generated typings.
@@ -151,6 +161,7 @@ export class TypingsGenerator<TFileContents = string> {
       generatedTsFolder,
       srcFolder,
       fileExtensions,
+      typingsFileSuffix = '',
       globsToIgnore = [],
       terminal = new Terminal(new ConsoleTerminalProvider({ verboseEnabled: true }))
     } = options;
@@ -178,6 +189,15 @@ export class TypingsGenerator<TFileContents = string> {
 
     if (!fileExtensions || fileExtensions.length === 0) {
       throw new Error('At least one file extension must be provided.');
+    }
+
+    if (
+      /[<>:"/\\|?*\u2028\u2029]/.test(typingsFileSuffix) ||
+      [...typingsFileSuffix].some((char) => char.charCodeAt(0) < 32)
+    ) {
+      throw new Error(
+        'typingsFileSuffix must not contain path separators, invalid filename characters, or line separators'
+      );
     }
 
     this.ignoredFileGlobs = globsToIgnore;
@@ -211,6 +231,18 @@ export class TypingsGenerator<TFileContents = string> {
     }
 
     await this.#reprocessFilesAsync(relativeFilePaths!, checkFilePaths);
+  }
+
+  /**
+   * Generate typings only for the explicitly supplied source-relative input paths and their
+   * registered consumers, without discovering inputs. An empty array is a no-op.
+   *
+   * @remarks
+   * Uses the same reading, parsing, dependency reprocessing and error logging as
+   * {@link TypingsGenerator.generateTypingsAsync}. It does not infer or handle removed inputs.
+   */
+  public async generateTypingsForFilesAsync(relativeFilePaths: readonly string[]): Promise<void> {
+    await this.#reprocessFilesAsync(relativeFilePaths, true);
   }
 
   public async runWatcherAsync(): Promise<void> {
@@ -262,17 +294,21 @@ export class TypingsGenerator<TFileContents = string> {
           clearTimeout(timeout);
         }
 
-        setTimeout(debouncedFlush, 100);
+        timeout = setTimeout(debouncedFlush, 100);
       };
 
       watcher.on('add', onChange);
       watcher.on('change', onChange);
       watcher.on('unlink', async (relativePath) => {
-        await Promise.all(
-          this.#getOutputFilePathsWithoutCheck(relativePath).map(async (outputFile: string) => {
-            await FileSystem.deleteFileAsync(outputFile);
-          })
-        );
+        try {
+          await Promise.all(
+            this.#getOutputFilePathsWithoutCheck(relativePath).map(async (outputFile: string) => {
+              await FileSystem.deleteFileAsync(outputFile);
+            })
+          );
+        } catch (error) {
+          this.terminal.writeError(`Error removing generated typings for file "${relativePath}": ${error}`);
+        }
       });
       watcher.on('error', reject);
     });
@@ -312,15 +348,15 @@ export class TypingsGenerator<TFileContents = string> {
   }
 
   #getOutputFilePathsWithoutCheck(relativePath: string): string[] {
-    const typingsFilePaths: Iterable<string> = this.#getTypingsFilePaths(relativePath);
+    const typingsFilePaths: string[] = [...this.#getTypingsFilePaths(relativePath)];
+    const mapFilePaths: string[] = this._options.generateDeclarationMaps
+      ? typingsFilePaths.map((file) => `${file}.map`)
+      : [];
     const additionalPaths: string[] | undefined = this._options.getAdditionalOutputFiles?.(relativePath);
-    return additionalPaths ? [...typingsFilePaths, ...additionalPaths] : Array.from(typingsFilePaths);
+    return [...typingsFilePaths, ...mapFilePaths, ...(additionalPaths ?? [])];
   }
 
-  async #reprocessFilesAsync(
-    relativePaths: Iterable<string>,
-    checkFilePaths: boolean
-  ): Promise<void> {
+  async #reprocessFilesAsync(relativePaths: Iterable<string>, checkFilePaths: boolean): Promise<void> {
     // Build a queue of resolved paths
     const toProcess: Set<string> = new Set();
     for (const rawPath of relativePaths) {
@@ -437,8 +473,8 @@ export class TypingsGenerator<TFileContents = string> {
   }
 
   *#getTypingsFilePaths(relativePath: string): Iterable<string> {
-    const { generatedTsFolder, secondaryGeneratedTsFolders } = this._options;
-    const dtsFilename: string = `${relativePath}.d.ts`;
+    const { generatedTsFolder, secondaryGeneratedTsFolders, typingsFileSuffix = '' } = this._options;
+    const dtsFilename: string = `${relativePath}${typingsFileSuffix}.d.ts`;
     yield `${generatedTsFolder}/${dtsFilename}`;
     if (secondaryGeneratedTsFolders) {
       for (const secondaryGeneratedTsFolder of secondaryGeneratedTsFolders) {

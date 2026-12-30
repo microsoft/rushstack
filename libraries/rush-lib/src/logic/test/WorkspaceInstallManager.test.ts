@@ -318,8 +318,8 @@ importers:
 `;
     }
 
-    function getShrinkwrapFile(reactSpecifier: string): PnpmShrinkwrapFile {
-      return PnpmShrinkwrapFile.loadFromString(getShrinkwrapText(reactSpecifier), {
+    async function getShrinkwrapFileAsync(reactSpecifier: string): Promise<PnpmShrinkwrapFile> {
+      return await PnpmShrinkwrapFile.loadFromStringAsync(getShrinkwrapText(reactSpecifier), {
         subspaceHasNoProjects: false
       });
     }
@@ -328,9 +328,9 @@ importers:
       const rushConfiguration: RushConfiguration = await prepareFixtureRepoAsync({});
       const subspace: Subspace = rushConfiguration.defaultSubspace;
       const installManager: TestWorkspaceInstallManager = createInstallManager(rushConfiguration);
-      const shrinkwrapFile: PnpmShrinkwrapFile = getShrinkwrapFile('catalog:');
+      const shrinkwrapFile: PnpmShrinkwrapFile = await getShrinkwrapFileAsync('catalog:');
       await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: '^19.0.0' } });
-      subspace.getRepoState().refreshState(rushConfiguration, subspace, 'canary');
+      await subspace.getRepoState().refreshStateAsync(rushConfiguration, subspace, 'canary');
 
       await expect(installManager.prepareCommonTempForTestAsync(subspace, shrinkwrapFile)).resolves.toEqual({
         shrinkwrapIsUpToDate: false,
@@ -356,8 +356,8 @@ importers:
       'file:../catalog-provider'
     );
 
-    function getInjectedLockfile(): PnpmShrinkwrapFile {
-      return PnpmShrinkwrapFile.loadFromString(injectedLockfile, { subspaceHasNoProjects: false });
+    async function getInjectedLockfileAsync(): Promise<PnpmShrinkwrapFile> {
+      return await PnpmShrinkwrapFile.loadFromStringAsync(injectedLockfile, { subspaceHasNoProjects: false });
     }
 
     it('does not certify the default lockfile with a legacy hash, even after updating canary', async () => {
@@ -370,22 +370,22 @@ importers:
       await JsonFile.saveAsync(rushJson, config.rushJsonFile);
       const legacy: RushConfiguration = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
       const consumer: Subspace = legacy.getSubspace('consumer-subspace');
-      consumer.getRepoState().refreshState(legacy, consumer);
-      const lockfile: PnpmShrinkwrapFile = getInjectedLockfile();
+      await consumer.getRepoState().refreshStateAsync(legacy, consumer);
+      const lockfile: PnpmShrinkwrapFile = await getInjectedLockfileAsync();
       const isCurrentAsync = async (repo: RushConfiguration, space: Subspace): Promise<boolean> =>
         (await createInstallManager(repo, space).prepareCommonTempForTestAsync(space, lockfile))
           .shrinkwrapIsUpToDate;
       expect(await isCurrentAsync(legacy, consumer)).toBe(true);
       expect(await isCurrentAsync(config, subspace)).toBe(false);
-      subspace.getRepoState().refreshState(config, subspace, 'canary');
+      await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
       expect(await isCurrentAsync(config, subspace)).toBe(false);
       // Removing the variants must not restore trust in the legacy default hash.
       expect(await isCurrentAsync(legacy, consumer)).toBe(false);
-      subspace.getRepoState().refreshState(config, subspace);
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
       expect(await isCurrentAsync(config, subspace)).toBe(true);
       // After the variants are removed, one default update records the hash without the variant prefix.
       expect(await isCurrentAsync(legacy, consumer)).toBe(false);
-      consumer.getRepoState().refreshState(legacy, consumer);
+      await consumer.getRepoState().refreshStateAsync(legacy, consumer);
       expect(await isCurrentAsync(legacy, consumer)).toBe(true);
     });
 
@@ -410,12 +410,12 @@ importers:
         const config: RushConfiguration = await prepareFixtureRepoAsync({ injected: true, pnpmVersion });
         const consumer: Subspace = config.getSubspace('consumer-subspace');
         await FileSystem.ensureFolderAsync(consumer.getSubspaceTempFolderPath());
-        const lockfile: PnpmShrinkwrapFile = getInjectedLockfile();
-        consumer.getRepoState().refreshState(config, consumer);
-        consumer.getRepoState().refreshState(config, consumer, 'canary');
+        const lockfile: PnpmShrinkwrapFile = await getInjectedLockfileAsync();
+        await consumer.getRepoState().refreshStateAsync(config, consumer);
+        await consumer.getRepoState().refreshStateAsync(config, consumer, 'canary');
         config.pnpmOptions.globalCatalogs!.default.semver = '~7.6.0';
         await config.pnpmOptions.updateGlobalCatalogsAsync(config.pnpmOptions.globalCatalogs);
-        consumer.getRepoState().refreshState(config, consumer, updated);
+        await consumer.getRepoState().refreshStateAsync(config, consumer, updated);
 
         const reloaded: RushConfiguration = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
         const subspace: Subspace = reloaded.getSubspace('consumer-subspace');
@@ -464,11 +464,14 @@ importers:
     it('preflights direct catalog updates while preparing', async () => {
       const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
       const subspace: Subspace = config.defaultSubspace;
-      subspace.getRepoState().refreshState(config, subspace);
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
       await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: '^19.0.0' } });
       configQuery.mockResolvedValue(configResult({ lockfile: false }));
       await expect(
-        createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('catalog:'))
+        createInstallManager(config).prepareCommonTempForTestAsync(
+          subspace,
+          await getShrinkwrapFileAsync('catalog:')
+        )
       ).rejects.toThrow('cannot disable the shared PNPM lockfile');
     });
 
@@ -487,17 +490,19 @@ importers:
       return { config, subspace, installedLockfile };
     }
 
+    async function prepareWithBuildPolicyAsync(config: RushConfiguration, npmrc?: string): Promise<void> {
+      const subspace = config.defaultSubspace;
+      const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
+      await manager.prepareCommonTempForTestAsync(subspace, undefined, npmrc);
+    }
+
     it('rejects a PNPM 12 environment grant overriding a subspace denial before querying PNPM', async () => {
       const config = await prepareFixtureRepoAsync({
         pnpmVersion: '12.24.0',
         environmentVariables: { PNPM_CONFIG_ALLOW_BUILDS: { value: '{"probe":true}', override: true } }
       });
-      const subspace = config.defaultSubspace;
-      await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
-      const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
-      await expect(manager.prepareCommonTempForTestAsync(subspace, undefined)).rejects.toThrow(
-        'PNPM_CONFIG_ALLOW_BUILDS'
-      );
+      await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+      await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow('PNPM_CONFIG_ALLOW_BUILDS');
       expect(configQuery).not.toHaveBeenCalled();
     });
 
@@ -506,11 +511,9 @@ importers:
         pnpmVersion: '10.34.9',
         workspaceSettings: { ignoredBuiltDependencies: ['probe'] }
       });
-      const subspace = config.defaultSubspace;
-      const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
       const npmrc = 'only-built-dependencies[]=probe@file:../../probe.tgz\n';
-      FileSystem.writeFile(`${subspace.getSubspaceTempFolderPath()}/.npmrc`, npmrc);
-      await expect(manager.prepareCommonTempForTestAsync(subspace, undefined, npmrc)).rejects.toThrow(
+      FileSystem.writeFile(`${config.defaultSubspace.getSubspaceTempFolderPath()}/.npmrc`, npmrc);
+      await expect(prepareWithBuildPolicyAsync(config, npmrc)).rejects.toThrow(
         /only-built-dependencies.*ignoredBuiltDependencies/
       );
       expect(configQuery).not.toHaveBeenCalled();
@@ -526,9 +529,7 @@ importers:
         buildSettings
       });
       FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'only-built-dependencies[]=probe\n');
-      const subspace = config.defaultSubspace;
-      const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
-      await manager.prepareCommonTempForTestAsync(subspace, undefined);
+      await prepareWithBuildPolicyAsync(config);
       expect(configQuery.mock.calls.map(([{ args }]) => args)).toEqual([
         ['config', 'list', '--json'],
         ['config', 'list', '--json', '--ignore-workspace']
@@ -543,9 +544,7 @@ importers:
           workspaceSettings: { ignoredBuiltDependencies: ['probe'], dangerouslyAllowAllBuilds: false }
         });
         FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'only-built-dependencies[]=probe\n');
-        const subspace = config.defaultSubspace;
-        const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
-        const prepared = manager.prepareCommonTempForTestAsync(subspace, undefined);
+        const prepared = prepareWithBuildPolicyAsync(config);
         if (pnpmVersion === '10.12.1') {
           await expect(prepared).rejects.toThrow(/only-built-dependencies.*ignoredBuiltDependencies/);
           expect(configQuery).not.toHaveBeenCalled();
@@ -561,11 +560,9 @@ importers:
       async (pnpmVersion) => {
         const config = await prepareFixtureRepoAsync({ pnpmVersion });
         process.env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS = 'true';
-        const subspace = config.defaultSubspace;
-        const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
-        await manager.prepareCommonTempForTestAsync(subspace, undefined);
-        await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
-        await expect(manager.prepareCommonTempForTestAsync(subspace, undefined)).rejects.toThrow(
+        await prepareWithBuildPolicyAsync(config);
+        await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+        await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(
           'PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS'
         );
         expect(configQuery).toHaveBeenCalledTimes(1);
@@ -576,7 +573,7 @@ importers:
       'preserves the installed variant and lockfiles on a %s',
       async (scenario) => {
         const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
-        subspace.getRepoState().refreshState(config, subspace, 'canary');
+        await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
         const checkOnly: boolean = scenario === 'successful check-only';
         const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
           allowShrinkwrapUpdates: false,
@@ -631,7 +628,7 @@ importers:
       const consumer: Subspace = config.getSubspace('consumer-subspace');
       await FileSystem.ensureFolderAsync(consumer.getSubspaceTempFolderPath());
       await FileSystem.writeFileAsync(consumer.getCommittedShrinkwrapFilePath(), installedInjectedLockfile);
-      consumer.getRepoState().refreshState(config, consumer);
+      await consumer.getRepoState().refreshStateAsync(config, consumer);
       const originalState: string = await FileSystem.readFileAsync(consumer.getRepoStateFilePath());
       config.pnpmOptions.globalCatalogs!.default.semver = '~7.6.0';
       await config.pnpmOptions.updateGlobalCatalogsAsync(config.pnpmOptions.globalCatalogs);
@@ -671,7 +668,7 @@ importers:
       packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
       await packageJsonEditor.saveIfModifiedAsync();
       await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync(undefined);
-      subspace.getRepoState().refreshState(config, subspace);
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
       return config;
     }
 
@@ -721,14 +718,20 @@ importers:
         const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
         const subspace: Subspace = config.defaultSubspace;
         await expect(
-          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.3.1'))
+          createInstallManager(config).prepareCommonTempForTestAsync(
+            subspace,
+            await getShrinkwrapFileAsync('18.3.1')
+          )
         ).resolves.toEqual({ shrinkwrapIsUpToDate: true, shrinkwrapWarnings: [] });
         expect(configQuery).not.toHaveBeenCalled();
 
         configQuery.mockResolvedValue(configResult({ lockfile: false }));
         // An ordinary dependency edit with an existing lockfile
         await expect(
-          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+          createInstallManager(config).prepareCommonTempForTestAsync(
+            subspace,
+            await getShrinkwrapFileAsync('18.2.0')
+          )
         ).rejects.toThrow('cannot disable the shared PNPM lockfile');
         await expect(
           createInstallManager(config, subspace, undefined, {
@@ -755,7 +758,10 @@ importers:
         const subspace: Subspace = config.defaultSubspace;
         configQuery.mockResolvedValue(configResult({ lockfile, [packageLock]: false }));
         await expect(
-          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+          createInstallManager(config).prepareCommonTempForTestAsync(
+            subspace,
+            await getShrinkwrapFileAsync('18.2.0')
+          )
         ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
         expect(configQuery).toHaveBeenCalledWith(
           expect.objectContaining({ args: ['config', 'list', '--json'] })
@@ -763,7 +769,10 @@ importers:
 
         configQuery.mockResolvedValue(configResult({ [packageLock]: false }));
         await expect(
-          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+          createInstallManager(config).prepareCommonTempForTestAsync(
+            subspace,
+            await getShrinkwrapFileAsync('18.2.0')
+          )
         ).rejects.toThrow('The "packageLock" setting');
       }
     );
@@ -812,7 +821,7 @@ importers:
         mockPnpmConfig(reported, npmrc);
         const result: Promise<unknown> = createInstallManager(config).prepareCommonTempForTestAsync(
           subspace,
-          getShrinkwrapFile('18.2.0')
+          await getShrinkwrapFileAsync('18.2.0')
         );
         if (error) {
           await expect(result).rejects.toThrow(error);
@@ -899,12 +908,13 @@ importers:
 
         const reloaded: RushConfiguration = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
         const subspace: Subspace = reloaded.defaultSubspace;
+        const lockfile: PnpmShrinkwrapFile = await getShrinkwrapFileAsync('18.3.1');
         const prepareAsync = (
           selected: string | undefined
         ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> =>
           createInstallManager(reloaded, subspace, selected).prepareCommonTempForTestAsync(
             subspace,
-            getShrinkwrapFile('18.3.1')
+            lockfile
           );
         const current: object = { shrinkwrapIsUpToDate: true, shrinkwrapWarnings: [] };
         await expect(prepareAsync(sibling)).resolves.toEqual(current);
@@ -912,7 +922,7 @@ importers:
           shrinkwrapIsUpToDate: false,
           shrinkwrapWarnings: [expect.stringContaining('still tracks injected dependencies')]
         });
-        subspace.getRepoState().refreshState(reloaded, subspace, variant);
+        await subspace.getRepoState().refreshStateAsync(reloaded, subspace, variant);
         await expect(prepareAsync(variant)).resolves.toEqual(current);
       }
     );
@@ -931,7 +941,7 @@ importers:
       packageJsonEditor.addOrUpdateDependency('react', reactSpecifier, DependencyType.Regular);
       await packageJsonEditor.saveIfModifiedAsync();
 
-      const shrinkwrapFile: PnpmShrinkwrapFile = getShrinkwrapFile(reactSpecifier);
+      const shrinkwrapFile: PnpmShrinkwrapFile = await getShrinkwrapFileAsync(reactSpecifier);
       const setCatalogAsync = async (react: string | undefined): Promise<void> => {
         await subspace
           .getPnpmOptions()!
@@ -939,7 +949,7 @@ importers:
       };
 
       await setCatalogAsync(before);
-      subspace.getRepoState().refreshState(rushConfiguration, subspace);
+      await subspace.getRepoState().refreshStateAsync(rushConfiguration, subspace);
       await expect(installManager.prepareCommonTempForTestAsync(subspace, shrinkwrapFile)).resolves.toEqual({
         shrinkwrapIsUpToDate: true,
         shrinkwrapWarnings: []
@@ -999,7 +1009,7 @@ importers:
         const alternate = typeof expected === 'boolean' ? !expected : !!expected;
         for (const recorded of [expected, alternate]) {
           const importer = expected ? {} : { dependencies: { ms: { specifier: link, version: link } } };
-          const lockfile = PnpmShrinkwrapFile.loadFromString(
+          const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
             JSON.stringify({
               lockfileVersion: '9.0',
               settings: { excludeLinksFromLockfile: recorded },
@@ -1181,13 +1191,13 @@ importers:
       const query = jest
         .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
         .mockRejectedValue(new Error('Checking link exclusion must not bootstrap PNPM.'));
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
       const manager = createInstallManager(configuration, subspace, undefined, {
         allowShrinkwrapUpdates: false
       });
       const recordedSettings = new Set([expected, false, true, undefined]);
       for (const recorded of recordedSettings) {
-        const lockfile = PnpmShrinkwrapFile.loadFromString(
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
           JSON.stringify({
             lockfileVersion: '9.0',
             settings: { excludeLinksFromLockfile: recorded },
@@ -1242,10 +1252,10 @@ importers:
             ROOT: { value: `${tempFolderPath}/config`, override: true }
           }
         });
-        configuration.defaultSubspace
+        await configuration.defaultSubspace
           .getRepoState()
-          .refreshState(configuration, configuration.defaultSubspace);
-        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          .refreshStateAsync(configuration, configuration.defaultSubspace);
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
           JSON.stringify({
             lockfileVersion: '9.0',
             settings: { excludeLinksFromLockfile: true },
@@ -1275,7 +1285,9 @@ importers:
     it('checks links using the recorded setting when an updateConfig hook may change it', async () => {
       process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = `${tempFolderPath}/settings.cjs`;
       const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
-      configuration.defaultSubspace.getRepoState().refreshState(configuration, configuration.defaultSubspace);
+      await configuration.defaultSubspace
+        .getRepoState()
+        .refreshStateAsync(configuration, configuration.defaultSubspace);
       const project = configuration.projectsByName.get('a')!;
       const link = 'link:../new';
       jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
@@ -1292,7 +1304,7 @@ importers:
         [false, retained, true],
         [false, {}, false]
       ] as const) {
-        const lockfile = PnpmShrinkwrapFile.loadFromString(
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
           JSON.stringify({
             lockfileVersion: '9.0',
             settings: { excludeLinksFromLockfile: recorded },
@@ -1330,13 +1342,13 @@ importers:
       async (globalOverrides, expected, last) => {
         const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '11.29.0', globalOverrides });
         const subspace = configuration.defaultSubspace;
-        subspace.getRepoState().refreshState(configuration, subspace);
+        await subspace.getRepoState().refreshStateAsync(configuration, subspace);
         const manager = createInstallManager(configuration, subspace, undefined, {
           allowShrinkwrapUpdates: false
         });
         for (const specifier of [expected, last]) {
           // PNPM applies the first rule, but records the last value under the trimmed key.
-          const lockfile = PnpmShrinkwrapFile.loadFromString(
+          const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
             JSON.stringify({
               lockfileVersion: '9.0',
               overrides: { foo: last },
@@ -1361,12 +1373,12 @@ importers:
       expected: boolean
     ): Promise<void> {
       const subspace = configuration.defaultSubspace;
-      subspace.getRepoState().refreshState(configuration, subspace);
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
       const manager = createInstallManager(configuration, subspace, undefined, {
         allowShrinkwrapUpdates: false
       });
       for (const recorded of [true, false]) {
-        const lockfile = PnpmShrinkwrapFile.loadFromString(
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
           JSON.stringify({
             lockfileVersion: '9.0',
             settings: { excludeLinksFromLockfile: recorded },
@@ -1525,9 +1537,9 @@ importers:
       const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0', globalOverrides });
       const subspace = config.defaultSubspace;
       subspace.getCommonVersions().preferredVersions.set('foo', '1.0.1');
-      subspace.getRepoState().refreshState(config, subspace);
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
       const transform = jest.spyOn(PnpmfileConfiguration.prototype, 'transform');
-      const lockfile = PnpmShrinkwrapFile.loadFromString(
+      const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
         JSON.stringify({
           lockfileVersion: '9.0',
           overrides: globalOverrides,
@@ -1643,7 +1655,7 @@ importers:
       });
       const project = config.getProjectByName('b')!;
       const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/shared.yaml`;
-      const lockfile = PnpmShrinkwrapFile.loadFromString(
+      const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
         JSON.stringify({
           lockfileVersion: '9.0',
           importers: { '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } } }
@@ -1819,7 +1831,7 @@ importers:
           .getProjectByName('a')!
           .packageJsonEditor.addOrUpdateDependency('alias', 'link:../b', DependencyType.Peer);
         // A stale recorded setting must not take precedence over the current configuration.
-        const lockfile = PnpmShrinkwrapFile.loadFromString(
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
           `${getShrinkwrapText('catalog:')}settings: { autoInstallPeers: ${!rejected} }\n`,
           { subspaceHasNoProjects: false }
         );
@@ -1883,7 +1895,7 @@ importers:
           provideNpmrcCredentialsViaEnvironment: true
         });
         const subspace = configuration.defaultSubspace;
-        const lockfile = PnpmShrinkwrapFile.loadFromString(
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
           JSON.stringify({
             lockfileVersion: '9.0',
             settings: { excludeLinksFromLockfile: true },
@@ -1916,7 +1928,7 @@ importers:
           pnpmVersion,
           excludeLinksFromLockfile: setting
         });
-        const lockfile = PnpmShrinkwrapFile.loadFromString(
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
           JSON.stringify({ lockfileVersion: '9.0', importers: { '.': {}, '../../../b': {} } }),
           { subspaceHasNoProjects: false }
         );

@@ -1793,7 +1793,7 @@ export class RepoStateFile {
     get pnpmCatalogsHash(): string | undefined;
     get pnpmShrinkwrapHash(): string | undefined;
     get preferredVersionsHash(): string | undefined;
-    refreshState(rushConfiguration: RushConfiguration, subspace: Subspace | undefined, variant?: string): boolean;
+    refreshStateAsync(rushConfiguration: RushConfiguration, subspace: Subspace | undefined, variant?: string): Promise<boolean>;
 }
 
 // @beta

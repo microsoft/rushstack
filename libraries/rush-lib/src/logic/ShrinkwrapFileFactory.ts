@@ -21,13 +21,15 @@ export interface IParseShrinkwrapFileOptions extends IShrinkwrapFileFactoryOptio
 }
 
 export class ShrinkwrapFileFactory {
-  public static getShrinkwrapFile(options: IGetShrinkwrapFileOptions): BaseShrinkwrapFile | undefined {
+  public static async getShrinkwrapFileAsync(
+    options: IGetShrinkwrapFileOptions
+  ): Promise<BaseShrinkwrapFile | undefined> {
     const { packageManager, shrinkwrapFilePath, subspaceHasNoProjects } = options;
     switch (packageManager) {
       case 'npm':
         return NpmShrinkwrapFile.loadFromFile(shrinkwrapFilePath);
       case 'pnpm':
-        return PnpmShrinkwrapFile.loadFromFile(shrinkwrapFilePath, { subspaceHasNoProjects });
+        return await PnpmShrinkwrapFile.loadFromFileAsync(shrinkwrapFilePath, { subspaceHasNoProjects });
       case 'yarn':
         return YarnShrinkwrapFile.loadFromFile(shrinkwrapFilePath);
       default:
@@ -35,13 +37,15 @@ export class ShrinkwrapFileFactory {
     }
   }
 
-  public static parseShrinkwrapFile(options: IParseShrinkwrapFileOptions): BaseShrinkwrapFile | undefined {
+  public static async parseShrinkwrapFileAsync(
+    options: IParseShrinkwrapFileOptions
+  ): Promise<BaseShrinkwrapFile | undefined> {
     const { packageManager, shrinkwrapContent, subspaceHasNoProjects } = options;
     switch (packageManager) {
       case 'npm':
         return NpmShrinkwrapFile.loadFromString(shrinkwrapContent);
       case 'pnpm':
-        return PnpmShrinkwrapFile.loadFromString(shrinkwrapContent, { subspaceHasNoProjects });
+        return await PnpmShrinkwrapFile.loadFromStringAsync(shrinkwrapContent, { subspaceHasNoProjects });
       case 'yarn':
         return YarnShrinkwrapFile.loadFromString(shrinkwrapContent);
       default:

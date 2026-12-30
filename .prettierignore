@@ -147,6 +147,7 @@ libraries/rush-lib/assets/rush-init/
 
 # These are intentionally invalid files
 libraries/heft-config-file/src/test/errorCases/invalidJson/config.json
+libraries/rush-lib/src/logic/pnpm/test/yamlFiles/invalid-pnpm-lock.yaml
 
 # common scripts in sandbox repo
 build-tests/rush-redis-cobuild-plugin-integration-test/sandbox/repo/common/scripts/

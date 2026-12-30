@@ -20,8 +20,9 @@ import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 
 class PrepareOnlyInstallManager extends WorkspaceInstallManager {
   public override async doInstallAsync(): Promise<void> {
-    await this.prepareCommonTempAsync(this.options.subspace, undefined);
-    this.options.subspace.getRepoState().refreshState(this.rushConfiguration, this.options.subspace);
+    const { subspace } = this.options;
+    await this.prepareCommonTempAsync(subspace, undefined);
+    await subspace.getRepoState().refreshStateAsync(this.rushConfiguration, subspace);
   }
 }
 
