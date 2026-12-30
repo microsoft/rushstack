@@ -13,8 +13,11 @@ the new field.
    `globalCatalogs` and `globalAllowBuilds` fields for catalogs and build-script approvals.
    Move the packages from `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` into
    `globalAllowBuilds` (PNPM 10.26 and newer accept it too); Rush rejects a `pnpm-config.json`
-   that specifies both. `globalAllowBuilds` requires `useWorkspaces`. `rush-pnpm approve-builds`
-   records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
+   that specifies both. `globalAllowBuilds` requires `useWorkspaces` and cannot be combined with
+   `onlyBuiltDependenciesFile`: PNPM 10 can run a script from that file despite an explicit denial.
+   To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
+   and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
+   The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
    `extends` unchanged. Use a separate file, not the common fallback or a symbolic or hard link to
    a shared file. Rush also checks whether the common configuration or another subspace inherits
    the affected settings through `extends`. If Rush cannot determine who inherits the policy, it
@@ -27,14 +30,17 @@ the new field.
    The update reloads the saved settings, catalogs and project manifests, including those of
    injected dependencies from other subspaces. After PNPM runs, the next daemon build discards
    previous incremental results even if the policy is unchanged, since PNPM can rebuild pending packages.
-   Run `rush update` after removing approvals or adding denials. Rush refuses to start PNPM if
-   generated files still grant a removed approval or lack a current denial. PNPM can rebuild a
-   previously approved package without prompting. On PNPM 12.11 and newer, manage `permissions`
-   manually or migrate the build rules to `globalAllowBuilds`, remove `permissions` and run
+   Run `rush update` after changing approvals, denials or `pnpmWorkspaceSettings.ignoreScripts`.
+   Rush checks for stale permissions before PNPM can rebuild a previously approved package without
+   prompting. This includes PNPM 10 decisions in `package.json` that workspace settings override:
+   otherwise answering the prompt again can leave no detectable change. With `ignoreScripts: true`,
+   edit approvals manually on PNPM 10 and 11, where `approve-builds` can still run scripts.
+   On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules to
+   `globalAllowBuilds`, remove `permissions` and run
    `rush update` before using `approve-builds`.
    PNPM 12.30 and newer can add optional Node peers for builds targeting different Node versions.
-   Rush reports these changes even if the build or save fails. On success Rush saves the decisions
-   but stops before the update would overwrite the generated settings. Merge the reported extensions
+   Rush reports unsaved settings even on a retry or if the build or save fails. On success Rush saves
+   the decisions but stops before the update would overwrite the generated settings. Merge the reported extensions
    into `globalPackageExtensions` and, if reported, set `projectScopedOptionalPeers: true` in
    `pnpmWorkspaceSettings` in the subspace's `pnpm-config.json`, then run `rush update`.
    Rush checks the effective build policy on disk under the lock before starting PNPM and again before
@@ -50,9 +56,9 @@ the new field.
    record the result, for example when `pnpm-config.json` cannot be written, for
    `globalNeverBuiltDependencies` without `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy
    list that a file it `extends` defines (even one that is not a list) would become visible again. If
-   PNPM fails after recording decisions or Rush cannot reload or save the file, Rush lists the decisions
-   still to record. Add them manually to the subspace's own file; running the command again may not
-   ask about the same packages. An `inheritanceType`
+   PNPM fails after recording decisions or Rush cannot merge or save the answers, Rush lists the decisions
+   still to record and where to put them. Add them manually to the subspace's own file; running the
+   command again may not ask about the same packages. An `inheritanceType`
    that you set on these settings is honored (`replace` is kept, `merge` keeps the entries and `null`
    masks that the file has). A list, map or `pnpmWorkspaceSettings` that the file hides with `null`,
    including `ignoredBuiltDependencies` hidden inside merged `pnpmWorkspaceSettings`, is written with
@@ -63,7 +69,8 @@ the new field.
    `pnpm-workspace.yaml` at every level of `pnpmWorkspaceSettings`, including objects in arrays.
    This also applies if the parent drops its settings. Before saving, Rush loads a copy from a private
    temporary folder and checks that the merged settings match the requested values. Each save
-   replaces `pnpm-config.json` with a completed copy in the same folder. Before running PNPM,
+   rechecks the source for edits before replacing `pnpm-config.json` with a completed copy in the same
+   folder. External editors do not take the Rush lock, so avoid simultaneous edits. Before running PNPM,
    Rush checks that the file is writable and that it can create and remove a copy in that folder.
    It retries removing its own temporary file if it is busy and reports a persistent failure.
    If saving a PNPM 10 denial fails, previously saved approvals stay intact.
@@ -276,6 +283,10 @@ Rush checks the settings before removing local links.
 The hook receives the requested variant as its third argument and can read its temporary lockfile
 when one was prepared. If Rush must validate settings after the hook, the installed variant stays
 unchanged until validation passes, and Rush restores the previous temporary lockfiles on refusal.
+For workspace installs that use `--frozen-lockfile` with the `usePnpmFrozenLockfileForRushInstall`
+experiment, PNPM checks the lockfile with `--lockfile-only` before Rush switches variants or removes
+packages. This adds one PNPM invocation unless the install is already up to date. If PNPM rejects the
+lockfile, for example after an `autoInstallPeers` change, run `rush update` for that variant.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

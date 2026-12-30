@@ -341,7 +341,39 @@ function getPnpmRealPath(folder: string, pnpmVersion: string): string {
   return physical;
 }
 
-export function getPnpmHomeFolder(rushConfiguration: RushConfiguration): string {
+// PNPM canonicalizes its working directory, but keeps the spelling of the importer and link target.
+const realWorkspaceRoots: WeakMap<Subspace, string> = new WeakMap();
+
+function getPnpmProjectPaths(
+  project: RushConfigurationProject,
+  subspace: Subspace,
+  isV6: boolean
+): { workspaceRoot: string; projectFolder: string } {
+  const cwd: string = subspace.getSubspaceTempFolderPath();
+  if (isV6) {
+    return { workspaceRoot: cwd, projectFolder: project.projectFolder };
+  }
+  let workspaceRoot: string | undefined = realWorkspaceRoots.get(subspace);
+  if (!workspaceRoot) {
+    const { rushJsonFolder, packageManagerToolVersion } = project.rushConfiguration;
+    if (FileSystem.exists(cwd)) {
+      workspaceRoot = getPnpmRealPath(cwd, packageManagerToolVersion);
+      realWorkspaceRoots.set(subspace, workspaceRoot);
+    } else {
+      // Standalone checks can run before Rush creates the temporary workspace.
+      workspaceRoot = path.resolve(
+        getPnpmRealPath(rushJsonFolder, packageManagerToolVersion),
+        path.relative(rushJsonFolder, cwd)
+      );
+    }
+  }
+  return {
+    workspaceRoot,
+    projectFolder: path.resolve(workspaceRoot, path.relative(cwd, project.projectFolder))
+  };
+}
+
+function getPnpmHomeFolder(rushConfiguration: RushConfiguration): string {
   // PNPM resolves "~/" against the home directory in the environment Rush passes to it.
   const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
     suppressOutput: true
@@ -352,6 +384,13 @@ export function getPnpmHomeFolder(rushConfiguration: RushConfiguration): string 
     (key) => (isWindows ? key.toUpperCase() : key) === homeVariable
   );
   return (name && environment[name]) || os.homedir();
+}
+
+// After a protocol, PNPM strips leading slashes before a drive, dot or tilde; otherwise it keeps one.
+function normalizePnpmLocalPath(target: string): string {
+  const forward: string = Path.convertToSlashes(target);
+  const trimmed: string = forward.replace(/^\/+/, '');
+  return trimmed === forward || /^(?:[a-z]:|[.~])/i.test(trimmed) ? trimmed : `/${trimmed}`;
 }
 
 function linkTargetMatches(
@@ -370,13 +409,11 @@ function linkTargetMatches(
       ? resolved.replace(/^[a-z]:/, (drive) => drive.toUpperCase())
       : resolved;
   };
-  const declared: string = Path.convertToSlashes(specifier.slice(5));
+  const declared: string = normalizePnpmLocalPath(specifier.slice(5));
   const recorded: string = resolution.slice(5);
   // JS PNPM expands the declaration but resolves the recorded path literally. PNPM 12 expands both.
   if (!isPnpm12) {
-    return (
-      resolveTarget(declared.replace(/^\/+(?=[a-z]:|[~./])/i, '')) === path.resolve(projectFolder, recorded)
-    );
+    return resolveTarget(declared) === path.resolve(projectFolder, recorded);
   }
   // A drive after "~/" can remain in the specifier, but PNPM resolves it without the home prefix.
   const driveAfterHome: RegExp = /^~\/(?=[a-z]:(?:\/|$))/i;
@@ -428,8 +465,76 @@ function normalizePnpm12OverridePath(target: string, pnpmVersion: string): strin
   return Path.convertToSlashes(path.join(target, '.'));
 }
 
+/** Render a workspace-relative override or local catalog entry as PNPM sees it in the importer. */
+function rebasePnpmLocalSpecifier(
+  specifier: string,
+  project: RushConfigurationProject,
+  subspace: Subspace,
+  isV6: boolean
+): string {
+  const pnpmVersion: string = project.rushConfiguration.packageManagerToolVersion;
+  // Starting with 12.6 PNPM recognizes Windows roots and separators even on POSIX.
+  const portablePaths: boolean = semver.gte(pnpmVersion, '12.6.0');
+  const earlyPnpm12: boolean = !portablePaths && semver.gte(pnpmVersion, '12.0.0');
+  const supportsBarePaths: boolean = !earlyPnpm12 && semver.gte(pnpmVersion, '11.27.1');
+  const { isAbsolute, sep } = portablePaths ? path.win32 : path;
+  const isBarePath: boolean =
+    supportsBarePaths && (specifier[0] === '.' || specifier[0] === '/' || specifier[0] === sep);
+  if (!isBarePath && !specifier.startsWith('file:') && !specifier.startsWith('link:')) {
+    return specifier;
+  }
+  const protocol: string = isBarePath ? '' : specifier.slice(0, 5);
+  let target: string = specifier.slice(protocol.length);
+  if (portablePaths) {
+    target = isBarePath ? Path.convertToSlashes(target) : normalizePnpmLocalPath(target);
+  }
+  // PNPM 8 joins even absolute link: targets to the workspace root.
+  const legacyLink: boolean = protocol === 'link:' && isV6;
+  if (
+    !earlyPnpm12 &&
+    ((!legacyLink && isAbsolute(target)) || (supportsBarePaths && /^~[\\/]/.test(target)))
+  ) {
+    if (portablePaths) {
+      return protocol + normalizePnpm12OverridePath(target, pnpmVersion);
+    }
+    return isBarePath ? Path.convertToSlashes(target) : specifier;
+  }
+  const { workspaceRoot, projectFolder } = getPnpmProjectPaths(project, subspace, isV6);
+  if (earlyPnpm12) {
+    return protocol + rebaseEarlyPnpm12Override(target, workspaceRoot, projectFolder);
+  }
+  const absoluteTarget: string = path.join(workspaceRoot, target);
+  // PNPM 8 records an absolute native path for file: overrides, unlike PNPM 9+.
+  if (protocol === 'file:' && isV6) {
+    return `file:${absoluteTarget}`;
+  }
+  const relative: string = path.relative(projectFolder, absoluteTarget).replace(/[\\/]+/g, '/');
+  if (portablePaths && !relative) {
+    return `${protocol}.`;
+  }
+  if (isBarePath && !relative.startsWith('.')) {
+    // A bare child path needs "./" so it cannot be read as a hosted Git shorthand.
+    return relative ? `./${relative}` : '.';
+  }
+  return protocol + relative;
+}
+
+/** The directory PNPM links, before following any symlinks in the target. */
+export function getPnpmLinkTarget(
+  project: RushConfigurationProject,
+  link: string,
+  fromWorkspace: boolean
+): string {
+  const { rushConfiguration, subspace } = project;
+  const isV6: boolean = semver.major(rushConfiguration.packageManagerToolVersion) === 8;
+  const specifier: string = fromWorkspace ? rebasePnpmLocalSpecifier(link, project, subspace, isV6) : link;
+  const target: string = normalizePnpmLocalPath(specifier.slice('link:'.length));
+  return target.startsWith('~/')
+    ? path.resolve(getPnpmHomeFolder(rushConfiguration), target.slice(2))
+    : path.resolve(getPnpmProjectPaths(project, subspace, isV6).projectFolder, target);
+}
+
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
-const realWorkspaceRoots: WeakMap<Subspace, string> = new WeakMap();
 // Importer keys are paths and package keys include a version, so this key can't collide with either.
 const CONFIG_DEPENDENCIES_INTEGRITY_KEY: string = 'configDependencies';
 
@@ -1276,7 +1381,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       this.overrides,
       project.rushConfiguration.packageManagerToolVersion
     ),
-    excludeLinksFromLockfile?: boolean
+    excludeLinksFromLockfile?: boolean,
+    onNonLinkResolution?: (dependencyName: string) => void
   ): Promise<boolean> {
     const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
     const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
@@ -1463,27 +1569,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       }
 
       const isPnpm12: boolean = semver.gte(pnpmVersion, '12.0.0');
-      // Starting with 12.6 PNPM recognizes Windows roots and separators even on POSIX.
-      const portablePaths: boolean = semver.gte(pnpmVersion, '12.6.0');
-      const supportsBarePaths: boolean = isPnpm12 ? portablePaths : semver.gte(pnpmVersion, '11.27.1');
-      const { isAbsolute, sep } = portablePaths ? path.win32 : path;
-      const getPnpmWorkspaceRoot = (): string => {
-        // PNPM canonicalizes its working directory, but keeps the spelling of the importer and link target.
-        let root: string | undefined = realWorkspaceRoots.get(subspace);
-        if (!root) {
-          if (!FileSystem.exists(workspaceRoot)) {
-            // Standalone checks can run before Rush creates the temporary workspace.
-            const { rushJsonFolder } = project.rushConfiguration;
-            return path.resolve(
-              getPnpmRealPath(rushJsonFolder, pnpmVersion),
-              path.relative(rushJsonFolder, workspaceRoot)
-            );
-          }
-          root = getPnpmRealPath(workspaceRoot, pnpmVersion);
-          realWorkspaceRoots.set(subspace, root);
-        }
-        return root;
-      };
+      const isV6: boolean = this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
       const shadowedDevDependencies: Set<string> = new Set();
       for (const dependency of allDependencies) {
         const { name, version } = dependency;
@@ -1491,21 +1577,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           continue;
         }
         let override: string | undefined = resolveOverride(dependency);
-        if (override === '-' && semver.gte(pnpmVersion, '9.12.0')) {
+        const dependencyType: DependencyType | undefined = overrides.getDependencyType(dependency, override);
+        if (dependencyType === undefined) {
           // Do not consume a removed edge: any leftover importer entry makes the lockfile stale.
           continue;
-        }
-        let dependencyType: DependencyType = dependency.dependencyType;
-        // PNPM 10.2 through 12.16 adds non-range peer overrides to dependencies, even without autoInstallPeers.
-        if (
-          dependencyType === DependencyType.Peer &&
-          override !== undefined &&
-          semver.satisfies(pnpmVersion, '>=10.2.0 <12.17.0') &&
-          !semver.validRange(override) &&
-          !override.includes('workspace:') &&
-          !override.includes('catalog:')
-        ) {
-          dependencyType = DependencyType.Regular;
         }
         const isPeer: boolean = dependencyType === DependencyType.Peer;
         // From 12.6 PNPM accepts link: catalog entries and resolves them from its workspace root.
@@ -1590,73 +1665,35 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             specifier = specifierFromLockfile.specifier;
           }
 
-          let expected: string = override ?? (isLink ? version : Path.convertToSlashes(version));
-          const isBarePath: boolean =
-            supportsBarePaths &&
-            !!override &&
-            (override[0] === '.' || override[0] === '/' || override[0] === sep);
-          if (override && (isBarePath || override.startsWith('file:') || override.startsWith('link:'))) {
-            const protocol: string = isBarePath ? '' : override.slice(0, 5);
-            const rawTarget: string = override.slice(protocol.length);
-            const target: string = portablePaths ? Path.convertToSlashes(rawTarget) : rawTarget;
-            const legacyLink: boolean =
-              protocol === 'link:' && this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
-            if (isPnpm12 && !portablePaths) {
-              const root: string = getPnpmWorkspaceRoot();
-              expected = protocol + rebaseEarlyPnpm12Override(target, root, path.resolve(root, importerKey));
-            } else if ((!legacyLink && isAbsolute(target)) || (supportsBarePaths && /^~[\\/]/.test(target))) {
-              if (portablePaths) {
-                expected = protocol + normalizePnpm12OverridePath(target, pnpmVersion);
-              } else if (isBarePath) {
-                expected = Path.convertToSlashes(target);
-              }
-            } else {
-              const isV6: boolean = this.shrinkwrapFileMajorVersion === ShrinkwrapFileMajorVersion.V6;
-              // PNPM 9+ resolves relative targets and importers from its canonical workspace root.
-              const root: string = isV6 ? workspaceRoot : getPnpmWorkspaceRoot();
-              // PNPM 8 joins even absolute link: targets to the workspace root.
-              const absoluteTarget: string = path.join(root, target);
-              // PNPM 8 records an absolute native path for file: overrides, unlike PNPM 9+.
-              expected =
-                protocol === 'file:' && isV6
-                  ? `file:${absoluteTarget}`
-                  : protocol +
-                    path.relative(path.resolve(root, importerKey), absoluteTarget).replace(/[\\/]+/g, '/');
-              if (portablePaths && expected === protocol) {
-                expected = `${protocol}.`;
-              } else if (isBarePath && !expected.startsWith('.')) {
-                // A bare child path needs "./" so it cannot be read as a hosted Git shorthand.
-                expected = expected ? `./${expected}` : '.';
-              }
-            }
-          }
+          const expected: string =
+            override !== undefined
+              ? rebasePnpmLocalSpecifier(override, project, subspace, isV6)
+              : isLink
+                ? version
+                : Path.convertToSlashes(version);
           if (!isPeer && !allowRetainedLink && specifier !== expected) {
             return true;
           }
           // A catalog link keeps its "catalog:" specifier, but its resolution must match the catalog's target.
-          let linkSpecifier: string = expected;
-          if (catalogLink) {
-            const target: string = catalogLink.slice('link:'.length);
-            linkSpecifier =
-              /^~[\\/]/.test(target) || isAbsolute(target)
-                ? catalogLink
-                : `link:${path.resolve(getPnpmWorkspaceRoot(), target)}`;
-          }
+          const linkSpecifier: string = catalogLink
+            ? rebasePnpmLocalSpecifier(catalogLink, project, subspace, isV6)
+            : expected;
           if (!isPeer && linkSpecifier.startsWith('link:')) {
             const resolution: string = normalizePnpmVersionSpecifier(specifierFromLockfile);
-            if (allowRetainedLink && (!specifier?.startsWith('link:') || !resolution.startsWith('link:'))) {
+            if (allowRetainedLink && !specifier?.startsWith('link:')) {
               return true;
             }
             if (!resolution.startsWith('link:')) {
               // PNPM's own frozen check accepts and installs a non-link resolution. When a plain update
               // keeps it, "rush update --full" resolves the link again.
-              if (semver.gte(pnpmVersion, '9.0.0')) {
+              if (allowRetainedLink || semver.gte(pnpmVersion, '9.0.0')) {
+                onNonLinkResolution?.(name);
                 return true;
               }
             } else if (
               semver.satisfies(pnpmVersion, '>=11.28.0 <12 || >=12.15.0') &&
               !linkTargetMatches(
-                path.resolve(getPnpmWorkspaceRoot(), importerKey),
+                getPnpmProjectPaths(project, subspace, isV6).projectFolder,
                 getPnpmHomeFolder(project.rushConfiguration),
                 linkSpecifier,
                 resolution,

@@ -546,7 +546,10 @@ export class InstallHelpers {
         );
       }
     }
-    const disabled: string | undefined = requiredSettings.find((name) => settings[name] === false);
+    // PNPM 9-12 still write the shared lockfile when lockfile=true overrides packageLock=false.
+    const disabled: string | undefined = requiredSettings.find(
+      (name) => settings[name] === false && !(name === 'packageLock' && lockfile === true)
+    );
     if (disabled) {
       throw new Error(`The "${disabled}" setting in ${source} cannot disable the shared PNPM lockfile.`);
     }

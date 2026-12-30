@@ -88,10 +88,12 @@ import {
 import { EnvironmentVariableNames } from '../api/EnvironmentConfiguration';
 import { initializeDotEnv } from '../logic/dotenv';
 import {
+  type IApprovalContext,
   type IApprovalInputs,
   readApprovalInputs,
   type IBuildPolicySnapshot,
   type IBuildDecisions,
+  type IUnsavedDecisions,
   getStringArray,
   getNeverBuiltDependenciesConflictMessage,
   getUnsavedDecisionsError,
@@ -109,7 +111,7 @@ import {
   checkInstalledBuildPolicy,
   checkCanApproveBuildsAsync,
   EMPTY_BUILD_POLICY_SNAPSHOT,
-  getChangedPackageExtensionsAdvice,
+  getRuntimeSettingsAdvice,
   readUnsavedDecisionsAsync
 } from './RushPnpmApproveBuildsUtilities';
 
@@ -778,7 +780,10 @@ export class RushPnpmCommandLineParser {
     } else if (commandName && RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(commandName)) {
       if (commandName === 'approve-builds') {
         // Compare with the restored inputs, not answers left by an interrupted attempt.
-        this.#approveBuildsBaseline = await readBuildPolicySnapshotAsync(folder);
+        this.#approveBuildsBaseline = await readBuildPolicySnapshotAsync(
+          folder,
+          this.#rushConfiguration.packageManagerToolVersion
+        );
       } else {
         before = await this.#readPatchSettingsAsync();
         const targets: ReadonlySet<string> | undefined = this.#pnpm10PatchRemovalTargets;
@@ -837,7 +842,7 @@ export class RushPnpmCommandLineParser {
     if (tracked) await this.#saveRollbackAsync(rollback);
 
     let completed: boolean = false;
-    let unsavedDecisions: string[] = [];
+    let unsaved: IUnsavedDecisions | undefined;
     try {
       if (retriedPatches) await this.#markPatchWriteTimesAsync(retriedPatches);
       await this.#executeAsync();
@@ -846,9 +851,10 @@ export class RushPnpmCommandLineParser {
         completed = true;
       } else if (commandName === 'approve-builds' && this.#approveBuildsBaseline) {
         // Read before restoring the generated files. PNPM records an approval before it runs the build script.
-        unsavedDecisions = await readUnsavedDecisionsAsync(
+        unsaved = await readUnsavedDecisionsAsync(
           this.#approveBuildsBaseline,
           this.#subspace,
+          this.#rushConfiguration,
           this.#terminal
         );
       }
@@ -869,16 +875,16 @@ export class RushPnpmCommandLineParser {
             restored = true;
           } finally {
             // PNPM does not ask about a package again while the generated files keep its decision.
-            if (!restored && unsavedDecisions.length > 0) {
-              this.#terminal.writeWarningLine(getUnrestoredDecisionsWarning(unsavedDecisions));
+            if (!restored && unsaved?.advice) {
+              this.#terminal.writeWarningLine(getUnrestoredDecisionsWarning(unsaved.advice));
             }
           }
         }
         await FileSystem.deleteFileAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`);
       }
     }
-    if (unsavedDecisions.length > 0) {
-      this.#terminal.writeWarningLine(getRestoredDecisionsWarning(unsavedDecisions));
+    if (unsaved?.restoredAdvice) {
+      this.#terminal.writeWarningLine(getRestoredDecisionsWarning(unsaved.restoredAdvice));
     }
   }
 
@@ -1218,6 +1224,10 @@ export class RushPnpmCommandLineParser {
         'PNPM_CONFIG_AUTO_INSTALL_PEERS',
         String(rushConfiguration.pnpmOptions.autoInstallPeers ?? false)
       );
+      if (this.#approveBuildsBaseline?.ignoreScripts) {
+        // An environment variable can override even a matching ignoreScripts in pnpm-workspace.yaml.
+        pnpmEnvironmentMap.set('PNPM_CONFIG_IGNORE_SCRIPTS', 'true');
+      }
     }
 
     // Tools launched by PNPM (e.g. `rush-pnpm exec npm`) still read the original npm names.
@@ -1299,6 +1309,9 @@ export class RushPnpmCommandLineParser {
         process.exitCode = 1;
       }
     } catch (e) {
+      if (this.#commandName === 'approve-builds') {
+        throw e;
+      }
       this.#terminal.writeDebugLine(`Error: ${e}`);
     }
   }
@@ -1670,8 +1683,6 @@ export class RushPnpmCommandLineParser {
       pnpmOptions,
       semver
     );
-    const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
-
     // Only what PNPM changed counts: the generated files can be out of date, for example when the settings in
     // pnpm-config.json changed since the last install, and must not bring back what was removed from it.
     // The packages that "pnpmWorkspaceSettings" ignores are already recorded, and stay where they are.
@@ -1679,30 +1690,93 @@ export class RushPnpmCommandLineParser {
       pnpmOptions.pnpmWorkspaceSettings?.ignoredBuiltDependencies
     );
     const baseline: IBuildPolicySnapshot = this.#approveBuildsBaseline ?? EMPTY_BUILD_POLICY_SNAPSHOT;
-    const snapshot: IBuildPolicySnapshot = await readBuildPolicySnapshotAsync(subspaceTempFolder);
+    const snapshot: IBuildPolicySnapshot = await readBuildPolicySnapshotAsync(
+      subspaceTempFolder,
+      this.#rushConfiguration.packageManagerToolVersion
+    );
     const decisions: IBuildDecisions = getNewBuildDecisions(baseline, snapshot, ignoredByWorkspaceSettings);
-    const configFilename: string = RushConstants.pnpmConfigFilename;
+    const context: IApprovalContext = {
+      rushConfiguration: this.#rushConfiguration,
+      subspace: this.#subspace,
+      approvalInputs: this.#approvalInputs
+    };
+    let changed: boolean;
+    try {
+      changed = await this.#persistBuildDecisionsAsync(pnpmOptions, settings, decisions, context);
+    } catch (e) {
+      const error: Error = e as Error;
+      throw getUnsavedDecisionsError(error, decisions, snapshot, settings, context, this.#terminal, semver);
+    }
 
+    const extensionAdvice: string | undefined = getRuntimeSettingsAdvice(
+      snapshot,
+      this.#subspace,
+      this.#terminal
+    );
+    if (extensionAdvice) {
+      // The saved decisions retire the rollback, which keeps PNPM's files for the user to compare.
+      if (changed) await this.#retireRollbackAsync();
+      throw new Error(
+        (changed ? 'Rush saved the build decisions.  ' : '') +
+          `Rush stopped before regenerating ${RushConstants.pnpmWorkspaceFileName}.  ${extensionAdvice}`
+      );
+    }
+    if (!changed) {
+      return;
+    }
+
+    // The decisions are saved, so this retires the rollback. A failed install keeps the new pending list.
+    await this.#doRushUpdateAsync();
+    const legacy: boolean = !settings.includes('globalAllowBuilds');
+    if (!legacy) {
+      const workspaceYamlFilename: string = `${subspaceTempFolder}/${RushConstants.pnpmWorkspaceFileName}`;
+      const installed: PnpmWorkspaceFile | undefined =
+        await PnpmWorkspaceFile.tryLoadAsync(workspaceYamlFilename);
+      for (const [packageName, allowed] of Object.entries(pnpmOptions.globalAllowBuilds ?? {})) {
+        if (installed?.allowBuilds?.[packageName] !== allowed) {
+          throw new Error(
+            `Rush saved "${packageName}": ${allowed} in ${RushConstants.pnpmConfigFilename}, but the installation ` +
+              `did not apply it to ${workspaceYamlFilename}.`
+          );
+        }
+      }
+    }
+
+    this.#terminal.writeWarningLine(
+      `Rush refreshed the ${RushConstants.pnpmConfigFilename} and shrinkwrap file.\n  Please commit this change to Git.` +
+        (legacy
+          ? '\n  PNPM 10 applies the legacy lists of a package that is already installed only after ' +
+            '"rush install --purge"; migrate to "globalAllowBuilds" with PNPM 10.26.0 or newer to avoid that.'
+          : '')
+    );
+  }
+
+  /** Returns whether it saved any decisions. A stop after a save must not restore their pending builds. */
+  async #persistBuildDecisionsAsync(
+    pnpmOptions: PnpmOptionsConfiguration,
+    settings: readonly PnpmBuildSetting[],
+    decisions: IBuildDecisions,
+    context: IApprovalContext
+  ): Promise<boolean> {
+    const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
+    const ignored: string[] = getStringArray(pnpmOptions.pnpmWorkspaceSettings?.ignoredBuiltDependencies);
     if (!settings.includes('globalAllowBuilds')) {
       // PNPM 10.x with the legacy lists records its answers in onlyBuiltDependencies and ignoredBuiltDependencies
       // in package.json. Add them to the lists in pnpm-config.json, and never remove or change one that is there.
       const currentOnly: string[] = globalOnlyBuiltDependencies ?? [];
-      const currentNever: string[] = globalNeverBuiltDependencies ?? [];
       const { approvals, denials } = getLegacyBuildDecisions(
         decisions,
         currentOnly,
-        currentNever,
-        ignoredByWorkspaceSettings,
+        globalNeverBuiltDependencies ?? [],
+        ignored,
         this.#terminal
       );
-
       if (approvals.length > 0 && globalNeverBuiltDependencies && !globalOnlyBuiltDependencies) {
         throw new Error(getNeverBuiltDependenciesConflictMessage());
       }
 
       const recordDenials: boolean = denials.length > 0 && settings.includes('ignoredBuiltDependencies');
       if (this.#rollback && (approvals.length > 0 || recordDenials)) {
-        // A stop after a save must not restore the pending list of a decision that is already saved.
         const intent: IRushPnpmRollback = { ...this.#rollback };
         // Only this command's approvals: others may be removed later without unsaving them.
         if (approvals.length > 0) intent.onlyBuiltDependencies = approvals;
@@ -1711,73 +1785,40 @@ export class RushPnpmCommandLineParser {
       }
 
       // The two lists are saved separately. Until the first write succeeds, neither group is persisted.
-      let isChanged: boolean = false;
       if (approvals.length > 0) {
-        await this.#saveDecisionsAsync(pnpmOptions, settings, { approved: approvals, denied: denials }, () =>
-          pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...currentOnly, ...approvals])
-        );
-        isChanged = true;
+        checkCanSaveDecisions(pnpmOptions, settings, context);
+        await pnpmOptions.updateGlobalOnlyBuiltDependenciesAsync([...currentOnly, ...approvals]);
       }
-      if (denials.length > 0) {
+      if (recordDenials) {
         // "globalNeverBuiltDependencies" cannot be combined with "globalOnlyBuiltDependencies" in PNPM 10.
         // The install decides whether the settings apply, and it uses the setting of the whole repository.
-        if (settings.includes('ignoredBuiltDependencies')) {
-          await this.#saveDecisionsAsync(pnpmOptions, settings, { approved: [], denied: denials }, () =>
-            pnpmOptions._addIgnoredBuiltDependenciesAsync(denials)
-          );
-          isChanged = true;
-        } else {
-          // The saved approvals retire the rollback, as for the "packageExtensions" stop below.
-          if (isChanged) await this.#retireRollbackAsync();
-          throw new Error(
-            (isChanged ? 'Rush saved the approvals.  ' : '') +
-              `Rush could not save the denials for ${denials.map((name) => `"${name}"`).join(', ')}.  ` +
-              `Add them to "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" in ${configFilename} ` +
-              `(requires "useWorkspaces" and PNPM 10.6.0 or newer), then run "rush update".`
-          );
-        }
-      }
-
-      if (isChanged) {
-        // The decisions are saved, so this retires the rollback. A failed install keeps the new pending list.
-        await this.#doRushUpdateAsync();
-
-        this.#terminal.writeWarningLine(
-          `Rush refreshed the ${configFilename} and shrinkwrap file.\n  Please commit this change to Git.\n` +
-            '  PNPM 10 applies the legacy lists of a package that is already installed only after ' +
-            '"rush install --purge"; migrate to "globalAllowBuilds" with PNPM 10.26.0 or newer to avoid that.'
+        checkCanSaveDecisions(pnpmOptions, settings, context);
+        await pnpmOptions._addIgnoredBuiltDependenciesAsync(denials);
+      } else if (denials.length > 0) {
+        // The saved approvals retire the rollback, as for the "packageExtensions" stop.
+        if (approvals.length > 0) await this.#retireRollbackAsync();
+        throw new Error(
+          (approvals.length > 0 ? 'Rush saved the approvals.  ' : '') + 'Rush could not save the denials.'
         );
       }
-      return;
+      return approvals.length > 0 || denials.length > 0;
     }
-
-    // PNPM 11+ and PNPM 10.26+ without the legacy lists use allowBuilds in pnpm-workspace.yaml
-    const workspaceYamlFilename: string = `${subspaceTempFolder}/${RushConstants.pnpmWorkspaceFileName}`;
-    const extensionAdvice: string | undefined = getChangedPackageExtensionsAdvice(
-      baseline,
-      snapshot,
-      this.#subspace,
-      this.#terminal
-    );
 
     // PNPM 11+ ignores the legacy lists in pnpm-config.json, so Rush installed them as allowBuilds entries
     // and PNPM approved against those. Saving allowBuilds replaces the lists.
     const currentAllowBuilds: Record<string, boolean> | undefined = getEffectiveAllowBuilds(pnpmOptions);
-
     // The entries in pnpm-config.json win over what PNPM recorded, and approving never removes one, so a
     // mismatch cannot make the policy less restrictive.
     const { approvedAllowBuilds, newDecisions } = mergeAllowBuildsDecisions(
       decisions,
       currentAllowBuilds,
-      ignoredByWorkspaceSettings,
+      ignored,
       this.#terminal,
-      { extensionAdvice, isPnpm10: semver.lt(this.#rushConfiguration.packageManagerToolVersion, '11.0.0') }
+      parseInt(this.#rushConfiguration.packageManagerToolVersion, 10) === 10
     );
-
     const hasDecisions: boolean = newDecisions.approved.length > 0 || newDecisions.denied.length > 0;
     if (hasDecisions) {
       if (this.#rollback) {
-        // A stop after the save must not restore the pending list of a decision that is already saved.
         await this.#saveRollbackAsync({
           ...this.#rollback,
           allowBuilds: Object.fromEntries(
@@ -1787,65 +1828,10 @@ export class RushPnpmCommandLineParser {
           )
         });
       }
-      await this.#saveDecisionsAsync(
-        pnpmOptions,
-        settings,
-        newDecisions,
-        () => pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds),
-        extensionAdvice
-      );
+      checkCanSaveDecisions(pnpmOptions, settings, context);
+      await pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds);
     }
-
-    if (extensionAdvice) {
-      // The saved decisions retire the rollback, which keeps PNPM's files for the user to compare.
-      if (hasDecisions) await this.#retireRollbackAsync();
-      throw new Error(
-        (hasDecisions ? 'Rush saved the build decisions.  ' : '') +
-          `Rush stopped before regenerating ${RushConstants.pnpmWorkspaceFileName}.  ${extensionAdvice}`
-      );
-    }
-    if (!hasDecisions) {
-      return;
-    }
-
-    // The decisions are saved, so this retires the rollback. A failed install keeps the new pending list.
-    await this.#doRushUpdateAsync();
-
-    const installedWorkspaceFile: PnpmWorkspaceFile | undefined =
-      await PnpmWorkspaceFile.tryLoadAsync(workspaceYamlFilename);
-    for (const [packageName, allowed] of Object.entries(approvedAllowBuilds)) {
-      if (installedWorkspaceFile?.allowBuilds?.[packageName] !== allowed) {
-        throw new Error(
-          `Rush saved "${packageName}": ${allowed} in ${RushConstants.pnpmConfigFilename}, but the installation ` +
-            `did not apply it to ${workspaceYamlFilename}.`
-        );
-      }
-    }
-
-    this.#terminal.writeWarningLine(
-      `Rush refreshed the ${RushConstants.pnpmConfigFilename} and shrinkwrap file.\n` +
-        '  Please commit this change to Git.'
-    );
-  }
-
-  // PNPM has already recorded its decisions, so even a failure to reload the file must say what to save.
-  async #saveDecisionsAsync(
-    pnpmOptions: PnpmOptionsConfiguration,
-    settings: readonly PnpmBuildSetting[],
-    decisions: IBuildDecisions,
-    saveAsync: () => Promise<void>,
-    extensionAdvice?: string
-  ): Promise<void> {
-    try {
-      checkCanSaveDecisions(pnpmOptions, settings, {
-        rushConfiguration: this.#rushConfiguration,
-        subspace: this.#subspace,
-        approvalInputs: this.#approvalInputs
-      });
-      await saveAsync();
-    } catch (e) {
-      throw getUnsavedDecisionsError(e as Error, decisions, this.#subspace, this.#terminal, extensionAdvice);
-    }
+    return hasDecisions;
   }
 
   // Patches and decisions are now persisted. A later failure must not undo their generated inputs or resurrect an

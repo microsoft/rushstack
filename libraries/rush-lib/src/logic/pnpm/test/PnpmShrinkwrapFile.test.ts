@@ -1060,12 +1060,8 @@ snapshots:
       async (pnpmVersion, checksTarget) => {
         const project = getMockRushProjectWithCatalogs();
         jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
-        const declared = 'link:..\\ms';
-        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
-          name: 'app-a',
-          version: '1.0.0',
-          dependencies: { ms: declared }
-        });
+        const manifest = { name: 'app-a', version: '1.0.0', dependencies: { ms: 'link:..\\ms' } };
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue(manifest);
         const isModifiedAsync = (specifier: string, version: string): Promise<boolean> =>
           PnpmShrinkwrapFile.loadFromString(
             JSON.stringify({
@@ -1074,27 +1070,35 @@ snapshots:
             }),
             { subspaceHasNoProjects: false }
           ).isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
-        for (const [specifier, version, modified] of [
-          [declared, 'link:../ms', false],
-          ['link:../ms', 'link:../ms', true],
-          [declared, 'link:../old', checksTarget],
-          [declared, '2.1.1', true]
+        for (const [declared, resolved] of [
+          ['link:..\\ms', 'link:../ms'],
+          ['link:/./vendor/ms', 'link:vendor/ms'],
+          ['link:///../ms', 'link:../ms'],
+          ['link:/.vendor/ms', 'link:.vendor/ms']
         ] as const) {
-          await expect(isModifiedAsync(specifier, version)).resolves.toBe(modified);
+          manifest.dependencies.ms = declared;
+          await expect(isModifiedAsync(declared, resolved)).resolves.toBe(false);
+          await expect(isModifiedAsync(resolved, resolved)).resolves.toBe(true);
+          await expect(isModifiedAsync(declared, 'link:../old')).resolves.toBe(checksTarget);
+          await expect(isModifiedAsync(declared, '2.1.1')).resolves.toBe(true);
         }
         // The update preference doesn't make the registry resolution current.
         jest.replaceProperty(project.rushConfiguration.experimentsConfiguration, 'configuration', {
           usePnpmPreferFrozenLockfileForRushUpdate: true
         });
-        await expect(isModifiedAsync(declared, '2.1.1')).resolves.toBe(true);
+        await expect(isModifiedAsync(manifest.dependencies.ms, '2.1.1')).resolves.toBe(true);
       }
     );
 
-    function mockCatalogLink(subspace: Subspace, excludeLinksFromLockfile: boolean): void {
+    function mockCatalogLink(
+      subspace: Subspace,
+      excludeLinksFromLockfile: boolean,
+      target: string = 'link:../vendor/ms'
+    ): void {
       const options = PnpmOptionsConfiguration.loadFromJsonObject(
         {
           useWorkspaces: true,
-          globalCatalogs: { default: { ms: 'link:../vendor/ms' } },
+          globalCatalogs: { default: { ms: target } },
           pnpmWorkspaceSettings: { excludeLinksFromLockfile }
         },
         subspace.getSubspaceTempFolderPath()
@@ -1105,11 +1109,12 @@ snapshots:
     const catalogLinkModifiedAsync = async (
       pnpmVersion: string,
       excludeLinksFromLockfile: boolean,
-      entry: { specifier: string; version: string } | undefined
+      entry: { specifier: string; version: string } | undefined,
+      target?: string
     ): Promise<boolean> => {
       const project = getMockRushProjectWithCatalogs();
       jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
-      mockCatalogLink(project.subspace, excludeLinksFromLockfile);
+      mockCatalogLink(project.subspace, excludeLinksFromLockfile, target);
       jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
         name: 'app-a',
         version: '1.0.0',
@@ -1126,22 +1131,26 @@ snapshots:
     };
 
     it.each([
-      ['12.6.0', false],
-      ['12.14.0', false],
-      ['12.15.0', true],
-      ['12.24.0', true]
-    ] as const)('checks the resolution of a PNPM %s catalog link', async (pnpmVersion, checksTarget) => {
-      // PNPM resolves "link:../vendor/ms" from the workspace root, common/temp.
-      for (const [entry, modified] of [
-        [{ specifier: 'catalog:', version: link }, false],
-        [{ specifier: 'catalog:', version: 'link:../../common/other' }, checksTarget],
-        [{ specifier: 'catalog:', version: '2.1.1' }, true],
-        [{ specifier: link, version: link }, true],
-        [undefined, true]
-      ] as const) {
-        await expect(catalogLinkModifiedAsync(pnpmVersion, false, entry)).resolves.toBe(modified);
+      ['12.6.0', 'link:../vendor/ms', false],
+      ['12.14.0', 'link:../vendor/ms', false],
+      ['12.15.0', 'link:../vendor/ms', true],
+      ['12.24.0', 'link:../vendor/ms', true],
+      ['12.24.0', 'link:/../vendor/ms', true]
+    ] as const)(
+      'checks the resolution of a PNPM %s catalog entry %s',
+      async (pnpmVersion, target, checksTarget) => {
+        // PNPM resolves both spellings from the workspace root, common/temp.
+        for (const [entry, modified] of [
+          [{ specifier: 'catalog:', version: link }, false],
+          [{ specifier: 'catalog:', version: 'link:../../common/other' }, checksTarget],
+          [{ specifier: 'catalog:', version: '2.1.1' }, true],
+          [{ specifier: link, version: link }, true],
+          [undefined, true]
+        ] as const) {
+          await expect(catalogLinkModifiedAsync(pnpmVersion, false, entry, target)).resolves.toBe(modified);
+        }
       }
-    });
+    );
 
     it.each([
       ['12.5.1', false],
@@ -1477,6 +1486,7 @@ snapshots:
       ['11.29.0', 'link:C:/vendor/tool', 'link:C:/vendor/tool', !isWindows],
       ['11.29.0', 'link:C:/vendor/tool', 'link:../../common/temp/C:/vendor/tool', isWindows],
       ['11.29.0', 'link:C:/vendor/tool', 'link:C:/vendor/tool', true, 'link:c:/vendor/tool'],
+      ['11.29.0', 'link:/./vendor/tool', 'link:/./vendor/tool', false, 'link:vendor/tool'],
       ['11.27.0', '\\vendor\\tool', '\\vendor\\tool', false],
       ['11.27.1', '\\vendor\\tool', '/vendor/tool', !isWindows],
       ['11.29.0', '\\\\srv\\share\\tool', '//srv/share/tool', !isWindows],
@@ -1500,6 +1510,10 @@ snapshots:
       ['12.5.0', '\\vendor\\tool', '\\vendor\\tool', false],
       ['12.6.0', '\\vendor\\tool', '/vendor/tool', false],
       ['12.6.0', 'link:../vendor/tool', 'link:../../common/vendor/tool', false],
+      ['12.6.0', 'link:/../vendor/tool', 'link:../../common/vendor/tool', false],
+      ['12.24.0', 'link:/./vendor/tool', 'link:../../common/temp/vendor/tool', false],
+      ['12.24.0', 'link:/./vendor/tool', 'link:/vendor/tool', true],
+      ['12.24.0', 'file:/../vendor/tool', 'file:../../common/vendor/tool', false],
       ['12.6.0', 'link:../vendor/tool', 'link:../../common/temp/../vendor/tool', true],
       ['12.6.0', 'file:..\\vendor\\tool', 'file:../../common/vendor/tool', false],
       ['12.6.0', 'link:../../apps/foo', 'link:.', false],

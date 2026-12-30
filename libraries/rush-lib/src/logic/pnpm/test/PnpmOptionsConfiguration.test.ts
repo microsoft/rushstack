@@ -202,6 +202,24 @@ describe(PnpmOptionsConfiguration.name, () => {
     }
   );
 
+  it.each([
+    { pnpmWorkspaceSettings: { onlyBuiltDependenciesFile: 'allowed.json' } },
+    { unsupportedPackageJsonSettings: { pnpm: { onlyBuiltDependenciesFile: 'allowed.json' } } }
+  ])('rejects file approvals combined with globalAllowBuilds but not legacy lists (%j)', (settings) => {
+    expect(() =>
+      PnpmOptionsConfiguration.loadFromJsonObject(
+        { ...settings, globalAllowBuilds: { probe: false } },
+        fakeCommonTempFolder
+      )
+    ).toThrow(/onlyBuiltDependenciesFile.*globalAllowBuilds/);
+    expect(() =>
+      PnpmOptionsConfiguration.loadFromJsonObject(
+        { ...settings, globalOnlyBuiltDependencies: ['other'] },
+        fakeCommonTempFolder
+      )
+    ).not.toThrow();
+  });
+
   it('loads trustPolicy', () => {
     const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
       `${__dirname}/jsonFiles/pnpm-config-trustPolicy.json`,
@@ -685,6 +703,37 @@ describe(PnpmOptionsConfiguration.name, () => {
         testConfigPath
       };
     }
+
+    it.each([
+      ['approval', 'before'],
+      ['approval', 'after'],
+      ['denial', 'before'],
+      ['denial', 'after']
+    ])('keeps edits during a staged %s write (%s the copy)', async (decision, when) => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({
+        globalAllowBuilds: { existing: true }
+      });
+      const edited = { globalAllowBuilds: { existing: false } };
+      const copy = fs.promises.copyFile;
+      const spy = jest.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+        if (when === 'before') JsonFile.save(edited, testConfigPath);
+        await copy(...args);
+        if (when === 'after') JsonFile.save(edited, testConfigPath);
+      });
+      try {
+        await expect(
+          decision === 'approval'
+            ? pnpmConfiguration.updateGlobalAllowBuildsAsync({ existing: true, probe: true })
+            : pnpmConfiguration._addIgnoredBuiltDependenciesAsync(['other'])
+        ).rejects.toThrow(/changed/);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(JsonFile.load(testConfigPath)).toEqual(edited);
+      expect(FileSystem.readFolderItemNames(TEST_TEMP_FOLDER)).toEqual([path.basename(testConfigPath)]);
+      expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalAllowBuilds)).toEqual({ existing: true });
+      expect(pnpmConfiguration.pnpmWorkspaceSettings).toBeUndefined();
+    });
 
     it('rejects approval preflight if the folder denies staging a copy despite allowing access', async () => {
       const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
@@ -1599,6 +1648,23 @@ describe(PnpmOptionsConfiguration.name, () => {
         });
       });
 
+      it('does not mask an inherited denial added while staging the approval', async () => {
+        const pnpmConfiguration = await loadChildAsync({ globalAllowBuilds: { existing: true } });
+        const copy = fs.promises.copyFile;
+        const spy = jest.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+          await copy(...args);
+          JsonFile.save({ globalAllowBuilds: { existing: false } }, PARENT_CONFIG_PATH);
+        });
+        try {
+          await expect(
+            pnpmConfiguration.updateGlobalAllowBuildsAsync({ existing: true, probe: true })
+          ).rejects.toThrow(/changed/);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(TestUtilities.stripAnnotations(loadChild().globalAllowBuilds)).toEqual({ existing: false });
+      });
+
       it('verifies the new content in a private folder, without changing or adding files next to the file', async () => {
         // A file that the verification copy would have used, and that the file extends
         const parentFilename: string = `pnpm-config.${process.pid}.verify.json`;
@@ -1616,9 +1682,12 @@ describe(PnpmOptionsConfiguration.name, () => {
         const loadSpy: jest.SpyInstance = jest
           .spyOn(PnpmOptionsConfiguration, 'loadFromJsonFileOrThrow')
           .mockImplementation((jsonFilePath: string, commonTempFolder: string) => {
-            folderItemsSeenByLoads.push(
-              FileSystem.readFolderItemNames(path.dirname(CHILD_CONFIG_PATH)).sort()
-            );
+            // The final recheck reads the owner again while the replacement is staged.
+            if (jsonFilePath !== CHILD_CONFIG_PATH) {
+              folderItemsSeenByLoads.push(
+                FileSystem.readFolderItemNames(path.dirname(CHILD_CONFIG_PATH)).sort()
+              );
+            }
             return originalLoad(jsonFilePath, commonTempFolder);
           });
         try {

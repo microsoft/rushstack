@@ -853,11 +853,24 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
           await JsonFile.saveAsync({ ...config, globalAllowBuilds: { [name]: false } }, pnpmConfigFilename);
         }
         const retry = createParserForCommand(TEST_TEMP_FOLDER, 'approve-builds');
-        await RushPnpmCommandLineParser._runForTestingAsync(retry.parserOptions, [
-          retryApproval ? '--all' : `!${name}`
-        ]);
-        expect(process.exitCode).toBe(0);
-        expect(foundPending).toEqual([true, !saved]);
+        const retryOutput = new StringBufferTerminalProvider();
+        await RushPnpmCommandLineParser._runForTestingAsync(
+          { ...retry.parserOptions, terminal: new Terminal(retryOutput) },
+          [retryApproval ? '--all' : `!${name}`]
+        );
+        if (saved) {
+          // Recovery keeps the saved denial. The generated files still deny the removed entry until an update,
+          // so PNPM must not start, and the denial must not become pending again.
+          expect(process.exitCode).toBe(1);
+          expect(retryOutput.getWarningOutput()).toContain('Build decisions were saved before interruption.');
+          expect(retryOutput.getErrorOutput({ normalizeSpecialCharacters: false })).toContain(
+            'The generated files still deny "old"'
+          );
+          expect((await JsonFile.loadAsync(pending)).ignoredBuilds).toEqual([]);
+        } else {
+          expect(process.exitCode).toBe(0);
+        }
+        expect(foundPending).toEqual(saved ? [true] : [true, true]);
         expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalAllowBuilds).toEqual({
           ...(!saved && { old: false }),
           [name]: !saved && retryApproval
@@ -879,9 +892,17 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
   ])('does not sync stale generated settings when %s leaves them unchanged', async (command) => {
     const [commandName, ...args] = command.split(' ');
     await setPnpmVersionAsync('11.29.0');
+    if (commandName === 'approve-builds') {
+      // A stale decision stops "approve-builds" before PNPM starts. Rush installs this legacy denial as the
+      // allowBuilds entry below, and must not migrate it unless PNPM changed it.
+      const filename: string = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+      await JsonFile.saveAsync(
+        { ...(await JsonFile.loadAsync(filename)), globalNeverBuiltDependencies: ['old'] },
+        filename
+      );
+    }
     const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, commandName);
     const original = await FileSystem.readFileAsync(pnpmConfigFilename);
-    // A stale approval stops "approve-builds" before PNPM starts, so the stale setting is a denial.
     await FileSystem.writeFileAsync(
       `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`,
       'allowBuilds: { old: false }\npatchedDependencies: { pkg: patches/old.patch }\n'

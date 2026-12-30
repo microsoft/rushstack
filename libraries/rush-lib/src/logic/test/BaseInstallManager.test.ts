@@ -26,6 +26,7 @@ import type { PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 import * as npmrcUtilities from '../../utilities/npmrcUtilities';
 import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
+import { InstallHelpers } from '../installManager/InstallHelpers';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
 
 class FakeBaseInstallManager extends BaseInstallManager {
@@ -828,14 +829,14 @@ snapshots:
     }
   );
 
-  describe('Filtered PNPM workspace installs', () => {
+  describe('PNPM workspace installs', () => {
     class TestWorkspaceInstallManager extends WorkspaceInstallManager {
       public runAsync(): Promise<void> {
         return this.installAsync(false, this.options.subspace);
       }
     }
 
-    interface IFilteredInstallOptions {
+    interface IWorkspaceInstallOptions {
       frozen?: boolean;
       injected?: boolean;
       closure?: boolean;
@@ -843,24 +844,38 @@ snapshots:
       resolutionOnly?: boolean;
     }
 
-    function createManager({
+    function createConfiguration({
       frozen = false,
       injected = false,
-      closure = false,
-      pnpmVersion = '12.15.0',
-      resolutionOnly = false
-    }: IFilteredInstallOptions = {}): TestWorkspaceInstallManager {
+      pnpmVersion = '12.15.0'
+    }: IWorkspaceInstallOptions): RushConfiguration {
       const projects = ['app', 'lib'].map((name) => ({ packageName: name, projectFolder: name }));
       for (const { packageName } of projects) {
-        JsonFile.save({ name: packageName, version: '1.0.0' }, `${TEST_FOLDER}/${packageName}/package.json`, {
-          ensureFolderExists: true
-        });
+        JsonFile.save(
+          {
+            name: packageName,
+            version: '1.0.0',
+            dependencies: packageName === 'app' ? { lib: 'workspace:*' } : {}
+          },
+          `${TEST_FOLDER}/${packageName}/package.json`,
+          { ensureFolderExists: true }
+        );
       }
       const config: string = `${TEST_FOLDER}/common/config/rush`;
       JsonFile.save({ useWorkspaces: true }, `${config}/pnpm-config.json`, { ensureFolderExists: true });
       JsonFile.save({ usePnpmFrozenLockfileForRushInstall: frozen }, `${config}/experiments.json`);
       const rushJson: string = `${TEST_FOLDER}/rush.json`;
-      JsonFile.save({ rushVersion: '5.0.0', pnpmVersion, projectFolderMinDepth: 1, projects }, rushJson);
+      JsonFile.save(
+        {
+          rushVersion: '5.0.0',
+          pnpmVersion,
+          projectFolderMinDepth: 1,
+          suppressRushIsPublicVersionCheck: true,
+          variants: [{ variantName: 'canary', description: 'Canary' }],
+          projects
+        },
+        rushJson
+      );
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJson);
       const subspace: Subspace = rushConfiguration.defaultSubspace;
       jest
@@ -878,18 +893,23 @@ importers:
 `,
         { ensureFolderExists: true }
       );
+      return rushConfiguration;
+    }
+
+    function createWorkspaceManager(
+      rushConfiguration: RushConfiguration,
+      overrides: Partial<IInstallManagerOptions>
+    ): TestWorkspaceInstallManager {
       const globalFolder: RushGlobalFolder = new RushGlobalFolder();
       return new TestWorkspaceInstallManager(
         rushConfiguration,
         globalFolder,
         new PurgeManager(rushConfiguration, globalFolder),
         {
-          subspace,
+          subspace: rushConfiguration.defaultSubspace,
           terminal: new Terminal(new StringBufferTerminalProvider()),
-          selectedProjects: new Set(
-            closure ? rushConfiguration.projects : [rushConfiguration.getProjectByName('app')!]
-          ),
-          pnpmFilterArgumentValues: [closure ? 'app...' : 'app'],
+          selectedProjects: new Set(rushConfiguration.projects),
+          pnpmFilterArgumentValues: [],
           allowShrinkwrapUpdates: false,
           debug: false,
           checkOnly: false,
@@ -902,10 +922,87 @@ importers:
           collectLogFile: false,
           variant: undefined,
           maxInstallAttempts: 2,
-          resolutionOnly
+          ...overrides
         }
       );
     }
+
+    function createManager(options: IWorkspaceInstallOptions = {}): TestWorkspaceInstallManager {
+      const config = createConfiguration(options);
+      return createWorkspaceManager(config, {
+        selectedProjects: new Set(options.closure ? config.projects : [config.getProjectByName('app')!]),
+        pnpmFilterArgumentValues: [options.closure ? 'app...' : 'app'],
+        resolutionOnly: options.resolutionOnly
+      });
+    }
+
+    it('skips PNPM on the unchanged install after rejecting a frozen variant', async () => {
+      const config = createConfiguration({ frozen: true });
+      const subspace = config.defaultSubspace;
+      const wanted = FileSystem.readFile(TEMP_SHRINKWRAP_PATH);
+      FileSystem.writeFile(subspace.getCommittedShrinkwrapFilePath(), wanted);
+      FileSystem.writeFile(subspace.getCommittedShrinkwrapFilePath('canary'), `${wanted}# canary\n`, {
+        ensureFolderExists: true
+      });
+      JsonFile.save({}, subspace.getCommonVersionsFilePath());
+      subspace.getRepoState().refreshState(config, subspace);
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      const installAsync = (variant?: string): Promise<void> =>
+        createWorkspaceManager(config, { variant }).doInstallAsync();
+      await installAsync();
+      expect(run).toHaveBeenCalledTimes(2);
+      run.mockClear();
+      await installAsync();
+      expect(run).not.toHaveBeenCalled();
+
+      run.mockImplementationOnce(async ({ args, workingDirectory }) => {
+        expect(args).toContain('--lockfile-only');
+        // PNPM 12 probes its modules directory with a temporary file even when it rejects the lock.
+        const modulesDir = args.find((arg) => arg.startsWith('--config.modules-dir='))?.split('=')[1];
+        const folder = path.join(workingDirectory, modulesDir ?? 'node_modules');
+        if (FileSystem.exists(folder)) {
+          const later = new Date(Date.now() + 10000);
+          FileSystem.updateTimes(folder, { accessedTime: later, modifiedTime: later });
+        }
+        throw new Error('lockfile config mismatch');
+      });
+      await expect(installAsync('canary')).rejects.toThrow('lockfile config mismatch');
+      expect(run).toHaveBeenCalledTimes(1);
+      run.mockClear();
+      await installAsync();
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    it('does not install from a lockfile rewritten by the unfiltered frozen check', async () => {
+      const config = createConfiguration({ frozen: true });
+      const original = FileSystem.readFile(TEMP_SHRINKWRAP_PATH);
+      const run = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockImplementation(async ({ args }) => {
+          if (args.includes('--lockfile-only')) {
+            FileSystem.writeFile(TEMP_SHRINKWRAP_PATH, `${original}\n`);
+          } else {
+            expect(FileSystem.readFile(TEMP_SHRINKWRAP_PATH)).toBe(original);
+            expect(args.some((arg) => arg.startsWith('--config.modules-dir='))).toBe(false);
+          }
+        });
+      await createWorkspaceManager(config, {}).runAsync();
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not insert another lockfile-only check into a two-pass update', async () => {
+      const config = createConfiguration({ frozen: true });
+      jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+        usePnpmFrozenLockfileForRushInstall: true,
+        usePnpmLockfileOnlyThenFrozenLockfileForRushUpdate: true
+      });
+      const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      await createWorkspaceManager(config, { allowShrinkwrapUpdates: true }).runAsync();
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(run.mock.calls[0][0].args).toContain('--lockfile-only');
+      expect(run.mock.calls[1][0].args).toContain('--frozen-lockfile');
+    });
 
     it.each([true, false])('validates before applying the exact filter with frozen=%s', async (frozen) => {
       const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);

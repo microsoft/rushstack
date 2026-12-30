@@ -493,6 +493,7 @@ export abstract class BaseInstallManager {
   ): Promise<{
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
+    recommendFullUpdate?: boolean;
     validateBeforeInstallAsync?: InstallValidator;
   }>;
 
@@ -809,9 +810,10 @@ export abstract class BaseInstallManager {
     let hasErrors: boolean = false;
     // Force update if the shrinkwrap is out of date
     if (!shrinkwrapIsUpToDate && !allowShrinkwrapUpdates) {
+      const command: string = preparation.recommendFullUpdate ? 'rush update --full' : 'rush update';
       terminal.writeErrorLine();
       terminal.writeErrorLine(
-        `The ${this.rushConfiguration.shrinkwrapFilePhrase} is out of date. You need to run "rush update".`
+        `The ${this.rushConfiguration.shrinkwrapFilePhrase} is out of date. You need to run "${command}".`
       );
       hasErrors = true;
     }

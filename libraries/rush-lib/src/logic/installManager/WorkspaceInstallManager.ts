@@ -25,6 +25,7 @@ import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
 import {
+  type PackageJsonDependency,
   type PackageJsonEditor,
   DependencyType,
   type PackageJsonDependencyMeta
@@ -40,9 +41,9 @@ import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import { BaseProjectShrinkwrapFile } from '../base/BaseProjectShrinkwrapFile';
 import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../api/CustomTipsConfiguration';
-import { getPnpmHomeFolder, PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { getPnpmLinkTarget, PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
-import { PnpmOverrides } from '../pnpm/PnpmOverrides';
+import { PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
@@ -141,7 +142,7 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
  */
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
-  #filteredInstallAsync: (() => Promise<void>) | undefined;
+  #validatedInstallAsync: (() => Promise<void>) | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
   #pendingPatchRefresh: FlagFile | undefined;
   // The subspaces in which an interrupted command may have changed the installation without changing any file
@@ -220,6 +221,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   ): Promise<{
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
+    recommendFullUpdate?: boolean;
     validateBeforeInstallAsync?: InstallValidator;
   }> {
     // Block use of the RUSH_TEMP_FOLDER environment variable
@@ -232,8 +234,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     const { fullUpgrade, allowShrinkwrapUpdates, variant } = this.options;
     const { rushPnpmContext } = this.options;
-    const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
 
+    const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
+    const pnpmMajor: number = semver.major(pnpmVersion);
     let previousLayout: IInstalledLayout | undefined;
     if (
       this.rushConfiguration.isPnpm &&
@@ -263,6 +266,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     console.log('\n' + Colorize.bold('Updating workspace files in ' + subspace.getSubspaceTempFolderPath()));
 
     const shrinkwrapWarnings: string[] = [];
+    let recommendFullUpdate: boolean | undefined;
 
     // We will start with the assumption that it's valid, and then set it to false if
     // any of the checks fail
@@ -386,6 +390,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
     const { workspaceFile, configuredOverrides, configuredOverrideEntries, configuredPackageExtensions } =
       pnpmSettings;
+    // Overlapping selectors can change precedence even when only their declaration order changed.
+    const overrides: PnpmOverrides = new PnpmOverrides(configuredOverrideEntries, pnpmVersion);
+    const hasLinkOverrides: boolean = configuredOverrideEntries.some(([, value]) =>
+      value.startsWith('link:')
+    );
 
     // For pnpm package manager, we need to handle dependenciesMeta changes in package.json. See more: https://pnpm.io/package_json#dependenciesmeta
     // If dependenciesMeta settings is different between package.json and pnpm-lock.yaml, then shrinkwrapIsUpToDate return false.
@@ -400,7 +409,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Loop through the projects and add them to the workspace file. While we're at it, also validate that
     // referenced workspace projects are valid, and check if the shrinkwrap file is already up-to-date.
     let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
-    let pnpmHomeFolder: string | undefined;
     for (const rushProject of this.rushConfiguration.projects) {
       if (!subspace.contains(rushProject)) {
         // skip processing any project that isn't in this subspace
@@ -409,68 +417,81 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       const packageJson: PackageJsonEditor = rushProject.packageJsonEditor;
       workspaceFile.addPackage(rushProject.projectFolder);
 
-      for (const { name, version, dependencyType } of [
-        ...packageJson.dependencyList,
-        ...packageJson.devDependencyList
-      ]) {
+      const resolveOverride: ResolvePnpmOverride | undefined = configuredOverrideEntries.length
+        ? overrides.forProject(rushProject.packageJson, catalogs)
+        : undefined;
+      const effectiveType = (dependency: PackageJsonDependency | undefined): DependencyType | undefined =>
+        dependency && overrides.getDependencyType(dependency, resolveOverride?.(dependency));
+      const validateLink = (version: string, link: string, fromWorkspace: boolean): void => {
+        // Compare real paths so an alias can't hide a Rush project.
+        const target: string = getPnpmLinkTarget(rushProject, link, fromWorkspace);
+        projectsByRealFolder ??= new Map(
+          this.rushConfiguration.projects.map((project) => [tryGetRealPath(project.projectFolder), project])
+        );
+        const linkedProject: RushConfigurationProject | undefined = projectsByRealFolder.get(
+          tryGetRealPath(target)
+        );
+        if (
+          linkedProject &&
+          !(version.startsWith('workspace:') && rushProject.dependencyProjects.has(linkedProject))
+        ) {
+          // eslint-disable-next-line no-console
+          console.log();
+          // eslint-disable-next-line no-console
+          console.log(
+            Colorize.red(
+              `"${rushProject.packageName}" links to the Rush project "${linkedProject.packageName}" ` +
+                `(${link === version ? version : `${version} resolves to ${link}`}). Use the "workspace:" protocol ` +
+                'so that Rush can order builds and select dependent projects.'
+            )
+          );
+          throw new AlreadyReportedError();
+        }
+      };
+
+      for (const dependency of [...packageJson.dependencyList, ...packageJson.devDependencyList]) {
+        const { name, version, dependencyType } = dependency;
+        const isPeer: boolean = dependencyType === DependencyType.Peer;
+        const catalogVersion: string | undefined = tryResolvePnpmCatalogReference(
+          name,
+          version,
+          catalogs
+        )?.resolvedVersion;
+        const declared: string = catalogVersion ?? version;
+        const override: string | undefined = hasLinkOverrides ? resolveOverride?.(dependency) : undefined;
+        if (declared.startsWith('link:') || override?.startsWith('link:')) {
+          const autoPeer: boolean =
+            isPeer &&
+            !!this.rushConfiguration.pnpmOptions.autoInstallPeers &&
+            effectiveType(packageJson.tryGetDevDependency(name)) === undefined;
+          // PNPM 12 can still install the declared link when it omits an override from the lockfile.
+          if (declared.startsWith('link:') && (!isPeer || autoPeer)) {
+            validateLink(version, declared, catalogVersion !== undefined);
+          }
+          if (override?.startsWith('link:')) {
+            // A regular or optional dependency takes precedence over a dev override of the same name.
+            const primary: DependencyType | undefined =
+              dependencyType === DependencyType.Dev
+                ? effectiveType(packageJson.tryGetDependency(name))
+                : undefined;
+            if (
+              (primary === undefined || primary === DependencyType.Peer) &&
+              (overrides.getDependencyType(dependency, override) !== DependencyType.Peer ||
+                (autoPeer && semver.lt(pnpmVersion, '12.17.0')))
+            ) {
+              validateLink(declared, override, true);
+            }
+          }
+        }
+
         // Allow the package manager to handle peer dependency resolution, since this is simply a constraint
         // enforced by the package manager. Additionally, peer dependencies are simply a version constraint
         // and do not need to be converted to workspaces protocol.
-        if (dependencyType === DependencyType.Peer) {
+        if (isPeer) {
           continue;
         }
 
         const dependencySpecifier: DependencySpecifier = DependencySpecifier.parseWithCache(name, version);
-
-        // Rush's project graph only follows "workspace:" references to other Rush projects.
-        let link: string | undefined;
-        let linkFolder: string = rushProject.projectFolder;
-        if (
-          dependencySpecifier.specifierType === DependencySpecifierType.Directory &&
-          version.startsWith('link:')
-        ) {
-          link = version;
-        } else if (dependencySpecifier.specifierType === DependencySpecifierType.Catalog) {
-          // PNPM resolves a catalog link from its workspace root.
-          const catalogVersion: string | undefined = tryResolvePnpmCatalogReference(
-            name,
-            version,
-            catalogs
-          )?.resolvedVersion;
-          if (catalogVersion?.startsWith('link:')) {
-            link = catalogVersion;
-            linkFolder = commonTempFolder;
-          }
-        }
-        if (link) {
-          // Like PNPM, expand "~/" from its home folder. Compare real paths, so an alias can't hide a project.
-          const declared: string = Path.convertToSlashes(link.slice('link:'.length)).replace(
-            /^\/+(?=[a-z]:|[~./])/i,
-            ''
-          );
-          const target: string = declared.startsWith('~/')
-            ? path.resolve((pnpmHomeFolder ??= getPnpmHomeFolder(this.rushConfiguration)), declared.slice(2))
-            : path.resolve(linkFolder, declared);
-          projectsByRealFolder ??= new Map(
-            this.rushConfiguration.projects.map((project) => [tryGetRealPath(project.projectFolder), project])
-          );
-          const linkedProject: RushConfigurationProject | undefined = projectsByRealFolder.get(
-            tryGetRealPath(target)
-          );
-          if (linkedProject) {
-            // eslint-disable-next-line no-console
-            console.log();
-            // eslint-disable-next-line no-console
-            console.log(
-              Colorize.red(
-                `"${rushProject.packageName}" links to the Rush project "${linkedProject.packageName}" ` +
-                  `(${link === version ? version : `${version} resolves to ${link}`}). Use the "workspace:" protocol ` +
-                  'so that Rush can order builds and select dependent projects.'
-              )
-            );
-            throw new AlreadyReportedError();
-          }
-        }
 
         // Is there a locally built Rush project that could satisfy this dependency?
         let referencedLocalProject: RushConfigurationProject | undefined =
@@ -729,26 +750,36 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         shrinkwrapIsUpToDate = false;
       }
 
-      // Overlapping selectors can change precedence even when only their declaration order changed.
-      const overrides: PnpmOverrides = new PnpmOverrides(
-        configuredOverrideEntries,
-        this.rushConfiguration.packageManagerToolVersion
-      );
       for (const rushProject of subspace.getProjects()) {
+        let invalidLink: string | undefined;
         if (
           await shrinkwrapFile.isWorkspaceProjectModifiedAsync(
             rushProject,
             subspace,
             variant,
             overrides,
-            shrinkwrapFile.getEffectiveLinkExclusion(linkExclusion)
+            shrinkwrapFile.getEffectiveLinkExclusion(linkExclusion),
+            (name) => {
+              invalidLink = name;
+            }
           )
         ) {
-          shrinkwrapWarnings.push(
-            `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
-          );
+          if (invalidLink) {
+            recommendFullUpdate = true;
+            shrinkwrapWarnings.push(
+              `The "link:" dependency "${invalidLink}" of project "${rushProject.packageName}" ` +
+                'has a non-link resolution in the shrinkwrap.'
+            );
+          } else {
+            shrinkwrapWarnings.push(
+              `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
+            );
+          }
           shrinkwrapIsUpToDate = false;
         }
+      }
+      if (recommendFullUpdate && allowShrinkwrapUpdates) {
+        shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
       }
     }
 
@@ -757,7 +788,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     this.#validatedEnvironment = undefined;
-    this.#filteredInstallAsync = undefined;
+    this.#validatedInstallAsync = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
     let recheckLockfileSettings: boolean = false;
     if (
@@ -780,9 +811,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       pnpmMajor === 12 &&
       !!this.#directLinks &&
       (!!previousLayout?.isExternal || !!this.options.beforeInstallAsync);
-    const validateFilteredInstall: boolean = this.#isFilteredLockfileCandidate(this.options);
+    const validateFrozenInstall: boolean =
+      this.#isFrozenRushInstall() || this.#isFilteredLockfileCandidate(this.options);
     let validateBeforeInstallAsync: InstallValidator | undefined;
-    if (recheckLockfileSettings || checkExternalStore || validateFilteredInstall) {
+    if (recheckLockfileSettings || checkExternalStore || validateFrozenInstall) {
       const previousStoreIdentity: string | undefined =
         checkExternalStore && previousLayout?.isExternal && this.options.beforeInstallAsync
           ? getStoreFolderIdentity(previousLayout.virtualStoreDir)
@@ -827,13 +859,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           }
         }
         this.#validatedEnvironment = environment;
-        if (validateFilteredInstall) {
-          this.#filteredInstallAsync = await this.#preparePnpmInstallAsync(this.options, environment);
+        if (validateFrozenInstall) {
+          this.#validatedInstallAsync = await this.#preparePnpmInstallAsync(this.options, environment);
         }
       };
     }
 
-    return { shrinkwrapIsUpToDate, shrinkwrapWarnings, validateBeforeInstallAsync };
+    return { shrinkwrapIsUpToDate, shrinkwrapWarnings, recommendFullUpdate, validateBeforeInstallAsync };
   }
 
   #getPackageManagerEnvironment(subspace: Subspace): NodeJS.ProcessEnv {
@@ -1064,23 +1096,36 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     this.pushConfigurationArgs(installArgs, options, subspace, !!lockfile);
 
     let checkLockfile: (() => void) | undefined;
-    if (lockfile && installArgs.includes('--frozen-lockfile')) {
-      // PNPM can't check excluded workspace targets outside common/temp. Validate with all
-      // manifests visible, then install only the requested projects against that same lock.
-      // The validation doesn't touch node_modules, so a retry must not recycle a reusable installation.
-      await runPnpmAsync([...installArgs, '--lockfile-only', '--ignore-scripts'], {
-        recycleOnRetry: false
-      });
-      checkLockfile = () => {
-        const filename: string = subspace.getTempShrinkwrapFilename();
-        if (
-          PnpmShrinkwrapFile.loadFromFile(filename, { subspaceHasNoProjects: false })?.hash !== lockfile.hash
-        ) {
-          throw new Error(`The PNPM lockfile changed during frozen validation: ${filename}`);
-        }
-      };
-      checkLockfile();
-      installArgs.push('--ignore-manifest-check');
+    if ((lockfile || this.#isFrozenRushInstall()) && installArgs.includes('--frozen-lockfile')) {
+      // PNPM can reject a frozen lockfile that passes Rush's checks, for example after a settings change.
+      // Even --lockfile-only probes the modules directory with a temporary file on PNPM 12. Keep that
+      // probe away from the timestamp Rush uses to skip an unchanged install after a refusal.
+      const filename: string = subspace.getTempShrinkwrapFilename();
+      const original: Buffer | undefined = lockfile
+        ? undefined
+        : await FileSystem.readFileToBufferAsync(filename);
+      await runPnpmAsync(
+        [...installArgs, '--lockfile-only', '--ignore-scripts', '--config.modules-dir=.rush-preflight'],
+        { recycleOnRetry: false }
+      );
+      if (lockfile) {
+        // PNPM can't check excluded workspace targets outside common/temp, so install only the
+        // requested projects against the lock that was just validated.
+        checkLockfile = () => {
+          if (
+            PnpmShrinkwrapFile.loadFromFile(filename, { subspaceHasNoProjects: false })?.hash !==
+            lockfile.hash
+          ) {
+            throw new Error(`The PNPM lockfile changed during frozen validation: ${filename}`);
+          }
+        };
+        checkLockfile();
+        installArgs.push('--ignore-manifest-check');
+      } else if (original) {
+        // --lockfile-only can reformat the file. The real frozen install must see the original input,
+        // or Rush can mistake the check's changes for install drift and discard the success flag.
+        await FileSystem.writeFileAsync(filename, original);
+      }
     }
     if (this.rushConfiguration.isPnpm) {
       for (const arg of options.pnpmFilterArgumentValues) {
@@ -1103,7 +1148,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const twoPassUpdate: boolean =
       this.options.allowShrinkwrapUpdates && !!experiments.usePnpmLockfileOnlyThenFrozenLockfileForRushUpdate;
     const installAsync: () => Promise<void> =
-      this.#filteredInstallAsync ??
+      this.#validatedInstallAsync ??
       (await this.#preparePnpmInstallAsync(
         twoPassUpdate ? { ...this.options, onlyShrinkwrap: true } : this.options,
         packageManagerEnv
@@ -1169,6 +1214,18 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       !options.onlyShrinkwrap &&
       !options.resolutionOnly &&
       semver.satisfies(this.rushConfiguration.packageManagerToolVersion, '^12.15.0')
+    );
+  }
+
+  #isFrozenRushInstall(): boolean {
+    // Check the command, not the second (frozen) pass of a two-pass rush update.
+    const { allowShrinkwrapUpdates, onlyShrinkwrap, resolutionOnly } = this.options;
+    return (
+      this.rushConfiguration.isPnpm &&
+      !allowShrinkwrapUpdates &&
+      !onlyShrinkwrap &&
+      !resolutionOnly &&
+      !!this.rushConfiguration.experimentsConfiguration.configuration.usePnpmFrozenLockfileForRushInstall
     );
   }
 
@@ -1362,7 +1419,10 @@ function createObjectChecksumLegacy(obj: Record<string, unknown>): string {
 function tryGetRealPath(folder: string): string {
   try {
     return realpathSync.native(folder);
-  } catch {
+  } catch (error) {
+    if (!FileSystem.isNotExistError(error)) {
+      throw error;
+    }
     return folder;
   }
 }

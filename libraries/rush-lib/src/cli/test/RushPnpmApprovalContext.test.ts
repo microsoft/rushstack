@@ -12,7 +12,6 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import * as dotenv from '../../logic/dotenv';
 import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
 import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
-import { PnpmWorkspaceFile } from '../../logic/pnpm/PnpmWorkspaceFile';
 import { hooks, reset } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { SubspacePnpmfileConfiguration } from '../../logic/pnpm/SubspacePnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
@@ -153,10 +152,12 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     it('checks for edits after reading the generated policy and before spawning PNPM', async () => {
       const { config, initializeAsync, runPnpm, owner, before, errors } = setup();
       const parser = await initializeAsync();
-      const load = PnpmWorkspaceFile.tryLoadAsync;
-      jest.spyOn(PnpmWorkspaceFile, 'tryLoadAsync').mockImplementationOnce(async (filename) => {
-        const result = await load(filename);
-        fs.appendFileSync(subspacesFile, '\n');
+      const read = FileSystem.readFileAsync;
+      jest.spyOn(FileSystem, 'readFileAsync').mockImplementation(async (filename, options) => {
+        const result = await read(filename, options);
+        if (filename.endsWith('pnpm-workspace.yaml')) {
+          fs.appendFileSync(subspacesFile, '\n');
+        }
         return result;
       });
       await parser.executeAsync();
@@ -165,6 +166,40 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(errors()).toContain('subspaces.json changed before PNPM could start');
       expect(FileSystem.readFile(owner)).toBe(before);
       expectLockReleased(config.commonTempFolder, false);
+    });
+
+    it('rejects stale blanket approval in the generated policy', async () => {
+      const { config, initializeAsync, runPnpm, errors } = setup();
+      const workspace = `${config.getSubspace(name).getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+      JsonFile.save({ packages: [], dangerouslyAllowAllBuilds: true }, workspace);
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(runPnpm).not.toHaveBeenCalled();
+      expect(errors()).toMatch(/dangerouslyAllowAllBuilds.*rush update/);
+      expectLockReleased(config.commonTempFolder, false);
+    });
+
+    it.each(['before', 'during'])('rechecks inherited ignoreScripts %s approval', async (when) => {
+      const { config, initializeAsync, runPnpm, owner, errors, update } = setup('12.24.0', () => {
+        if (when === 'during') disableScripts();
+      });
+      const parent = path.resolve(path.dirname(owner), '../base.json');
+      function disableScripts(): void {
+        JsonFile.save({ pnpmWorkspaceSettings: { ignoreScripts: true } }, parent);
+      }
+      JsonFile.save({}, parent);
+      JsonFile.save({ ...JsonFile.load(owner), extends: '../base.json' }, owner);
+      const parser = await initializeAsync();
+      if (when === 'before') disableScripts();
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(runPnpm).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
+      expect(update).not.toHaveBeenCalled();
+      expect(errors()).toMatch(/ignoreScripts.*changed/);
+      expect(errors()).not.toContain('"allowed": true');
+      expect(JsonFile.load(owner).globalAllowBuilds).toBeUndefined();
+      expectLockReleased(config.commonTempFolder, when === 'during');
     });
 
     it('rechecks inherited build policy after initialization and before spawning PNPM', async () => {
@@ -219,20 +254,21 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       async (version) => {
         const { config, initializeAsync, owner, runPnpm, update, errors } = setup(version);
         const parser = await initializeAsync();
-        const load = PnpmWorkspaceFile.tryLoadAsync;
+        const read = FileSystem.readFileAsync;
         const couldInstall: boolean[] = [];
-        jest.spyOn(PnpmWorkspaceFile, 'tryLoadAsync').mockImplementation(async (filename) => {
+        jest.spyOn(FileSystem, 'readFileAsync').mockImplementation(async (filename, options) => {
           // A check-only install can overwrite both the baseline and the generated answers.
-          if (!update.mock.calls.length) {
+          if (filename.endsWith('pnpm-workspace.yaml') && !update.mock.calls.length) {
             couldInstall.push(tryNativeCommand(config.commonTempFolder));
           }
-          return await load(filename);
+          return await read(filename, options);
         });
         await parser.executeAsync();
         expect(errors()).toBe('');
         expect(process.exitCode).toBe(0);
         expect(runPnpm).toHaveBeenCalledTimes(1);
-        expect(couldInstall).toEqual([false, false]);
+        // The baseline, the rollback journal and the decisions all read it while Rush holds the lock.
+        expect(couldInstall).toEqual([false, false, false]);
         expect(JsonFile.load(owner)).toMatchObject(
           version === '10.25.0'
             ? {
@@ -378,7 +414,9 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         JsonFile.save(rush, rushFile);
       });
       expect(process.exitCode).toBe(1);
-      expect(error).toMatch(/rush\.json changed while PNPM was running.*PNPM recorded "declined": false/);
+      expect(error).toMatch(
+        /rush\.json changed while PNPM was running.*"declined".*ignoredBuiltDependencies/
+      );
       expect(doRushUpdateAsync).not.toHaveBeenCalled();
       expect(FileSystem.readFile(owner)).toBe(before);
     }
@@ -412,7 +450,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       });
       expect(process.exitCode).toBe(1);
       expect(error).toMatch(
-        /subspaces\.json changed while PNPM was running.*PNPM recorded "declined": false/
+        /subspaces\.json changed while PNPM was running.*"declined".*ignoredBuiltDependencies/
       );
       expect(doRushUpdateAsync).not.toHaveBeenCalled();
       expect(FileSystem.readFile(owner)).toBe(before);
@@ -433,7 +471,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       });
     }, true);
     expect(process.exitCode).toBe(1);
-    expect(error).toMatch(/rush\.json changed while PNPM was running.*PNPM recorded "declined": false\./);
+    expect(error).toMatch(/rush\.json changed while PNPM was running.*"declined".*ignoredBuiltDependencies/);
+    expect(error).not.toContain('"allowed"');
     expect(doRushUpdateAsync).not.toHaveBeenCalled();
     expect(JsonFile.load(owner).globalOnlyBuiltDependencies).toEqual(['allowed']);
     expect(JsonFile.load(owner).pnpmWorkspaceSettings).toBeUndefined();
