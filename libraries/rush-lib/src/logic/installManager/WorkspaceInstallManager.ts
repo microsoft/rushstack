@@ -48,7 +48,12 @@ import {
   PnpmShrinkwrapFile,
   type TransformPnpmProject
 } from '../pnpm/PnpmShrinkwrapFile';
-import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
+import {
+  getPnpmInstallSettingsAsync,
+  getPnpmLinkExclusionAsync,
+  type IPnpmInstallSettings,
+  type PnpmLinkExclusion
+} from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import { PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifier';
@@ -194,32 +199,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
     const pnpmMajor: number = semver.major(pnpmVersion);
-    const configDependencyPending: boolean = await this.#isConfigDependencyPendingAsync(subspace, variant);
-    let previousLayout: IInstalledLayout | undefined;
-    if (
-      this.rushConfiguration.isPnpm &&
-      pnpmMajor >= 8 &&
-      pnpmMajor <= 12 &&
-      // The global virtual store is shared with other checkouts and isn't laid out like a local one.
-      !EnvironmentConfiguration.enablePnpmGlobalVirtualStore &&
-      !this.options.checkOnly &&
-      !this.options.onlyShrinkwrap &&
-      !this.options.resolutionOnly
-    ) {
-      const links: PnpmDirectLinks = new PnpmDirectLinks(subspace.getSubspaceTempFolderPath());
-      // Track filtered installs across branch switches too. A later filtered install can replace
-      // lock.yaml without touching the links in projects installed by the previous one.
-      if (
-        pnpmMajor === 12 ||
-        configDependencyPending ||
-        this.options.pnpmFilterArgumentValues.length ||
-        (await links.hasReceiptAsync())
-      ) {
-        this.#directLinks = links;
-        // BaseInstallManager removes the installed lockfile after preparation for `rush update --full`.
-        previousLayout = await links.capturePreviousInstallAsync(subspace.getProjects());
-      }
-    }
 
     // eslint-disable-next-line no-console
     console.log('\n' + Colorize.bold('Updating workspace files in ' + subspace.getSubspaceTempFolderPath()));
@@ -608,6 +587,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
     const excludeLinksFromLockfile: boolean =
       shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
+    const installSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
+      this.rushConfiguration,
+      subspace,
+      npmrcText ?? '',
+      this._terminal
+    );
+    // PNPM 8+ auto-installs peers by default.
+    const autoInstallPeers: boolean =
+      shrinkwrapFile?.getEffectiveAutoInstallPeers(installSettings.autoInstallPeers) ??
+      installSettings.autoInstallPeers ??
+      true;
 
     // Overlapping selectors can change precedence even when only their declaration order changed.
     const overrides: PnpmOverrides = new PnpmOverrides(configuredOverrideEntries, pnpmVersion);
@@ -623,12 +613,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       const transformProject: TransformPnpmProject = await createPnpmProjectTransformerAsync(
         this.rushConfiguration,
         subspace,
-        variant
+        variant,
+        installSettings.ignorePnpmfile
       );
       let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
       for (const rushProject of subspace.getProjects()) {
         // Validate the same post-hook dependencies even for "update --full" or a missing importer.
-        const editor: PackageJsonEditor = transformProject(rushProject);
+        const editor: PackageJsonEditor = await transformProject(rushProject);
         const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
         const validateLink = (
           dependency: PackageJsonDependency,
@@ -719,7 +710,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             }
           }
           const type: DependencyType | undefined = overrides.getDependencyType(dependency, override);
-          if (type === DependencyType.Peer && !this.rushConfiguration.pnpmOptions.autoInstallPeers) {
+          if (type === DependencyType.Peer && !autoInstallPeers) {
             continue;
           }
           if (type === DependencyType.Peer || type === undefined) {
@@ -746,6 +737,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             overrides,
             resolveOverride,
             excludeLinksFromLockfile,
+            autoInstallPeers,
             onNonLinkResolution: (name) => {
               invalidLink = name;
             }
@@ -767,7 +759,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       return result;
     };
     this.#checkProjectsAfterInstallAsync = undefined;
-    if (configDependencyPending) {
+    if (!installSettings.ignorePnpmfile && (await this.#isConfigDependencyPendingAsync(subspace, variant))) {
       // A pnpmfile can load its hooks from a configuration dependency, which PNPM installs before
       // running them. Check the projects after PNPM installs it, but before accepting the installation.
       if (this.options.checkOnly) {
@@ -791,6 +783,32 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
     if (recommendFullUpdate && allowShrinkwrapUpdates) {
       shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
+    }
+
+    let previousLayout: IInstalledLayout | undefined;
+    if (
+      this.rushConfiguration.isPnpm &&
+      pnpmMajor >= 8 &&
+      pnpmMajor <= 12 &&
+      // The global virtual store is shared with other checkouts and isn't laid out like a local one.
+      !EnvironmentConfiguration.enablePnpmGlobalVirtualStore &&
+      !this.options.checkOnly &&
+      !this.options.onlyShrinkwrap &&
+      !this.options.resolutionOnly
+    ) {
+      const links: PnpmDirectLinks = new PnpmDirectLinks(subspace.getSubspaceTempFolderPath());
+      // A filtered install can replace lock.yaml without touching unselected projects. A rejected
+      // deferred check can also leave links that the next install needs to remove.
+      if (
+        pnpmMajor === 12 ||
+        this.#checkProjectsAfterInstallAsync ||
+        this.options.pnpmFilterArgumentValues.length ||
+        (await links.hasReceiptAsync())
+      ) {
+        this.#directLinks = links;
+        // BaseInstallManager removes the installed lockfile after preparation for `rush update --full`.
+        previousLayout = await links.capturePreviousInstallAsync(subspace.getProjects());
+      }
     }
 
     this.#validatedEnvironment = undefined;
@@ -1242,7 +1260,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const { pnpmWorkspaceSettings } = getEffectivePnpmOptions(subspace, this.rushConfiguration).pnpmOptions;
     const configDependencies: unknown = pnpmWorkspaceSettings?.configDependencies;
     if (
-      pnpmWorkspaceSettings?.ignorePnpmfile === true ||
       !Objects.isRecord(configDependencies) ||
       !(await FileSystem.existsAsync(subspace.getPnpmfilePath(variant)))
     ) {

@@ -2,7 +2,9 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { isPromise } from 'node:util/types';
 
+import type { IPackageJson } from '@rushstack/node-core-library';
 import type { CommandLineFlagParameter, CommandLineStringParameter } from '@rushstack/ts-command-line';
 import type {
   PackageExtractor,
@@ -171,7 +173,15 @@ export class DeployAction extends BaseRushAction {
         );
         const subspace: IExtractorSubspace = {
           subspaceName: project.subspace.subspaceName,
-          transformPackageJson: pnpmfileConfiguration.transform.bind(pnpmfileConfiguration)
+          transformPackageJson: (packageJson) => {
+            const result: IPackageJson | Promise<IPackageJson> = pnpmfileConfiguration.transform(packageJson);
+            if (isPromise(result)) {
+              // PackageExtractor requires a synchronous manifest to discover the dependencies to copy.
+              result.catch((error) => this.#logger.emitError(error));
+              throw new Error('rush deploy does not support asynchronous pnpmfile readPackage hooks.');
+            }
+            return result;
+          }
         };
 
         if (subspaces.has(subspace.subspaceName)) {

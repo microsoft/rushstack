@@ -13,7 +13,7 @@ import { PurgeManager } from '../PurgeManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
 import type { PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
-import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
+import type { IPnpmOptionsJson, PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { Utilities } from '../../utilities/Utilities';
 
@@ -79,6 +79,7 @@ export async function prepareWorkspaceRepoAsync(
     workspaceSettings?: Record<string, unknown>;
     environmentVariables?: IConfigurationEnvironment;
     globalOverrides?: Record<string, string>;
+    buildSettings?: Pick<IPnpmOptionsJson, 'globalNeverBuiltDependencies' | 'unsupportedPackageJsonSettings'>;
   }
 ): Promise<RushConfiguration> {
   const repoPath: string = `${tempFolderPath}/repo`;
@@ -113,10 +114,11 @@ export async function prepareWorkspaceRepoAsync(
   }
   await JsonFile.saveAsync(commonPnpmConfigJson, commonPnpmConfigPath, { updateExistingFile: true });
 
-  const { workspaceSettings, excludeLinksFromLockfile, globalOverrides } = options;
-  if (workspaceSettings || excludeLinksFromLockfile !== undefined || globalOverrides) {
+  const { workspaceSettings, excludeLinksFromLockfile, globalOverrides, buildSettings } = options;
+  if (workspaceSettings || excludeLinksFromLockfile !== undefined || globalOverrides || buildSettings) {
     const subspacePnpmConfigPath: string = `${repoPath}/common/config/subspaces/default/pnpm-config.json`;
     const subspacePnpmConfig: Record<string, unknown> = await JsonFile.loadAsync(subspacePnpmConfigPath);
+    Object.assign(subspacePnpmConfig, buildSettings);
     if (workspaceSettings || excludeLinksFromLockfile !== undefined) {
       subspacePnpmConfig.pnpmWorkspaceSettings = workspaceSettings ?? { excludeLinksFromLockfile };
     }

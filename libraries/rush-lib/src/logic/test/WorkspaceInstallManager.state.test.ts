@@ -919,7 +919,7 @@ describe('WorkspaceInstallManager install state', () => {
 
   describe('with a pnpmfile that loads a configuration dependency', () => {
     // Jest caches the hook, so it reads its behavior from this variable.
-    const hookSource: string = `exports.readPackage = (pkg) => {
+    const hookSource: string = `exports.readPackage = async (pkg) => {
   if (pkg.name === 'a' && process.env.CONFIG_HOOK === 'link') pkg.dependencies.b = 'link:../b';
   if (pkg.name === 'b' && process.env.CONFIG_HOOK === 'outdated') pkg.dependencies.foo = '~2.0.0';
   return pkg;
@@ -1041,6 +1041,20 @@ describe('WorkspaceInstallManager install state', () => {
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
       expect(await FileSystem.existsAsync(`${subspace.getSubspaceTempFolderPath()}/last-link.flag`)).toBe(
         false
+      );
+    });
+
+    it('does not require configuration dependencies to check an ignored pnpmfile', async () => {
+      const { config, subspace } = await prepareConfigHookAsync('12.24.0');
+      process.env.PNPM_CONFIG_IGNORE_PNPMFILE = 'true';
+      const initialize = jest.spyOn(PnpmfileConfiguration, 'initializeAsync');
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false,
+        checkOnly: true
+      }).doInstallAsync();
+      expect(initialize).not.toHaveBeenCalled();
+      expect(configQuery).not.toHaveBeenCalledWith(
+        expect.objectContaining({ command: config.packageManagerToolFilename })
       );
     });
 

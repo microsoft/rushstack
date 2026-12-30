@@ -11,6 +11,7 @@ import {
   type IPackageJson,
   JsonFile,
   LockFile,
+  Objects,
   Path
 } from '@rushstack/node-core-library';
 import { Colorize, type ITerminal } from '@rushstack/terminal';
@@ -21,9 +22,14 @@ import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { type IExecuteCommandOptions, Utilities } from '../../utilities/Utilities';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
-import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
+import {
+  getPnpm10IgnoredBuilds,
+  getPnpmManifestSettings,
+  PNPM_MANIFEST_BUILD_SETTINGS,
+  type PnpmOptionsConfiguration
+} from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
-import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
+import { getEffectiveAllowBuilds, getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import { getLockfileOverrides, resolvePnpmOverrideEntries } from '../pnpm/PnpmOverrides';
 import { merge } from '../../utilities/objectUtilities';
 import {
@@ -306,38 +312,17 @@ export class InstallHelpers {
           )
         );
       } else if (!rushConfiguration.pnpmOptions.useWorkspaces) {
-        // PNPM reads "allowBuilds" only from pnpm-workspace.yaml, which Rush generates only for workspaces
+        // Rush writes "globalAllowBuilds" to pnpm-workspace.yaml, which it generates only for workspaces.
         throw new Error(
           `The "globalAllowBuilds" field in ${pnpmConfigLocation} requires "useWorkspaces": true, ` +
             `because PNPM reads it from pnpm-workspace.yaml and Rush would otherwise not pass it to PNPM. ` +
             `Enable "useWorkspaces", or use "globalOnlyBuiltDependencies" and "globalNeverBuiltDependencies" instead.`
         );
       } else {
-        if (!isPnpm11) {
-          const selectors: string[] = Object.keys(globalAllowBuilds);
-          InstallHelpers.checkPnpm10BuildConflicts(
-            selectors.filter((selector) => globalAllowBuilds[selector]),
-            selectors.filter((selector) => !globalAllowBuilds[selector]),
-            pnpmConfigLocation
-          );
-        }
         allowBuilds = globalAllowBuilds;
       }
-    } else if (isPnpm11 && (globalOnlyBuiltDependencies || globalNeverBuiltDependencies)) {
-      // Backward compatibility: convert globalOnlyBuiltDependencies/globalNeverBuiltDependencies
-      // to allowBuilds format for pnpm 11+
-      allowBuilds = {};
-      if (globalOnlyBuiltDependencies) {
-        for (const pkg of globalOnlyBuiltDependencies) {
-          allowBuilds[pkg] = true;
-        }
-      }
-
-      if (globalNeverBuiltDependencies) {
-        for (const pkg of globalNeverBuiltDependencies) {
-          allowBuilds[pkg] = false;
-        }
-      }
+    } else if (isPnpm11) {
+      allowBuilds = getEffectiveAllowBuilds(pnpmOptions);
     }
 
     // pnpm does not read these fields from package.json, only from pnpm-workspace.yaml or .npmrc.
@@ -389,26 +374,6 @@ export class InstallHelpers {
             `Set the corresponding packages to false in "globalAllowBuilds" in ${pnpmConfigLocation} instead.`
         );
       }
-      if (Array.isArray(pnpmWorkspaceSettings.ignoredBuiltDependencies)) {
-        // PNPM 10 runs approved scripts even when an ignored entry selects the same package.
-        const approvals: readonly string[] = allowBuilds
-          ? Object.keys(allowBuilds).filter((selector) => allowBuilds[selector])
-          : (onlyBuiltDependencies ?? []);
-        const ignoredEntries: string[] = pnpmWorkspaceSettings.ignoredBuiltDependencies.filter(
-          (entry: unknown): entry is string => typeof entry === 'string'
-        );
-        const contradictions: string[] = approvals.filter((selector) =>
-          ignoredEntries.some((entry) => InstallHelpers.doBuildSelectorsOverlap(selector, entry))
-        );
-        if (contradictions.length > 0) {
-          const setting: string = allowBuilds ? 'globalAllowBuilds' : 'globalOnlyBuiltDependencies';
-          throw new Error(
-            `The "${setting}" setting allows build scripts for ${contradictions.map((name) => `"${name}"`).join(', ')}, ` +
-              `which "pnpmWorkspaceSettings.ignoredBuiltDependencies" ignores, in ${pnpmConfigLocation}. ` +
-              `Remove or narrow the conflicting approvals in "${setting}".`
-          );
-        }
-      }
       InstallHelpers.validatePnpmLockfileSettings(
         pnpmWorkspaceSettings,
         pnpmVersion,
@@ -416,6 +381,9 @@ export class InstallHelpers {
         `"pnpmWorkspaceSettings" in ${pnpmConfigLocation}`
       );
       workspaceFile.additionalSettings = pnpmWorkspaceSettings;
+    }
+    if (semver.major(pnpmVersion) === 10) {
+      validatePnpm10BuildSettings(pnpmOptions, pnpmVersion, pnpmConfigLocation);
     }
 
     // pnpm 11 no longer reads the "pnpm" field of package.json, so for pnpm 11+ we don't generate
@@ -895,6 +863,81 @@ function warnAboutIgnoredNpmrcSettings(
         `"pnpmWorkspaceSettings" field of pnpm-config.json instead, using camelCase names such as ` +
         `"${toCamelCase(ignoredSettingNames[0])}".`
     );
+  }
+}
+
+function validatePnpm10BuildSettings(
+  options: PnpmOptionsConfiguration,
+  version: string,
+  configLocation: string
+): void {
+  const extra: Record<string, unknown> = getPnpmManifestSettings(options);
+  const supportsMap: boolean = semver.gte(version, '10.26.0');
+  const injected: string | undefined = PNPM_MANIFEST_BUILD_SETTINGS.find(
+    (key) =>
+      key !== 'ignoredBuiltDependencies' && (supportsMap || key !== 'allowBuilds') && extra[key] !== undefined
+  );
+  // PNPM 10 can reapply package.json grants at install time, even after loading a workspace denial.
+  if (
+    injected &&
+    (options.globalOnlyBuiltDependencies ||
+      options.globalNeverBuiltDependencies ||
+      (supportsMap && options.globalAllowBuilds))
+  ) {
+    throw new Error(
+      `"unsupportedPackageJsonSettings.pnpm.${injected}" can override Rush's build policy in ${configLocation}. ` +
+        'Move the build decisions to the dedicated PNPM settings instead.'
+    );
+  }
+  const map: Record<string, unknown> | undefined = supportsMap
+    ? (options.globalAllowBuilds ?? (Objects.isRecord(extra.allowBuilds) ? extra.allowBuilds : undefined))
+    : undefined;
+  const only: unknown = options.globalOnlyBuiltDependencies ?? extra.onlyBuiltDependencies;
+  const approvals: string[] = Array.isArray(only)
+    ? only.filter((key): key is string => typeof key === 'string')
+    : [];
+  if (map) {
+    const selectors: string[] = Object.keys(map);
+    approvals.push(...selectors.filter((selector) => map[selector] === true));
+    InstallHelpers.checkPnpm10BuildConflicts(
+      approvals,
+      selectors.filter((selector) => map[selector] === false),
+      configLocation
+    );
+  }
+  if (semver.lt(version, '10.6.0')) return;
+  const never: unknown = options.globalNeverBuiltDependencies ?? extra.neverBuiltDependencies;
+  for (const entry of getPnpm10IgnoredBuilds(options)) {
+    const approval: string | undefined = approvals.find((selector) =>
+      InstallHelpers.doBuildSelectorsOverlap(selector, entry)
+    );
+    const ignored: unknown = options.pnpmWorkspaceSettings?.ignoredBuiltDependencies;
+    const source: string =
+      Array.isArray(ignored) && ignored.includes(entry)
+        ? 'pnpmWorkspaceSettings'
+        : 'unsupportedPackageJsonSettings.pnpm';
+    if (approval !== undefined) {
+      const setting: string = injected
+        ? `unsupportedPackageJsonSettings.pnpm.${injected}`
+        : map
+          ? 'globalAllowBuilds'
+          : 'globalOnlyBuiltDependencies';
+      throw new Error(
+        `The "${setting}" setting allows build scripts for "${approval}", ` +
+          `which "${source}.ignoredBuiltDependencies" ignores, in ${configLocation}. ` +
+          `Remove or narrow the conflicting approvals in "${setting}".`
+      );
+    }
+    // A denylist allows every package outside it. PNPM compares names, not versions.
+    if (Array.isArray(never) && !never.includes(parseBuildSelector(entry).name)) {
+      const setting: string = injected
+        ? 'unsupportedPackageJsonSettings.pnpm.neverBuiltDependencies'
+        : 'globalNeverBuiltDependencies';
+      throw new Error(
+        `PNPM 10's "${setting}" list does not block "${entry}" despite "${source}.ignoredBuiltDependencies". ` +
+          `Add the package name to the denylist in ${configLocation}.`
+      );
+    }
   }
 }
 

@@ -12,6 +12,7 @@ import type { Subspace } from '../../../api/Subspace';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import { AlreadyReportedError } from '@rushstack/node-core-library';
+import * as npmrcUtilities from '../../../utilities/npmrcUtilities';
 
 const DEPENDENCY_NAME: string = 'dependency_name';
 const SCOPED_DEPENDENCY_NAME: string = '@scope/dependency_name';
@@ -1118,6 +1119,23 @@ snapshots:
         await expect(modified(specifier, '2.1.1')).resolves.toBe(true);
       }
     );
+
+    it('reads PNPM 9 autoInstallPeers from .npmrc or else the lockfile', async () => {
+      const project = getMockRushProjectWithCatalogs();
+      jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '9.15.9');
+      const isSetInNpmrc = jest.spyOn(npmrcUtilities, 'isVariableSetInNpmrcFile');
+      const manifest = { name: 'app-a', version: '1.0.0', peerDependencies: { ms: link } };
+      jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue(manifest);
+      const importers = { '../../apps/app-a': retained };
+      const settings = { autoInstallPeers: true };
+      const text = JSON.stringify({ lockfileVersion: '9.0', settings, importers });
+      const lockfile = PnpmShrinkwrapFile.loadFromString(text, { subspaceHasNoProjects: false });
+      for (const npmrc of [false, true]) {
+        isSetInNpmrc.mockReturnValue(npmrc);
+        const result = lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
+        await expect(result).resolves.toBe(!npmrc);
+      }
+    });
 
     it.each([
       [false, false, undefined, omitted],

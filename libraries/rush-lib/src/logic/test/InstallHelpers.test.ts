@@ -853,7 +853,7 @@ describe(InstallHelpers.name, () => {
     );
 
     it('rejects globalAllowBuilds without useWorkspaces, where Rush does not generate pnpm-workspace.yaml', () => {
-      // PNPM 10 reads "allowBuilds" only from pnpm-workspace.yaml, so it would be silently ignored
+      // Rush writes "globalAllowBuilds" only to pnpm-workspace.yaml.
       expect(() =>
         resolveWithBuildSettings('10.27.0', { globalAllowBuilds: { esbuild: true } }, false)
       ).toThrow(/"globalAllowBuilds".*requires "useWorkspaces": true.*"globalOnlyBuiltDependencies"/);
@@ -966,6 +966,56 @@ describe(InstallHelpers.name, () => {
       });
       expect(resolved.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['probe@2.0.0']);
       expect(resolved.workspaceFile.additionalSettings?.ignoredBuiltDependencies).toEqual(['probe@1.0.0']);
+    });
+
+    it.each([{ onlyBuiltDependencies: ['probe@file:../../probe.tgz'] }, { allowBuilds: { probe: true } }])(
+      'checks PNPM 10 package.json grants against workspace denials (%j)',
+      (pnpm) => {
+        const extra = { unsupportedPackageJsonSettings: { pnpm } };
+        expect(() =>
+          resolveWithBuildSettings('10.34.9', {
+            ...extra,
+            pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['probe'] }
+          })
+        ).toThrow(/unsupportedPackageJsonSettings.*ignoredBuiltDependencies/);
+        expect(() =>
+          resolveWithBuildSettings('10.34.9', {
+            ...extra,
+            pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['other'] }
+          })
+        ).not.toThrow();
+      }
+    );
+
+    it.each([{ globalAllowBuilds: { probe: false } }, { globalOnlyBuiltDependencies: ['other'] }])(
+      'does not let the package.json override replace a PNPM 10 policy (%j)',
+      (policy) => {
+        const settings = {
+          ...policy,
+          unsupportedPackageJsonSettings: { pnpm: { onlyBuiltDependencies: ['probe'] } }
+        };
+        expect(() => resolveWithBuildSettings('10.27.0', settings)).toThrow(/unsupportedPackageJsonSettings/);
+        expect(() => resolveWithBuildSettings('11.29.0', settings)).not.toThrow();
+      }
+    );
+
+    it('does not treat a PNPM 10 denylist as an allowlist for ignored packages', () => {
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', {
+          globalNeverBuiltDependencies: ['other'],
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['probe'] }
+        })
+      ).toThrow(/globalNeverBuiltDependencies.*probe/);
+    });
+
+    it('also checks manifest denials without blocking a disjoint PNPM 10 list', () => {
+      const extra = { unsupportedPackageJsonSettings: { pnpm: { ignoredBuiltDependencies: ['probe'] } } };
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', { ...extra, globalOnlyBuiltDependencies: ['other'] })
+      ).not.toThrow();
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', { ...extra, globalOnlyBuiltDependencies: ['probe'] })
+      ).toThrow(/globalOnlyBuiltDependencies.*unsupportedPackageJsonSettings.pnpm.ignoredBuiltDependencies/);
     });
 
     it.each([

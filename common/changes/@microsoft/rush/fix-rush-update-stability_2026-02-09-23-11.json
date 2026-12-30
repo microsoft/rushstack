@@ -14,6 +14,11 @@
       "packageName": "@microsoft/rush",
       "comment": "Read pnpm lockfiles that include a configuration dependency document. A change to that document changes every project's dependency fingerprint, so Rush rebuilds projects instead of reusing their cached outputs.",
       "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Apply `preferredVersions` to the manifest returned by an async pnpmfile `readPackage` hook. When checking whether the lockfile is up to date, Rush now awaits async hooks and skips pnpmfiles that pnpm's `ignore-pnpmfile` setting disables.",
+      "type": "patch"
     }
   ],
   "packageName": "@microsoft/rush"
