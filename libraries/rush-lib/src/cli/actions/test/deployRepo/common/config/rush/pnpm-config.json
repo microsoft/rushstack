@@ -1,0 +1,9 @@
+{
+  "globalPackageExtensions": {
+    "lib-a@^1.0.0": {
+      "dependencies": {
+        "lib-b": "^2.0.0"
+      }
+    }
+  }
+}
