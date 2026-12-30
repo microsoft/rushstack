@@ -285,6 +285,51 @@ describe(LookupByPath.prototype.entries.name, () => {
   });
 });
 
+describe(`${LookupByPath.prototype.entries.name} with absolute paths`, () => {
+  it('returns keys that can be looked up again', () => {
+    const tree: LookupByPath<number> = new LookupByPath([
+      ['/foo', 1],
+      ['/foo/bar', 2],
+      ['foo/bar', 3],
+      ['//server/share', 4]
+    ]);
+
+    const result: [string, number][] = [...tree];
+    expect(Object.fromEntries(result)).toEqual({
+      '/foo': 1,
+      '/foo/bar': 2,
+      'foo/bar': 3,
+      '//server/share': 4
+    });
+    for (const [key, value] of result) {
+      expect(tree.get(key)).toEqual(value);
+    }
+  });
+
+  it('keeps the delimiter after an empty last segment', () => {
+    const paths: string[] = ['', '/', '//', 'foo', 'foo//', 'foo//bar'];
+    const tree: LookupByPath<string> = new LookupByPath(paths.map((path) => [path, path]));
+
+    expect([...tree].sort()).toEqual(paths.map((path) => [path, path]));
+    expect(Object.fromEntries(tree.entries('foo/'))).toEqual({
+      'foo/': 'foo',
+      'foo//': 'foo//',
+      'foo//bar': 'foo//bar'
+    });
+  });
+
+  it('does not repeat a delimiter at the end of the query', () => {
+    const tree: LookupByPath<number> = new LookupByPath([
+      ['/foo/bar', 1],
+      ['foo/baz', 2]
+    ]);
+
+    expect([...tree.entries('/')]).toEqual([['/foo/bar', 1]]);
+    expect([...tree.entries('/foo')]).toEqual([['/foo/bar', 1]]);
+    expect([...tree.entries('foo/')]).toEqual([['foo/baz', 2]]);
+  });
+});
+
 describe(LookupByPath.prototype.deleteItem.name, () => {
   it('returns false for an empty tree', () => {
     expect(new LookupByPath().deleteItem('foo')).toEqual(false);

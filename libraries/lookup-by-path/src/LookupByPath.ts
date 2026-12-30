@@ -543,15 +543,22 @@ export class LookupByPath<TItem extends {}> implements IReadonlyLookupByPath<TIt
       root = this.#root;
     }
 
-    const stack: [string, IPathTrieNode<TItem>][] = [[query ?? '', root]];
+    // Each item has the path of the node, and the prefix for the paths of its children.
+    const rootPath: string = query ?? '';
+    const stack: [string, string, IPathTrieNode<TItem>][] = [
+      [rootPath, rootPath && !rootPath.endsWith(delimiter) ? `${rootPath}${delimiter}` : rootPath, root]
+    ];
     while (stack.length > 0) {
-      const [prefix, node] = stack.pop()!;
+      const [path, childPrefix, node] = stack.pop()!;
       if (node.value !== undefined) {
-        yield [prefix, node.value];
+        yield [path, node.value];
       }
       if (node.children) {
         for (const [segment, child] of node.children) {
-          stack.push([prefix ? `${prefix}${delimiter}${segment}` : segment, child]);
+          const childPath: string = `${childPrefix}${segment}`;
+          const grandchildPrefix: string = `${childPath}${delimiter}`;
+          // An empty last segment is only kept if a delimiter follows it, as in "/"
+          stack.push([segment ? childPath : grandchildPrefix, grandchildPrefix, child]);
         }
       }
     }

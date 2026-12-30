@@ -49,36 +49,40 @@ export function getFirstDifferenceInCommonNodes<TItem extends {}>(
 ): string | undefined {
   const { first, second, prefix = '', delimiter = '/', equals = defaultEquals } = options;
 
-  return getFirstDifferenceInCommonNodesInternal({
+  const result: string | undefined = getFirstDifferenceInCommonNodesInternal({
     first,
     second,
-    prefix,
     delimiter,
     equals
   });
+
+  if (!result) {
+    return result === undefined ? undefined : prefix;
+  }
+  return prefix ? `${prefix}${delimiter}${result}` : result;
 }
 
 /**
  * Recursively compares two path tries to find the first shared node with a different value.
  *
  * @param options - The options for the comparison
- * @returns The path to the first differing node, or undefined if they are identical
+ * @returns The path from the given nodes to the first differing node, or undefined if they are identical
  *
  * @remarks
  * Ignores any nodes that are not shared between the two tries.
  * Separated out to avoid redundant parameter defaulting in the recursive calls.
  */
 function getFirstDifferenceInCommonNodesInternal<TItem extends {}>(
-  options: Required<IGetFirstDifferenceInCommonNodesOptions<TItem>>
+  options: Required<Omit<IGetFirstDifferenceInCommonNodesOptions<TItem>, 'prefix'>>
 ): string | undefined {
-  const { first, second, prefix, delimiter, equals } = options;
+  const { first, second, delimiter, equals } = options;
 
   const firstItem: TItem | undefined = first.value;
   const secondItem: TItem | undefined = second.value;
 
   if (firstItem !== undefined && secondItem !== undefined && !equals(firstItem, secondItem)) {
-    // If this value was present in both tries with different values, return the prefix for this node.
-    return prefix;
+    // If this value was present in both tries with different values, this node is the first difference.
+    return '';
   }
 
   const { children: firstChildren } = first;
@@ -93,13 +97,13 @@ function getFirstDifferenceInCommonNodesInternal<TItem extends {}>(
       const result: string | undefined = getFirstDifferenceInCommonNodesInternal({
         first: firstChild,
         second: secondChild,
-        prefix: key,
         delimiter,
         equals
       });
 
       if (result !== undefined) {
-        return prefix ? `${prefix}${delimiter}${result}` : result;
+        // An empty last segment is only kept if a delimiter follows it, as in "/"
+        return key && !result ? key : `${key}${delimiter}${result}`;
       }
     }
   }
