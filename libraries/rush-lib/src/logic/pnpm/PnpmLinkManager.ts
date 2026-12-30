@@ -35,9 +35,7 @@ import { IS_WINDOWS } from '../../utilities/executionUtilities';
 const DEBUG: boolean = false;
 
 export class PnpmLinkManager extends BaseLinkManager {
-  readonly #pnpmVersion: semver.SemVer = new semver.SemVer(
-    this._rushConfiguration.packageManagerToolVersion
-  );
+  readonly #pnpmVersion: semver.SemVer = new semver.SemVer(this._rushConfiguration.packageManagerToolVersion);
 
   public override async createSymlinksForProjectsAsync(force: boolean): Promise<void> {
     const useWorkspaces: boolean =
@@ -61,7 +59,7 @@ export class PnpmLinkManager extends BaseLinkManager {
       const subspace: Subspace = this._rushConfiguration.defaultSubspace;
       // Use shrinkwrap from temp as the committed shrinkwrap may not always be up to date
       // See https://github.com/microsoft/rushstack/issues/1273#issuecomment-492779995
-      const pnpmShrinkwrapFile: PnpmShrinkwrapFile | undefined = PnpmShrinkwrapFile.loadFromFile(
+      const pnpmShrinkwrapFile: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
         subspace.getTempShrinkwrapFilename(),
         { subspaceHasNoProjects: subspace.getProjects().length === 0 }
       );
