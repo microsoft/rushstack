@@ -50,10 +50,10 @@ export interface IInputFilesState {
    */
   readonly filePaths: ReadonlyArray<string>;
   /**
-   * Signature of the size, modification time, and inode of each tracked input file. For a symbolic link that does
-   * not lead to a regular file, they are those of the link itself.
+   * The stat of each tracked input file, by the path that was passed to `captureInputFilesState`. Used to find the
+   * files whose stats changed, and, of those, the ones that were only rewritten in place.
    */
-  readonly statSignature: string;
+  readonly fileStats: ReadonlyMap<string, IInputFileStat>;
   /**
    * For each folder inside the repository that contains a tracked input file, the names of the entries that it had
    * when the inputs snapshot read the working tree. Used to detect files (or folders) that were created afterwards.
@@ -85,30 +85,38 @@ export interface IInputFilesState {
 export type IsNewInputCallback = (newEntryPaths: ReadonlyArray<string>) => boolean;
 
 /**
- * Computes a cheap signature of the on-disk identity (size, mtime, inode) of the specified files.
- * Missing files are included in the signature, so deleting or creating a listed file also changes it.
+ * The on-disk identity of an input file, captured right before the operation executes.
  */
-export function getInputFilesStatSignature(filePaths: Iterable<string>): string {
-  return hashInputFilesStats(filePaths);
+export interface IInputFileStat {
+  /**
+   * The size of the file in bytes, or `undefined` if the file was missing.
+   */
+  readonly size: bigint | undefined;
+  /**
+   * The modification time of the file in nanoseconds, or `undefined` if the file was missing.
+   */
+  readonly mtimeNs: bigint | undefined;
+  /**
+   * The inode of the file, or `undefined` if the file was missing or the platform does not report it.
+   */
+  readonly ino: bigint | undefined;
 }
 
-function hashInputFilesStats(
+function getInputFileStat(stats: fs.BigIntStats | undefined): IInputFileStat {
+  return stats
+    ? { size: stats.size, mtimeNs: stats.mtimeNs, ino: stats.ino }
+    : { size: undefined, mtimeNs: undefined, ino: undefined };
+}
+
+function forEachInputFileStat(
   filePaths: Iterable<string>,
-  onStats?: (index: number, stats: fs.BigIntStats | undefined) => void
-): string {
-  const hasher: crypto.Hash = crypto.createHash('sha1');
+  onStats: (index: number, stats: fs.BigIntStats | undefined) => void
+): void {
   let index: number = 0;
   for (const filePath of filePaths) {
-    const stats: fs.BigIntStats | undefined = tryGetInputFileStats(filePath);
-    if (stats) {
-      hasher.update(`${filePath}\0${stats.size}\0${stats.mtimeNs}\0${stats.ino}\n`);
-    } else {
-      hasher.update(`${filePath}\0missing\n`);
-    }
-    onStats?.(index, stats);
+    onStats(index, tryGetInputFileStats(filePath));
     index++;
   }
-  return hasher.digest('hex');
 }
 
 /**
@@ -211,26 +219,26 @@ export function captureInputFilesState(
   // For each file with a time at or after the start of the window, the earliest such time
   const earliestTimeInWindowNsByIndex: Map<number, bigint> = new Map();
   const missingFileIndexes: number[] = [];
+  const fileStats: Map<string, IInputFileStat> = new Map();
   // The files are stat'ed before their folders, so that a file that is deleted after its stat changes the signature,
   // and a file that is deleted before its stat changes the times of its folder.
-  const statSignature: string = hashInputFilesStats(
-    filePaths,
-    (index: number, stats: fs.BigIntStats | undefined) => {
-      if (windowStartNs === undefined) {
-        return;
-      }
-      if (!stats) {
-        missingFileIndexes.push(index);
-        return;
-      }
-      for (const timeNs of [stats.mtimeNs, stats.ctimeNs]) {
-        const earliestTimeNs: bigint | undefined = earliestTimeInWindowNsByIndex.get(index);
-        if (timeNs >= windowStartNs && (earliestTimeNs === undefined || timeNs < earliestTimeNs)) {
-          earliestTimeInWindowNsByIndex.set(index, timeNs);
-        }
+  forEachInputFileStat(filePaths, (index: number, stats: fs.BigIntStats | undefined) => {
+    // Keyed by the path as it was passed in, which is how the inputs snapshot keys its hashes
+    fileStats.set(originalFilePaths[index], getInputFileStat(stats));
+    if (windowStartNs === undefined) {
+      return;
+    }
+    if (!stats) {
+      missingFileIndexes.push(index);
+      return;
+    }
+    for (const timeNs of [stats.mtimeNs, stats.ctimeNs]) {
+      const earliestTimeNs: bigint | undefined = earliestTimeInWindowNsByIndex.get(index);
+      if (timeNs >= windowStartNs && (earliestTimeNs === undefined || timeNs < earliestTimeNs)) {
+        earliestTimeInWindowNsByIndex.set(index, timeNs);
       }
     }
-  );
+  });
   // The window ends after the files were stat'ed, so that a save during the loop is inside it. A later file time
   // (e.g. an mtime set in the future) is not a save during the window.
   const windowEndNs: bigint = millisecondsToNanoseconds(Date.now() + FILE_TIME_TOLERANCE_MS);
@@ -318,7 +326,7 @@ export function captureInputFilesState(
   return {
     rootDirectory,
     filePaths,
-    statSignature,
+    fileStats,
     folderEntries,
     filesChangedDuringSnapshot,
     filesDeletedDuringSnapshot
@@ -344,20 +352,80 @@ export function getNewFolderEntries(folderEntries: ReadonlyMap<string, ReadonlyS
 }
 
 /**
+ * Returns the paths, as passed to `captureInputFilesState`, of the tracked input files whose stats changed since the
+ * state was captured: modified, created, deleted, or replaced.
+ */
+export function getInputFilesWithChangedSignatures(state: IInputFilesState): string[] {
+  const changedFilePaths: string[] = [];
+  for (const [filePath, capturedStat] of state.fileStats) {
+    const stats: fs.BigIntStats | undefined = tryGetInputFileStats(
+      path.resolve(state.rootDirectory, filePath)
+    );
+    const currentStat: IInputFileStat = getInputFileStat(stats);
+    if (
+      currentStat.size !== capturedStat.size ||
+      currentStat.mtimeNs !== capturedStat.mtimeNs ||
+      currentStat.ino !== capturedStat.ino
+    ) {
+      changedFilePaths.push(filePath);
+    }
+  }
+  return changedFilePaths;
+}
+
+/**
+ * Returns the paths, as passed to `captureInputFilesState`, of the tracked input files that were rewritten in place
+ * since the state was captured: the file still has the same size and inode, so only its modification time changed.
+ * A file that was deleted, created, replaced by a rename, or resized is not listed, since the inputs snapshot has a
+ * hash of its content, and a content change is a change regardless of where it was written.
+ */
+export function getInputFilesRewrittenInPlace(state: IInputFilesState): string[] {
+  const rewrittenFilePaths: string[] = [];
+  for (const [filePath, capturedStat] of state.fileStats) {
+    if (capturedStat.ino === undefined) {
+      // The file was missing, so a file at this path now is a new input, not a rewritten one
+      continue;
+    }
+    const stats: fs.BigIntStats | undefined = tryGetInputFileStats(
+      path.resolve(state.rootDirectory, filePath)
+    );
+    if (!stats || stats.ino !== capturedStat.ino || stats.size !== capturedStat.size) {
+      continue;
+    }
+    if (stats.mtimeNs !== capturedStat.mtimeNs) {
+      rewrittenFilePaths.push(filePath);
+    }
+  }
+  return rewrittenFilePaths;
+}
+
+/**
+ * Returns true if a potential input file was created in one of the input folders after the state was captured.
+ */
+export function haveNewInputFiles(state: IInputFilesState, isNewInput: IsNewInputCallback): boolean {
+  const newEntryPaths: string[] = getNewFolderEntries(state.folderEntries).filter(mayHoldFiles);
+  return newEntryPaths.length > 0 && isNewInput(newEntryPaths);
+}
+
+/**
  * Returns true if any of the operation's tracked input files was deleted after the inputs snapshot read it and
  * before the state was captured, or, since the state was captured, if any of them was modified, deleted, or
  * replaced, or a potential new input file was created in one of the input folders. A file that was created in a
  * folder that changed during the window can have been created before the state was captured.
+ *
+ * @remarks
+ * This is the cheap check: it compares file stats only. A file that was rewritten in place may still have the same
+ * content, so callers that have the hashes of the inputs snapshot should also compare the content of the files that
+ * `getInputFilesRewrittenInPlace` returns, and treat a file that has its snapshot hash as unchanged.
  */
 export function haveInputFilesChanged(state: IInputFilesState, isNewInput: IsNewInputCallback): boolean {
   if (state.filesDeletedDuringSnapshot.length > 0) {
     return true;
   }
-  if (getInputFilesStatSignature(state.filePaths) !== state.statSignature) {
+  if (getInputFilesWithChangedSignatures(state).length > 0) {
     return true;
   }
-  const newEntryPaths: string[] = getNewFolderEntries(state.folderEntries).filter(mayHoldFiles);
-  return newEntryPaths.length > 0 && isNewInput(newEntryPaths);
+  return haveNewInputFiles(state, isNewInput);
 }
 
 /**

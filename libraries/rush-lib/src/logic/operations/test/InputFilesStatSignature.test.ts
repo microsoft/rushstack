@@ -19,9 +19,12 @@ import { hashFilesAsync } from '@rushstack/package-deps-hash';
 import {
   captureInputFilesState,
   FILE_TIME_TOLERANCE_MS,
+  getInputFilesRewrittenInPlace,
+  getInputFilesWithChangedSignatures,
   getNewFolderEntries,
   hasUntrackedGitFiles,
   haveInputFilesChanged,
+  haveNewInputFiles,
   haveSnapshotHashesChangedAsync,
   type IInputFilesState,
   MAX_IN_PROCESS_HASH_FILE_SIZE
@@ -152,6 +155,91 @@ describe('InputFilesStatSignature', () => {
       fs.writeFileSync(path.join(srcFolder, 'nested', 'empty', 'd.ts'), 'export const d = 1;');
       expect(haveInputFilesChanged(state, noNewInputs)).toBe(false);
       expect(noNewInputs).toHaveBeenCalledWith([path.join(srcFolder, 'nested')]);
+    });
+  });
+
+  describe(getInputFilesWithChangedSignatures.name, () => {
+    it('is empty when no input file changed', () => {
+      const state: IInputFilesState = capture(fileA, fileB);
+      expect(getInputFilesWithChangedSignatures(state)).toEqual([]);
+    });
+
+    it('lists a file that was rewritten in place, even with the same bytes', () => {
+      const state: IInputFilesState = capture(fileA, fileB);
+      fs.writeFileSync(fileA, 'export const a = 1;');
+      expect(getInputFilesWithChangedSignatures(state)).toEqual([path.relative(tempFolder, fileA)]);
+    });
+
+    it('lists a deleted file and a replaced symbolic link', () => {
+      const linkPath: string = path.join(srcFolder, 'link.ts');
+      fs.symlinkSync('a.ts', linkPath);
+      const state: IInputFilesState = capture(fileA, fileB, linkPath);
+
+      fs.unlinkSync(fileB);
+      fs.unlinkSync(linkPath);
+      fs.writeFileSync(linkPath, 'not a link any more');
+
+      expect(getInputFilesWithChangedSignatures(state)).toEqual([
+        path.relative(tempFolder, fileB),
+        path.relative(tempFolder, linkPath)
+      ]);
+    });
+
+    it('resolves absolute input paths against the root, as captureInputFilesState does', () => {
+      const state: IInputFilesState = captureInputFilesState(path.join(tempFolder, 'other-root'), [fileA]);
+      fs.writeFileSync(fileA, 'export const a = 4;');
+      expect(getInputFilesWithChangedSignatures(state)).toEqual([fileA]);
+    });
+  });
+
+  describe(getInputFilesRewrittenInPlace.name, () => {
+    it('is empty when no input file changed', () => {
+      const state: IInputFilesState = capture(fileA, fileB);
+      expect(getInputFilesRewrittenInPlace(state)).toEqual([]);
+    });
+
+    it('lists a file whose content was overwritten in place', () => {
+      const state: IInputFilesState = capture(fileA, fileB);
+      // A build that writes an input file it did not create keeps the inode, and the size is the same
+      fs.writeFileSync(fileA, 'export const a = 1;');
+      expect(getInputFilesRewrittenInPlace(state)).toEqual([path.relative(tempFolder, fileA)]);
+    });
+
+    it('does not list a file that was replaced by a rename or resized', () => {
+      const state: IInputFilesState = capture(fileA, fileB);
+      // An editor that saves by renaming a temporary file over the input
+      fs.writeFileSync(`${fileA}.tmp`, 'export const a = 1;');
+      fs.renameSync(`${fileA}.tmp`, fileA);
+      // A build that appends to an input
+      fs.writeFileSync(fileB, 'export const b = 1; // appended');
+
+      expect(getInputFilesRewrittenInPlace(state)).toEqual([]);
+      // Both are still reported as changes by the cheap check
+      expect(getInputFilesWithChangedSignatures(state)).toEqual([
+        path.relative(tempFolder, fileA),
+        path.relative(tempFolder, fileB)
+      ]);
+    });
+
+    it('does not list a deleted or a created file', () => {
+      const missingFile: string = path.join(srcFolder, 'missing.ts');
+      const state: IInputFilesState = capture(fileA, missingFile);
+      fs.unlinkSync(fileA);
+      fs.writeFileSync(missingFile, 'export const m = 1;');
+
+      expect(getInputFilesRewrittenInPlace(state)).toEqual([]);
+    });
+  });
+
+  describe(haveNewInputFiles.name, () => {
+    it('asks whether files created in an input folder are inputs', () => {
+      const state: IInputFilesState = capture(fileA);
+      const fileC: string = path.join(srcFolder, 'c.ts');
+      fs.writeFileSync(fileC, 'export const c = 1;');
+
+      expect(haveNewInputFiles(state, noNewInputs)).toBe(false);
+      expect(noNewInputs).toHaveBeenCalledWith([fileC]);
+      expect(haveNewInputFiles(state, () => true)).toBe(true);
     });
   });
 
