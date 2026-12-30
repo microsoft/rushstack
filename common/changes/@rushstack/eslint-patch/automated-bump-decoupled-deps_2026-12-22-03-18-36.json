@@ -3,9 +3,9 @@
     {
       "comment": "",
       "type": "none",
-      "packageName": "@rushstack/eslint-config"
+      "packageName": "@rushstack/eslint-patch"
     }
   ],
-  "packageName": "@rushstack/eslint-config",
+  "packageName": "@rushstack/eslint-patch",
   "email": "rushbot@users.noreply.github.com"
 }
