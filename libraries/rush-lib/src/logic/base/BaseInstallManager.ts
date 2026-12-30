@@ -1334,14 +1334,10 @@ ${gitLfsHookHandling}
     // A filtered install can prune unrelated entries. Only compare the selected projects and
     // their dependency graphs, including workspace links that PNPM may have replaced with copies.
     const options: ILoadFromStringOptions = { subspaceHasNoProjects: subspace.getProjects().length === 0 };
-    const installed: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
-      tempShrinkwrapContent,
-      options
-    );
-    const committed: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
-      committedShrinkwrapContent,
-      options
-    );
+    const [installed, committed] = await Promise.all([
+      PnpmShrinkwrapFile.loadFromStringAsync(tempShrinkwrapContent, options),
+      PnpmShrinkwrapFile.loadFromStringAsync(committedShrinkwrapContent, options)
+    ]);
     if (!installed.isWorkspaceCompatible || !committed.isWorkspaceCompatible) {
       return true;
     }
