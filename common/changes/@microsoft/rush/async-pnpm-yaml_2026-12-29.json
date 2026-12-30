@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Replace the beta `RepoStateFile.refreshState()` API with `refreshStateAsync()`. Rush library and SDK callers must now await the returned promise.",
+      "comment": "Make `RepoStateFile.refreshState()` asynchronous and rename it to `RepoStateFile.refreshStateAsync()`. Callers must now await its result.",
       "type": "minor"
     }
   ],
