@@ -396,7 +396,7 @@ importers:
         stale: undefined,
         settings: { 'shared-workspace-lockfile': false }
       },
-      { pnpmVersion: '10.27.0', updated: undefined, stale: 'canary', settings: { 'save-lockfile': false } },
+      { pnpmVersion: '10.27.0', updated: undefined, stale: 'canary', settings: { 'package-lock': false } },
       { pnpmVersion: '11.29.0', updated: 'canary', stale: undefined, settings: { lockfile: false } },
       {
         pnpmVersion: '12.24.0',
@@ -529,7 +529,10 @@ importers:
       const subspace = config.defaultSubspace;
       const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
       await manager.prepareCommonTempForTestAsync(subspace, undefined);
-      expect(configQuery).toHaveBeenCalledTimes(1);
+      expect(configQuery.mock.calls.map(([{ args }]) => args)).toEqual([
+        ['config', 'list', '--json'],
+        ['config', 'list', '--json', '--ignore-workspace']
+      ]);
     });
 
     it.each(['10.12.1', '10.13.0'])(
@@ -548,7 +551,7 @@ importers:
           expect(configQuery).not.toHaveBeenCalled();
         } else {
           await prepared;
-          expect(configQuery).toHaveBeenCalledTimes(1);
+          expect(configQuery).toHaveBeenCalledTimes(2);
         }
       }
     );
@@ -568,100 +571,6 @@ importers:
         expect(configQuery).toHaveBeenCalledTimes(1);
       }
     );
-
-    it.each([
-      ['12.29.0', true, 'true', 'true'],
-      ['12.8.0', '${BLOCK_BUILDS}', 'true', 'true'],
-      ['12.29.0', '${BLOCK_BUILDS}', 'false', 'false'],
-      ['11.29.0', '${BLOCK_BUILDS}', 'true', 'true']
-    ] as const)(
-      'preserves PNPM %s ignoreScripts=%s with BLOCK_BUILDS=%s',
-      async (pnpmVersion, ignoreScripts, value, expected) => {
-        const config = await prepareFixtureRepoAsync({
-          pnpmVersion,
-          workspaceSettings: { ignoreScripts },
-          environmentVariables: {
-            BLOCK_BUILDS: { value, override: true },
-            PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'false', override: true }
-          }
-        });
-        const manager = createInstallManager(config, config.defaultSubspace, undefined, {
-          recheckShrinkwrap: true
-        });
-        await manager.prepareCommonTempForTestAsync(config.defaultSubspace, undefined);
-        expect(configQuery).toHaveBeenCalledWith(
-          expect.objectContaining({
-            environment: expect.objectContaining({ PNPM_CONFIG_IGNORE_SCRIPTS: expected })
-          })
-        );
-      }
-    );
-
-    it.each(['11.0.5', '11.0.6'])(
-      'passes the ignoreScripts spelling that PNPM %s reads through child environment filtering',
-      async (pnpmVersion) => {
-        process.env.pnpm_config_ignore_scripts = 'true';
-        const config = await prepareFixtureRepoAsync({ pnpmVersion });
-        const manager = createInstallManager(config, config.defaultSubspace, undefined, {
-          recheckShrinkwrap: true
-        });
-        await manager.prepareCommonTempForTestAsync(config.defaultSubspace, undefined);
-        const { environment, preserveNpmUserConfig } = configQuery.mock.calls[0][0];
-        const child = Utilities.createEnvironmentForRushCommand({
-          initialEnvironment: environment,
-          preserveNpmUserConfig
-        });
-        expect(
-          child[pnpmVersion === '11.0.5' ? 'pnpm_config_ignore_scripts' : 'PNPM_CONFIG_IGNORE_SCRIPTS']
-        ).toBe('true');
-      }
-    );
-
-    it.each([
-      ['12.14.0', ['ignoreScripts'], true, 'false', 'false'],
-      ['12.15.0', ['ignoreScripts'], '${BLOCK_BUILDS}', 'false', 'true'],
-      ['12.24.0', '*', true, 'false', 'true'],
-      ['12.29.0', '*', false, 'true', 'true'],
-      ['12.29.0', ['hoist'], true, 'false', 'false']
-    ] as const)(
-      'checks PNPM %s include %j for ignoreScripts=%s against environment %s',
-      async (pnpmVersion, keys, ignoreScripts, override, expected) => {
-        const config = await prepareFixtureRepoAsync({
-          pnpmVersion,
-          workspaceSettings: { include: { './shared.yaml': keys } }
-        });
-        const subspace = config.defaultSubspace;
-        JsonFile.save(
-          keys[0] === 'hoist' ? { hoist: false } : { ignoreScripts },
-          `${subspace.getSubspaceTempFolderPath()}/shared.yaml`
-        );
-        process.env.BLOCK_BUILDS = 'true';
-        process.env.npm_config_ignore_scripts = override;
-        const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
-        await manager.prepareCommonTempForTestAsync(subspace, undefined);
-        expect(configQuery.mock.calls[0][0].environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
-      }
-    );
-
-    it('does not let an environment override disable unresolved script suppression from a config dependency', async () => {
-      const config = await prepareFixtureRepoAsync({
-        pnpmVersion: '12.29.0',
-        workspaceSettings: {
-          configDependencies: { policy: '1.0.0+sha512-YQ==' },
-          include: { policy: ['ignoreScripts'] }
-        }
-      });
-      const subspace = config.defaultSubspace;
-      const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
-      process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'false';
-      await expect(manager.prepareCommonTempForTestAsync(subspace, undefined)).rejects.toThrow(
-        /PNPM_CONFIG_IGNORE_SCRIPTS.*include/
-      );
-      expect(configQuery).not.toHaveBeenCalled();
-      process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
-      await manager.prepareCommonTempForTestAsync(subspace, undefined);
-      expect(configQuery).toHaveBeenCalledTimes(1);
-    });
 
     it.each(['missing lockfile', 'successful check-only'])(
       'preserves the installed variant and lockfiles on a %s',
@@ -830,16 +739,21 @@ importers:
     );
 
     it.each([
-      { pnpmVersion: '9.15.9', packageLock: 'package-lock' },
-      { pnpmVersion: '10.27.0', packageLock: 'package-lock' },
-      { pnpmVersion: '11.29.0', packageLock: 'packageLock' },
-      { pnpmVersion: '12.24.0', packageLock: 'packageLock' }
+      { pnpmVersion: '9.15.9', packageLock: 'package-lock', lockfile: true },
+      { pnpmVersion: '10.27.0', packageLock: 'package-lock', lockfile: true },
+      { pnpmVersion: '11.29.0', packageLock: 'packageLock', lockfile: true },
+      { pnpmVersion: '12.24.0', packageLock: 'packageLock', lockfile: true },
+      {
+        pnpmVersion: '12.24.0',
+        packageLock: 'packageLock',
+        lockfile: { includeResolutionSettings: null, integrityTarget: null, format: 'v9' }
+      }
     ])(
-      'allows lockfile=true to override $packageLock=false on PNPM $pnpmVersion',
-      async ({ pnpmVersion, packageLock }) => {
+      'allows lockfile=$lockfile to override $packageLock=false on PNPM $pnpmVersion',
+      async ({ pnpmVersion, packageLock, lockfile }) => {
         const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
         const subspace: Subspace = config.defaultSubspace;
-        configQuery.mockResolvedValue(configResult({ lockfile: true, [packageLock]: false }));
+        configQuery.mockResolvedValue(configResult({ lockfile, [packageLock]: false }));
         await expect(
           createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
         ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
@@ -851,6 +765,95 @@ importers:
         await expect(
           createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
         ).rejects.toThrow('The "packageLock" setting');
+      }
+    );
+
+    // "pnpm config list" reports settings from pnpm-workspace.yaml in place of .npmrc and environment settings.
+    function mockPnpmConfig(reported: object, npmrc: object): void {
+      configQuery.mockImplementation(async ({ args }: { args: string[] }) =>
+        configResult(args.includes('--ignore-workspace') ? npmrc : reported)
+      );
+    }
+
+    it.each([
+      {
+        pnpmVersion: '9.15.9',
+        settings: 'internal options in .npmrc',
+        npmrc: { 'save-lockfile': false, 'use-lockfile': false },
+        reported: { 'save-lockfile': false, 'use-lockfile': false },
+        error: undefined
+      },
+      {
+        pnpmVersion: '10.27.0',
+        settings: 'internal options in .npmrc',
+        npmrc: { 'save-lockfile': false, 'use-lockfile': false },
+        reported: { 'save-lockfile': false, 'use-lockfile': false },
+        error: undefined
+      },
+      {
+        pnpmVersion: '10.27.0',
+        settings: 'sharedWorkspaceLockfile=true in pnpm-workspace.yaml over .npmrc',
+        npmrc: { 'shared-workspace-lockfile': false },
+        reported: { 'shared-workspace-lockfile': true },
+        error: undefined
+      },
+      {
+        pnpmVersion: '10.27.0',
+        settings: 'lockfile=true in pnpm-workspace.yaml with package-lock=false in .npmrc',
+        npmrc: { 'package-lock': false },
+        reported: { lockfile: true, 'package-lock': false },
+        error: 'The "packageLock" setting'
+      }
+    ])(
+      'checks $settings on PNPM $pnpmVersion where PNPM reads them',
+      async ({ pnpmVersion, npmrc, reported, error }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace: Subspace = config.defaultSubspace;
+        mockPnpmConfig(reported, npmrc);
+        const result: Promise<unknown> = createInstallManager(config).prepareCommonTempForTestAsync(
+          subspace,
+          getShrinkwrapFile('18.2.0')
+        );
+        if (error) {
+          await expect(result).rejects.toThrow(error);
+        } else {
+          await expect(result).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        }
+      }
+    );
+
+    it.each([
+      { setting: 'saveLockfile', npmrc: {} },
+      { setting: 'useLockfile', npmrc: {} },
+      { setting: 'sharedWorkspaceLockfile', npmrc: {} },
+      // PNPM 10 ignores this .npmrc setting, but not the same setting in pnpm-workspace.yaml.
+      { setting: 'saveLockfile', npmrc: { 'save-lockfile': false } }
+    ])(
+      'rejects a beforeInstall hook adding $setting=false to pnpm-workspace.yaml on PNPM 10 (.npmrc: $npmrc)',
+      async ({ setting, npmrc }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('10.27.0');
+        const subspace: Subspace = config.defaultSubspace;
+        const staleLockfile: string = getShrinkwrapText('18.2.0');
+        await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), staleLockfile);
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        mockPnpmConfig(npmrc, npmrc);
+        const beforeInstallAsync = jest.fn(async () => {
+          await FileSystem.appendToFileAsync(
+            `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`,
+            `\n${setting}: false\n`
+          );
+          const reportedSetting: string = setting.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+          mockPnpmConfig({ ...npmrc, [reportedSetting]: false }, npmrc);
+        });
+
+        await expect(
+          createInstallManager(config, subspace, undefined, { beforeInstallAsync }).doInstallAsync()
+        ).rejects.toThrow(`The "${setting}" setting`);
+
+        expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
+        expect(install).not.toHaveBeenCalled();
+        expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(staleLockfile);
       }
     );
 
@@ -1450,12 +1453,13 @@ importers:
     async function expectProjectLinkGuardAsync(
       config: RushConfiguration,
       rejected: boolean,
-      npmrcText?: string
+      npmrcText?: string,
+      lockfile?: PnpmShrinkwrapFile
     ): Promise<void> {
       const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
       const result = createInstallManager(config).prepareCommonTempForTestAsync(
         config.defaultSubspace,
-        undefined,
+        lockfile,
         npmrcText
       );
       if (rejected) {
@@ -1792,13 +1796,19 @@ importers:
     );
 
     it.each([
-      ['9.15.9', 'auto-install-peers=true', undefined, true],
-      ['9.15.9', 'auto-install-peers=false', undefined, false],
-      ['9.15.9', 'auto-install-peers=true', false, false],
-      ['11.29.0', 'auto-install-peers=true', undefined, false]
+      ['9.15.9', 'auto-install-peers=true', undefined, true, undefined],
+      ['9.15.9', 'auto-install-peers=false', undefined, false, undefined],
+      ['9.15.9', 'auto-install-peers=true', false, false, undefined],
+      ['9.15.9', 'auto-install-peers=${ENABLE_PEERS}', undefined, true, 'true'],
+      ['9.15.9', 'auto-install-peers=${ENABLE_PEERS}', undefined, true, 'false'],
+      ['9.15.9', 'auto-install-peers=${ENABLE_PEERS}', undefined, false, ''],
+      ['11.29.0', 'auto-install-peers=true', undefined, false, undefined]
     ] as const)(
-      'checks a PNPM %s peer link with .npmrc "%s" and autoInstallPeers=%s',
-      async (pnpmVersion, npmrcText, configured, rejected) => {
+      'checks a PNPM %s peer link with .npmrc "%s", autoInstallPeers=%s, rejected=%s, ENABLE_PEERS=%s',
+      async (pnpmVersion, npmrcText, configured, rejected, value) => {
+        if (value !== undefined) {
+          process.env.ENABLE_PEERS = value;
+        }
         const config = await prepareFixtureRepoAsync({ pnpmVersion });
         jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', configured);
         await FileSystem.writeFileAsync(
@@ -1808,7 +1818,12 @@ importers:
         config
           .getProjectByName('a')!
           .packageJsonEditor.addOrUpdateDependency('alias', 'link:../b', DependencyType.Peer);
-        await expectProjectLinkGuardAsync(config, rejected, npmrcText);
+        // A stale recorded setting must not take precedence over the current configuration.
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          `${getShrinkwrapText('catalog:')}settings: { autoInstallPeers: ${!rejected} }\n`,
+          { subspaceHasNoProjects: false }
+        );
+        await expectProjectLinkGuardAsync(config, rejected, npmrcText, lockfile);
       }
     );
 

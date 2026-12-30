@@ -33,7 +33,11 @@ import {
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
-import { InstallHelpers, type IResolvedPnpmSettings } from './InstallHelpers';
+import {
+  InstallHelpers,
+  type IPnpmLockfileSettingSources,
+  type IResolvedPnpmSettings
+} from './InstallHelpers';
 import type { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import type { RepoStateFile } from '../RepoStateFile';
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
@@ -802,34 +806,58 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       subspace,
       this.options
     );
+    const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
+    const settings: Record<string, unknown> = await this.#getPnpmConfigAsync(workingDirectory, environment);
+    let sources: IPnpmLockfileSettingSources | undefined;
+    if (semver.major(pnpmVersion) <= 10) {
+      // PNPM 9 and 10 read some lockfile settings only from .npmrc files and environment variables, and
+      // others only from pnpm-workspace.yaml. Read the hook's edits to either source.
+      sources = {
+        npmrcSettings: await this.#getPnpmConfigAsync(workingDirectory, environment, ['--ignore-workspace']),
+        workspaceSettings: await readWorkspaceSettingsAsync(
+          `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
+        )
+      };
+    }
+    InstallHelpers.validatePnpmLockfileSettings(
+      settings,
+      pnpmVersion,
+      workingDirectory,
+      'the effective PNPM configuration (including environment variables)',
+      sources
+    );
+    return environment;
+  }
+
+  async #getPnpmConfigAsync(
+    workingDirectory: string,
+    environment: NodeJS.ProcessEnv,
+    extraArgs: string[] = []
+  ): Promise<Record<string, unknown>> {
+    const args: string[] = ['config', 'list', '--json', ...extraArgs];
+    const command: string = `pnpm ${args.join(' ')}`;
     const { stdout, exitCode } = await Utilities.executeCommandAndCaptureOutputAsync({
       command: this.rushConfiguration.packageManagerToolFilename,
-      args: ['config', 'list', '--json'],
+      args,
       workingDirectory,
       environment,
       ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration),
       captureExitCodeAndSignal: true
     });
     if (exitCode !== 0) {
-      throw new Error('Unable to check lockfile settings: "pnpm config list --json" failed.');
+      throw new Error(`Unable to check lockfile settings: "${command}" failed.`);
     }
-    let settings: Record<string, unknown>;
+    let settings: unknown;
     try {
       settings = JSON.parse(stdout);
     } catch {
       // Do not include excerpts of the user's PNPM configuration in the error.
-      throw new Error('Unable to read the lockfile settings from "pnpm config list --json".');
+      throw new Error(`Unable to read the lockfile settings from "${command}".`);
     }
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-      throw new Error('Expected "pnpm config list --json" to return a configuration object.');
+      throw new Error(`Expected "${command}" to return a configuration object.`);
     }
-    InstallHelpers.validatePnpmLockfileSettings(
-      settings,
-      this.rushConfiguration.packageManagerToolVersion,
-      workingDirectory,
-      'the effective PNPM configuration (including environment variables)'
-    );
-    return environment;
+    return settings as Record<string, unknown>;
   }
 
   protected override async canSkipInstallAsync(
@@ -1342,4 +1370,21 @@ async function createObjectChecksumAsync(obj: Record<string, unknown>): Promise<
   const { default: hash } = await import('object-hash');
   const packageExtensionsChecksum: string = hash(obj, withSortingOptions);
   return `${defaultOptions.algorithm}-${packageExtensionsChecksum}`;
+}
+
+async function readWorkspaceSettingsAsync(workspaceFilename: string): Promise<Record<string, unknown>> {
+  let workspaceYaml: unknown;
+  try {
+    const yaml: typeof import('js-yaml') = await import('js-yaml');
+    workspaceYaml = yaml.load(await FileSystem.readFileAsync(workspaceFilename));
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) {
+      return {};
+    }
+    // Do not include excerpts of the user's PNPM configuration in the error.
+    throw new Error(`Unable to read the lockfile settings from ${workspaceFilename}.`);
+  }
+  return workspaceYaml && typeof workspaceYaml === 'object' && !Array.isArray(workspaceYaml)
+    ? (workspaceYaml as Record<string, unknown>)
+    : {};
 }
