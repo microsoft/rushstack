@@ -159,11 +159,10 @@ export class PublishUtilities {
       });
     } while (hasChanges);
 
-    // Update orders so that downstreams are marked to come after upstreams.
+    const orderedPackages: Set<string> = new Set();
     allChanges.packageChanges.forEach((change, packageName) => {
       const project: RushConfigurationProject = allPackages.get(packageName)!;
       const packageJson: IPackageJson = project.packageJson;
-      const deps: Iterable<RushConfigurationProject> = project.consumingProjects;
 
       // Write the new version expected for the change.
       const skipVersionBump: boolean = _shouldSkipVersionBump(project, prereleaseToken, projectsToExclude);
@@ -179,14 +178,7 @@ export class PublishUtilities {
               : packageJson.version;
       }
 
-      if (deps) {
-        for (const dep of deps) {
-          const depChange: IChangeInfo | undefined = allChanges.packageChanges.get(dep.packageName);
-          if (depChange) {
-            depChange.order = Math.max(change.order! + 1, depChange.order!);
-          }
-        }
-      }
+      _updateOrder(change, allChanges, allPackages, orderedPackages);
     });
 
     return allChanges;
@@ -347,6 +339,31 @@ export class PublishUtilities {
     return currentDependencySpecifier.specifierType === DependencySpecifierType.Workspace
       ? `workspace:${newDependencyVersion}`
       : newDependencyVersion;
+  }
+}
+
+/**
+ * Updates the order so that downstreams are marked to come after upstreams.
+ */
+function _updateOrder(
+  change: IChangeInfo,
+  allChanges: IChangeRequests,
+  allPackages: ReadonlyMap<string, RushConfigurationProject>,
+  orderedPackages: Set<string>
+): void {
+  if (orderedPackages.has(change.packageName)) {
+    return;
+  }
+
+  // Added before visiting the dependencies, so that a dependency cycle ends here.
+  orderedPackages.add(change.packageName);
+
+  for (const { packageName } of allPackages.get(change.packageName)!.dependencyProjects) {
+    const dependencyChange: IChangeInfo | undefined = allChanges.packageChanges.get(packageName);
+    if (dependencyChange) {
+      _updateOrder(dependencyChange, allChanges, allPackages, orderedPackages);
+      change.order = Math.max(change.order!, dependencyChange.order! + 1);
+    }
   }
 }
 
