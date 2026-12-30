@@ -346,11 +346,15 @@ export interface IPnpmConfigFileOptions {
 
 /** Read the sources below pnpm-workspace.yaml without invoking PNPM or installing config dependencies. */
 export async function readPnpmConfigFilesAsync(options: IPnpmConfigFileOptions): Promise<Settings> {
-  const { version, env, cwd } = options;
+  const { version, env } = options;
   const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
+  // Relative config directories use the child process's cwd. Windows keeps the junction path;
+  // on POSIX getcwd() follows symlinks before resolving "..".
+  const cwd: string = process.platform === 'win32' ? options.cwd : getRealFolder(options.cwd);
   const configDir: string = path.resolve(cwd, getConfigDir(version, env, home));
   if (semver.major(version) < 11) {
-    return await readNpmrcAsync(options, home, configDir);
+    const workspaceFolder: string = options.cwd === options.workspaceFolder ? cwd : options.workspaceFolder;
+    return await readNpmrcAsync({ ...options, cwd, workspaceFolder }, home, configDir);
   }
   const globalFile: string = path.join(configDir, 'config.yaml');
   return (await FileSystem.existsAsync(globalFile)) ? await readYamlAsync(globalFile) : {};
@@ -575,14 +579,16 @@ async function readNpmrcAsync(
   };
 }
 
-function expandSetting(value: string, env: NodeJS.ProcessEnv, supportOptional: boolean = false): string {
+function expandSetting(value: string, env: NodeJS.ProcessEnv, rust: boolean = false): string {
   return value.replace(/(\\*)\$\{([^${}]+)\}/g, (token: string, escapes: string, expression: string) => {
     const prefix: string = escapes.slice(0, Math.floor(escapes.length / 2));
     if (escapes.length % 2) {
       return prefix + token.slice(escapes.length);
     }
-    const optional: boolean = supportOptional && /^[^?-]+\?$/.test(expression);
-    const match: RegExpMatchArray | null = expression.match(/^(?<name>[^:-]+)(?::?-(?<fallback>.+))?$/);
+    const optional: boolean = rust && /^[^?-]+\?$/.test(expression);
+    const match: RegExpMatchArray | null = expression.match(
+      rust ? /^(?<name>[^:-]+)(?::?-(?<fallback>.*))?$/ : /^(?<name>[^:-]+)(?::?-(?<fallback>.+))?$/
+    );
     const name: string = optional ? expression.slice(0, -1) : (match?.groups?.name ?? expression);
     const fallback: string | undefined = optional ? '' : match?.groups?.fallback;
     // A copied environment loses the case-insensitive lookup of Windows process.env.
