@@ -197,7 +197,7 @@ export async function afterInstallAsync(
   const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
   const cacheFilePath: string = `${workspaceRoot}/resolver-cache.json`;
 
-  const lockFile: PnpmShrinkwrapFile | undefined = PnpmShrinkwrapFile.loadFromFile(lockFilePath, {
+  const lockFile: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(lockFilePath, {
     withCaching: true,
     subspaceHasNoProjects: subspace.getProjects().length === 0
   });
