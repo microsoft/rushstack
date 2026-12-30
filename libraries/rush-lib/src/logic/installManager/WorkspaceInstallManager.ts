@@ -194,6 +194,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
     const pnpmMajor: number = semver.major(pnpmVersion);
+    const configDependencyPending: boolean = await this.#isConfigDependencyPendingAsync(subspace, variant);
     let previousLayout: IInstalledLayout | undefined;
     if (
       this.rushConfiguration.isPnpm &&
@@ -210,6 +211,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       // lock.yaml without touching the links in projects installed by the previous one.
       if (
         pnpmMajor === 12 ||
+        configDependencyPending ||
         this.options.pnpmFilterArgumentValues.length ||
         (await links.hasReceiptAsync())
       ) {
@@ -765,7 +767,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       return result;
     };
     this.#checkProjectsAfterInstallAsync = undefined;
-    if (await this.#isConfigDependencyPendingAsync(subspace, variant)) {
+    if (configDependencyPending) {
       // A pnpmfile can load its hooks from a configuration dependency, which PNPM installs before
       // running them. Check the projects after PNPM installs it, but before accepting the installation.
       if (this.options.checkOnly) {
@@ -936,6 +938,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     subspace: Subspace,
     variant: string | undefined
   ): Promise<boolean> {
+    // A missing package under .pnpm-config need not change the node_modules timestamp.
+    if (this.#checkProjectsAfterInstallAsync) {
+      return false;
+    }
     if (!(await super.canSkipInstallAsync(lastModifiedDate, subspace, variant))) {
       return false;
     }
@@ -1186,7 +1192,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           projects
             .filter((project) => !pnpmFilterArgumentValues.length || selectedProjects.has(project))
             .map((project) => project.projectFolder),
-          wanted
+          wanted,
+          !!this.#checkProjectsAfterInstallAsync &&
+            semver.major(this.rushConfiguration.packageManagerToolVersion) === 10
         );
       }
     }
@@ -1245,8 +1253,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       let installed: unknown;
       try {
         ({ version: installed } = await JsonFile.loadAsync(`${folder}/${name}/${FileConstants.PackageJson}`));
-      } catch {
-        return true;
+      } catch (error) {
+        if (FileSystem.isNotExistError(error)) {
+          return true;
+        }
+        throw error;
       }
       // PNPM 10 appends the integrity to the version.
       const range: string | undefined =
