@@ -433,7 +433,8 @@ export class InstallHelpers {
     settings: Record<string, unknown>,
     pnpmVersion: string,
     workspaceDir: string,
-    source: string
+    source: string,
+    includesWorkspaceFile: boolean = true
   ): void {
     const pnpmMajor: number = semver.major(pnpmVersion);
     if (pnpmMajor <= 10) {
@@ -445,12 +446,13 @@ export class InstallHelpers {
     const { lockfile, lockfileDir, mergeGitBranchLockfilesBranchPattern } = settings;
     const lockfileOptions: object | undefined =
       typeof lockfile === 'object' && lockfile !== null && !Array.isArray(lockfile) ? lockfile : undefined;
-    // PNPM 10 can disable writes using either internal option. PNPM 11 still honors saveLockfile.
+    // PNPM 10 can disable writes using either internal option, but only in pnpm-workspace.yaml.
+    // PNPM 11 still honors saveLockfile.
     const requiredSettings: string[] = ['lockfile', 'packageLock', 'sharedWorkspaceLockfile'];
-    if (pnpmMajor <= 11) {
+    if (includesWorkspaceFile && pnpmMajor <= 11) {
       requiredSettings.push('saveLockfile');
     }
-    if (pnpmMajor <= 10) {
+    if (includesWorkspaceFile && pnpmMajor <= 10) {
       requiredSettings.push('useLockfile');
     }
     // PNPM versions interpret string booleans differently, even when quoted in the workspace YAML.
@@ -468,8 +470,11 @@ export class InstallHelpers {
       }
     }
     // PNPM 9-12 still write the shared lockfile when lockfile=true overrides packageLock=false.
+    // PNPM 12.10 added a lockfile settings section, which also turns the lockfile on. PNPM 11 ignores it.
+    const lockfileEnabled: boolean =
+      lockfile === true || (lockfileOptions !== undefined && semver.gte(pnpmVersion, '12.10.0'));
     const disabled: string | undefined = requiredSettings.find(
-      (name) => settings[name] === false && !(name === 'packageLock' && lockfile === true)
+      (name) => settings[name] === false && !(name === 'packageLock' && lockfileEnabled)
     );
     if (disabled) {
       throw new Error(`The "${disabled}" setting in ${source} cannot disable the shared PNPM lockfile.`);
