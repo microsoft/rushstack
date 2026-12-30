@@ -407,7 +407,7 @@ importers:
         stale: undefined,
         settings: { 'shared-workspace-lockfile': false }
       },
-      { pnpmVersion: '10.27.0', updated: undefined, stale: 'canary', settings: { 'save-lockfile': false } },
+      { pnpmVersion: '10.27.0', updated: undefined, stale: 'canary', settings: { 'package-lock': false } },
       { pnpmVersion: '11.29.0', updated: 'canary', stale: undefined, settings: { lockfile: false } },
       {
         pnpmVersion: '12.24.0',
@@ -443,7 +443,12 @@ importers:
         });
         expect(configQuery).toHaveBeenCalledWith(
           expect.objectContaining({
-            args: ['config', 'list', '--json'],
+            args: [
+              'config',
+              'list',
+              '--json',
+              ...(Number.parseInt(pnpmVersion, 10) <= 10 ? ['--ignore-workspace'] : [])
+            ],
             workingDirectory: subspace.getSubspaceTempFolderPath()
           })
         );
@@ -665,27 +670,47 @@ importers:
     );
 
     it.each([
-      { pnpmVersion: '9.15.9', packageLock: 'package-lock' },
-      { pnpmVersion: '10.27.0', packageLock: 'package-lock' },
-      { pnpmVersion: '11.29.0', packageLock: 'packageLock' },
-      { pnpmVersion: '12.24.0', packageLock: 'packageLock' }
+      { pnpmVersion: '9.15.9', packageLock: 'package-lock', lockfile: true },
+      { pnpmVersion: '10.27.0', packageLock: 'package-lock', lockfile: true },
+      { pnpmVersion: '11.29.0', packageLock: 'packageLock', lockfile: true },
+      { pnpmVersion: '12.24.0', packageLock: 'packageLock', lockfile: true },
+      {
+        pnpmVersion: '12.24.0',
+        packageLock: 'packageLock',
+        lockfile: { includeResolutionSettings: null, integrityTarget: null, format: 'v9' }
+      }
     ])(
-      'allows lockfile=true to override $packageLock=false on PNPM $pnpmVersion',
-      async ({ pnpmVersion, packageLock }) => {
+      'allows lockfile=$lockfile to override $packageLock=false on PNPM $pnpmVersion',
+      async ({ pnpmVersion, packageLock, lockfile }) => {
         const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
         const subspace: Subspace = config.defaultSubspace;
-        configQuery.mockResolvedValue(configResult({ lockfile: true, [packageLock]: false }));
+        configQuery.mockResolvedValue(configResult({ lockfile, [packageLock]: false }));
         await expect(
           createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
         ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
-        expect(configQuery).toHaveBeenCalledWith(
-          expect.objectContaining({ args: ['config', 'list', '--json'] })
-        );
+        expect(configQuery).toHaveBeenCalledTimes(1);
 
         configQuery.mockResolvedValue(configResult({ [packageLock]: false }));
         await expect(
           createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
         ).rejects.toThrow('The "packageLock" setting');
+      }
+    );
+
+    it.each(['9.15.9', '10.27.0'])(
+      'checks only .npmrc and environment lockfile settings on PNPM %s',
+      async (pnpmVersion) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace: Subspace = config.defaultSubspace;
+        // PNPM 9 and 10 only honor these internal options in pnpm-workspace.yaml.
+        configQuery.mockResolvedValue(configResult({ 'save-lockfile': false, 'use-lockfile': false }));
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(subspace, getShrinkwrapFile('18.2.0'))
+        ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        // PNPM 9 and 10 report lockfile settings from pnpm-workspace.yaml that they don't use.
+        expect(configQuery).toHaveBeenCalledWith(
+          expect.objectContaining({ args: ['config', 'list', '--json', '--ignore-workspace'] })
+        );
       }
     );
 

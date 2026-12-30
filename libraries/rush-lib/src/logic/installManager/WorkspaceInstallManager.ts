@@ -804,9 +804,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
     const environment: NodeJS.ProcessEnv = this.#getPackageManagerEnvironment(subspace);
+    const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
+    // PNPM 9 and 10 only read "lockfile" and "package-lock" from .npmrc and environment variables, but
+    // "pnpm config list" also reports them from pnpm-workspace.yaml. Rush checks pnpmWorkspaceSettings separately.
+    const includesWorkspaceFile: boolean = semver.major(pnpmVersion) >= 11;
     const { stdout, exitCode } = await Utilities.executeCommandAndCaptureOutputAsync({
       command: this.rushConfiguration.packageManagerToolFilename,
-      args: ['config', 'list', '--json'],
+      args: ['config', 'list', '--json', ...(includesWorkspaceFile ? [] : ['--ignore-workspace'])],
       workingDirectory,
       environment,
       ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration),
@@ -827,9 +831,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
     InstallHelpers.validatePnpmLockfileSettings(
       settings,
-      this.rushConfiguration.packageManagerToolVersion,
+      pnpmVersion,
       workingDirectory,
-      'the effective PNPM configuration (including environment variables)'
+      'the effective PNPM configuration (including environment variables)',
+      includesWorkspaceFile
     );
     return environment;
   }
