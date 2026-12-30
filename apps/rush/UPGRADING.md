@@ -1,5 +1,44 @@
 # Upgrade notes for @microsoft/rush
 
+### Upcoming Rush release: asynchronous lockfile APIs
+
+This is a breaking API change for custom scripts and Rush plugins that refresh repository state or
+load lockfiles. No migration is needed if you only invoke Rush CLI commands.
+
+The beta `RepoStateFile.refreshState()` API has been replaced by `refreshStateAsync()`. Its arguments
+are unchanged, but it now returns `Promise<boolean>` instead of `boolean`. Await the result before
+checking whether the state file changed or starting work that depends on the refreshed state.
+
+**Before:**
+
+```ts
+const changed = repoState.refreshState(rushConfiguration, subspace, variant);
+```
+
+**After:**
+
+```ts
+const changed = await repoState.refreshStateAsync(rushConfiguration, subspace, variant);
+```
+
+Make the enclosing function asynchronous and propagate the promise to its callers. This applies to
+consumers of both `@microsoft/rush-lib` and `@rushstack/rush-sdk`.
+
+Plugins or scripts using private deep imports must also migrate these APIs:
+
+| Previous API | Replacement | Return type |
+| --- | --- | --- |
+| `PnpmShrinkwrapFile.loadFromFile()` | `await PnpmShrinkwrapFile.loadFromFileAsync()` | `PnpmShrinkwrapFile \| undefined` after awaiting |
+| `PnpmShrinkwrapFile.loadFromString()` | `await PnpmShrinkwrapFile.loadFromStringAsync()` | `PnpmShrinkwrapFile` after awaiting |
+| `ShrinkwrapFileFactory.getShrinkwrapFile()` | `await ShrinkwrapFileFactory.getShrinkwrapFileAsync()` | `BaseShrinkwrapFile \| undefined` after awaiting |
+| `ShrinkwrapFileFactory.parseShrinkwrapFile()` | `await ShrinkwrapFileFactory.parseShrinkwrapFileAsync()` | `BaseShrinkwrapFile \| undefined` after awaiting |
+| `ShrinkwrapFilePolicy.validate()` | `await ShrinkwrapFilePolicy.validateAsync()` | `void` after awaiting |
+
+The synchronous entry points have been removed. Handle rejected promises; when using `try`/`catch`,
+await the operation inside the `try` block. A missing lockfile still produces `undefined`, while
+malformed YAML rejects the load. Methods on an already loaded lockfile, such as
+`PnpmShrinkwrapFile.getShrinkwrapHash()`, remain synchronous.
+
 ### Moving a workspace to PNPM 12
 
 Upgrade `rushVersion` in `rush.json` and any project dependencies on `@microsoft/rush-lib` that
