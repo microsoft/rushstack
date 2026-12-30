@@ -54,6 +54,8 @@ export interface ILastInstallFlagJson {
    * True when RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE is enabled.
    */
   pnpmGlobalVirtualStore?: boolean;
+  /** The environment graph (including package integrity) used by the installed pnpmfile. */
+  pnpmConfigDependenciesHash?: string;
   /**
    * An experimental flag used by cleanInstallAfterNpmrcChanges
    */

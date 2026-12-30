@@ -124,6 +124,10 @@ module.exports = () => {
           import: `${__dirname}/lib-intermediate-esm/logic/pnpm/PnpmfileShim.js`,
           ...SCRIPT_ENTRY_OPTIONS
         },
+        [PathConstants.pnpmfileTransformWorkerFilename]: {
+          import: `${__dirname}/lib-intermediate-esm/logic/pnpm/PnpmfileTransformWorker.js`,
+          ...SCRIPT_ENTRY_OPTIONS
+        },
         [PathConstants.subspacePnpmfileShimFilename]: {
           import: `${__dirname}/lib-intermediate-esm/logic/pnpm/SubspaceGlobalPnpmfileShim.js`,
           ...SCRIPT_ENTRY_OPTIONS

@@ -310,6 +310,35 @@ describe(PnpmDirectLinks.name, () => {
     expect(isLinked('unknown')).toBe(true);
   });
 
+  it('remembers only materialized, selected hook links and leaves later replacements alone', async () => {
+    const manual: string = path.join(root, 'manual');
+    link('@scope/one');
+    link('two');
+    link('replaced');
+    link('wrong', manual);
+    link('unselected');
+    const first: PnpmDirectLinks = new PnpmDirectLinks(workspace);
+    for (const name of ['@scope/one', 'two', 'replaced', 'wrong', 'missing']) {
+      first.recordRejectedLink(app, name, library);
+    }
+    first.recordRejectedLink(app, 'two', manual);
+    await first.reconcileAsync(root, [app], wanted({}));
+    const filtered: PnpmDirectLinks = new PnpmDirectLinks(workspace);
+    filtered.recordRejectedLink(app, 'unselected', library);
+    await filtered.reconcileAsync(root, [library], wanted({}));
+    FileSystem.deleteFile(path.join(modules, 'replaced'));
+    link('replaced', manual);
+    link('missing');
+
+    await new PnpmDirectLinks(workspace).reconcileAsync(root, [app], wanted({}));
+    expect(isLinked('@scope/one')).toBe(false);
+    expect(isLinked('two')).toBe(false);
+    expect(isLinked('replaced')).toBe(true);
+    expect(isLinked('wrong')).toBe(true);
+    expect(isLinked('missing')).toBe(true);
+    expect(isLinked('unselected')).toBe(true);
+  });
+
   it('recognizes native PNPM 12 file links with non-ASCII capitals or hashed literal parentheses', async () => {
     link('unicode', path.join(store, 'example@file+..+..+\u00c9t\u00e9.tgz/node_modules/example'));
     link(

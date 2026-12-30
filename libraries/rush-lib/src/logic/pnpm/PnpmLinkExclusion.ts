@@ -120,6 +120,7 @@ export interface IPnpmInstallSettings {
   /** Undefined if Rush cannot determine the setting. PNPM then verifies the recorded setting. */
   autoInstallPeers: boolean | undefined;
   ignorePnpmfile: boolean;
+  configDependencies: Settings | undefined;
 }
 
 /**
@@ -178,7 +179,11 @@ export async function getPnpmInstallSettingsAsync(
       autoInstallPeers = fromNpmrc;
     }
   }
-  return { autoInstallPeers, ignorePnpmfile };
+  return {
+    autoInstallPeers,
+    ignorePnpmfile,
+    configDependencies: getConfigDependencies(workspace, version, env)
+  };
 }
 
 function getPnpmEnvironment(
@@ -313,10 +318,7 @@ export function hasConfigHooks(
         isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key], base)
     );
 
-  const configDependencies: unknown =
-    semver.major(version) >= 12
-      ? workspace.configDependencies
-      : getYamlSetting(workspace, version, env, 'configDependencies', true);
+  const configDependencies: Settings | undefined = getConfigDependencies(workspace, version, env);
   return (
     // The legacy .npmrc view already includes the npm_config_* environment overrides.
     hasUserPnpmfile(npmrc, cwd) ||
@@ -326,7 +328,7 @@ export function hasConfigHooks(
       (name) => /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) && isUserPnpmfile(env[name], externalBase)
     ) ||
     (semver.gte(version, '10.13.0') &&
-      isMapping(configDependencies) &&
+      !!configDependencies &&
       Object.keys(configDependencies).some(
         (name) =>
           name.startsWith('pnpm-plugin-') ||
@@ -334,6 +336,18 @@ export function hasConfigHooks(
           name.includes('/pnpm-plugin-')
       ))
   );
+}
+
+function getConfigDependencies(
+  workspace: Settings,
+  version: string,
+  env: NodeJS.ProcessEnv
+): Settings | undefined {
+  const value: unknown =
+    semver.major(version) >= 12
+      ? workspace.configDependencies
+      : getYamlSetting(workspace, version, env, 'configDependencies', true);
+  return isMapping(value) && Object.keys(value).length ? value : undefined;
 }
 
 function getConfigDir(version: string, env: NodeJS.ProcessEnv, home: string): string {

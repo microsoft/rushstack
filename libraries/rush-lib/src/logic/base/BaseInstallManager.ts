@@ -112,6 +112,7 @@ export abstract class BaseInstallManager {
   protected readonly rushGlobalFolder: RushGlobalFolder;
   protected readonly installRecycler: AsyncRecycler;
   protected readonly options: IInstallManagerOptions;
+  protected pnpmConfigDependenciesHash: string | undefined;
   // Mapping of subspaceName -> LastInstallFlag
   protected readonly subspaceInstallFlags: Map<string, LastInstallFlag>;
 
@@ -238,10 +239,11 @@ export abstract class BaseInstallManager {
         selectedProjectNames
       });
     }
-    const optionsToIgnore: (keyof ILastInstallFlagJson)[] | undefined = !this.rushConfiguration
-      .experimentsConfiguration.configuration.cleanInstallAfterNpmrcChanges
-      ? ['npmrcHash'] // If the "cleanInstallAfterNpmrcChanges" experiment is disabled, ignore the npmrcHash
-      : undefined;
+    // A changed hook graph requires PNPM to run, not a clean install. WorkspaceInstallManager checks it.
+    const optionsToIgnore: (keyof ILastInstallFlagJson)[] = ['pnpmConfigDependenciesHash'];
+    if (!this.rushConfiguration.experimentsConfiguration.configuration.cleanInstallAfterNpmrcChanges) {
+      optionsToIgnore.push('npmrcHash');
+    }
     const cleanInstall: boolean = !(await commonTempInstallFlag.checkValidAndReportStoreIssuesAsync({
       rushVerb: allowShrinkwrapUpdates ? 'update' : 'install',
       statePropertiesToIgnore: optionsToIgnore
@@ -379,6 +381,11 @@ export abstract class BaseInstallManager {
     await this.postInstallAsync(subspace);
 
     if (shouldCreateInstallFlag) {
+      if (this.pnpmConfigDependenciesHash) {
+        commonTempInstallFlag.mergeFromObject({
+          pnpmConfigDependenciesHash: this.pnpmConfigDependenciesHash
+        });
+      }
       await commonTempInstallFlag.createAsync();
     }
 

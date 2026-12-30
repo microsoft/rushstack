@@ -109,6 +109,7 @@ function getPnpm8Targets(installed: PnpmShrinkwrapFile, name: string, version: s
 export class PnpmDirectLinks {
   readonly #workspace: string;
   readonly #stateFile: string;
+  readonly #rejectedLinks: Map<string, { name: string; target: string }[]> = new Map();
 
   public constructor(workspace: string) {
     this.#workspace = workspace;
@@ -117,6 +118,14 @@ export class PnpmDirectLinks {
 
   public async hasReceiptAsync(): Promise<boolean> {
     return FileSystem.existsAsync(this.#stateFile);
+  }
+
+  public recordRejectedLink(projectFolder: string, name: string, target: string): void {
+    let links: { name: string; target: string }[] | undefined = this.#rejectedLinks.get(projectFolder);
+    if (!links) {
+      this.#rejectedLinks.set(projectFolder, (links = []));
+    }
+    links.push({ name, target });
   }
 
   public async capturePreviousInstallAsync(
@@ -209,8 +218,20 @@ export class PnpmDirectLinks {
           return;
         }
         const current: IImporterLinks = getLinks(importer, layout?.virtualStoreDir, legacy);
+        const project: string = path.resolve(root, path.relative(repoRoot, projectFolder));
+        // With excludeLinksFromLockfile the importer may not mention the link at all.
+        // Claim only an actual symbolic link to the project identified by the transformed manifest.
+        for (const { name, target } of this.#rejectedLinks.get(projectFolder) ?? []) {
+          if (PackageNameParsers.permissive.tryParse(name).error) {
+            continue;
+          }
+          const link: string = path.join(project, RushConstants.nodeModulesFolderName, name);
+          const actual: string | undefined = await getDirectLinkTargetAsync(link);
+          if (actual && Path.isEqual(actual, target)) {
+            current.dependencies[name] = `link:${Path.convertToSlashes(path.relative(project, target))}`;
+          }
+        }
         if (previous) {
-          const project: string = path.resolve(root, path.relative(repoRoot, projectFolder));
           const names: string[] = Object.keys(current.dependencies);
           for (const [name, version] of Object.entries(previous.dependencies)) {
             if (!Object.prototype.hasOwnProperty.call(current.dependencies, name)) {
@@ -278,6 +299,20 @@ async function matchesStoreFolderAsync(folder: string, packageId: string): Promi
   );
 }
 
+async function getDirectLinkTargetAsync(link: string): Promise<string | undefined> {
+  const parent: string = path.dirname(link);
+  try {
+    // Do not follow a redirected project, node_modules or @scope, or claim a real directory.
+    if (Path.isEqual(await realpath(parent), parent) && (await lstat(link)).isSymbolicLink()) {
+      return path.resolve(parent, await readlink(link));
+    }
+  } catch (error) {
+    if (!FileSystem.isNotExistError(error)) {
+      throw error;
+    }
+  }
+}
+
 async function removeObsoleteLinkAsync(
   project: string,
   name: string,
@@ -293,8 +328,8 @@ async function removeObsoleteLinkAsync(
   const parent: string = path.join(modules, scope);
   const link: string = path.join(parent, unscopedName);
   try {
-    // Do not follow a redirected project, node_modules or @scope, or remove a real directory.
-    if (!Path.isEqual(await realpath(parent), parent) || !(await lstat(link)).isSymbolicLink()) {
+    const target: string | undefined = await getDirectLinkTargetAsync(link);
+    if (!target) {
       return;
     }
     // A differently cased wanted dependency is the same link on a case-insensitive file system.
@@ -303,7 +338,6 @@ async function removeObsoleteLinkAsync(
         return;
       }
     }
-    const target: string = path.resolve(parent, await readlink(link));
     if (typeof version === 'string' && version.startsWith('link:')) {
       if (!Path.isEqual(target, path.resolve(project, version.slice('link:'.length)))) {
         return;

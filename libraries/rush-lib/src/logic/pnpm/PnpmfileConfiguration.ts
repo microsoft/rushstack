@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 import * as semver from 'semver';
 
@@ -12,7 +13,12 @@ import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import * as pnpmfile from './PnpmfileShim';
-import { pnpmfileShimFilename, scriptsFolderPath } from '../../utilities/PathConstants';
+import {
+  pnpmfileShimFilename,
+  pnpmfileTransformWorkerFilename,
+  scriptsFolderPath
+} from '../../utilities/PathConstants';
+import type { IPnpmfileTransformInput } from './PnpmfileTransformWorker';
 import type { IPnpmfileContext, IPnpmfileShimSettings } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 
@@ -92,6 +98,33 @@ export class PnpmfileConfiguration {
       return packageJson;
     } else {
       return pnpmfile.hooks.readPackage(packageJson, this.#context);
+    }
+  }
+
+  /** PNPM can retarget .pnpm-config symlinks. Even deleting require.cache leaves Node's old resolutions. */
+  public async transformInWorkerAsync(
+    packages: IPackageJson[],
+    globalPnpmfilePath: string | undefined
+  ): Promise<IPackageJson[]> {
+    const workerData: IPnpmfileTransformInput = {
+      packages,
+      globalPnpmfilePath,
+      pnpmfileShimSettings: this.#context?.pnpmfileShimSettings
+    };
+    const worker: Worker = new Worker(path.join(scriptsFolderPath, pnpmfileTransformWorkerFilename), {
+      workerData,
+      env: process.env
+    });
+    try {
+      return await new Promise<IPackageJson[]>((resolve, reject) => {
+        worker.once('message', resolve);
+        worker.once('error', reject);
+        worker.once('exit', (code) =>
+          reject(new Error(`PNPM hook worker exited without a result (code ${code}).`))
+        );
+      });
+    } finally {
+      await worker.terminate();
     }
   }
 }

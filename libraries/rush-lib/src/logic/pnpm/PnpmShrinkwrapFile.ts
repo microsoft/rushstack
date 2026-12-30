@@ -540,7 +540,8 @@ export async function createPnpmProjectTransformerAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   variant: string | undefined,
-  ignorePnpmfile: boolean
+  ignorePnpmfile: boolean,
+  isolateConfigDependencies: boolean = false
 ): Promise<TransformPnpmProject> {
   if (ignorePnpmfile) {
     // PNPM loads neither Rush's shims nor the pnpmfiles that they call.
@@ -551,17 +552,30 @@ export async function createPnpmProjectTransformerAsync(
     subspace,
     variant
   );
-  let subspacePnpmfile: IPnpmfile | undefined;
+  let globalPnpmfilePath: string | undefined;
   if (rushConfiguration.subspacesFeatureEnabled) {
     const filename: string = path.join(
       subspace.getSubspaceTempFolderPath(),
       RushConstants.pnpmfileGlobalFilename
     );
     if (await FileSystem.existsAsync(filename)) {
-      subspacePnpmfile = require(filename);
+      globalPnpmfilePath = filename;
     }
   }
 
+  if (isolateConfigDependencies) {
+    const projects: readonly RushConfigurationProject[] = subspace.getProjects();
+    const transformed: IPackageJson[] = await pnpmfile.transformInWorkerAsync(
+      projects.map((project) => project.packageJsonEditor.saveToObject()),
+      globalPnpmfilePath
+    );
+    const byProject: Map<RushConfigurationProject, IPackageJson> = new Map(
+      projects.map((project, index) => [project, transformed[index]])
+    );
+    return async (project) =>
+      PackageJsonEditor.fromObject(byProject.get(project)!, project.packageJsonEditor.filePath);
+  }
+  const subspacePnpmfile: IPnpmfile | undefined = globalPnpmfilePath && require(globalPnpmfilePath);
   return async (project) => {
     const packageJson: IPackageJson = project.packageJsonEditor.saveToObject();
     const globalResult: IPackageJson | undefined = await subspacePnpmfile?.hooks?.readPackage?.(packageJson, {
@@ -589,10 +603,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public readonly overrides: ReadonlyMap<string, string>;
   public readonly packageExtensionsChecksum: undefined | string;
   public readonly hash: string;
+  public readonly environmentIntegrity: string | undefined;
 
   readonly #shrinkwrapJson: IPnpmShrinkwrapYaml;
   readonly #environmentLockfile: LockfileFileV9 | undefined;
-  readonly #environmentIntegrity: string | undefined;
   readonly #integrities: Map<string, Map<string, string>>;
   #transformProject: TransformPnpmProject | undefined;
 
@@ -607,7 +621,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     this.#shrinkwrapJson = shrinkwrapJson;
     this.#environmentLockfile = environmentLockfile;
     // Configuration dependencies can change how PNPM installs every importer.
-    this.#environmentIntegrity = environmentLockfile
+    this.environmentIntegrity = environmentLockfile
       ? `${CONFIG_DEPENDENCIES_INTEGRITY_KEY}:${crypto
           .createHash('sha256')
           .update(JSON.stringify(environmentLockfile))
@@ -770,6 +784,15 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
   public hasEnvironmentLockfileChanges(other: PnpmShrinkwrapFile): boolean {
     return !Objects.areDeepEqual(this.#environmentLockfile, other.#environmentLockfile);
+  }
+
+  public getConfigDependencyVersion(name: string): string | undefined {
+    const root: unknown = this.#environmentLockfile?.importers?.['.'];
+    const entry: unknown =
+      Objects.isRecord(root) && Objects.isRecord(root.configDependencies)
+        ? root.configDependencies[name]
+        : undefined;
+    return Objects.isRecord(entry) && typeof entry.version === 'string' ? entry.version : undefined;
   }
 
   public getShrinkwrapHash(experimentsConfig?: IExperimentsJson): string {
@@ -1268,8 +1291,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           .digest('base64');
         const selfIntegrity: string = `${importerKey}:${sha256Digest}:`;
         resolvedIntegrityMap.set(importerKey, selfIntegrity);
-        if (this.#environmentIntegrity) {
-          resolvedIntegrityMap.set(CONFIG_DEPENDENCIES_INTEGRITY_KEY, this.#environmentIntegrity);
+        if (this.environmentIntegrity) {
+          resolvedIntegrityMap.set(CONFIG_DEPENDENCIES_INTEGRITY_KEY, this.environmentIntegrity);
         }
 
         const { dependencies, devDependencies, optionalDependencies } = importer;

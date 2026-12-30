@@ -184,10 +184,10 @@ subspace, run `rush install --subspace <name>`. If Rush was interrupted or could
 run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
 
 A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
-If PNPM has not installed that dependency yet, or has installed a version that doesn't match, Rush checks how the
-hooks change the projects after PNPM installs it, but before accepting the installation. In this case,
-`rush update` saves the lockfile that PNPM resolves using the installed hooks, and `rush install --check-only`
-fails until `rush install` installs the configuration dependencies.
+Rush checks how these hooks change the projects using the packages PNPM actually installed, before accepting
+the installation or saving an updated lockfile. If a required import is missing or the installed configuration
+doesn't match the requested resolution, run `rush install` before `rush install --check-only`. A missing
+configuration package that the pnpmfile doesn't import does not prevent a lockfile check.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
