@@ -267,6 +267,18 @@ export class TypingsGenerator<TFileContents = string> {
     });
   }
 
+  /**
+   * Generate typings only for the explicitly supplied source-relative input paths and their
+   * registered consumers, without discovering inputs. An empty array is a no-op.
+   *
+   * @remarks
+   * Uses the same reading, parsing, dependency reprocessing and error logging as
+   * {@link TypingsGenerator.generateTypingsAsync}. It does not infer or handle removed inputs.
+   */
+  public async generateTypingsForFilesAsync(relativeFilePaths: readonly string[]): Promise<void> {
+    await this.#reprocessFilesAsync(relativeFilePaths, true);
+  }
+
   public async runWatcherAsync(): Promise<void> {
     await FileSystem.ensureFolderAsync(this._options.generatedTsFolder);
 
@@ -316,17 +328,21 @@ export class TypingsGenerator<TFileContents = string> {
           clearTimeout(timeout);
         }
 
-        setTimeout(debouncedFlush, 100);
+        timeout = setTimeout(debouncedFlush, 100);
       };
 
       watcher.on('add', onChange);
       watcher.on('change', onChange);
       watcher.on('unlink', async (relativePath) => {
-        await Promise.all(
-          this.#getOutputFilePathsWithoutCheck(relativePath).map(async (outputFile: string) => {
-            await FileSystem.deleteFileAsync(outputFile);
-          })
-        );
+        try {
+          await Promise.all(
+            this.#getOutputFilePathsWithoutCheck(relativePath).map(async (outputFile: string) => {
+              await FileSystem.deleteFileAsync(outputFile);
+            })
+          );
+        } catch (error) {
+          this.terminal.writeError(`Error removing generated typings for file "${relativePath}": ${error}`);
+        }
       });
       watcher.on('error', reject);
     });

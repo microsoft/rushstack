@@ -146,7 +146,7 @@ export class PnpmDirectLinks {
     const selected: Set<string> | undefined = flag.selectedProjectNames
       ? new Set(flag.selectedProjectNames)
       : undefined;
-    const installed: PnpmShrinkwrapFile | undefined = PnpmShrinkwrapFile.loadFromFile(
+    const installed: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
       path.join(store, 'lock.yaml'),
       { subspaceHasNoProjects: false }
     );

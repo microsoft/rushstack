@@ -123,6 +123,7 @@ export class TypingsGenerator<TFileContents = string> {
     constructor(options: ITypingsGeneratorOptionsWithCustomReadFile<string | IGeneratedTypings | undefined, TFileContents>);
     deleteTypingsAsync(relativeFilePaths: readonly string[]): Promise<void>;
     generateTypingsAsync(relativeFilePaths?: string[]): Promise<void>;
+    generateTypingsForFilesAsync(relativeFilePaths: readonly string[]): Promise<void>;
     // (undocumented)
     getOutputFilePaths(relativePath: string): string[];
     readonly ignoredFileGlobs: readonly string[];
