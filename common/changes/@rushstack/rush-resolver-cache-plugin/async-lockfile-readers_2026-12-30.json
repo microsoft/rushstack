@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/rush-resolver-cache-plugin",
-      "comment": "Await the asynchronous PNPM lockfile reader after installation.",
+      "comment": "Fix resolver-cache generation after PNPM installation when using the updated Rush lockfile APIs.",
       "type": "patch"
     }
   ],

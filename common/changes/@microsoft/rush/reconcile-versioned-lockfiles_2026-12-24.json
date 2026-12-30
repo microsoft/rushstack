@@ -2,7 +2,12 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Keep PNPM workspace lockfiles and `repo-state.json` synchronized when applying version changes, without resolving or upgrading dependencies. Include generated files in automatic version/publish commits, and support migrating the injected-peer fingerprint used before Rush 5.183.0.",
+      "comment": "Keep `rush version` and `rush publish --apply` compatible with frozen PNPM installs by updating affected lockfiles and `repo-state.json` without changing dependency resolutions. Include those updates in automatic commits.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Allow version operations on repositories already versioned with Rush 5.182.x without requiring another version bump or dependency update.",
       "type": "patch"
     }
   ],
