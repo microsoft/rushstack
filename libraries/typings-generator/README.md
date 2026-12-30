@@ -131,6 +131,17 @@ uses this enumeration to remove maps together with their declarations.
 a nonempty array processes only the supplied paths, relative to `srcFolder`.
 Neither form infers removed inputs or deletes stale declarations.
 
+Use `generateTypingsForFilesAsync(relativeInputPaths)` when a host already knows which files changed.
+The argument is required, no discovery occurs, and an empty array is a no-op:
+
+```TypeScript
+await generator.generateTypingsForFilesAsync(changedInputPaths);
+```
+
+Paths are relative to `srcFolder`, and registered consumers are reprocessed as with the existing
+batch method. Reading, parsing and error logging are unchanged. This method does not handle deletions.
+The existing `generateTypingsAsync([])` full-scan behavior is preserved for compatibility.
+
 `runWatcherAsync()` owns a standalone watcher and removes enumerated outputs when it observes an unlink.
 Hosts that already own a watcher must handle removed inputs separately; invoking the batch method does
 not run the standalone unlink handler.

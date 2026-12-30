@@ -13,9 +13,13 @@ const SOURCE_FOLDER: string = Path.convertToSlashes(
 const OUTPUT_FOLDER: string = Path.convertToSlashes(path.resolve(__dirname, '../../temp/legacy-batch-tests'));
 const INPUT: string = 'nested/example.asset';
 
-describe('TypingsGenerator existing batch behavior', () => {
+describe('TypingsGenerator batch behavior', () => {
   beforeEach(async () => {
     await FileSystem.ensureEmptyFolderAsync(OUTPUT_FOLDER);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   afterAll(async () => {
@@ -53,5 +57,77 @@ describe('TypingsGenerator existing batch behavior', () => {
     await generator.generateTypingsAsync([INPUT]);
     await expect(FileSystem.readFileAsync(declaration)).resolves.toBe('existing declaration');
     await expect(FileSystem.readFileAsync(unrelated)).resolves.toBe('another generator owns this file');
+  });
+
+  it('does nothing for an explicitly empty file batch while legacy empty batches still discover inputs', async () => {
+    const parse: jest.Mock = jest.fn(() => 'export {};');
+    const generator: TypingsGenerator = new TypingsGenerator({
+      srcFolder: SOURCE_FOLDER,
+      generatedTsFolder: OUTPUT_FOLDER,
+      fileExtensions: ['.asset'],
+      parseAndGenerateTypings: parse
+    });
+    const read: jest.SpyInstance = jest.spyOn(FileSystem, 'readFileAsync');
+    const write: jest.SpyInstance = jest.spyOn(FileSystem, 'writeFileAsync');
+    await generator.generateTypingsForFilesAsync([]);
+    expect(parse).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    await generator.generateTypingsAsync([]);
+    expect(parse).toHaveBeenCalledTimes(1);
+  });
+
+  it('processes a readonly explicit batch without discovery or ignore-glob filtering', async () => {
+    const calls: string[] = [];
+    const generator: TypingsGenerator = new TypingsGenerator({
+      srcFolder: SOURCE_FOLDER,
+      generatedTsFolder: OUTPUT_FOLDER,
+      fileExtensions: ['.asset'],
+      globsToIgnore: ['**/*'],
+      parseAndGenerateTypings: (contents, file, relativePath) => {
+        calls.push(relativePath);
+        return 'export {};';
+      }
+    });
+    const files: readonly string[] = [INPUT];
+    await generator.generateTypingsForFilesAsync(files);
+    expect(calls).toEqual([INPUT]);
+    await expect(FileSystem.existsAsync(`${OUTPUT_FOLDER}/${INPUT}.d.ts`)).resolves.toBe(true);
+  });
+
+  it('retains registered-consumer reprocessing for explicit file batches', async () => {
+    const calls: string[] = [];
+    const generator: TypingsGenerator<false> = new TypingsGenerator<false>({
+      srcFolder: SOURCE_FOLDER,
+      generatedTsFolder: OUTPUT_FOLDER,
+      fileExtensions: ['.asset'],
+      readFile: (): false => false,
+      parseAndGenerateTypings: (contents: false, file: string, input: string) => {
+        calls.push(input);
+        if (input === INPUT) {
+          generator.registerDependency(file, 'dependency.asset');
+        }
+
+        return 'export {};';
+      }
+    });
+    await generator.generateTypingsForFilesAsync([INPUT]);
+    calls.length = 0;
+    await generator.generateTypingsForFilesAsync(['dependency.asset']);
+    expect(calls.sort()).toEqual([INPUT, 'dependency.asset'].sort());
+  });
+
+  it('rejects absolute file paths before invoking any parser', async () => {
+    const parse: jest.Mock = jest.fn(() => 'export {};');
+    const generator: TypingsGenerator = new TypingsGenerator({
+      srcFolder: SOURCE_FOLDER,
+      generatedTsFolder: OUTPUT_FOLDER,
+      fileExtensions: ['.asset'],
+      parseAndGenerateTypings: parse
+    });
+    await expect(
+      generator.generateTypingsForFilesAsync([INPUT, `${SOURCE_FOLDER}/${INPUT}`])
+    ).rejects.toThrow('must be relative');
+    expect(parse).not.toHaveBeenCalled();
   });
 });
