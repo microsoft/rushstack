@@ -165,13 +165,14 @@ export async function getPnpmInstallSettingsAsync(
       // BaseInstallManager passes "--config.auto-install-peers=false".
       autoInstallPeers = false;
     } else if (
-      typeof fromNpmrc === 'boolean' &&
+      (typeof fromNpmrc === 'boolean' || typeof fromNpmrc === 'string') &&
       !(
         semver.gte(version, '10.8.0') &&
         hasConfigHooks(rushConfiguration, workspace, npmrc, {}, workingDirectory, env)
       )
     ) {
-      autoInstallPeers = fromNpmrc;
+      // npm-conf parses boolean literals before interpolation, so even an interpolated "false" is truthy.
+      autoInstallPeers = !!fromNpmrc;
     }
   }
   // JS PNPM tests truthiness (even an interpolated "false"); PNPM 12 parses YAML booleans.

@@ -1285,12 +1285,13 @@ importers:
     async function expectProjectLinkGuardAsync(
       config: RushConfiguration,
       rejected: boolean,
-      npmrcText?: string
+      npmrcText?: string,
+      lockfile?: PnpmShrinkwrapFile
     ): Promise<void> {
       const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
       const result = createInstallManager(config).prepareCommonTempForTestAsync(
         config.defaultSubspace,
-        undefined,
+        lockfile,
         npmrcText
       );
       if (rejected) {
@@ -1627,13 +1628,19 @@ importers:
     );
 
     it.each([
-      ['9.15.9', 'auto-install-peers=true', undefined, true],
-      ['9.15.9', 'auto-install-peers=false', undefined, false],
-      ['9.15.9', 'auto-install-peers=true', false, false],
-      ['11.29.0', 'auto-install-peers=true', undefined, false]
+      ['9.15.9', 'auto-install-peers=true', undefined, true, undefined],
+      ['9.15.9', 'auto-install-peers=false', undefined, false, undefined],
+      ['9.15.9', 'auto-install-peers=true', false, false, undefined],
+      ['9.15.9', 'auto-install-peers=${ENABLE_PEERS}', undefined, true, 'true'],
+      ['9.15.9', 'auto-install-peers=${ENABLE_PEERS}', undefined, true, 'false'],
+      ['9.15.9', 'auto-install-peers=${ENABLE_PEERS}', undefined, false, ''],
+      ['11.29.0', 'auto-install-peers=true', undefined, false, undefined]
     ] as const)(
-      'checks a PNPM %s peer link with .npmrc "%s" and autoInstallPeers=%s',
-      async (pnpmVersion, npmrcText, configured, rejected) => {
+      'checks a PNPM %s peer link with .npmrc "%s", autoInstallPeers=%s, rejected=%s, ENABLE_PEERS=%s',
+      async (pnpmVersion, npmrcText, configured, rejected, value) => {
+        if (value !== undefined) {
+          process.env.ENABLE_PEERS = value;
+        }
         const config = await prepareFixtureRepoAsync({ pnpmVersion });
         jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', configured);
         await FileSystem.writeFileAsync(
@@ -1643,7 +1650,12 @@ importers:
         config
           .getProjectByName('a')!
           .packageJsonEditor.addOrUpdateDependency('alias', 'link:../b', DependencyType.Peer);
-        await expectProjectLinkGuardAsync(config, rejected, npmrcText);
+        // A stale recorded setting must not take precedence over the current configuration.
+        const lockfile = PnpmShrinkwrapFile.loadFromString(
+          `${getShrinkwrapText('catalog:')}settings: { autoInstallPeers: ${!rejected} }\n`,
+          { subspaceHasNoProjects: false }
+        );
+        await expectProjectLinkGuardAsync(config, rejected, npmrcText, lockfile);
       }
     );
 

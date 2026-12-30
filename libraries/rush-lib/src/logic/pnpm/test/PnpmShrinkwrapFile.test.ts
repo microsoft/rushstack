@@ -964,6 +964,21 @@ snapshots:
     const auto = { dependencies: { ms: { specifier: '2.1.1', version: '2.1.1' } } };
     const link = 'link:../../common/vendor/ms';
     const retained = { dependencies: { ms: { specifier: link, version: link } } };
+    const devLink = { devDependencies: retained.dependencies };
+
+    function isLinkModifiedAsync(
+      project: RushConfigurationProject,
+      importer: Record<string, Record<string, { specifier: string; version: string }>>,
+      settings?: { autoInstallPeers?: boolean; excludeLinksFromLockfile?: boolean },
+      overrides?: Record<string, string>
+    ): Promise<boolean> {
+      const importers = { '../../apps/app-a': importer };
+      return PnpmShrinkwrapFile.loadFromString(
+        JSON.stringify({ lockfileVersion: '9.0', settings, overrides, importers }),
+        { subspaceHasNoProjects: false }
+      ).isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
+    }
+
     it.each([
       ['11.29.0', /Unable to resolve an environment variable/],
       ['12.24.0', /requires a boolean/]
@@ -1040,15 +1055,10 @@ snapshots:
         const manifest = { name: 'app-a', version: '1.0.0', dependencies: { ms: 'link:..\\ms' } };
         jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue(manifest);
         const isModifiedAsync = (specifier: string, version: string): Promise<boolean> =>
-          PnpmShrinkwrapFile.loadFromString(
-            JSON.stringify({
-              lockfileVersion: '9.0',
-              importers: { '../../apps/app-a': { dependencies: { ms: { specifier, version } } } }
-            }),
-            { subspaceHasNoProjects: false }
-          ).isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
+          isLinkModifiedAsync(project, { dependencies: { ms: { specifier, version } } });
         for (const [declared, resolved] of [
           ['link:..\\ms', 'link:../ms'],
+          ['link:./~/vendor/ms', 'link:~/vendor/ms'],
           ['link:/./vendor/ms', 'link:vendor/ms'],
           ['link:///../ms', 'link:../ms'],
           ['link:/.vendor/ms', 'link:.vendor/ms']
@@ -1102,18 +1112,12 @@ snapshots:
           version: '1.0.0',
           peerDependencies: { ms: peer }
         });
+        const settings = { autoInstallPeers: true };
         const modified = (specifier: string, version: string): Promise<boolean> =>
-          PnpmShrinkwrapFile.loadFromString(
-            JSON.stringify({
-              lockfileVersion: '9.0',
-              overrides,
-              settings: { autoInstallPeers: true },
-              importers: { '../../apps/app-a': { dependencies: { ms: { specifier, version } } } }
-            }),
-            { subspaceHasNoProjects: false }
-          ).isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
+          isLinkModifiedAsync(project, { dependencies: { ms: { specifier, version } } }, settings, overrides);
         const specifier = peer === 'catalog:' ? peer : expected;
         await expect(modified(specifier, expected)).resolves.toBe(false);
+        await expect(isLinkModifiedAsync(project, omitted, settings, overrides)).resolves.toBe(true);
         await expect(modified('link:../old', expected)).resolves.toBe(true);
         await expect(modified(specifier, 'link:../old')).resolves.toBe(checksTarget);
         await expect(modified(specifier, '2.1.1')).resolves.toBe(true);
@@ -1139,8 +1143,11 @@ snapshots:
 
     it.each([
       [false, false, undefined, omitted],
+      [true, false, undefined, retained],
       [true, true, undefined, omitted],
       [true, false, '2.1.3', dev],
+      [true, false, link, devLink],
+      [true, true, link, omitted],
       [true, false, '^3', retained]
     ] as const)(
       'checks an omitted or dev-supplied peer link with auto=%s, exclusion=%s, dev=%s',
@@ -1155,19 +1162,10 @@ snapshots:
           peerDependencies: { ms: link },
           ...(provider && { devDependencies: { ms: provider } })
         });
-        for (const importer of new Set([expected, auto, retained])) {
-          const lockfile = PnpmShrinkwrapFile.loadFromString(
-            JSON.stringify({
-              lockfileVersion: '9.0',
-              settings: { autoInstallPeers, excludeLinksFromLockfile },
-              overrides: { 'ms@3': '-' },
-              importers: { '../../apps/app-a': importer }
-            }),
-            { subspaceHasNoProjects: false }
-          );
-          await expect(
-            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
-          ).resolves.toBe(importer !== expected);
+        const settings = { autoInstallPeers, excludeLinksFromLockfile };
+        for (const importer of [omitted, auto, retained, dev, devLink]) {
+          const modified = isLinkModifiedAsync(project, importer, settings, { 'ms@3': '-' });
+          await expect(modified).resolves.toBe(importer !== expected);
         }
       }
     );
@@ -1323,19 +1321,9 @@ snapshots:
           peerDependencies: { ms: '2.1.1' },
           ...(hasDev && { devDependencies: { ms: '2.1.3' } })
         });
+        const overrides = { 'ms@2.1.1': 'link:../vendor/ms' };
         for (const importer of [omitted, dev, auto, retained]) {
-          const lockfile = PnpmShrinkwrapFile.loadFromString(
-            JSON.stringify({
-              lockfileVersion: '9.0',
-              settings,
-              overrides: { 'ms@2.1.1': 'link:../vendor/ms' },
-              importers: { '../../apps/app-a': importer }
-            }),
-            { subspaceHasNoProjects: false }
-          );
-          await expect(
-            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
-          ).resolves.toBe(
+          await expect(isLinkModifiedAsync(project, importer, settings, overrides)).resolves.toBe(
             importer !== expected && !(importer === retained && !pnpmVersion.startsWith('12.'))
           );
         }
@@ -1481,7 +1469,7 @@ snapshots:
       }
     );
 
-    it.each(['11.29.0', '12.24.0'])(
+    it.each(['11.29.0', '12.15.0', '12.24.0'])(
       'expands a PNPM %s "~/" link target with the home directory from pnpm-config.json',
       async (pnpmVersion) => {
         const project = getMockRushProjectWithCatalogs();
@@ -1500,30 +1488,24 @@ snapshots:
           version: '1.0.0',
           dependencies: { ms: '^2.1.0' }
         });
-        for (const [home, modified] of [
-          [pnpmHome, false],
-          [os.homedir(), true]
+        const relativeTarget = (home: string): string =>
+          path.relative(projectFolder, path.join(home, 'vendor', 'ms')).replace(/\\/g, '/');
+        for (const [target, modified] of [
+          [relativeTarget(pnpmHome), false],
+          [relativeTarget(os.homedir()), true],
+          ['~/vendor/ms', true],
+          ['./~/vendor/ms', true]
         ] as const) {
-          const target = path.relative(projectFolder, path.join(home, 'vendor', 'ms')).replace(/\\/g, '/');
-          const lockfile = PnpmShrinkwrapFile.loadFromString(
-            JSON.stringify({
-              lockfileVersion: '9.0',
-              overrides: { ms: 'link:~/vendor/ms' },
-              importers: {
-                '../../apps/app-a': {
-                  dependencies: { ms: { specifier: 'link:~/vendor/ms', version: `link:${target}` } }
-                }
-              }
-            }),
-            { subspaceHasNoProjects: false }
+          const specifier = 'link:~/vendor/ms';
+          const importer = { dependencies: { ms: { specifier, version: `link:${target}` } } };
+          await expect(isLinkModifiedAsync(project, importer, undefined, { ms: specifier })).resolves.toBe(
+            modified
           );
-          await expect(
-            lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined)
-          ).resolves.toBe(modified);
         }
       }
     );
 
+    const homeLink = `link:${os.homedir().replace(/\\/g, '/')}`;
     it.each([
       ...(isWindows
         ? ([
@@ -1589,10 +1571,10 @@ snapshots:
       ['12.6.0', 'link:C:/', isWindows ? 'link:C:/' : 'link:C:', false],
       ['12.6.0', 'link:~/vendor/tool/', 'link:~/vendor/tool', false],
       ['12.22.0', 'link:~/', 'link:~', false],
-      ['12.22.0', 'link:~//tool', 'link:~/tool', false],
+      ['12.22.0', 'link:~//tool', 'link:~/tool', false, `${homeLink}/tool`],
       ['12.22.0', 'link:~//tool', 'link:/tool', true],
-      ['12.23.0', 'link:~/', 'link:~/', false],
-      ['12.23.0', 'link:~/../tool/', 'link:~/../tool', false],
+      ['12.23.0', 'link:~/', 'link:~/', false, homeLink],
+      ['12.23.0', 'link:~/../tool/', 'link:~/../tool', false, `${homeLink}/../tool`],
       ['12.23.0', 'link:~//tool', 'link:~/tool', true],
       ['12.23.0', 'link:~//tool', 'link:/tool', false],
       ['12.23.0', 'link:~//', 'link:/', false],
@@ -1623,7 +1605,7 @@ snapshots:
       ['12.8.0', 'file:~/vendor/tool.tgz', 'file:~/vendor/tool.tgz', false],
       ['12.8.0', 'link:~/vendor/tool', 'link:~/vendor/tool', false],
       ['12.8.0', 'file:~\\vendor\\tool.tgz', 'file:~/vendor/tool.tgz', false],
-      ['12.24.0', 'link:~\\vendor\\tool', 'link:~/vendor/tool', false]
+      ['12.24.0', 'link:~\\vendor\\tool', 'link:~/vendor/tool', false, `${homeLink}/vendor/tool`]
     ] as const)(
       'checks PNPM %s override %s against importer specifier %s (case %#)',
       async (pnpmVersion, override, specifier, modified, resolution: string = specifier, cwd?: string) => {
