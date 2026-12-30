@@ -41,9 +41,15 @@ import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import { BaseProjectShrinkwrapFile } from '../base/BaseProjectShrinkwrapFile';
 import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../api/CustomTipsConfiguration';
-import { getPnpmLinkTarget, PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import {
+  createPnpmProjectTransformerAsync,
+  getPnpmLinkTarget,
+  PnpmShrinkwrapFile,
+  type TransformPnpmProject
+} from '../pnpm/PnpmShrinkwrapFile';
 import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
 import { PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
+import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifier';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
@@ -307,11 +313,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
     const { workspaceFile, configuredOverrides, configuredOverrideEntries, configuredPackageExtensions } =
       pnpmSettings;
-    // Overlapping selectors can change precedence even when only their declaration order changed.
-    const overrides: PnpmOverrides = new PnpmOverrides(configuredOverrideEntries, pnpmVersion);
-    const hasLinkOverrides: boolean = configuredOverrideEntries.some(([, value]) =>
-      value.startsWith('link:')
-    );
 
     // For pnpm package manager, we need to handle dependenciesMeta changes in package.json. See more: https://pnpm.io/package_json#dependenciesmeta
     // If dependenciesMeta settings is different between package.json and pnpm-lock.yaml, then shrinkwrapIsUpToDate return false.
@@ -325,7 +326,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // Loop through the projects and add them to the workspace file. While we're at it, also validate that
     // referenced workspace projects are valid, and check if the shrinkwrap file is already up-to-date.
-    let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
     for (const rushProject of this.rushConfiguration.projects) {
       if (!subspace.contains(rushProject)) {
         // skip processing any project that isn't in this subspace
@@ -334,77 +334,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       const packageJson: PackageJsonEditor = rushProject.packageJsonEditor;
       workspaceFile.addPackage(rushProject.projectFolder);
 
-      const resolveOverride: ResolvePnpmOverride | undefined = configuredOverrideEntries.length
-        ? overrides.forProject(rushProject.packageJson, catalogs)
-        : undefined;
-      const effectiveType = (dependency: PackageJsonDependency | undefined): DependencyType | undefined =>
-        dependency && overrides.getDependencyType(dependency, resolveOverride?.(dependency));
-      const validateLink = (version: string, link: string, fromWorkspace: boolean): void => {
-        // Compare real paths so an alias can't hide a Rush project.
-        const target: string = getPnpmLinkTarget(rushProject, link, fromWorkspace);
-        projectsByRealFolder ??= new Map(
-          this.rushConfiguration.projects.map((project) => [tryGetRealPath(project.projectFolder), project])
-        );
-        const linkedProject: RushConfigurationProject | undefined = projectsByRealFolder.get(
-          tryGetRealPath(target)
-        );
-        if (
-          linkedProject &&
-          !(version.startsWith('workspace:') && rushProject.dependencyProjects.has(linkedProject))
-        ) {
-          // eslint-disable-next-line no-console
-          console.log();
-          // eslint-disable-next-line no-console
-          console.log(
-            Colorize.red(
-              `"${rushProject.packageName}" links to the Rush project "${linkedProject.packageName}" ` +
-                `(${link === version ? version : `${version} resolves to ${link}`}). Use the "workspace:" protocol ` +
-                'so that Rush can order builds and select dependent projects.'
-            )
-          );
-          throw new AlreadyReportedError();
-        }
-      };
-
       for (const dependency of [...packageJson.dependencyList, ...packageJson.devDependencyList]) {
         const { name, version, dependencyType } = dependency;
-        const isPeer: boolean = dependencyType === DependencyType.Peer;
-        const catalogVersion: string | undefined = tryResolvePnpmCatalogReference(
-          name,
-          version,
-          catalogs
-        )?.resolvedVersion;
-        const declared: string = catalogVersion ?? version;
-        const override: string | undefined = hasLinkOverrides ? resolveOverride?.(dependency) : undefined;
-        if (declared.startsWith('link:') || override?.startsWith('link:')) {
-          const autoPeer: boolean =
-            isPeer &&
-            !!this.rushConfiguration.pnpmOptions.autoInstallPeers &&
-            effectiveType(packageJson.tryGetDevDependency(name)) === undefined;
-          // PNPM 12 can still install the declared link when it omits an override from the lockfile.
-          if (declared.startsWith('link:') && (!isPeer || autoPeer)) {
-            validateLink(version, declared, catalogVersion !== undefined);
-          }
-          if (override?.startsWith('link:')) {
-            // A regular or optional dependency takes precedence over a dev override of the same name.
-            const primary: DependencyType | undefined =
-              dependencyType === DependencyType.Dev
-                ? effectiveType(packageJson.tryGetDependency(name))
-                : undefined;
-            if (
-              (primary === undefined || primary === DependencyType.Peer) &&
-              (overrides.getDependencyType(dependency, override) !== DependencyType.Peer ||
-                (autoPeer && semver.lt(pnpmVersion, '12.17.0')))
-            ) {
-              validateLink(declared, override, true);
-            }
-          }
-        }
 
         // Allow the package manager to handle peer dependency resolution, since this is simply a constraint
         // enforced by the package manager. Additionally, peer dependencies are simply a version constraint
         // and do not need to be converted to workspaces protocol.
-        if (isPeer) {
+        if (dependencyType === DependencyType.Peer) {
           continue;
         }
 
@@ -638,51 +574,174 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
 
-    if (shrinkwrapFile) {
-      const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
-        this.rushConfiguration,
-        subspace,
-        npmrcText ?? '',
-        this._terminal
-      );
-      if (shrinkwrapFile.isLinkExclusionModified(linkExclusion)) {
-        shrinkwrapWarnings.push(
-          'The excludeLinksFromLockfile setting does not match the current shrinkwrap.'
-        );
-        shrinkwrapIsUpToDate = false;
-      }
+    const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+      this.rushConfiguration,
+      subspace,
+      npmrcText ?? '',
+      this._terminal
+    );
+    if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
+      shrinkwrapWarnings.push('The excludeLinksFromLockfile setting does not match the current shrinkwrap.');
+      shrinkwrapIsUpToDate = false;
+    }
+    const excludeLinksFromLockfile: boolean =
+      shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
 
-      for (const rushProject of subspace.getProjects()) {
-        let invalidLink: string | undefined;
-        if (
-          await shrinkwrapFile.isWorkspaceProjectModifiedAsync(
+    // Overlapping selectors can change precedence even when only their declaration order changed.
+    const overrides: PnpmOverrides = new PnpmOverrides(configuredOverrideEntries, pnpmVersion);
+    const hasLinkOverrides: boolean = configuredOverrideEntries.some(([, value]) =>
+      value.startsWith('link:')
+    );
+    const checkExcludedLinks: boolean = pnpmMajor >= 12 && excludeLinksFromLockfile;
+    const getCatalogVersion = ({ name, version }: PackageJsonDependency): string | undefined =>
+      tryResolvePnpmCatalogReference(name, version, catalogs)?.resolvedVersion;
+    const transformProject: TransformPnpmProject = await createPnpmProjectTransformerAsync(
+      this.rushConfiguration,
+      subspace,
+      variant
+    );
+    let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
+    for (const rushProject of subspace.getProjects()) {
+      // Validate the same post-hook dependencies even for "update --full" or a missing importer.
+      const editor: PackageJsonEditor = transformProject(rushProject);
+      const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
+      const validateLink = (
+        dependency: PackageJsonDependency,
+        link: string,
+        fromWorkspace: boolean
+      ): void => {
+        const target: string = getPnpmLinkTarget(rushProject, link, fromWorkspace);
+        projectsByRealFolder ??= new Map(
+          this.rushConfiguration.projects.map((project) => [tryGetRealPath(project.projectFolder), project])
+        );
+        const linkedProject: RushConfigurationProject | undefined = projectsByRealFolder.get(
+          tryGetRealPath(target)
+        );
+        if (!linkedProject) {
+          return;
+        }
+        const { name, version, dependencyType } = dependency;
+        const original: PackageJsonDependency | undefined =
+          dependencyType === DependencyType.Dev
+            ? rushProject.packageJsonEditor.tryGetDevDependency(name)
+            : rushProject.packageJsonEditor.tryGetDependency(name);
+        if (original) {
+          // The split-workspace shim itself converts workspace edges and cross-subspace npm aliases to links.
+          const specifier: DependencySpecifier = getProjectDependencySpecifier(
             rushProject,
-            subspace,
-            variant,
-            overrides,
-            shrinkwrapFile.getEffectiveLinkExclusion(linkExclusion),
-            (name) => {
-              invalidLink = name;
-            }
-          )
-        ) {
-          if (invalidLink) {
-            recommendFullUpdate = true;
-            shrinkwrapWarnings.push(
-              `The "link:" dependency "${invalidLink}" of project "${rushProject.packageName}" ` +
-                'has a non-link resolution in the shrinkwrap.'
-            );
-          } else {
-            shrinkwrapWarnings.push(
-              `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
-            );
+            name,
+            original.version
+          );
+          if (
+            (specifier.specifierType === DependencySpecifierType.Workspace &&
+              rushProject.dependencyProjects.has(linkedProject)) ||
+            (!fromWorkspace &&
+              linkedProject.subspace !== subspace &&
+              specifier.specifierType === DependencySpecifierType.Alias &&
+              specifier.aliasTarget?.packageName === linkedProject.packageName)
+          ) {
+            return;
           }
-          shrinkwrapIsUpToDate = false;
+        }
+        // eslint-disable-next-line no-console
+        console.log(
+          Colorize.red(
+            `"${rushProject.packageName}" links to the Rush project "${linkedProject.packageName}" ` +
+              `(${link === version ? version : `${version} resolves to ${link}`}). Use the "workspace:" protocol ` +
+              'so that Rush can order builds and select dependent projects.'
+          )
+        );
+        throw new AlreadyReportedError();
+      };
+
+      for (const dependency of [...editor.dependencyList, ...editor.devDependencyList]) {
+        const { name, version, dependencyType } = dependency;
+        const catalogVersion: string | undefined = getCatalogVersion(dependency);
+        const declared: string = catalogVersion ?? version;
+        const declaredLink: boolean = declared.startsWith('link:');
+        const override: string | undefined =
+          hasLinkOverrides || declaredLink ? resolveOverride(dependency) : undefined;
+        if (!declaredLink && !override?.startsWith('link:')) {
+          continue;
+        }
+        // PNPM 12 can install a manifest link on disk even when it omits the importer entry.
+        const fallbackLink: boolean =
+          declaredLink &&
+          pnpmMajor >= 12 &&
+          dependencyType !== DependencyType.Peer &&
+          (catalogVersion === undefined || semver.gte(pnpmVersion, '12.23.0'));
+        const primary: PackageJsonDependency | undefined =
+          dependencyType === DependencyType.Dev ? editor.tryGetDependency(name) : undefined;
+        if (primary) {
+          const primaryOverride: string | undefined = resolveOverride(primary);
+          const primaryType: DependencyType | undefined = overrides.getDependencyType(
+            primary,
+            primaryOverride
+          );
+          if (primaryType === DependencyType.Regular || primaryType === DependencyType.Optional) {
+            // A regular or optional dependency wins over dev. Only an excluded regular link can
+            // expose the literal dev link (not a dev override).
+            const primaryVersion: string = primaryOverride ?? getCatalogVersion(primary) ?? primary.version;
+            if (
+              primaryType === DependencyType.Regular &&
+              checkExcludedLinks &&
+              fallbackLink &&
+              primaryVersion.startsWith('link:')
+            ) {
+              validateLink(dependency, declared, catalogVersion !== undefined);
+            }
+            continue;
+          }
+        }
+        const type: DependencyType | undefined = overrides.getDependencyType(dependency, override);
+        if (type === DependencyType.Peer && !this.rushConfiguration.pnpmOptions.autoInstallPeers) {
+          continue;
+        }
+        if (type === DependencyType.Peer || type === undefined) {
+          const dev: PackageJsonDependency | undefined = editor.tryGetDevDependency(name);
+          if (dev && overrides.getDependencyType(dev, resolveOverride(dev)) !== undefined) {
+            continue;
+          }
+        }
+        if (override?.startsWith('link:')) {
+          validateLink(dependency, override, true);
+        }
+        if (
+          (declaredLink && override === undefined) ||
+          (fallbackLink && (type === undefined || (checkExcludedLinks && override?.startsWith('link:'))))
+        ) {
+          validateLink(dependency, declared, catalogVersion !== undefined);
         }
       }
-      if (recommendFullUpdate && allowShrinkwrapUpdates) {
-        shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
+
+      let invalidLink: string | undefined;
+      if (
+        await shrinkwrapFile?.isWorkspaceProjectModifiedAsync(rushProject, subspace, variant, {
+          editor,
+          overrides,
+          resolveOverride,
+          excludeLinksFromLockfile,
+          onNonLinkResolution: (name) => {
+            invalidLink = name;
+          }
+        })
+      ) {
+        if (invalidLink) {
+          recommendFullUpdate = true;
+          shrinkwrapWarnings.push(
+            `The "link:" dependency "${invalidLink}" of project "${rushProject.packageName}" ` +
+              'has a non-link resolution in the shrinkwrap.'
+          );
+        } else {
+          shrinkwrapWarnings.push(
+            `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
+          );
+        }
+        shrinkwrapIsUpToDate = false;
       }
+    }
+    if (recommendFullUpdate && allowShrinkwrapUpdates) {
+      shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
     }
 
     this.#validatedEnvironment = undefined;

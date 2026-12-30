@@ -383,6 +383,10 @@ function prefer(matches: IOverride[], predicate: (entry: IOverride) => boolean):
   return matches;
 }
 
+function isPeerRange(specifier: string): boolean {
+  return !!semver.validRange(specifier) || specifier.includes('workspace:') || specifier.includes('catalog:');
+}
+
 /** Index once per workspace, preserving declaration order within each dependency. */
 export class PnpmOverrides {
   readonly #byName: Map<string, IOverride[]> = new Map();
@@ -422,16 +426,17 @@ export class PnpmOverrides {
       dependencyType === DependencyType.Peer &&
       override !== undefined &&
       semver.satisfies(this.#pnpmVersion, '>=10.2.0 <12.17.0') &&
-      !semver.validRange(override) &&
-      !override.includes('workspace:') &&
-      !override.includes('catalog:')
+      !isPeerRange(override)
     ) {
       return DependencyType.Regular;
     }
     return dependencyType;
   }
 
-  public forProject(manifest: IPackageJson, catalogs: PnpmCatalogs | undefined): ResolvePnpmOverride {
+  public forProject(
+    manifest: Pick<IPackageJson, 'name' | 'version'>,
+    catalogs: PnpmCatalogs | undefined
+  ): ResolvePnpmOverride {
     const pnpmVersion: string = this.#pnpmVersion;
     const isPnpm12: boolean = semver.gte(pnpmVersion, '12.0.0');
     const useSubset: boolean = semver.lt(pnpmVersion, '8.6.12');
@@ -482,24 +487,36 @@ export class PnpmOverrides {
         : generic;
       const targetMatches: IOverride[] = prefer(parentMatches, (entry) => !entry.target.pattern);
       const matches: IOverride[] = prefer(targetMatches, (entry) => !!entry.dependencyType);
+      let selected: string | undefined;
       if (matches.length <= 1) {
-        return matches[0]?.value ?? convergence;
-      }
-      if (preferNarrower) {
+        selected = matches[0]?.value ?? convergence;
+      } else if (preferNarrower) {
         // Keep the first match for which no other (parent, target) pair is strictly narrower.
-        return matches.find(
+        selected = matches.find(
           (candidate) => !matches.some((other) => covers(candidate, other) && !covers(other, candidate))
         )?.value;
+      } else {
+        // Older JS releases sort intersecting selectors last-declared first. Early PNPM 12
+        // treats mutual intersections as ties and keeps declaration order instead.
+        selected = matches.sort(({ target: a }, { target: b }) => {
+          if (!matchesRange(b.range, a.range ?? '', useSubset)) {
+            return 1;
+          }
+          return isPnpm12 && matchesRange(a.range, b.range ?? '', useSubset) ? 0 : -1;
+        })[0].value;
       }
 
-      // Older JS releases sort intersecting selectors last-declared first. Early PNPM 12
-      // treats mutual intersections as ties and keeps declaration order instead.
-      return matches.sort(({ target: a }, { target: b }) => {
-        if (!matchesRange(b.range, a.range ?? '', useSubset)) {
-          return 1;
-        }
-        return isPnpm12 && matchesRange(a.range, b.range ?? '', useSubset) ? 0 : -1;
-      })[0].value;
+      // From 12.17 PNPM leaves the original peer in place when the winning override is not a peer range.
+      if (
+        dependencyType === DependencyType.Peer &&
+        selected !== undefined &&
+        selected !== '-' &&
+        semver.gte(pnpmVersion, '12.17.0') &&
+        !isPeerRange(selected)
+      ) {
+        return undefined;
+      }
+      return selected;
     };
   }
 }

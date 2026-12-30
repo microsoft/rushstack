@@ -75,12 +75,14 @@ export async function getPnpmLinkExclusionAsync(
   let npmrc: Settings = {};
   let globalSettings: Settings = {};
   if (npmrcText !== undefined && major >= 8) {
+    // Relative config directories use the child process's cwd. Windows keeps the junction path;
+    // on POSIX getcwd() follows symlinks before resolving "..".
+    const cwd: string = process.platform === 'win32' ? workingDirectory : getRealFolder(workingDirectory);
+    const configDir: string = path.resolve(cwd, getConfigDir(version, env, home));
     if (major < 11) {
-      const configDir: string = path.resolve(workingDirectory, getConfigDir(version, env, home));
-      npmrc = await readNpmrcAsync(npmrcText, env, version, workingDirectory, home, configDir, terminal);
+      npmrc = await readNpmrcAsync(npmrcText, env, version, cwd, home, configDir, terminal);
       value = npmrc[npmrcName];
     } else if (major === 11 || semver.gte(version, '12.22.0')) {
-      const configDir: string = path.resolve(workingDirectory, getConfigDir(version, env, home));
       const globalFile: string = path.join(configDir, 'config.yaml');
       if (await FileSystem.existsAsync(globalFile)) {
         globalSettings = await readYamlAsync(globalFile);
@@ -513,14 +515,16 @@ async function readNpmrcAsync(
   };
 }
 
-function expandSetting(value: string, env: NodeJS.ProcessEnv, supportOptional: boolean = false): string {
+function expandSetting(value: string, env: NodeJS.ProcessEnv, rust: boolean = false): string {
   return value.replace(/(\\*)\$\{([^${}]+)\}/g, (token: string, escapes: string, expression: string) => {
     const prefix: string = escapes.slice(0, Math.floor(escapes.length / 2));
     if (escapes.length % 2) {
       return prefix + token.slice(escapes.length);
     }
-    const optional: boolean = supportOptional && /^[^?-]+\?$/.test(expression);
-    const match: RegExpMatchArray | null = expression.match(/^(?<name>[^:-]+)(?::?-(?<fallback>.+))?$/);
+    const optional: boolean = rust && /^[^?-]+\?$/.test(expression);
+    const match: RegExpMatchArray | null = expression.match(
+      rust ? /^(?<name>[^:-]+)(?::?-(?<fallback>.*))?$/ : /^(?<name>[^:-]+)(?::?-(?<fallback>.+))?$/
+    );
     const name: string = optional ? expression.slice(0, -1) : (match?.groups?.name ?? expression);
     const fallback: string | undefined = optional ? '' : match?.groups?.fallback;
     // A copied environment loses the case-insensitive lookup of Windows process.env.
