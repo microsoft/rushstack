@@ -262,7 +262,7 @@ describe('WorkspaceInstallManager install state', () => {
   );
 
   it('purges hotlinks before beforeInstall when the installation has no preflight', async () => {
-    const { config, subspace } = await prepareVariantSwitchAsync('10.27.0');
+    const { config, subspace } = await prepareVariantSwitchAsync('8.15.9');
     const order: string[] = [];
     jest.spyOn(HotlinkManager.prototype, 'hasAnyHotlinksInSubspace').mockReturnValue(true);
     jest.spyOn(HotlinkManager.prototype, 'purgeLinksAsync').mockImplementation(async () => {
@@ -345,6 +345,23 @@ describe('WorkspaceInstallManager install state', () => {
       expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
     }
   );
+
+  it('preserves a non-frozen installation when the build policy rejects a variant switch', async () => {
+    const { config, subspace, flag } = await prepareVariantSwitchAsync();
+    const linkFlag = `${subspace.getSubspaceTempFolderPath()}/last-link.flag`;
+    await JsonFile.saveAsync({}, linkFlag);
+    process.env.PNPM_CONFIG_ALLOW_BUILDS = '{}';
+    const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+    await expect(
+      createInstallManager(config, subspace, 'canary', { allowShrinkwrapUpdates: false }).doInstallAsync()
+    ).rejects.toThrow('PNPM_CONFIG_ALLOW_BUILDS');
+    expect(run).not.toHaveBeenCalled();
+    expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
+    expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+    expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapPreinstallFilePath())).toBe('previous');
+    expect(await flag.isValidAsync()).toBe(true);
+    expect(await FileSystem.existsAsync(linkFlag)).toBe(true);
+  });
 
   it.each(['rejected', 'changed', 'accepted', 'rejected unfiltered', 'accepted unfiltered'])(
     'validates a frozen lockfile before publishing or cleaning the install: %s',
@@ -500,20 +517,25 @@ describe('WorkspaceInstallManager install state', () => {
     expect(await FileSystem.existsAsync(flag.path)).toBe(false);
   });
 
-  it('does not publish the new variant or replace lockfiles if the success flag cannot be cleared', async () => {
-    const { config, subspace, installedLockfile, flag } = await prepareVariantSwitchAsync();
-    jest.spyOn(LastInstallFlag.prototype, 'clearAsync').mockRejectedValueOnce(new Error('flag locked'));
-    const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
-      allowShrinkwrapUpdates: false
-    });
-
-    await expect(manager.doInstallAsync()).rejects.toThrow('flag locked');
-    expect(await flag.isValidAsync()).toBe(true);
-    expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-    expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
-    expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapPreinstallFilePath())).toBe('previous');
-    expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
-  });
+  it.each(['8.15.9', '12.24.0'])(
+    'does not publish the new variant or replace lockfiles if the success flag cannot be cleared on PNPM %s',
+    async (version) => {
+      const { config, subspace, installedLockfile, flag } = await prepareVariantSwitchAsync(version);
+      const preflight = version === '12.24.0';
+      if (preflight) {
+        await FileSystem.ensureFolderAsync(`${flag.path}.rush-backup`);
+      } else {
+        jest.spyOn(LastInstallFlag.prototype, 'clearAsync').mockRejectedValueOnce(new Error('flag locked'));
+      }
+      const manager = createInstallManager(config, subspace, 'canary', { allowShrinkwrapUpdates: false });
+      await expect(manager.doInstallAsync()).rejects.toThrow(preflight ? '.rush-backup' : 'flag locked');
+      expect(await flag.isValidAsync()).toBe(true);
+      expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
+      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapPreinstallFilePath())).toBe('previous');
+      expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
+    }
+  );
 
   it('invalidates the previous installation before a full update can fail saving the variant', async () => {
     const { config, subspace, flag } = await prepareVariantSwitchAsync();

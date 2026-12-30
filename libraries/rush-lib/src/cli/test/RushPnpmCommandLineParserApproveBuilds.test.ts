@@ -181,6 +181,14 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
   }
 
   beforeEach(async () => {
+    jest.replaceProperty(process, 'env', {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^p?npm_config_/i.test(key))),
+      HOME: TEST_TEMP_FOLDER,
+      USERPROFILE: TEST_TEMP_FOLDER,
+      XDG_CONFIG_HOME: `${TEST_TEMP_FOLDER}/config`,
+      PREFIX: TEST_TEMP_FOLDER
+    });
+    jest.spyOn(process, 'cwd').mockReturnValue(path.dirname(WORKSPACE_YAML_FILENAME));
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
     await FileSystem.copyFilesAsync({
       sourcePath: FIXTURE_FOLDER,
@@ -1462,7 +1470,8 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(await loadSavedConfigAsync()).toEqual({
         extends: EXTENDS_BASE,
         minimumReleaseAgeMinutes: 0,
-        globalAllowBuilds: { 'unrelated-script': false, [TARBALL_SELECTOR]: true }
+        '$globalAllowBuilds.inheritanceType': 'merge',
+        globalAllowBuilds: { [TARBALL_SELECTOR]: true }
       });
       expect(await FileSystem.readFileAsync(BASE_PNPM_CONFIG_FILENAME)).toEqual(baseContent);
       expect(context.allowBuildsSeenByUpdate).toEqual([

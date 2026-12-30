@@ -398,9 +398,9 @@ function getFileMapSetting(
   const fileMap: Record<string, FileSetting<boolean>> | undefined = isRecord(fileValue)
     ? (fileValue as Record<string, FileSetting<boolean>>)
     : undefined;
-  if (fileMap && inheritanceType === 'merge') {
+  if (!isHidden && (fileMap || inherited) && inheritanceType === 'merge') {
     const merged: Record<string, boolean> = { ...inherited };
-    for (const [key, value] of Object.entries(fileMap)) {
+    for (const [key, value] of Object.entries(fileMap ?? {})) {
       if (typeof value === 'boolean') {
         merged[key] = value;
       } else {
@@ -1286,9 +1286,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * is responsible for including their packages in `allowBuilds`.
    *
    * If the file extends another file, only that file's own settings are written: its `extends` property, its
-   * other settings, and the file that it extends stay as they are. A map that a file defines replaces the one
-   * of the file that it extends, so the file then contains the whole new map. The packages of an inherited
-   * legacy list cannot be removed, so this fails if the change would have to remove one.
+   * other settings, and the file that it extends stay as they are. The first local decision in an inherited
+   * map uses an explicit merge so that later parent changes still apply. An existing replacement map keeps
+   * replacing the parent. The packages of an inherited legacy list cannot be removed, so this fails if the
+   * change would have to remove one.
    */
   public async updateGlobalAllowBuildsAsync(allowBuilds: Record<string, boolean> | undefined): Promise<void> {
     await this.#saveBuildSettingsAsync(this.#getAllowBuildsUpdate(allowBuilds));
@@ -1389,7 +1390,13 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       getStringArray(this.#pnpmWorkspaceSettings?.ignoredBuiltDependencies),
       getStringArray(current.#pnpmWorkspaceSettings?.ignoredBuiltDependencies)
     );
-    for (const setting of ['permissions', 'ignoreScripts', 'dangerouslyAllowAllBuilds']) {
+    for (const setting of [
+      'permissions',
+      'ignoreScripts',
+      'ignoreDepScripts',
+      'dangerouslyAllowAllBuilds',
+      'include'
+    ]) {
       if (
         getStableJson(this.#pnpmWorkspaceSettings?.[setting]) !==
         getStableJson(current.#pnpmWorkspaceSettings?.[setting])
@@ -1530,7 +1537,14 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       }
       await fs.promises.rename(temporary, target);
     } catch (error) {
-      await deleteStagedBuildFileAsync(temporary);
+      try {
+        await deleteStagedBuildFileAsync(temporary);
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          `${(error as Error).message}  Rush could not remove ${temporary}: ${(cleanupError as Error).message}`
+        );
+      }
       throw error;
     }
   }
@@ -1542,11 +1556,15 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     const content: JsonObject = { ...fileJson };
     const inherited: IInheritedBuildSettings = loadInheritedBuildSettings(filename, fileJson);
     if ('globalAllowBuilds' in updates) {
+      // The first local decision must not turn inherited approvals into permanent local grants.
+      if (fileJson.extends && fileJson.globalAllowBuilds === undefined) {
+        content[getInheritanceTypeKey('globalAllowBuilds')] ??= 'merge';
+      }
       content.globalAllowBuilds = getFileMapSetting(
         'globalAllowBuilds',
         filename,
         fileJson.globalAllowBuilds,
-        getInheritanceType(fileJson, 'globalAllowBuilds'),
+        getInheritanceType(content, 'globalAllowBuilds'),
         inherited.globalAllowBuilds,
         updates.globalAllowBuilds
       );

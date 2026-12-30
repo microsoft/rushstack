@@ -46,7 +46,7 @@ import { getEffectivePnpmCatalogs, getEffectivePnpmOptions, type PnpmCatalogs } 
 import { tryGetPnpmCatalogVersion, tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
 import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from './PnpmLinkExclusion';
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
-import type { IPnpmfile, IPnpmfileContext } from './IPnpmfile';
+import type { IPnpmfile } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
 import { convertLockfileV9ToLockfileObject } from './PnpmShrinkWrapFileConverters';
@@ -528,6 +528,48 @@ export function getPnpmLinkTarget(
     : path.resolve(getPnpmProjectPaths(project, subspace, isV6).projectFolder, target);
 }
 
+export type TransformPnpmProject = (project: RushConfigurationProject) => PackageJsonEditor;
+
+/** Apply the workspace's pnpmfiles once per project, before selecting overrides or comparing importers. */
+export async function createPnpmProjectTransformerAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  variant: string | undefined
+): Promise<TransformPnpmProject> {
+  if (
+    semver.gte(rushConfiguration.packageManagerToolVersion, '10.6.0') &&
+    getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings?.ignorePnpmfile ===
+      true
+  ) {
+    return (project) => project.packageJsonEditor;
+  }
+  const pnpmfile: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
+    rushConfiguration,
+    subspace,
+    variant
+  );
+  let subspacePnpmfile: IPnpmfile | undefined;
+  if (rushConfiguration.subspacesFeatureEnabled) {
+    const filename: string = path.join(
+      subspace.getSubspaceTempFolderPath(),
+      RushConstants.pnpmfileGlobalFilename
+    );
+    if (await FileSystem.existsAsync(filename)) {
+      subspacePnpmfile = require(filename);
+    }
+  }
+
+  return (project) => {
+    const packageJson: IPackageJson = project.packageJsonEditor.saveToObject();
+    const transformed: IPackageJson =
+      subspacePnpmfile?.hooks?.readPackage?.(packageJson, {
+        // eslint-disable-next-line no-console
+        log: (message) => console.log(message)
+      }) ?? packageJson;
+    return PackageJsonEditor.fromObject(pnpmfile.transform(transformed), project.packageJsonEditor.filePath);
+  };
+}
+
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
 // Importer keys are paths and package keys include a version, so this key can't collide with either.
 const CONFIG_DEPENDENCIES_INTEGRITY_KEY: string = 'configDependencies';
@@ -548,7 +590,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   readonly #environmentLockfile: LockfileFileV9 | undefined;
   readonly #environmentIntegrity: string | undefined;
   readonly #integrities: Map<string, Map<string, string>>;
-  #pnpmfileConfiguration: PnpmfileConfiguration | undefined;
+  #transformProject: TransformPnpmProject | undefined;
 
   private constructor(
     shrinkwrapJson: IPnpmShrinkwrapYaml,
@@ -1289,12 +1331,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     project: RushConfigurationProject,
     subspace: Subspace,
     variant: string | undefined,
-    overrides: PnpmOverrides = new PnpmOverrides(
-      this.overrides,
-      project.rushConfiguration.packageManagerToolVersion
-    ),
-    excludeLinksFromLockfile?: boolean,
-    onNonLinkResolution?: (dependencyName: string) => void
+    prepared?: {
+      editor: PackageJsonEditor;
+      overrides: PnpmOverrides;
+      resolveOverride: ResolvePnpmOverride;
+      excludeLinksFromLockfile: boolean;
+      onNonLinkResolution: (dependencyName: string) => void;
+    }
   ): Promise<boolean> {
     const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
     const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
@@ -1304,85 +1347,21 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       return true;
     }
 
-    // First, let's transform the package.json using the pnpmfile
-    const packageJson: IPackageJson = project.packageJsonEditor.saveToObject();
-
-    // Initialize the pnpmfile if it doesn't exist
-    if (!this.#pnpmfileConfiguration) {
-      this.#pnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
+    let editor: PackageJsonEditor | undefined = prepared?.editor;
+    if (!editor) {
+      this.#transformProject ??= await createPnpmProjectTransformerAsync(
         project.rushConfiguration,
         subspace,
         variant
       );
+      editor = this.#transformProject(project);
     }
-
-    let transformedPackageJson: IPackageJson = packageJson;
-
-    let subspacePnpmfile: IPnpmfile | undefined;
-    if (project.rushConfiguration.subspacesFeatureEnabled) {
-      // Get the pnpmfile
-      const subspacePnpmfilePath: string = path.join(
-        subspace.getSubspaceTempFolderPath(),
-        RushConstants.pnpmfileGlobalFilename
-      );
-
-      if (await FileSystem.existsAsync(subspacePnpmfilePath)) {
-        try {
-          subspacePnpmfile = require(subspacePnpmfilePath);
-        } catch (err) {
-          if (err instanceof SyntaxError) {
-            // eslint-disable-next-line no-console
-            console.error(
-              Colorize.red(
-                `A syntax error in the ${RushConstants.pnpmfileV6Filename} at ${subspacePnpmfilePath}\n`
-              )
-            );
-          } else {
-            // eslint-disable-next-line no-console
-            console.error(
-              Colorize.red(
-                `Error during pnpmfile execution. pnpmfile: "${subspacePnpmfilePath}". Error: "${err.message}".` +
-                  '\n'
-              )
-            );
-          }
-        }
-      }
-
-      if (subspacePnpmfile) {
-        const individualContext: IPnpmfileContext = {
-          log: (message: string) => {
-            // eslint-disable-next-line no-console
-            console.log(message);
-          }
-        };
-        try {
-          transformedPackageJson =
-            subspacePnpmfile.hooks?.readPackage?.(transformedPackageJson, individualContext) ||
-            transformedPackageJson;
-        } catch (err) {
-          // eslint-disable-next-line no-console
-          console.error(
-            Colorize.red(
-              `Error during readPackage hook execution. pnpmfile: "${subspacePnpmfilePath}". Error: "${err.message}".` +
-                '\n'
-            )
-          );
-        }
-      }
-    }
-
-    // Use a new PackageJsonEditor since it will classify each dependency type, making tracking the
-    // found versions much simpler.
-    transformedPackageJson = this.#pnpmfileConfiguration.transform(transformedPackageJson);
-    const editor: PackageJsonEditor = PackageJsonEditor.fromObject(
-      transformedPackageJson,
-      project.packageJsonEditor.filePath
-    );
 
     const pnpmVersion: string = project.rushConfiguration.packageManagerToolVersion;
     const catalogs: PnpmCatalogs | undefined = getEffectivePnpmCatalogs(subspace, project.rushConfiguration);
-    const resolveOverride: ResolvePnpmOverride = overrides.forProject(transformedPackageJson, catalogs);
+    const overrides: PnpmOverrides = prepared?.overrides ?? new PnpmOverrides(this.overrides, pnpmVersion);
+    const resolveOverride: ResolvePnpmOverride =
+      prepared?.resolveOverride ?? overrides.forProject(editor, catalogs);
     const allDependencies: PackageJsonDependency[] = [...editor.dependencyList, ...editor.devDependencyList];
 
     if (this.shrinkwrapFileMajorVersion < ShrinkwrapFileMajorVersion.V6) {
@@ -1469,6 +1448,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       const importerDependenciesMeta: Set<string> = new Set(Object.keys(importer.dependenciesMeta ?? {}));
 
       // Standalone comparisons lack the merged project .npmrc. Use the recorded value if necessary.
+      let excludeLinksFromLockfile: boolean | undefined = prepared?.excludeLinksFromLockfile;
       if (excludeLinksFromLockfile === undefined) {
         const configured: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
           project.rushConfiguration,
@@ -1500,7 +1480,15 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           override === undefined && semver.gte(pnpmVersion, '12.6.0')
             ? tryResolvePnpmCatalogReference(name, version, catalogs)?.resolvedVersion
             : undefined;
-        const isLink: boolean = !isPeer && (override ?? catalogVersion ?? version).startsWith('link:');
+        const isLink: boolean = (override ?? catalogVersion ?? version).startsWith('link:');
+        if (
+          isPeer &&
+          isLink &&
+          (!importer.dependencies?.[name] || project.rushConfiguration.pnpmOptions.autoInstallPeers === false)
+        ) {
+          // Only a regular importer entry represents an auto-installed peer. Check dev providers separately.
+          continue;
+        }
         const catalogLink: string | undefined = isLink ? catalogVersion : undefined;
         // Before 12.23 PNPM's frozen check still requires a catalog link that it excluded.
         const excludeLink: boolean =
@@ -1508,12 +1496,14 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           excludeLinksFromLockfile &&
           (catalogLink === undefined || semver.gte(pnpmVersion, '12.23.0'));
         const allowRetainedLink: boolean = excludeLink && !isPnpm12;
-        if (allowRetainedLink) {
+        if (allowRetainedLink && !isPeer) {
           // PNPM 10/11 filters links after applying precedence, even if the lockfile retained the link.
           shadowedDevDependencies.add(name);
-        } else if (excludeLink) {
+        } else if (excludeLink && isPnpm12) {
           // PNPM 12's frozen check filters links first, exposing any surviving dev or auto-installed peer.
           if (
+            isPeer ||
+            version.startsWith('link:') ||
             dependency.dependencyType !== DependencyType.Peer ||
             !project.rushConfiguration.pnpmOptions.autoInstallPeers
           ) {
@@ -1583,14 +1573,21 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               : isLink
                 ? version
                 : Path.convertToSlashes(version);
-          if (!isPeer && !allowRetainedLink && specifier !== expected) {
+          // Preserve flexible semver peer resolution, but detect changing to or from a link.
+          const checkSpecifier: boolean =
+            !isPeer ||
+            isLink ||
+            (!!importer.dependencies?.[name] &&
+              (specifier?.startsWith('link:') ||
+                normalizePnpmVersionSpecifier(specifierFromLockfile).startsWith('link:')));
+          if (checkSpecifier && !allowRetainedLink && specifier !== expected) {
             return true;
           }
           // A catalog link keeps its "catalog:" specifier, but its resolution must match the catalog's target.
           const linkSpecifier: string = catalogLink
             ? rebasePnpmLocalSpecifier(catalogLink, project, subspace, isV6)
             : expected;
-          if (!isPeer && linkSpecifier.startsWith('link:')) {
+          if (linkSpecifier.startsWith('link:')) {
             const resolution: string = normalizePnpmVersionSpecifier(specifierFromLockfile);
             if (allowRetainedLink && !specifier?.startsWith('link:')) {
               return true;
@@ -1599,7 +1596,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               // PNPM's own frozen check accepts and installs a non-link resolution. When a plain update
               // keeps it, "rush update --full" resolves the link again.
               if (allowRetainedLink || semver.gte(pnpmVersion, '9.0.0')) {
-                onNonLinkResolution?.(name);
+                prepared?.onNonLinkResolution(name);
                 return true;
               }
             } else if (
