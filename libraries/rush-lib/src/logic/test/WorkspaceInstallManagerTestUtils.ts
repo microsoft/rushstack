@@ -23,11 +23,12 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     shrinkwrapFile?: PnpmShrinkwrapFile,
     npmrcText?: string
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
-    const { shrinkwrapIsUpToDate, shrinkwrapWarnings } = await super.prepareCommonTempAsync(
+    const { shrinkwrapIsUpToDate, shrinkwrapWarnings, validation } = await super.prepareCommonTempAsync(
       subspace,
       shrinkwrapFile,
       npmrcText
     );
+    await validation?.validateBeforeSyncAsync?.();
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
   }
 }

@@ -73,7 +73,11 @@ const pnpmStateDirParameter: string = '--config.stateDir';
 
 const gitLfsHooks: ReadonlySet<string> = new Set(['post-checkout', 'post-commit', 'post-merge', 'pre-push']);
 
-export type InstallValidator = (restoredFlag: Partial<ILastInstallFlagJson> | undefined) => Promise<void>;
+export interface IInstallValidation {
+  validateBeforeSyncAsync?: () => Promise<void>;
+  validateSettingsAsync?: (restoredFlag: Partial<ILastInstallFlagJson> | undefined) => Promise<void>;
+  validateLockfileAsync?: () => Promise<void>;
+}
 
 /**
  * PNPM 12 writes the same lockfile for the same dependency graph, and it leaves an up-to-date lockfile
@@ -197,7 +201,7 @@ export abstract class BaseInstallManager {
       npmrcHash,
       projectImpactGraphIsUpToDate,
       variantIsUpToDate,
-      validateBeforeInstallAsync,
+      validation,
       hasShrinkwrap
     } = await this.prepareAsync(subspace, variant, projectImpactGraphGenerator);
 
@@ -284,27 +288,18 @@ export abstract class BaseInstallManager {
       }
 
       const { beforeInstallAsync } = this.options;
-      const validateAsync: InstallValidator | undefined = resolutionOnly
-        ? () => this.installAsync(false, subspace)
-        : validateBeforeInstallAsync;
-      if (
-        validateAsync &&
-        beforeInstallAsync &&
-        hotlinkManager.hasAnyHotlinksInSubspace(subspace.subspaceName)
-      ) {
-        // Bridged packages are hard links to the linked projects' files, so a cache restore could
-        // overwrite their sources. Running the hook invalidates the installation anyway.
-        await this.#clearFlagsAsync(commonTempInstallFlag);
-        await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
-      }
-      if (validateAsync) {
+      const preflight: IInstallValidation | undefined = resolutionOnly
+        ? { validateLockfileAsync: () => this.installAsync(false, subspace) }
+        : validation;
+      if (preflight) {
         // The hook and PNPM must see the requested lockfiles, but only a real installation
         // that passes validation may keep them.
         await this.#withProvisionalShrinkwrapsAsync(
           subspace,
           hasShrinkwrap,
           commonTempInstallFlag,
-          validateAsync
+          hotlinkManager,
+          preflight
         );
         if (resolutionOnly) {
           return;
@@ -315,7 +310,7 @@ export abstract class BaseInstallManager {
         this.#previousPnpmfileSettings = undefined;
         this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
       }
-      if (validateAsync || (cleanInstall && this.rushConfiguration.isPnpm)) {
+      if (preflight || (cleanInstall && this.rushConfiguration.isPnpm)) {
         // Discard only our backups, including any left by an interrupted diagnostic.
         await Promise.all(
           this.#getProvisionalFiles(subspace, commonTempInstallFlag).map((file) =>
@@ -327,8 +322,10 @@ export abstract class BaseInstallManager {
 
       // Without a hook, a preflight must accept the installation before Rush purges hotlinks.
       // Without a preflight, purge before the hook so that it can restore packages at the same paths.
-      await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
-      if (!validateAsync && beforeInstallAsync) {
+      if (!preflight || !beforeInstallAsync) {
+        await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
+      }
+      if (!preflight && beforeInstallAsync) {
         try {
           await beforeInstallAsync(subspace);
           if (!hasShrinkwrap && this.rushConfiguration.isPnpm) {
@@ -494,7 +491,7 @@ export abstract class BaseInstallManager {
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
     recommendFullUpdate?: boolean;
-    validateBeforeInstallAsync?: InstallValidator;
+    validation?: IInstallValidation;
   }>;
 
   protected abstract installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void>;
@@ -549,7 +546,7 @@ export abstract class BaseInstallManager {
     npmrcHash: string | undefined;
     projectImpactGraphIsUpToDate: boolean;
     variantIsUpToDate: boolean;
-    validateBeforeInstallAsync?: InstallValidator;
+    validation?: IInstallValidation;
     hasShrinkwrap: boolean;
   }> {
     const terminal: ITerminal = this._terminal;
@@ -775,7 +772,7 @@ export abstract class BaseInstallManager {
       this.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText),
       projectImpactGraphGenerator?.validateAsync()
     ]);
-    const { shrinkwrapWarnings, validateBeforeInstallAsync } = preparation;
+    const { shrinkwrapWarnings, validation } = preparation;
     const shrinkwrapIsUpToDate: boolean = preparation.shrinkwrapIsUpToDate && !this.options.recheckShrinkwrap;
 
     // Write out the reported warnings
@@ -826,7 +823,7 @@ export abstract class BaseInstallManager {
       npmrcHash,
       projectImpactGraphIsUpToDate,
       variantIsUpToDate: !this.options.checkOnly && (await this.#isInstalledVariantCurrentAsync(variant)),
-      validateBeforeInstallAsync,
+      validation,
       hasShrinkwrap: !!shrinkwrapFile
     };
   }
@@ -1555,19 +1552,36 @@ ${gitLfsHookHandling}
     subspace: Subspace,
     hasShrinkwrap: boolean,
     installFlag: LastInstallFlag,
-    validateAsync: InstallValidator
+    hotlinkManager: HotlinkManager,
+    { validateBeforeSyncAsync, validateSettingsAsync, validateLockfileAsync }: IInstallValidation
   ): Promise<void> {
     const backups: Map<string, string | undefined> = new Map();
     let completed: boolean = false;
-    let hookStarted: boolean = false;
+    let invalidateFlags: boolean = false;
+    const validateWithConfigDepsAsync = async (runAsync: () => Promise<void>): Promise<void> => {
+      // Even with --modules-dir, PNPM can add, replace or remove config dependencies here
+      // without changing node_modules' timestamp. Check both sides, including failed commands.
+      const configFolder: string = path.join(
+        subspace.getSubspaceTempFolderPath(),
+        'node_modules/.pnpm-config'
+      );
+      invalidateFlags ||= existsSync(configFolder);
+      try {
+        await runAsync();
+      } finally {
+        invalidateFlags ||= existsSync(configFolder);
+      }
+    };
     try {
+      const wanted: string = subspace.getTempShrinkwrapFilename();
       const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
       for (const file of this.#getProvisionalFiles(subspace, installFlag)) {
         // Preserve the exact content and timestamp, even after a filtered install.
         const backup: string = `${file}.rush-backup`;
         try {
-          if (!hasShrinkwrap && file === preinstall) {
-            // A full update keeps the previous preinstall lockfile, so the hook must still see it.
+          if ((validateBeforeSyncAsync && file === wanted) || (!hasShrinkwrap && file === preinstall)) {
+            // The settings query reads the current lockfile. A full update also keeps the
+            // previous preinstall lockfile visible to the hook.
             const { atime, mtime } = await stat(file);
             await copyFile(file, backup);
             await utimes(backup, atime, mtime);
@@ -1582,15 +1596,21 @@ ${gitLfsHookHandling}
           backups.set(file, undefined);
         }
       }
+      if (validateBeforeSyncAsync) {
+        await validateWithConfigDepsAsync(validateBeforeSyncAsync);
+      }
       this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
       let restoredFlag: Partial<ILastInstallFlagJson> | undefined;
       if (this.options.beforeInstallAsync) {
-        hookStarted = true;
+        // The purge can fail partway through, and a hook can modify nested files in place.
+        invalidateFlags = true;
         try {
+          // A cache restore must not write through bridged hard links into developer sources.
+          await hotlinkManager.purgeLinksAsync(this._terminal, subspace.subspaceName);
           await this.options.beforeInstallAsync(subspace);
           if (!hasShrinkwrap) {
             // A full update must resolve from scratch, even if the hook restored a cached lockfile.
-            await FileSystem.deleteFileAsync(subspace.getTempShrinkwrapFilename());
+            await FileSystem.deleteFileAsync(wanted);
           }
           // PNPM 10 and early PNPM 11 releases record the global store setting only in Rush's install flag.
           restoredFlag = await installFlag.tryLoadStateAsync();
@@ -1598,7 +1618,16 @@ ${gitLfsHookHandling}
           await this.#clearFlagsAsync(installFlag);
         }
       }
-      await validateAsync(restoredFlag);
+      if (validateSettingsAsync) {
+        await validateSettingsAsync(restoredFlag);
+        if (!hasShrinkwrap) {
+          // Rechecking the hook's settings can itself write a config dependency lockfile.
+          await FileSystem.deleteFileAsync(wanted);
+        }
+      }
+      if (validateLockfileAsync) {
+        await validateWithConfigDepsAsync(validateLockfileAsync);
+      }
       completed = true;
     } finally {
       if (completed && !this.options.resolutionOnly) {
@@ -1613,8 +1642,7 @@ ${gitLfsHookHandling}
               await FileSystem.deleteFileAsync(file);
               continue;
             }
-            // A hook can edit a nested package without changing any parent directory's timestamp.
-            if (hookStarted && (file === installFlag.path || file === this.#commonTempLinkFlag.path)) {
+            if (invalidateFlags && (file === installFlag.path || file === this.#commonTempLinkFlag.path)) {
               await FileSystem.deleteFileAsync(backup);
               continue;
             }

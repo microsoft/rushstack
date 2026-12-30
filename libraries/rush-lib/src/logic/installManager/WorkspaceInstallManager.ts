@@ -20,7 +20,7 @@ import {
 } from '@rushstack/node-core-library';
 import { Colorize, ConsoleTerminalProvider } from '@rushstack/terminal';
 
-import { BaseInstallManager, type InstallValidator } from '../base/BaseInstallManager';
+import { BaseInstallManager, type IInstallValidation } from '../base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
@@ -162,7 +162,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
     recommendFullUpdate?: boolean;
-    validateBeforeInstallAsync?: InstallValidator;
+    validation?: IInstallValidation;
   }> {
     // Block use of the RUSH_TEMP_FOLDER environment variable
     if (EnvironmentConfiguration.rushTempFolderOverride !== undefined) {
@@ -695,6 +695,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     this.#validatedEnvironment = undefined;
     this.#validatedInstallAsync = undefined;
+    let validation: IInstallValidation | undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
     let recheckLockfileSettings: boolean = false;
     if (
@@ -706,9 +707,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         // committed lockfile passes the missing-output check and Rush keeps the stale lockfile.
         (needsUpdate && (subspace.getProjects().length > 0 || !!(catalogsHash || injectedHash))))
     ) {
-      // Check before BaseInstallManager replaces the temporary lockfiles. Injected catalog ranges aren't in
-      // the consumer's lockfile, and a compatible edit may legitimately keep it byte-identical.
-      await this.#validateEffectiveLockfileSettingsAsync(subspace);
+      if (pnpmMajor === 10 || pnpmMajor === 11) {
+        // Even "config list" can install config dependencies, and PNPM 11 can rewrite the
+        // wanted lockfile. Back up the installation before running that check.
+        validation = {
+          validateBeforeSyncAsync: async () => {
+            await this.#validateEffectiveLockfileSettingsAsync(subspace);
+          }
+        };
+      } else {
+        await this.#validateEffectiveLockfileSettingsAsync(subspace);
+      }
       recheckLockfileSettings = !!this.options.beforeInstallAsync && needsUpdate;
     }
 
@@ -716,15 +725,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       pnpmMajor === 12 &&
       !!this.#directLinks &&
       (!!previousLayout?.isExternal || !!this.options.beforeInstallAsync);
-    const validateFrozenInstall: boolean =
-      this.#isFrozenRushInstall() || this.#isFilteredLockfileCandidate(this.options);
-    let validateBeforeInstallAsync: InstallValidator | undefined;
-    if (recheckLockfileSettings || checkExternalStore || validateFrozenInstall) {
+    if (recheckLockfileSettings || checkExternalStore) {
       const previousStoreIdentity: string | undefined =
         checkExternalStore && previousLayout?.isExternal && this.options.beforeInstallAsync
           ? getStoreFolderIdentity(previousLayout.virtualStoreDir)
           : undefined;
-      validateBeforeInstallAsync = async (restoredFlag) => {
+      validation ??= {};
+      validation.validateSettingsAsync = async (restoredFlag) => {
         const environment: NodeJS.ProcessEnv = recheckLockfileSettings
           ? await this.#validateEffectiveLockfileSettingsAsync(subspace)
           : this.#getPackageManagerEnvironment(subspace);
@@ -764,13 +771,20 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           }
         }
         this.#validatedEnvironment = environment;
-        if (validateFrozenInstall) {
-          this.#validatedInstallAsync = await this.#preparePnpmInstallAsync(this.options, environment);
-        }
+      };
+    }
+    if (this.#isFrozenRushInstall() || this.#isFilteredLockfileCandidate(this.options)) {
+      validation ??= {};
+      validation.validateLockfileAsync = async () => {
+        this.#validatedEnvironment ??= this.#getPackageManagerEnvironment(subspace);
+        this.#validatedInstallAsync = await this.#preparePnpmInstallAsync(
+          this.options,
+          this.#validatedEnvironment
+        );
       };
     }
 
-    return { shrinkwrapIsUpToDate, shrinkwrapWarnings, recommendFullUpdate, validateBeforeInstallAsync };
+    return { shrinkwrapIsUpToDate, shrinkwrapWarnings, recommendFullUpdate, validation };
   }
 
   #getPackageManagerEnvironment(subspace: Subspace): NodeJS.ProcessEnv {
