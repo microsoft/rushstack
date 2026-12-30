@@ -909,7 +909,7 @@ importers:
             if (args.includes('--lockfile-only') !== retry) {
               await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, RESOLVED_SHRINKWRAP);
               if (retry) {
-                onRetry!();
+                await onRetry!();
               }
             }
           });
@@ -984,7 +984,7 @@ importers:
         getCommonVersionsFilePath: () => `${TEST_FOLDER}/common/config/rush/common-versions.json`,
         getPnpmfilePath: () => `${TEST_FOLDER}/common/config/rush/.pnpmfile.cjs`,
         getPnpmOptions: () => undefined,
-        getRepoState: () => ({ refreshState: () => false })
+        getRepoState: () => ({ refreshStateAsync: async () => false })
       } as unknown as Subspace;
       const rushConfiguration: RushConfiguration = {
         packageManager: 'pnpm',
