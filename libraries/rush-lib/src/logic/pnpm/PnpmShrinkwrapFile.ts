@@ -861,8 +861,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   }
 
   /**
-   * @param settingsMayChange - Whether PNPM hooks or configuration dependencies can change PNPM's settings, which
-   * Rush then cannot determine.
+   * @param settingsMayChange - Whether PNPM hooks, configuration dependencies or environment variables can change
+   * PNPM's settings, which Rush then cannot determine.
    * @returns Whether the lockfile records other patches than those configured, or `undefined` if PNPM can take
    * the patches from settings that Rush does not read.
    */

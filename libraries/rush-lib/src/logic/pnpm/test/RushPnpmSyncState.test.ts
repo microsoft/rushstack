@@ -5,12 +5,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { symlink } from 'node:fs/promises';
 
-import { FileSystem, JsonFile } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import type { Subspace } from '../../../api/Subspace';
+import type { PnpmCatalogs } from '../EffectivePnpmOptions';
 import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import {
+  applyWorkspaceCatalogChanges,
   checkPnpm10PatchRemovalAsync,
   deletePatchFilesAsync,
   discardUnpublishedPatchFilesAsync,
@@ -18,14 +20,16 @@ import {
   getReferencedPatchFiles,
   type IRushPnpmRollback,
   isRushPnpmLockHeldByParent,
-  markRushPnpmLockOwner,
   publishRegeneratedInputsAsync,
   readProtectedPatchFilesAsync,
   recoverPendingBuildsBeforeInstallAsync,
   restorePendingBuildsBeforeInstallAsync,
   restoreProtectedPatchFilesAsync,
+  RUSH_PNPM_LOCK_NAME,
+  RUSH_PNPM_LOCK_OWNER_FILENAME,
   setRushPnpmLockOwner,
   wereBuildDecisionsSaved,
+  withRushPnpmLockAsync,
   writeFileAtomicallyAsync,
   writeFileIfAbsentAsync,
   writePatchFilesAsync
@@ -593,6 +597,16 @@ describe(isRushPnpmLockHeldByParent.name, () => {
   const repo: string = `${TEMP_FOLDER}/repo/common/temp`;
   const other: string = `${TEMP_FOLDER}/other/common/temp`;
 
+  // How a process that this one starts sees the lock marker, as if `parent` were this process.
+  function getChildEnvironment(parent: number = process.ppid): NodeJS.ProcessEnv {
+    const owners: [number, ...string[]][] = JSON.parse(process.env._RUSH_PNPM_LOCK_OWNER ?? '[]');
+    return {
+      _RUSH_PNPM_LOCK_OWNER: JSON.stringify(
+        owners.map(([pid, ...owner]) => [pid === process.pid ? parent : pid, ...owner])
+      )
+    };
+  }
+
   beforeEach(async () => {
     await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
     await FileSystem.ensureFolderAsync(repo);
@@ -603,57 +617,101 @@ describe(isRushPnpmLockHeldByParent.name, () => {
     await FileSystem.deleteFolderAsync(TEMP_FOLDER);
   });
 
-  it('recognizes the lock of a running parent process for the same folder only', () => {
-    const environment: NodeJS.ProcessEnv = {};
-    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(false);
-    environment._RUSH_PNPM_LOCK_OWNER = JSON.stringify([[process.ppid, repo]]);
-    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(true);
-    expect(isRushPnpmLockHeldByParent(other, environment)).toBe(false);
-    // Another operation in the same process releases the lock on its own.
-    environment._RUSH_PNPM_LOCK_OWNER = undefined;
-    setRushPnpmLockOwner(environment, repo);
-    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(false);
-    // A process that outlived the command inherits the variable.
-    environment._RUSH_PNPM_LOCK_OWNER = JSON.stringify([[2147483646, repo]]);
-    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(false);
+  it('recognizes only the current hold of a running parent process, for the same folder', async () => {
+    expect(isRushPnpmLockHeldByParent(repo, {})).toBe(false);
+    let started: NodeJS.ProcessEnv = {};
+    await withRushPnpmLockAsync(repo, async () => {
+      started = getChildEnvironment();
+      expect(isRushPnpmLockHeldByParent(repo, started)).toBe(true);
+      expect(isRushPnpmLockHeldByParent(other, started)).toBe(false);
+      // Another operation in the same process releases the lock on its own.
+      expect(isRushPnpmLockHeldByParent(repo, process.env)).toBe(false);
+      // A process that outlived the command that started it inherits the variable.
+      expect(isRushPnpmLockHeldByParent(repo, getChildEnvironment(2147483646))).toBe(false);
+    });
+    expect(isRushPnpmLockHeldByParent(repo, started)).toBe(false);
+    await withRushPnpmLockAsync(repo, async () => {
+      // The parent does not wait for processes that it started while it held the lock before.
+      expect(isRushPnpmLockHeldByParent(repo, started)).toBe(false);
+      expect(isRushPnpmLockHeldByParent(repo, getChildEnvironment())).toBe(true);
+    });
   });
 
-  it('keeps the locks of every ancestor, including in another repository', () => {
+  it('keeps the locks of every ancestor, including in another repository', async () => {
     // Repository A holds its lock, and a Rush command that it starts in repository B holds B's lock.
-    const environment: NodeJS.ProcessEnv = { _RUSH_PNPM_LOCK_OWNER: JSON.stringify([[process.ppid, repo]]) };
-    setRushPnpmLockOwner(environment, other);
-    expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(true);
+    await FileSystem.writeFileAsync(`${repo}/${RUSH_PNPM_LOCK_OWNER_FILENAME}`, 'ancestor');
+    const environment: NodeJS.ProcessEnv = {
+      _RUSH_PNPM_LOCK_OWNER: JSON.stringify([[process.ppid, repo, 'ancestor']])
+    };
+    await withRushPnpmLockAsync(other, async () => {
+      setRushPnpmLockOwner(environment, other);
+      expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(true);
+    });
   });
 
   it('recognizes a folder that it reaches through a different path', async () => {
     const link: string = `${TEMP_FOLDER}/link`;
     await symlink(path.resolve(TEMP_FOLDER, 'repo'), link, 'junction');
+    await FileSystem.writeFileAsync(`${repo}/${RUSH_PNPM_LOCK_OWNER_FILENAME}`, 'parent');
     const environment: NodeJS.ProcessEnv = {
-      _RUSH_PNPM_LOCK_OWNER: JSON.stringify([[process.ppid, `${link}/common/temp`]])
+      _RUSH_PNPM_LOCK_OWNER: JSON.stringify([[process.ppid, `${link}/common/temp`, 'parent']])
     };
     expect(isRushPnpmLockHeldByParent(repo, environment)).toBe(true);
   });
 });
 
-describe(markRushPnpmLockOwner.name, () => {
-  it('identifies this process to the processes that it starts until it is unmarked', () => {
-    const original: string | undefined = process.env._RUSH_PNPM_LOCK_OWNER;
-    const outer: string = JSON.stringify([[process.ppid, '/outer/common/temp']]);
+describe(withRushPnpmLockAsync.name, () => {
+  const folder: string = `${TEMP_FOLDER}/common/temp`;
+  const ownerFile: string = `${folder}/${RUSH_PNPM_LOCK_OWNER_FILENAME}`;
+  let originalOwners: string | undefined;
+
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(folder);
+    originalOwners = process.env._RUSH_PNPM_LOCK_OWNER;
+  });
+
+  afterEach(() => {
+    if (originalOwners === undefined) {
+      delete process.env._RUSH_PNPM_LOCK_OWNER;
+    } else {
+      process.env._RUSH_PNPM_LOCK_OWNER = originalOwners;
+    }
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  it('identifies its hold to the processes that it starts until it releases the lock', async () => {
+    const outer: string = JSON.stringify([[process.ppid, '/outer/common/temp', 'outer']]);
     process.env._RUSH_PNPM_LOCK_OWNER = outer;
+    await withRushPnpmLockAsync(folder, async () => {
+      expect(JSON.parse(process.env._RUSH_PNPM_LOCK_OWNER!)).toEqual([
+        [process.ppid, '/outer/common/temp', 'outer'],
+        [process.pid, expect.any(String), await FileSystem.readFileAsync(ownerFile)]
+      ]);
+    });
+    expect(process.env._RUSH_PNPM_LOCK_OWNER).toBe(outer);
+    expect(await FileSystem.existsAsync(ownerFile)).toBe(false);
+  });
+
+  it('waits for the lock if its parent started it during an earlier hold', async () => {
+    process.env._RUSH_PNPM_LOCK_OWNER = JSON.stringify([[process.ppid, folder, 'earlier']]);
+    let held: LockFile | undefined = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
+    await FileSystem.writeFileAsync(ownerFile, 'current');
+    const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    const action: jest.Mock = jest.fn(async () => {});
     try {
-      const unmark: () => void = markRushPnpmLockOwner('/repo/common/temp');
-      const owners: [number, string][] = JSON.parse(process.env._RUSH_PNPM_LOCK_OWNER);
-      expect(owners).toHaveLength(2);
-      expect(owners[0]).toEqual([process.ppid, '/outer/common/temp']);
-      expect(owners[1][0]).toBe(process.pid);
-      unmark();
-      expect(process.env._RUSH_PNPM_LOCK_OWNER).toBe(outer);
+      const waiting: Promise<unknown> = withRushPnpmLockAsync(folder, action, new Terminal(provider)).catch(
+        (error: Error) => error
+      );
+      expect(provider.getOutput()).toContain('Waiting for another Rush command');
+      held.release();
+      held = undefined;
+      expect(await waiting).toBeUndefined();
+      expect(action).toHaveBeenCalledTimes(1);
     } finally {
-      if (original === undefined) {
-        delete process.env._RUSH_PNPM_LOCK_OWNER;
-      } else {
-        process.env._RUSH_PNPM_LOCK_OWNER = original;
-      }
+      held?.release();
     }
   });
 });
@@ -796,5 +854,50 @@ describe(getReferencedPatchFiles.name, () => {
         'b@1.0.0': '../patch-alias/x.patch'
       })
     ).toEqual(new Set(['x.patch']));
+  });
+});
+
+describe(applyWorkspaceCatalogChanges.name, () => {
+  // PNPM upgrades ms from 2.1.2 to 2.1.3 and removes left-pad.
+  const before: PnpmCatalogs = { default: { ms: '2.1.2', 'left-pad': '1.3.0' } };
+  const after: PnpmCatalogs = { default: { ms: '2.1.3' } };
+
+  it.each<[string, PnpmCatalogs, boolean, PnpmCatalogs | undefined]>([
+    ['the unchanged settings', before, false, after],
+    ['the same edit', { default: { ms: '2.1.3', 'left-pad': '1.3.0' } }, false, after],
+    [
+      'other additions',
+      { default: { ...before.default, react: '^18.0.0' }, tools: { typescript: '~5.8.0' } },
+      false,
+      { default: { ms: '2.1.3', react: '^18.0.0' }, tools: { typescript: '~5.8.0' } }
+    ],
+    [
+      'an edit of a removed entry shared by other subspaces',
+      { default: { ms: '2.1.2', 'left-pad': '1.3.1' } },
+      true,
+      { default: { ms: '2.1.3', 'left-pad': '1.3.1' } }
+    ]
+  ])('applies the changes of PNPM to %s', (description, current, shared, expected) => {
+    expect(applyWorkspaceCatalogChanges(current, before, after, shared)).toEqual(expected);
+  });
+
+  it.each<[string, PnpmCatalogs | undefined, string]>([
+    ['an edit', { default: { ms: '2.1.1', 'left-pad': '1.3.0' } }, 'catalog: ms: 2.1.2 -> 2.1.3 (now 2.1.1)'],
+    ['a removal', { default: { 'left-pad': '1.3.0' } }, 'catalog: ms: 2.1.2 -> 2.1.3 (now no entry)'],
+    ['settings without catalogs', undefined, 'catalog: ms: 2.1.2 -> 2.1.3 (now no entry)'],
+    [
+      'an edit of an entry that PNPM removed',
+      { default: { ms: '2.1.2', 'left-pad': '1.3.1' } },
+      'catalog: left-pad: 1.3.0 -> (removed) (now 1.3.1)'
+    ]
+  ])('refuses to replace %s since PNPM read the settings', (description, current, conflict) => {
+    expect(() => applyWorkspaceCatalogChanges(current, before, after, false)).toThrow(conflict);
+  });
+
+  it('adds a catalog whose name is an inherited property', () => {
+    const constructorCatalog: PnpmCatalogs = JSON.parse('{ "constructor": { "ms": "2.1.3" } }');
+    const result: PnpmCatalogs | undefined = applyWorkspaceCatalogChanges({}, {}, constructorCatalog, false);
+    expect(result).toEqual(constructorCatalog);
+    expect(Object.prototype.hasOwnProperty.call(Object, 'ms')).toBe(false);
   });
 });

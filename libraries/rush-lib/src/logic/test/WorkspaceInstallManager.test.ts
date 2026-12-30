@@ -943,11 +943,22 @@ describe(WorkspaceInstallManager.name, () => {
       }
     });
 
-    it.each([false, true])(
-      'leaves patches that an updateConfig hook may add to PNPM (hook: %s)',
-      async (hook) => {
-        if (hook) process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = `${tempFolderPath}/settings.cjs`;
-        const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
+    it.each([
+      { source: 'none', pnpmVersion: '12.24.0', deferred: false },
+      { source: 'an updateConfig hook', pnpmVersion: '12.24.0', deferred: true },
+      { source: 'the environment', pnpmVersion: '12.24.0', deferred: true },
+      // Only PNPM 12 takes patches from the environment.
+      { source: 'the environment', pnpmVersion: '11.29.0', deferred: false }
+    ])(
+      'leaves patches that PNPM $pnpmVersion may take from $source',
+      async ({ source, pnpmVersion, deferred }) => {
+        if (source === 'an updateConfig hook') {
+          process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = `${tempFolderPath}/settings.cjs`;
+        } else if (source === 'the environment') {
+          // Rush passes this spelling to PNPM 11 and later as PNPM_CONFIG_PATCHED_DEPENDENCIES.
+          process.env.pnpm_config_patched_dependencies = '{"foo@1.0.1":"patches/foo@1.0.1.patch"}';
+        }
+        const configuration = await prepareFixtureRepoAsync({ pnpmVersion });
         const subspace = configuration.defaultSubspace;
         subspace.getRepoState().refreshState(configuration, subspace);
         const lockfile = PnpmShrinkwrapFile.loadFromString(
@@ -971,9 +982,9 @@ describe(WorkspaceInstallManager.name, () => {
           { allowShrinkwrapUpdates: false }
         ).prepareCommonTempForTestAsync(subspace, lockfile, '');
         expect(shrinkwrapWarnings).toEqual(
-          hook ? [] : ['The lockfile still needs to be refreshed after a PNPM patch change.']
+          deferred ? [] : ['The lockfile still needs to be refreshed after a PNPM patch change.']
         );
-        expect(shrinkwrapIsUpToDate).toBe(hook);
+        expect(shrinkwrapIsUpToDate).toBe(deferred);
       }
     );
 

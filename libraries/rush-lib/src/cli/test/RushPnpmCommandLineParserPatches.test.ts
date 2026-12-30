@@ -15,10 +15,10 @@ import { Utilities } from '../../utilities/Utilities';
 
 // How a process that this one starts sees the lock marker, with this process as its parent.
 function isLockHeldForChild(environment: NodeJS.ProcessEnv, folder: string): boolean {
-  const owners: [number, string][] = JSON.parse(environment._RUSH_PNPM_LOCK_OWNER ?? '[]');
+  const owners: [number, ...string[]][] = JSON.parse(environment._RUSH_PNPM_LOCK_OWNER ?? '[]');
   return isRushPnpmLockHeldByParent(folder, {
     _RUSH_PNPM_LOCK_OWNER: JSON.stringify(
-      owners.map(([pid, owned]) => [pid === process.pid ? process.ppid : pid, owned])
+      owners.map(([pid, ...owner]) => [pid === process.pid ? process.ppid : pid, ...owner])
     )
   });
 }

@@ -477,25 +477,33 @@ describe(PackageJsonUpdater.name, () => {
       expect(warnings).not.toContain('own-config-subspace');
     });
 
-    it('updates with the configuration saved on disk, which keeps the changes of other processes', async () => {
-      const savedConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
-        rushConfiguration.rushJsonFile
-      );
-      const loadSpy: jest.SpyInstance = jest
-        .spyOn(RushConfiguration, 'loadFromConfigurationFile')
-        .mockReturnValue(savedConfiguration);
-      setPreferredVersion('react', '^18.3.0');
+    it.each([
+      ['after saving catalogs', '^18.3.0', 1],
+      // For example, an editor denied a build script while this command queried the registry.
+      ['without catalog changes', '^18.0.0', 0]
+    ])(
+      'updates with the configuration saved on disk %s, which keeps the changes of other processes',
+      async (when, version, savedFiles) => {
+        const savedConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          rushConfiguration.rushJsonFile
+        );
+        const loadSpy: jest.SpyInstance = jest
+          .spyOn(RushConfiguration, 'loadFromConfigurationFile')
+          .mockReturnValue(savedConfiguration);
+        setPreferredVersion('react', version);
 
-      await addAsync(['b'], [['react', '^18.3.0']], { makeConsistent: true, skipUpdate: false });
+        await addAsync(['b'], [['react', version]], { makeConsistent: true, skipUpdate: false });
 
-      expect(loadSpy).toHaveBeenCalledWith(rushConfiguration.rushJsonFile);
-      const [[configuration, , , { subspace, selectedProjects }]] = jest.mocked(
-        InstallManagerFactory.getInstallManagerAsync
-      ).mock.calls;
-      expect(configuration).toBe(savedConfiguration);
-      expect(subspace).toBe(savedConfiguration.getSubspace('default'));
-      expect(selectedProjects).toEqual(new Set(savedConfiguration.projects));
-    });
+        expect(savedCatalogsByFilePath.size).toEqual(savedFiles);
+        expect(loadSpy).toHaveBeenCalledWith(rushConfiguration.rushJsonFile);
+        const [[configuration, , , { subspace, selectedProjects }]] = jest.mocked(
+          InstallManagerFactory.getInstallManagerAsync
+        ).mock.calls;
+        expect(configuration).toBe(savedConfiguration);
+        expect(subspace).toBe(savedConfiguration.getSubspace('default'));
+        expect(selectedProjects).toEqual(new Set(savedConfiguration.projects));
+      }
+    );
 
     it('updates the catalogs of a subspace with its own pnpm-config.json file', async () => {
       const ownConfigSubspace: Subspace = rushConfiguration.getSubspace('own-config-subspace');

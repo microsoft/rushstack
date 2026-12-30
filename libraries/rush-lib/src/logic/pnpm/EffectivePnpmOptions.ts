@@ -103,6 +103,15 @@ export function mayIncludePatchedDependencies(
   );
 }
 
+/**
+ * PNPM 12 replaces the configured "patchedDependencies" with those of this environment variable, which Rush does not
+ * read. The environment must be normalized like the one that Rush passes to PNPM.
+ */
+export function hasPatchedDependenciesOverride(env: NodeJS.ProcessEnv, pnpmMajor: number): boolean {
+  // PNPM treats an empty value as unset and ignores one that is not JSON.
+  return pnpmMajor >= 12 && !!env.PNPM_CONFIG_PATCHED_DEPENDENCIES?.trim();
+}
+
 /** PNPM 11 replaces the two legacy build lists with per-package decisions. */
 export function getEffectiveAllowBuilds({
   globalAllowBuilds,

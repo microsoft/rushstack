@@ -52,12 +52,12 @@ import {
   getEffectivePnpmOptions,
   getOtherSubspacesSharingPnpmConfig,
   mayIncludePatchedDependencies,
-  mergePnpmCatalogs,
   type PnpmCatalogs
 } from '../logic/pnpm/EffectivePnpmOptions';
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import {
+  applyWorkspaceCatalogChanges,
   checkPatchOverrides,
   checkPnpm10PatchRemovalAsync,
   deletePatchFilesAsync,
@@ -1653,7 +1653,7 @@ export class RushPnpmCommandLineParser {
           this.#subspace,
           this.#rushConfiguration
         );
-        const updatedCatalogs: PnpmCatalogs | undefined = _applyCatalogChanges(
+        const updatedCatalogs: PnpmCatalogs | undefined = applyWorkspaceCatalogChanges(
           currentGlobalCatalogs,
           previousCatalogs,
           newGlobalCatalogs,
@@ -1948,31 +1948,4 @@ function _getOperands(pnpmArgs: readonly string[], commandIndex: number): string
     }
   }
   return operands;
-}
-
-function _applyCatalogChanges(
-  current: PnpmCatalogs | undefined,
-  before: PnpmCatalogs | undefined,
-  after: PnpmCatalogs | undefined,
-  shared: boolean
-): PnpmCatalogs | undefined {
-  const result: PnpmCatalogs = mergePnpmCatalogs(undefined, current) ?? {};
-  for (const [name, entries] of Object.entries(after ?? {})) {
-    for (const [pkg, version] of Object.entries(entries)) {
-      if (before?.[name]?.[pkg] !== version) {
-        (result[name] ??= {})[pkg] = version;
-      }
-    }
-  }
-  if (!shared) {
-    for (const [name, entries] of Object.entries(before ?? {})) {
-      for (const [pkg, version] of Object.entries(entries)) {
-        if (after?.[name]?.[pkg] === undefined && result[name]?.[pkg] === version) {
-          delete result[name][pkg];
-        }
-      }
-      if (result[name] && Object.keys(result[name]).length === 0) delete result[name];
-    }
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
 }

@@ -47,7 +47,11 @@ import {
   PnpmShrinkwrapFile,
   type TransformPnpmProject
 } from '../pnpm/PnpmShrinkwrapFile';
-import { getPnpmLinkExclusionAsync, type PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
+import {
+  getPnpmConfigEnvironment,
+  getPnpmLinkExclusionAsync,
+  type PnpmLinkExclusion
+} from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import { PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifier';
@@ -75,6 +79,7 @@ import {
   getEffectivePatchedDependencies,
   getEffectivePnpmCatalogs,
   getEffectivePnpmOptions,
+  hasPatchedDependenciesOverride,
   mayIncludePatchedDependencies,
   type PnpmCatalogs
 } from '../pnpm/EffectivePnpmOptions';
@@ -156,7 +161,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   // The subspaces in which an interrupted command may have changed the installation without changing any file
   // that a skip checks.
   readonly #recoveredSubspaces: Set<Subspace> = new Set();
-  // The subspaces whose PNPM settings hooks or configuration dependencies can change.
+  // The subspaces whose PNPM settings hooks, configuration dependencies or environment variables can change.
   readonly #subspacesWithChangingSettings: Set<Subspace> = new Set();
 
   public override async doInstallAsync(): Promise<void> {
@@ -329,8 +334,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText ?? '',
       this._terminal
     );
+    // PNPM 12 can also take the patches from the environment.
+    const patchesOverridden: boolean = hasPatchedDependenciesOverride(
+      getPnpmConfigEnvironment(
+        InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, { suppressOutput: true }),
+        InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
+      ),
+      pnpmMajor
+    );
     const settingsMayChange: boolean =
-      (!!shrinkwrapFile || allowShrinkwrapUpdates) && linkExclusion === undefined;
+      (!!shrinkwrapFile || allowShrinkwrapUpdates) && (linkExclusion === undefined || patchesOverridden);
     if (settingsMayChange) {
       this.#subspacesWithChangingSettings.add(subspace);
     } else {

@@ -14,7 +14,11 @@ import { PurgeManager } from '../PurgeManager';
 import { SetupChecks } from '../SetupChecks';
 import { VersionMismatchFinder } from '../versionMismatch/VersionMismatchFinder';
 import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
-import { isRushPnpmLockHeldByParent, RUSH_PNPM_LOCK_NAME } from '../pnpm/RushPnpmSyncState';
+import {
+  isRushPnpmLockHeldByParent,
+  RUSH_PNPM_LOCK_NAME,
+  RUSH_PNPM_LOCK_OWNER_FILENAME
+} from '../pnpm/RushPnpmSyncState';
 
 describe(doBasicInstallAsync.name, () => {
   const folder: string = `${__dirname}/temp/doBasicInstallAsync`;
@@ -179,10 +183,10 @@ describe(doBasicInstallAsync.name, () => {
     const original: string | undefined = process.env._RUSH_PNPM_LOCK_OWNER;
     const doInstallAsync: jest.Mock = jest.fn(async () => {
       // For example, a lifecycle script can run another Rush command that installs dependencies.
-      const owners: [number, string][] = JSON.parse(process.env._RUSH_PNPM_LOCK_OWNER!);
+      const owners: [number, ...string[]][] = JSON.parse(process.env._RUSH_PNPM_LOCK_OWNER!);
       const child: NodeJS.ProcessEnv = {
         _RUSH_PNPM_LOCK_OWNER: JSON.stringify(
-          owners.map(([pid, owned]) => [pid === process.pid ? process.ppid : pid, owned])
+          owners.map(([pid, ...owner]) => [pid === process.pid ? process.ppid : pid, ...owner])
         )
       };
       expect(isRushPnpmLockHeldByParent(folder, child)).toBe(true);
@@ -212,9 +216,10 @@ describe(doBasicInstallAsync.name, () => {
     const originalEnvironment: NodeJS.ProcessEnv = process.env;
     process.env = {
       ...originalEnvironment,
-      _RUSH_PNPM_LOCK_OWNER: JSON.stringify([[process.ppid, folder]])
+      _RUSH_PNPM_LOCK_OWNER: JSON.stringify([[process.ppid, folder, 'parent']])
     };
     const held: LockFile = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
+    await FileSystem.writeFileAsync(`${folder}/${RUSH_PNPM_LOCK_OWNER_FILENAME}`, 'parent');
     try {
       await expect(
         doBasicInstallAsync({

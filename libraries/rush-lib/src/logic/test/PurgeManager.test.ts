@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { LockFile } from '@rushstack/node-core-library';
+import { FileSystem, LockFile } from '@rushstack/node-core-library';
 
 import { EnvironmentConfiguration } from '../../api/EnvironmentConfiguration';
 import { Rush } from '../../api/Rush';
@@ -12,9 +12,57 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { PurgeManager } from '../PurgeManager';
 import { RushConstants } from '../RushConstants';
-import { RUSH_PNPM_LOCK_NAME } from '../pnpm/RushPnpmSyncState';
+import { RUSH_PNPM_LOCK_NAME, RUSH_PNPM_LOCK_OWNER_FILENAME } from '../pnpm/RushPnpmSyncState';
+
+interface IPurgeFixture {
+  folder: string;
+  commonTempFolder: string;
+  createManager: () => PurgeManager;
+}
+
+// A PNPM repository whose common temp folder has the recycler folder that an install creates.
+async function withPurgeFixtureAsync(test: (fixture: IPurgeFixture) => Promise<void>): Promise<void> {
+  const folder: string = fs.realpathSync.native(fs.mkdtempSync(path.join(__dirname, 'rush-purge-')));
+  const commonTempFolder: string = path.join(folder, 'common/temp');
+  const originalTemp: string | undefined = process.env.RUSH_TEMP_FOLDER;
+  try {
+    fs.mkdirSync(path.join(commonTempFolder, RushConstants.rushRecyclerFolderName), { recursive: true });
+    process.env.RUSH_TEMP_FOLDER = commonTempFolder;
+    EnvironmentConfiguration.reset();
+    const rushJsonFile: string = path.join(folder, 'rush.json');
+    fs.writeFileSync(
+      rushJsonFile,
+      JSON.stringify({ rushVersion: Rush.version, pnpmVersion: '10.27.0', projects: [] })
+    );
+    const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonFile);
+    const globalFolder: RushGlobalFolder = {
+      path: path.join(folder, 'global'),
+      nodeSpecificPath: path.join(folder, 'global/node')
+    };
+    await test({
+      folder,
+      commonTempFolder,
+      createManager: () => new PurgeManager(configuration, globalFolder)
+    });
+  } finally {
+    if (originalTemp === undefined) delete process.env.RUSH_TEMP_FOLDER;
+    else process.env.RUSH_TEMP_FOLDER = originalTemp;
+    EnvironmentConfiguration.reset();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+function writeFiles(files: string[]): void {
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'contents');
+  }
+}
 
 describe(PurgeManager.name, () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   it('purges temporary files without deleting the repository or install mutex', async () => {
     const folder: string = fs.realpathSync.native(fs.mkdtempSync(path.join(__dirname, 'rush-purge-lock-')));
     const commonTempFolder: string = path.join(folder, 'common/temp');
@@ -42,6 +90,9 @@ describe(PurgeManager.name, () => {
       };
       const obsoleteFile: string = path.join(commonTempFolder, 'obsolete.txt');
       fs.writeFileSync(obsoleteFile, 'temporary contents');
+      // The processes that a holder of the install lock starts use this file to recognize it.
+      const ownerFile: string = path.join(commonTempFolder, RUSH_PNPM_LOCK_OWNER_FILENAME);
+      fs.writeFileSync(ownerFile, 'token');
       lock = LockFile.tryAcquire(commonTempFolder, 'rush');
       expect(lock).toBeDefined();
       if (!lock) throw new Error('The purge fixture could not acquire its native lock.');
@@ -53,6 +104,7 @@ describe(PurgeManager.name, () => {
       await manager.startDeleteAllAsync();
 
       expect(fs.existsSync(obsoleteFile)).toBe(false);
+      expect(fs.readFileSync(ownerFile, 'utf8')).toBe('token');
       const lockPaths = ['rush', RUSH_PNPM_LOCK_NAME].flatMap((name) =>
         LockFile.getLockFilePaths(commonTempFolder, name)
       );
@@ -174,5 +226,76 @@ describe(PurgeManager.name, () => {
       EnvironmentConfiguration.reset();
       fs.rmSync(folder, { recursive: true, force: true });
     }
+  });
+
+  it('never removes the markers of pending patch refreshes, also if it fails', async () => {
+    await withPurgeFixtureAsync(async ({ commonTempFolder, createManager }) => {
+      const flags: string[] = [
+        path.join(commonTempFolder, '.pnpm-patch-refresh-canary.flag'),
+        path.join(commonTempFolder, 'other', '.pnpm-patch-refresh.flag')
+      ];
+      writeFiles([...flags, path.join(commonTempFolder, 'zz-locked.txt')]);
+      const deleteFile: typeof FileSystem.deleteFile = FileSystem.deleteFile.bind(FileSystem);
+      jest.spyOn(FileSystem, 'deleteFile').mockImplementation((filePath, options) => {
+        // For example, a virus scanner opened the file.
+        if (path.basename(filePath) === 'zz-locked.txt') throw new Error('EBUSY: resource busy or locked');
+        deleteFile(filePath, options);
+      });
+
+      expect(() => createManager().purgeNormal()).toThrow('EBUSY');
+      for (const flag of flags) expect(fs.readFileSync(flag, 'utf8')).toBe('contents');
+    });
+  });
+
+  it('keeps unfinished "pnpm patch" edits, but not the rest of their node_modules folder', async () => {
+    await withPurgeFixtureAsync(async ({ commonTempFolder, createManager }) => {
+      const folders: string[] = [commonTempFolder, path.join(commonTempFolder, 'other')];
+      const edits: string[] = folders.map((folder) =>
+        path.join(folder, 'node_modules/.pnpm_patches/a@1.0.0/index.js')
+      );
+      const obsoleteFiles: string[] = folders.flatMap((folder) => [
+        path.join(folder, 'node_modules/.modules.yaml'),
+        path.join(folder, 'node_modules/.pnpm/a@1.0.0/node_modules/a/index.js'),
+        path.join(folder, 'pnpm-lock.yaml')
+      ]);
+      writeFiles([...edits, ...obsoleteFiles]);
+
+      createManager().purgeNormal();
+
+      for (const file of edits) expect(fs.readFileSync(file, 'utf8')).toBe('contents');
+      for (const file of obsoleteFiles) expect(fs.existsSync(file)).toBe(false);
+    });
+  });
+
+  it.each([
+    ['linked', 'rush-pnpm-rollback.json', 'was interrupted before saving its changes'],
+    ['linked', '.pnpm-patch-refresh.flag', 'has not been applied to: .pnpm-patch-refresh.flag'],
+    ['linked', 'node_modules/.pnpm_patches/a@1.0.0/index.js', 'unfinished "pnpm patch" edits'],
+    ['node_modules', '.pnpm_patches/a@1.0.0/index.js', 'unfinished "pnpm patch" edits']
+  ])('refuses to remove the link %s to %s', async (link, file, message) => {
+    await withPurgeFixtureAsync(async ({ folder, commonTempFolder, createManager }) => {
+      const target: string = path.join(folder, 'outside');
+      writeFiles([path.join(target, file)]);
+      fs.symlinkSync(target, path.join(commonTempFolder, link), 'junction');
+
+      expect(() => createManager().purgeNormal()).toThrow(message);
+      expect(fs.readFileSync(path.join(commonTempFolder, link, file), 'utf8')).toBe('contents');
+    });
+  });
+
+  it.each(['linked', 'node_modules'])('removes the link %s, but not what it points to', async (link) => {
+    await withPurgeFixtureAsync(async ({ folder, commonTempFolder, createManager }) => {
+      const target: string = path.join(folder, 'outside');
+      const files: string[] = ['obsolete.txt', '.pnpm/a@1.0.0/node_modules/a/index.js'].map((file) =>
+        path.join(target, file)
+      );
+      writeFiles(files);
+      fs.symlinkSync(target, path.join(commonTempFolder, link), 'junction');
+
+      createManager().purgeNormal();
+
+      expect(fs.existsSync(path.join(commonTempFolder, link))).toBe(false);
+      for (const file of files) expect(fs.readFileSync(file, 'utf8')).toBe('contents');
+    });
   });
 });

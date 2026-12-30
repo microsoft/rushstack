@@ -3,7 +3,7 @@
 
 import * as path from 'node:path';
 
-import { FileSystem, LockFile } from '@rushstack/node-core-library';
+import { FileSystem, type FolderItem, LockFile } from '@rushstack/node-core-library';
 import { Colorize } from '@rushstack/terminal';
 
 import { AsyncRecycler } from '../utilities/AsyncRecycler';
@@ -11,10 +11,28 @@ import type { RushConfiguration } from '../api/RushConfiguration';
 import { RushConstants } from './RushConstants';
 import type { RushGlobalFolder } from '../api/RushGlobalFolder';
 import {
+  PNPM_PATCH_EDITS_FOLDER_NAME,
   PNPM_PATCH_REFRESH_FLAG_NAME,
   RUSH_PNPM_LOCK_NAME,
+  RUSH_PNPM_LOCK_OWNER_FILENAME,
   RUSH_PNPM_ROLLBACK_FILENAME
 } from './pnpm/RushPnpmSyncState';
+
+interface ISubspaceTempFolder {
+  folder: string;
+  // A symbolic link or junction to a folder. Purge removes the link, not what it points to.
+  isLink: boolean;
+}
+
+function _isFolder(folder: string): boolean {
+  try {
+    return FileSystem.getStatistics(folder).isDirectory();
+  } catch (error) {
+    // A link to nothing.
+    if (FileSystem.isNotExistError(error)) return false;
+    throw error;
+  }
+}
 
 /**
  * This class implements the logic for "rush purge"
@@ -58,49 +76,61 @@ export class PurgeManager {
    * Delete everything from the common/temp folder
    */
   public purgeNormal(): void {
-    this.checkNoInterruptedCommands();
+    const itemsToKeep: Map<string, string[]> = this.#getItemsToKeep();
     // Delete everything under common\temp except for the recycler folder itself
     // eslint-disable-next-line no-console
     console.log('Purging ' + this.#rushConfiguration.commonTempFolder);
 
     const { commonTempFolder } = this.#rushConfiguration;
-    // A pending patch refresh can be the only record that the lockfile of a variant is outdated.
-    const refreshFlags: [string, string][] = [];
-    for (const folder of this.#getSubspaceTempFolders()) {
-      for (const item of FileSystem.readFolderItems(folder)) {
-        if (
-          item.isFile() &&
-          item.name.startsWith(PNPM_PATCH_REFRESH_FLAG_NAME) &&
-          item.name.endsWith('.flag')
-        ) {
-          const file: string = path.join(folder, item.name);
-          refreshFlags.push([file, FileSystem.readFile(file)]);
-        }
-      }
-    }
-    this.commonTempFolderRecycler.moveAllItemsInFolder(commonTempFolder, [
+    const excluded: string[] = [
       ...this.#getMembersToExclude(commonTempFolder, true),
+      RUSH_PNPM_LOCK_OWNER_FILENAME,
       ...['rush', RUSH_PNPM_LOCK_NAME].flatMap((name) =>
         LockFile.getLockFilePaths(commonTempFolder, name).map((filePath) => path.basename(filePath))
       )
-    ]);
-    for (const [file, contents] of refreshFlags) {
-      FileSystem.writeFile(file, contents, { ensureFolderExists: true });
+    ];
+    const excludedKeys: Set<string> = new Set(excluded.map((name) => name.toUpperCase()));
+    // Items are kept in place, so that a failure or an interruption cannot lose them.
+    const purgedFolders: [string, string[]][] = [[commonTempFolder, excluded]];
+    for (const [folder, names] of itemsToKeep) {
+      if (folder === commonTempFolder) {
+        excluded.push(...names);
+      } else if (names.length > 0 && !excludedKeys.has(path.basename(folder).toUpperCase())) {
+        excluded.push(path.basename(folder));
+        purgedFolders.push([folder, names]);
+      }
+    }
+    for (const [folder, names] of purgedFolders) {
+      this.commonTempFolderRecycler.moveAllItemsInFolder(folder, names);
+      if (itemsToKeep.get(folder)?.includes(RushConstants.nodeModulesFolderName)) {
+        this.commonTempFolderRecycler.moveAllItemsInFolder(
+          path.join(folder, RushConstants.nodeModulesFolderName),
+          [PNPM_PATCH_EDITS_FOLDER_NAME]
+        );
+      }
     }
   }
 
   /**
    * An interrupted `rush-pnpm` command keeps the only copy of what it needs to recover in the subspace's temp
    * folder, such as a patch file that PNPM deleted before Rush saved the change. Check all of them, because the
-   * record outlives configuration changes that enable, disable, rename or remove subspaces.
+   * record outlives configuration changes that enable, disable, rename or remove subspaces. Purge also keeps
+   * unfinished `pnpm patch` edits and the markers of lockfiles that a patch change has not been applied to,
+   * which it cannot do behind a link.
    */
   public checkNoInterruptedCommands(): void {
+    this.#getItemsToKeep();
+  }
+
+  // The names of the items that purge keeps in each subspace temp folder that it does not remove.
+  #getItemsToKeep(): Map<string, string[]> {
     const getKey = (folder: string): string =>
       process.platform === 'win32' ? path.resolve(folder).toLowerCase() : path.resolve(folder);
     const configured: Set<string> = new Set(
       this.#rushConfiguration.subspaces.map((subspace) => getKey(subspace.getSubspaceTempFolderPath()))
     );
-    for (const folder of this.#getSubspaceTempFolders()) {
+    const itemsToKeep: Map<string, string[]> = new Map();
+    for (const { folder, isLink } of this.#getSubspaceTempFolders()) {
       const file: string = path.join(folder, RUSH_PNPM_ROLLBACK_FILENAME);
       if (FileSystem.exists(file)) {
         throw new Error(
@@ -112,17 +142,50 @@ export class PurgeManager {
                 ` the command ran with and run "rush install", or delete the file to discard what it would recover.`)
         );
       }
+
+      const nodeModules: string = path.join(folder, RushConstants.nodeModulesFolderName);
+      const edits: string = path.join(nodeModules, PNPM_PATCH_EDITS_FOLDER_NAME);
+      const hasEdits: boolean = FileSystem.exists(edits);
+      if (hasEdits && (isLink || FileSystem.getLinkStatistics(nodeModules).isSymbolicLink())) {
+        throw new Error(
+          `Purging would remove the link to unfinished "pnpm patch" edits in "${edits}". Move them outside` +
+            ` the Rush temp folder, or delete them, then purge again.`
+        );
+      }
+
+      const flags: string[] = FileSystem.readFolderItems(folder)
+        .filter(
+          (item: FolderItem) =>
+            item.isFile() && item.name.startsWith(PNPM_PATCH_REFRESH_FLAG_NAME) && item.name.endsWith('.flag')
+        )
+        .map((item: FolderItem) => item.name);
+      if (isLink) {
+        if (flags.length > 0) {
+          throw new Error(
+            `Purging would remove the link "${folder}", which has the records of lockfiles that a patch change` +
+              ` has not been applied to: ${flags.join(', ')}. First run "rush update" for that subspace and for` +
+              ` each variant that these file names include.`
+          );
+        }
+      } else {
+        itemsToKeep.set(folder, hasEdits ? [...flags, RushConstants.nodeModulesFolderName] : flags);
+      }
     }
+    return itemsToKeep;
   }
 
-  // Subspace temp folders are the common temp folder or its subfolders.
-  #getSubspaceTempFolders(): string[] {
+  // Subspace temp folders are the common temp folder or its subfolders, including links to folders.
+  #getSubspaceTempFolders(): ISubspaceTempFolder[] {
     const commonTempFolder: string = this.#rushConfiguration.commonTempFolder;
-    const folders: string[] = [commonTempFolder];
+    const folders: ISubspaceTempFolder[] = [{ folder: commonTempFolder, isLink: false }];
     try {
       for (const item of FileSystem.readFolderItems(commonTempFolder)) {
-        if (item.isDirectory() && item.name !== RushConstants.rushRecyclerFolderName) {
-          folders.push(path.join(commonTempFolder, item.name));
+        if (item.name === RushConstants.rushRecyclerFolderName) continue;
+        const folder: string = path.join(commonTempFolder, item.name);
+        if (item.isDirectory()) {
+          folders.push({ folder, isLink: false });
+        } else if (item.isSymbolicLink() && _isFolder(folder)) {
+          folders.push({ folder, isLink: true });
         }
       }
     } catch (error) {

@@ -12,6 +12,7 @@ import {
   FileConstants,
   FileSystem,
   type FolderItem,
+  InternalError,
   JsonFile,
   LockFile,
   Path
@@ -25,8 +26,10 @@ import { RushConstants } from '../RushConstants';
 import {
   getEffectiveAllowBuilds,
   getEffectivePatchedDependencies,
+  mergePnpmCatalogs,
   type PnpmCatalogs
 } from './EffectivePnpmOptions';
+import { formatPnpmCatalogSpecifier } from './PnpmCatalogReference';
 import { normalizePatchedDependencies, type PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import { PNPM_WORKSPACE_YAML_FORMAT } from './PnpmYamlCommon';
 
@@ -48,8 +51,17 @@ export const RUSH_PNPM_ROLLBACK_FILENAME: string = 'rush-pnpm-rollback.json';
  */
 export const RUSH_PNPM_LOCK_NAME: string = 'rush-pnpm';
 
+/**
+ * While a process holds the `rush-pnpm` lock, this file in the lock's folder has a token that is unique to that
+ * acquisition. Processes that the holder starts inherit the token, so they can tell if the lock is still held for them.
+ */
+export const RUSH_PNPM_LOCK_OWNER_FILENAME: string = 'rush-pnpm.owner';
+
 // Identifies the Rush processes that hold the lock, in this or another repository, to the processes they start.
 const RUSH_PNPM_LOCK_OWNER: string = '_RUSH_PNPM_LOCK_OWNER';
+
+// The tokens of the `rush-pnpm` locks that this process holds, by folder identity.
+const _rushPnpmLockTokens: Map<string, string> = new Map();
 
 export interface IRushPnpmRollback {
   // Generated files relative to the subspace temp folder. A catalog command records only the workspace file.
@@ -157,15 +169,18 @@ function _getFolderIdentity(folder: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-function _readRushPnpmLockOwners(environment: NodeJS.ProcessEnv): [number, string][] {
+function _readRushPnpmLockOwners(environment: NodeJS.ProcessEnv): [number, string, string][] {
   const value: string | undefined = environment[RUSH_PNPM_LOCK_OWNER];
   if (!value) return [];
   try {
     const owners: unknown = JSON.parse(value);
     if (Array.isArray(owners)) {
       return owners.filter(
-        (owner: unknown): owner is [number, string] =>
-          Array.isArray(owner) && typeof owner[0] === 'number' && typeof owner[1] === 'string'
+        (owner: unknown): owner is [number, string, string] =>
+          Array.isArray(owner) &&
+          typeof owner[0] === 'number' &&
+          typeof owner[1] === 'string' &&
+          typeof owner[2] === 'string'
       );
     }
   } catch {
@@ -179,11 +194,15 @@ function _readRushPnpmLockOwners(environment: NodeJS.ProcessEnv): [number, strin
  * in a chain of nested commands, possibly in different repositories, adds itself to the owners it inherited.
  */
 export function setRushPnpmLockOwner(environment: NodeJS.ProcessEnv, folder: string): void {
-  const owners: [number, string][] = _readRushPnpmLockOwners(environment);
   const identity: string = _getFolderIdentity(folder);
-  if (!owners.some(([pid, owned]) => pid === process.pid && owned === identity)) {
-    owners.push([process.pid, identity]);
+  const token: string | undefined = _rushPnpmLockTokens.get(identity);
+  if (token === undefined) {
+    throw new InternalError(`This process does not hold the "${RUSH_PNPM_LOCK_NAME}" lock in ${folder}`);
   }
+  const owners: [number, string, string][] = _readRushPnpmLockOwners(environment).filter(
+    ([pid, owned]) => pid !== process.pid || owned !== identity
+  );
+  owners.push([process.pid, identity, token]);
   environment[RUSH_PNPM_LOCK_OWNER] = JSON.stringify(owners);
 }
 
@@ -191,7 +210,7 @@ export function setRushPnpmLockOwner(environment: NodeJS.ProcessEnv, folder: str
  * Identifies this process as the holder of the `rush-pnpm` lock to every process that it starts, including
  * lifecycle scripts and hooks of an install, until the returned function is called.
  */
-export function markRushPnpmLockOwner(folder: string): () => void {
+function _markRushPnpmLockOwner(folder: string): () => void {
   const previous: string | undefined = process.env[RUSH_PNPM_LOCK_OWNER];
   setRushPnpmLockOwner(process.env, folder);
   return () => {
@@ -203,17 +222,31 @@ export function markRushPnpmLockOwner(folder: string): () => void {
   };
 }
 
+function _tryReadRushPnpmLockToken(folder: string): string | undefined {
+  try {
+    return FileSystem.readFile(path.join(folder, RUSH_PNPM_LOCK_OWNER_FILENAME));
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) return undefined;
+    throw error;
+  }
+}
+
 /**
  * Whether a Rush process that started this process, directly or through other commands, holds the `rush-pnpm`
  * lock. That process waits for this one to exit before releasing the lock, so waiting for the lock would never end.
  */
 export function isRushPnpmLockHeldByParent(folder: string, environment: NodeJS.ProcessEnv): boolean {
   const identity: string = _getFolderIdentity(folder);
-  return _readRushPnpmLockOwners(environment).some(([pid, owned]) => {
+  let currentToken: string | undefined | null = null;
+  return _readRushPnpmLockOwners(environment).some(([pid, owned, token]) => {
     // Within one process, such as a long-running one, another operation releases the lock independently.
     if (pid === process.pid || _getFolderIdentity(owned) !== identity) return false;
+    // A process that outlived the hold during which it started, or that started during an earlier hold,
+    // inherited another token. Its parent does not wait for it.
+    if (currentToken === null) currentToken = _tryReadRushPnpmLockToken(folder);
+    if (token !== currentToken) return false;
     try {
-      // The variable outlives the command in processes that keep running after it exits.
+      // The holder may also have ended without releasing the lock.
       process.kill(pid, 0);
       return true;
     } catch (error) {
@@ -245,11 +278,26 @@ export async function withRushPnpmLockAsync(
     lock = await LockFile.acquireAsync(folder, RUSH_PNPM_LOCK_NAME);
   }
   try {
-    const unmarkLockOwner: () => void = markRushPnpmLockOwner(folder);
+    const identity: string = _getFolderIdentity(folder);
+    const ownerFile: string = path.join(folder, RUSH_PNPM_LOCK_OWNER_FILENAME);
+    // Replaces the token of an earlier holder that ended without deleting it.
+    const token: string = randomBytes(16).toString('hex');
+    await FileSystem.writeFileAsync(ownerFile, token, { ensureFolderExists: true });
+    _rushPnpmLockTokens.set(identity, token);
     try {
-      await action();
+      const unmarkLockOwner: () => void = _markRushPnpmLockOwner(folder);
+      try {
+        await action();
+      } finally {
+        unmarkLockOwner();
+      }
     } finally {
-      unmarkLockOwner();
+      _rushPnpmLockTokens.delete(identity);
+      try {
+        await FileSystem.deleteFileAsync(ownerFile);
+      } catch {
+        // The next holder replaces the token.
+      }
     }
   } finally {
     lock.release();
@@ -846,6 +894,69 @@ export async function readWorkspaceCatalogsAsync(contents: string): Promise<Pnpm
   }
 
   return { ...catalogs, default: { ...catalogs?.default, ...catalog } };
+}
+
+function _getCatalogEntry(catalogs: PnpmCatalogs | undefined, name: string, pkg: string): string | undefined {
+  const entries: Record<string, string> | undefined =
+    catalogs && Object.prototype.hasOwnProperty.call(catalogs, name) ? catalogs[name] : undefined;
+  return entries && Object.prototype.hasOwnProperty.call(entries, pkg) ? entries[pkg] : undefined;
+}
+
+/**
+ * Applies the entries that PNPM changed in the workspace's catalogs, from `before` to `after`, to the `current`
+ * catalogs of pnpm-config.json. If other subspaces share them (`shared`), entries that PNPM removed are kept.
+ * Throws instead of replacing an entry that pnpm-config.json changed since PNPM read it.
+ */
+export function applyWorkspaceCatalogChanges(
+  current: PnpmCatalogs | undefined,
+  before: PnpmCatalogs | undefined,
+  after: PnpmCatalogs | undefined,
+  shared: boolean
+): PnpmCatalogs | undefined {
+  const result: PnpmCatalogs = mergePnpmCatalogs(undefined, current) ?? {};
+  const conflicts: string[] = [];
+  const apply = (name: string, pkg: string, version: string | undefined): void => {
+    const previous: string | undefined = _getCatalogEntry(before, name, pkg);
+    const existing: string | undefined = _getCatalogEntry(current, name, pkg);
+    if (existing === version) return;
+    if (existing !== previous) {
+      conflicts.push(
+        `  ${formatPnpmCatalogSpecifier(name)} ${pkg}: ${previous ?? '(new entry)'} -> ${version ?? '(removed)'}` +
+          ` (now ${existing ?? 'no entry'})`
+      );
+    } else if (version === undefined) {
+      delete result[name][pkg];
+    } else {
+      const entries: Record<string, string> = Object.prototype.hasOwnProperty.call(result, name)
+        ? result[name]
+        : (result[name] = {});
+      entries[pkg] = version;
+    }
+  };
+  for (const [name, entries] of Object.entries(after ?? {})) {
+    for (const [pkg, version] of Object.entries(entries)) {
+      if (_getCatalogEntry(before, name, pkg) !== version) apply(name, pkg, version);
+    }
+  }
+  if (!shared) {
+    for (const [name, entries] of Object.entries(before ?? {})) {
+      for (const pkg of Object.keys(entries)) {
+        if (_getCatalogEntry(after, name, pkg) === undefined) apply(name, pkg, undefined);
+      }
+      if (Object.prototype.hasOwnProperty.call(result, name) && Object.keys(result[name]).length === 0) {
+        delete result[name];
+      }
+    }
+  }
+  if (conflicts.length) {
+    // The workspace file can also be out of date, if the settings changed after the last install.
+    throw new Error(
+      `Rush did not save the catalog changes of PNPM, because ${RushConstants.pnpmConfigFilename} has other ` +
+        `values for these entries than PNPM started with:\n${conflicts.join('\n')}\n` +
+        'Run "rush update" to apply the current settings, then run the command again.'
+    );
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 async function _withRecordedCatalogsAsync(regenerated: string, recorded: string): Promise<string> {

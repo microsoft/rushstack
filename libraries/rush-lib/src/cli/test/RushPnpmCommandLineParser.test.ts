@@ -24,10 +24,10 @@ import { Utilities, type IExecuteCommandOptions } from '../../utilities/Utilitie
 
 // How a process that this one starts sees the lock marker, with this process as its parent.
 function isLockHeldForChild(environment: NodeJS.ProcessEnv, folder: string): boolean {
-  const owners: [number, string][] = JSON.parse(environment._RUSH_PNPM_LOCK_OWNER ?? '[]');
+  const owners: [number, ...string[]][] = JSON.parse(environment._RUSH_PNPM_LOCK_OWNER ?? '[]');
   return isRushPnpmLockHeldByParent(folder, {
     _RUSH_PNPM_LOCK_OWNER: JSON.stringify(
-      owners.map(([pid, owned]) => [pid === process.pid ? process.ppid : pid, owned])
+      owners.map(([pid, ...owner]) => [pid === process.pid ? process.ppid : pid, ...owner])
     )
   });
 }
@@ -583,9 +583,11 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
   it('identifies the lock that it holds to Rush commands that PNPM starts', async () => {
     const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'exec');
     const folder = parserOptions.rushConfiguration.commonTempFolder;
+    let environment: NodeJS.ProcessEnv | undefined;
     const execute: jest.Mock = jest.fn(async (options: IExecuteCommandOptions) => {
       // A Rush command in another process that sees this marker refuses instead of waiting for the lock.
-      expect(isLockHeldForChild(options.environment!, folder)).toBe(true);
+      environment = options.environment!;
+      expect(isLockHeldForChild(environment, folder)).toBe(true);
       return { exitCode: 0, signal: null };
     });
     jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
@@ -594,6 +596,8 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
       await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['rush', 'verify']);
       expect(process.exitCode).toBe(0);
       expect(execute).toHaveBeenCalledTimes(1);
+      // A process that outlives the command may wait for the lock.
+      expect(isLockHeldForChild(environment!, folder)).toBe(false);
     } finally {
       jest.restoreAllMocks();
       process.exitCode = originalExitCode;
@@ -1275,6 +1279,47 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
         default: { react: '^18.0.0', foo: '~2.1.0' },
         tools: { typescript: '~5.8.0', eslint: '^9.0.0' }
       });
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it('refuses to save a catalog edit of PNPM over a concurrent edit of the same entry', async () => {
+    const rushConfiguration = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
+    const subspace = rushConfiguration.getSubspace('other-subspace');
+    const filename = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+    const original = 'catalogs: { default: { react: ^18.0.0, foo: ~2.0.0 }, tools: { typescript: ~5.3.0 } }';
+    await FileSystem.writeFileAsync(filename, original, { ensureFolderExists: true });
+    let edited: string | undefined;
+    const execute: jest.Mock = jest.fn(async () => {
+      await FileSystem.writeFileAsync(filename, original.replace('~2.0.0', '~2.1.0'));
+      const config = await JsonFile.loadAsync(COMMON_PNPM_CONFIG_FILENAME);
+      config.globalCatalogs.default.foo = '~2.0.5';
+      await JsonFile.saveAsync(config, COMMON_PNPM_CONFIG_FILENAME);
+      edited = await FileSystem.readFileAsync(COMMON_PNPM_CONFIG_FILENAME);
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const provider = new StringBufferTerminalProvider();
+    const doRushUpdateAsync: jest.Mock = jest.fn();
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(
+        {
+          commandName: 'up',
+          doRushUpdateAsync,
+          rushConfiguration,
+          subspace,
+          terminal: new Terminal(provider)
+        },
+        ['foo']
+      );
+      expect(process.exitCode).toBe(1);
+      expect(provider.getErrorOutput()).toContain('catalog: foo: ~2.0.0 -> ~2.1.0 (now ~2.0.5)');
+      expect(await FileSystem.readFileAsync(COMMON_PNPM_CONFIG_FILENAME)).toBe(edited);
+      expect(await FileSystem.readFileAsync(filename)).toBe(original);
+      expect(doRushUpdateAsync).not.toHaveBeenCalled();
     } finally {
       jest.restoreAllMocks();
       process.exitCode = originalExitCode;

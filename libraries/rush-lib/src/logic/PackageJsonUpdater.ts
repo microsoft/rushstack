@@ -395,11 +395,11 @@ export class PackageJsonUpdater {
     const subspacesToUpdate: ReadonlySet<Subspace> = skipUpdate
       ? new Set()
       : this.#getSubspacesToUpdate(projects);
-    const saved: boolean = await pendingCatalogUpdates.saveAsync(this.#terminal, subspacesToUpdate);
-    // The saved files keep the settings that other processes changed after this command loaded them, for example a
-    // denied build script, so the update must use them instead of the loaded ones.
+    await pendingCatalogUpdates.saveAsync(this.#terminal, subspacesToUpdate);
+    // Other processes can change settings after this command loaded them, for example deny a build script while it
+    // queried the registry, so the update must use the files saved on disk instead of the loaded ones.
     const rushConfiguration: RushConfiguration =
-      saved && subspacesToUpdate.size > 0
+      subspacesToUpdate.size > 0
         ? RushConfiguration.loadFromConfigurationFile(this.#rushConfiguration.rushJsonFile)
         : this.#rushConfiguration;
 
