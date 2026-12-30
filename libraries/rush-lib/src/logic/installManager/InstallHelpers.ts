@@ -487,6 +487,16 @@ export class InstallHelpers {
     );
   }
 
+  /** The approval prompt groups registry versions by name. Newer PNPMs keep exact tarball selectors. */
+  public static getPendingBuildSelector(dependencyPath: string, pnpmVersion: string): string {
+    const { name, versions } = parseBuildSelector(dependencyPath);
+    return versions &&
+      !semver.valid(versions[0]) &&
+      semver.satisfies(pnpmVersion, '>=10.34.2 <11 || >=11.5.3')
+      ? dependencyPath
+      : name;
+  }
+
   public static validatePnpmLockfileSettings(
     settings: Record<string, unknown>,
     pnpmVersion: string,

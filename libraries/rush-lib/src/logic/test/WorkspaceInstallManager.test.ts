@@ -597,6 +597,72 @@ importers:
       }
     );
 
+    it.each(['11.0.5', '11.0.6'])(
+      'passes the ignoreScripts spelling that PNPM %s reads through child environment filtering',
+      async (pnpmVersion) => {
+        process.env.pnpm_config_ignore_scripts = 'true';
+        const config = await prepareFixtureRepoAsync({ pnpmVersion });
+        const manager = createInstallManager(config, config.defaultSubspace, undefined, {
+          recheckShrinkwrap: true
+        });
+        await manager.prepareCommonTempForTestAsync(config.defaultSubspace, undefined);
+        const { environment, preserveNpmUserConfig } = configQuery.mock.calls[0][0];
+        const child = Utilities.createEnvironmentForRushCommand({
+          initialEnvironment: environment,
+          preserveNpmUserConfig
+        });
+        expect(
+          child[pnpmVersion === '11.0.5' ? 'pnpm_config_ignore_scripts' : 'PNPM_CONFIG_IGNORE_SCRIPTS']
+        ).toBe('true');
+      }
+    );
+
+    it.each([
+      ['12.14.0', ['ignoreScripts'], true, 'false', 'false'],
+      ['12.15.0', ['ignoreScripts'], '${BLOCK_BUILDS}', 'false', 'true'],
+      ['12.24.0', '*', true, 'false', 'true'],
+      ['12.29.0', '*', false, 'true', 'true'],
+      ['12.29.0', ['hoist'], true, 'false', 'false']
+    ] as const)(
+      'checks PNPM %s include %j for ignoreScripts=%s against environment %s',
+      async (pnpmVersion, keys, ignoreScripts, override, expected) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { include: { './shared.yaml': keys } }
+        });
+        const subspace = config.defaultSubspace;
+        JsonFile.save(
+          keys[0] === 'hoist' ? { hoist: false } : { ignoreScripts },
+          `${subspace.getSubspaceTempFolderPath()}/shared.yaml`
+        );
+        process.env.BLOCK_BUILDS = 'true';
+        process.env.npm_config_ignore_scripts = override;
+        const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
+        await manager.prepareCommonTempForTestAsync(subspace, undefined);
+        expect(configQuery.mock.calls[0][0].environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
+    it('does not let an environment override disable unresolved script suppression from a config dependency', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.29.0',
+        workspaceSettings: {
+          configDependencies: { policy: '1.0.0+sha512-YQ==' },
+          include: { policy: ['ignoreScripts'] }
+        }
+      });
+      const subspace = config.defaultSubspace;
+      const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
+      process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'false';
+      await expect(manager.prepareCommonTempForTestAsync(subspace, undefined)).rejects.toThrow(
+        /PNPM_CONFIG_IGNORE_SCRIPTS.*include/
+      );
+      expect(configQuery).not.toHaveBeenCalled();
+      process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
+      await manager.prepareCommonTempForTestAsync(subspace, undefined);
+      expect(configQuery).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['missing lockfile', 'successful check-only'])(
       'preserves the installed variant and lockfiles on a %s',
       async (scenario) => {

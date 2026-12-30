@@ -12,6 +12,7 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import * as dotenv from '../../logic/dotenv';
 import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
 import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
+import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
 import { hooks, reset } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { SubspacePnpmfileConfiguration } from '../../logic/pnpm/SubspacePnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
@@ -92,6 +93,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       update: jest.SpiedFunction<typeof InstallManagerFactory.getInstallManagerAsync>;
       initializeAsync: () => Promise<RushPnpmCommandLineParser>;
       errors: () => string;
+      warnings: () => string;
     } {
       JsonFile.save({ ...JsonFile.load(rushFile), pnpmVersion }, rushFile);
       const config = RushConfiguration.loadFromConfigurationFile(rushFile);
@@ -131,9 +133,11 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         .mockResolvedValue({ stdout: '{}', stderr: '', exitCode: 0, signal: null });
       const errors = (): string =>
         terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
+      const warnings = (): string =>
+        terminalProvider.getWarningOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
       const initializeAsync = (): Promise<RushPnpmCommandLineParser> =>
         RushPnpmCommandLineParser.initializeAsync({ terminalProvider });
-      return { config, owner, temp, before, runPnpm, update, initializeAsync, errors };
+      return { config, owner, temp, before, runPnpm, update, initializeAsync, errors, warnings };
     }
 
     it('rejects a PNPM downgrade during initial project enumeration', async () => {
@@ -218,6 +222,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
 
     it.each([
       ['11.29.0', 'probe', ['probe']],
+      ['11.29.0', 'probe', ['--yes=probe']],
       ['11.29.0', 'probe', ['--loglevel', '-h', 'probe']],
       ['11.29.0', 'probe', ['--loglevel', '--reporter', 'probe']],
       ['12.24.0', 'probe@file:../../probe.tgz', ['other', 'probe@file:../../probe.tgz', '--yes']],
@@ -244,26 +249,57 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     );
 
     it.each([
-      ['10.34.9', 'probe', ['--all']],
-      ['11.0.6', 'probe', []],
-      ['12.8.0', 'probe@file:../../probe.tgz', ['--all']]
-    ] as const)('stops PNPM %s from offering a stale pending build for %s', async (version, denied, args) => {
-      const { config, initializeAsync, owner, runPnpm, errors } = setup(version);
-      const temp = config.getSubspace(name).getSubspaceTempFolderPath();
-      const allowBuilds = { [denied]: false };
-      JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
-      JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
-      JsonFile.save({ ignoredBuilds: ['probe@file:../../probe.tgz'] }, `${temp}/node_modules/.modules.yaml`, {
-        ensureFolderExists: true
-      });
-      process.argv.push(...args);
-      const parser = await initializeAsync();
-      await parser.executeAsync();
-      expect(process.exitCode).toBe(1);
-      expect(errors()).toMatch(/denies .*rush install --purge/);
-      expect(runPnpm).not.toHaveBeenCalled();
-      expectLockReleased(config.commonTempFolder, false);
-    });
+      ['10.34.9', 'probe', 'probe@file:../../probe.tgz', ['--all']],
+      ['11.0.6', 'probe', 'probe@file:../../probe.tgz', []],
+      ['12.8.0', 'probe@file:../../probe.tgz', 'probe@file:../../probe.tgz', ['--all']],
+      ['10.27.0', 'probe@1.0.0', 'probe@2.0.0', []],
+      ['10.34.9', '@scope/probe@1.0.0', '@scope/probe@2.0.0(peer@3.0.0)', ['other']],
+      ['10.34.1', 'probe@1.0.0', 'probe@file:../../probe.tgz', []],
+      ['11.5.2', 'probe@1.0.0', 'probe@file:../../probe.tgz', ['--all']],
+      ['11.29.0', 'probe@1.0.0', 'probe@2.0.0', ['--all']],
+      ['11.29.0', 'probe@1.0.0', 'probe@2.0.0', ['--test-pattern', 'unused', '--all']],
+      ['12.29.0', 'probe@1.0.0', 'probe@2.0.0', []]
+    ] as const)(
+      'stops PNPM %s from offering a build that covers denied %s with only %s pending',
+      async (version, denied, pending, args) => {
+        const { config, initializeAsync, owner, temp, runPnpm, errors } = setup(version);
+        const allowBuilds = { [denied]: false };
+        JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
+        JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
+        JsonFile.save({ ignoredBuilds: [pending] }, `${temp}/node_modules/.modules.yaml`, {
+          ensureFolderExists: true
+        });
+        process.argv.push(...args);
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toContain(`denies "${denied}"`);
+        expect(errors()).toMatch(/rush install --purge|manually/);
+        expect(runPnpm).not.toHaveBeenCalled();
+        expectLockReleased(config.commonTempFolder, false);
+      }
+    );
+
+    it.each(['10.34.2', '11.5.3', '12.29.0'])(
+      'allows PNPM %s to offer a distinct, exact pending tarball selector',
+      async (version) => {
+        const { initializeAsync, owner, temp, runPnpm, errors } = setup(version);
+        const allowBuilds = { '@scope/probe@1.0.0': false };
+        JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
+        JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
+        JsonFile.save(
+          { ignoredBuilds: ['@scope/probe@file:../../probe.tgz(peer@1.0.0)'] },
+          `${temp}/node_modules/.modules.yaml`,
+          { ensureFolderExists: true }
+        );
+        process.argv.push('--all');
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(errors()).toBe('');
+        expect(runPnpm).toHaveBeenCalledTimes(1);
+      }
+    );
 
     it.each([
       '--global',
@@ -285,12 +321,40 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(runPnpm).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['10.27.0', '--prefix=../other'],
+      ['10.27.0', '-pre'],
+      ['10.27.0', '---config.prefix=../other'],
+      ['10.27.0', '--sC'],
+      ['10.27.0', '--workspace-r'],
+      ['10.27.0', '--glo'],
+      ['10.27.0', '--silent=--pref=../other'],
+      ['11.29.0', '--config.location=global'],
+      ['11.29.0', '--config.settings-dir=../other'],
+      ['11.29.0', '--config.settings.dir=../other'],
+      ['11.29.0', '--yes=--config.settings-dir=../other'],
+      ['12.29.0', '--config.shared-workspace-lockfile=false']
+    ])('rejects PNPM %s approval redirects through %s before launch', async (version, option) => {
+      const { initializeAsync, runPnpm, errors } = setup(version);
+      process.argv.push(option, 'probe');
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toContain('workspace or its build policy');
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
     it('passes denials, option values and disjoint named versions through unchanged', async () => {
       const { config, initializeAsync, owner, runPnpm, errors } = setup();
       const allowBuilds = { 'probe@1.0.0': false, silent: false };
       JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
       const workspace = `${config.getSubspace(name).getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
       JsonFile.save({ packages: [], allowBuilds }, workspace);
+      JsonFile.save(
+        { ignoredBuilds: ['probe@2.0.0'] },
+        `${path.dirname(workspace)}/node_modules/.modules.yaml`,
+        { ensureFolderExists: true }
+      );
       const args = ['--reporter', 'silent', '!probe', 'probe@2.0.0', '--yes'];
       process.argv.push(...args);
       runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
@@ -513,7 +577,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         const parser = await initializeAsync();
         await parser.executeAsync();
         expect(process.exitCode).toBe(1);
-        expect(errors()).toMatch(/lockfile-dir.*workspace/);
+        expect(errors()).toMatch(/lockfile-?dir.*workspace/i);
         expect(runPnpm).not.toHaveBeenCalled();
         expect(update).not.toHaveBeenCalled();
         expect(FileSystem.readFile(owner)).toBe(before);
@@ -530,6 +594,80 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       await parser.executeAsync();
       expect(errors()).toBe('');
       expect(runPnpm.mock.calls[0][0].environment.NPM_CONFIG_LOCKFILE_DIR).toBe(temp);
+    });
+
+    it.each([
+      ['10.27.0', 'modules-dir', 'npmrc'],
+      ['11.0.5', 'settingsDir', 'owner'],
+      ['11.29.0', 'settingsDir', 'generated'],
+      ['11.29.0', 'lockfileDir', 'generated'],
+      ['11.29.0', 'PNPM_CONFIG_MODULES_DIR', 'environment'],
+      ['12.29.0', 'modulesDir', 'generated'],
+      ['12.29.0', 'PNPM_CONFIG_LOCKFILE_DIR', 'environment']
+    ])(
+      'rejects PNPM %s redirects of pending builds or answers via %s in %s',
+      async (version, key, source) => {
+        const { initializeAsync, runPnpm, temp, owner, errors } = setup(version);
+        const other = path.join(folder, 'other');
+        if (source === 'environment') {
+          process.env[key] = other;
+        } else if (source === 'npmrc') {
+          FileSystem.writeFile(`${temp}/.npmrc`, `${key}=../other\n`);
+        } else if (source === 'owner') {
+          JsonFile.save({ ...JsonFile.load(owner), pnpmWorkspaceSettings: { [key]: other } }, owner);
+        } else {
+          process.env.POLICY_DIR = other;
+          JsonFile.save({ [key]: '${POLICY_DIR}' }, `${temp}/pnpm-workspace.yaml`);
+        }
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toContain(key);
+        expect(runPnpm).not.toHaveBeenCalled();
+        expect(Utilities.executeCommandAndCaptureOutputAsync).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      ['11.0.5', 'generated'],
+      ['11.29.0', 'environment'],
+      ['12.29.0', 'environment']
+    ])('refuses PNPM %s with sharedWorkspaceLockfile disabled in %s', async (version, source) => {
+      const { initializeAsync, runPnpm, temp, errors } = setup(version);
+      jest.spyOn(process, 'cwd').mockReturnValue(folder);
+      if (source === 'environment') {
+        process.env.PNPM_CONFIG_SHARED_WORKSPACE_LOCKFILE = 'false';
+      } else {
+        JsonFile.save({ sharedWorkspaceLockfile: false }, `${temp}/pnpm-workspace.yaml`);
+      }
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toContain('sharedWorkspaceLockfile');
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['11.28.6', 'lockfileDir', '.', false],
+      ['11.28.7', 'lockfileDir', '.', true],
+      ['11.29.0', 'modulesDir', 'node_modules', false],
+      ['12.29.0', 'modulesDir', 'node_modules', true],
+      ['12.29.0', 'PNPM_CONFIG_LOCKFILE_DIR', '.', false],
+      ['12.29.0', 'PNPM_CONFIG_MODULES_DIR', 'node_modules', false]
+    ] as const)('checks where PNPM %s resolves %s=%s', async (version, key, value, safe) => {
+      const { initializeAsync, runPnpm, temp, errors } = setup(version);
+      jest.spyOn(process, 'cwd').mockReturnValue(folder);
+      if (key.startsWith('PNPM_CONFIG_')) {
+        process.env[key] = value;
+      } else {
+        JsonFile.save({ [key]: value }, `${temp}/pnpm-workspace.yaml`);
+      }
+      runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(safe ? 0 : 1);
+      expect(runPnpm).toHaveBeenCalledTimes(safe ? 1 : 0);
+      if (!safe) expect(errors()).toContain(key);
     });
 
     it.each(['installed', 'configured'])(
@@ -555,6 +693,9 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['10.34.9', 'common'],
       ['10.34.9', 'subspace'],
       ['10.34.9', 'environment'],
+      ['11.0.0', 'environment'],
+      ['11.0.5', 'lowercase'],
+      ['11.0.6', 'lowercase'],
       ['11.29.0', 'global YAML'],
       ['11.29.0', 'environment']
     ])('does not run PNPM %s despite ignoreScripts from %s', async (version, source) => {
@@ -564,6 +705,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       jest.spyOn(process, 'cwd').mockReturnValue(source === 'parent project' ? `${folder}/src` : folder);
       if (source === 'environment') {
         process.env.npm_config_ignore_scripts = 'true';
+      } else if (source === 'lowercase') {
+        process.env.pnpm_config_ignore_scripts = 'true';
       } else if (source === 'dependency scripts') {
         FileSystem.writeFile(`${temp}/.npmrc`, 'ignore-dep-scripts=true\n');
       } else if (source === 'global YAML') {
@@ -644,6 +787,66 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(errors()).toBe('');
       expect(runPnpm).toHaveBeenCalledTimes(1);
     });
+
+    it.each([
+      [0, { ignoreScripts: true }, 'true'],
+      [0, { ignoreScripts: '${BLOCK_BUILDS}' }, 'false'],
+      [0, { ignoreScripts: true, dangerouslyAllowAllBuilds: '${ALLOW_ALL}' }, 'true'],
+      [7, { ignoreScripts: true }, 'true'],
+      [7, { ignoreScripts: '${BLOCK_BUILDS}' }, 'true']
+    ] as const)(
+      'reports unsaved PNPM 12 approvals after exit %s with unchanged settings %j (%s)',
+      async (exitCode, pnpmWorkspaceSettings, value) => {
+        const { initializeAsync, owner, temp, runPnpm, update, warnings, errors } = setup();
+        process.env.BLOCK_BUILDS = value;
+        process.env.ALLOW_ALL = 'false';
+        JsonFile.save({ ...JsonFile.load(owner), pnpmWorkspaceSettings }, owner);
+        const workspace = `${temp}/pnpm-workspace.yaml`;
+        JsonFile.save(pnpmWorkspaceSettings, workspace);
+        runPnpm.mockImplementationOnce(async () => {
+          JsonFile.save(
+            { ...pnpmWorkspaceSettings, allowBuilds: { allowed: true, declined: false } },
+            workspace
+          );
+          return { exitCode, signal: null };
+        });
+        jest
+          .spyOn(PnpmOptionsConfiguration.prototype, 'updateGlobalAllowBuildsAsync')
+          .mockRejectedValue(new Error('save failed'));
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(exitCode || 1);
+        const advice = exitCode ? warnings() : errors();
+        expect(advice).toContain(exitCode ? 'PNPM failed' : 'save failed');
+        expect(advice).toContain('"allowed": true');
+        expect(advice).toContain('"declined": false');
+        expect(update).not.toHaveBeenCalled();
+        expect(JsonFile.load(owner).globalAllowBuilds).toBeUndefined();
+      }
+    );
+
+    it.each(['enabled', 'disabled', 'invalid'])(
+      'keeps only denial advice when global suppression becomes %s during approval',
+      async (change) => {
+        const { initializeAsync, runPnpm, temp, warnings } = setup();
+        const globalFile = `${folder}/config/pnpm/config.yaml`;
+        JsonFile.save({ ignoreScripts: change === 'disabled' }, globalFile, { ensureFolderExists: true });
+        runPnpm.mockImplementationOnce(async () => {
+          JsonFile.save(
+            { ignoreScripts: change === 'invalid' ? 'invalid' : change === 'enabled' },
+            globalFile
+          );
+          JsonFile.save({ allowBuilds: { allowed: true, declined: false } }, `${temp}/pnpm-workspace.yaml`);
+          return { exitCode: 7, signal: null };
+        });
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(7);
+        expect(warnings()).not.toContain('"allowed": true');
+        expect(warnings()).toContain('"declined": false');
+        if (change === 'invalid') expect(warnings()).toContain('could not check');
+      }
+    );
 
     it.each([
       ['before', true],

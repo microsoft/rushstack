@@ -41,7 +41,7 @@ import {
   getOnlyBuiltDependenciesFile,
   getPnpmBuildPolicySources,
   type PnpmBuildSetting,
-  PnpmOptionsConfiguration
+  type PnpmOptionsConfiguration
 } from '../logic/pnpm/PnpmOptionsConfiguration';
 import {
   getCommonPnpmConfigFilePath,
@@ -52,9 +52,8 @@ import {
   type PnpmCatalogs
 } from '../logic/pnpm/EffectivePnpmOptions';
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
-import { checkPnpmApprovalEnvironmentAsync } from '../logic/pnpm/PnpmBuildPolicy';
+import { checkPendingBuildsAsync, checkPnpmApprovalEnvironmentAsync } from '../logic/pnpm/PnpmBuildPolicy';
 import { getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
-import { readPnpmModulesManifestAsync } from '../logic/pnpm/checkExternalVirtualStoreLayout';
 import { EnvironmentVariableNames } from '../api/EnvironmentConfiguration';
 import { initializeDotEnv } from '../logic/dotenv';
 
@@ -81,16 +80,17 @@ const APPROVAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
 ]);
 
 const APPROVAL_POLICY_OPTIONS: ReadonlySet<string> = new Set([
-  'global',
   'dir',
   'envfile',
-  'ignoreworkspace',
+  'location',
   'workspacedir',
   'workspaceprefix',
   'userconfig',
   'globalconfig',
   'lockfiledir',
+  'sharedworkspacelockfile',
   'modulesdir',
+  'settingsdir',
   'pnpmfile',
   'globalpnpmfile',
   'ignorepnpmfile',
@@ -107,40 +107,63 @@ const APPROVAL_POLICY_OPTIONS: ReadonlySet<string> = new Set([
   'ignoredepscripts'
 ]);
 
-function getApprovalOperands(args: readonly string[]): string[] {
+function getApprovalOperands(args: readonly string[]): { operands: string[]; mayPrompt: boolean } {
   const operands: string[] = [];
+  let mayPrompt: boolean = true;
   let ambiguous: boolean = false;
   for (let i: number = 0; i < args.length; i++) {
     const arg: string = args[i];
     if (/^-{2,}$/.test(arg)) {
       operands.push(...args.slice(i + 1));
+      mayPrompt &&= i + 1 === args.length;
       break;
     }
     if (!arg.startsWith('-')) {
       operands.push(arg);
+      mayPrompt &&= ambiguous || arg === 'true' || arg === 'false';
+      ambiguous = false;
       continue;
     }
     const option: string = arg.split('=', 1)[0];
-    const key: string = option
-      .replace(/^--(?:config\.)?(?:no-)?/, '')
-      .split(/[.[]/, 1)[0]
-      .replace(/[-_]/g, '')
-      .toLowerCase();
-    if (/^-[a-z]*[gC]/.test(option) || APPROVAL_POLICY_OPTIONS.has(key)) {
+    const value: string = arg.slice(option.length + 1);
+    // PNPM's JS parser expands abbreviated options and clusters of short flags with any number of
+    // leading dashes, renames prefix to dir, and can parse an attached value as another option.
+    const name: string = option.replace(/^-+(?:no-)*(?:config\.)?(?:no-)*/i, '');
+    const key: string = name.split(/[.[]/, 1)[0].replace(/[-_]/g, '').toLowerCase();
+    if (
+      /^-[^\d]/.test(value) ||
+      (/^[sdLrqhH?vflpgSDPEOCwiFy]+$/.test(name) && /[gCw]/.test(name)) ||
+      (key.length > 1 &&
+        ['prefix', 'global', 'workspaceroot', 'workspacepackages', 'ignoreworkspace'].some((flag) =>
+          flag.startsWith(key)
+        )) ||
+      APPROVAL_POLICY_OPTIONS.has(key) ||
+      APPROVAL_POLICY_OPTIONS.has(name.toLowerCase().replace(/[^a-z]/g, ''))
+    ) {
       throw new Error(
         `The "${option}" option can change the workspace or its build policy. ` +
           'Run "rush-pnpm approve-builds" without this option and use the selected subspace configuration.'
       );
     }
-    // PNPM versions disagree on whether an option-looking value consumes another token. In that
-    // case check every remaining positional argument, e.g. "--loglevel --reporter probe".
-    const takesValue: boolean = APPROVAL_OPTIONS_WITH_VALUE.has(arg);
-    ambiguous ||= arg.includes('=-') || (takesValue && !!args[i + 1]?.startsWith('-'));
-    if (takesValue && !ambiguous) {
+    // For example, PNPM 11 treats "--yes=probe" as an approval of "probe".
+    if (
+      value &&
+      value !== 'true' &&
+      value !== 'false' &&
+      !APPROVAL_OPTIONS_WITH_VALUE.has(option) &&
+      !/^-+config\./.test(option)
+    ) {
+      operands.push(value);
+    }
+    if (APPROVAL_OPTIONS_WITH_VALUE.has(arg) && !ambiguous && !args[i + 1]?.startsWith('-')) {
       i++;
+    } else {
+      // A value after an unfamiliar option or "--loglevel --reporter" may be an operand, but
+      // it might also be consumed, leaving PNPM to approve the pending list.
+      ambiguous = !arg.includes('=') && !['--yes', '-y', '--silent', '--no-color', '--stream'].includes(arg);
     }
   }
-  return operands;
+  return { operands, mayPrompt };
 }
 
 function _addDefaultRecursiveFlagIfNeeded(commandName: string, pnpmArgs: string[]): void {
@@ -454,7 +477,7 @@ export class RushPnpmCommandLineParser {
     try {
       const folder: string = this.#subspace.getSubspaceTempFolderPath();
       const snapshot: IBuildPolicySnapshot = await this.#readBuildPolicySnapshotAsync(folder);
-      const pnpmOptions: PnpmOptionsConfiguration | undefined = this.#loadPnpmOptionsForAdvice();
+      const { pnpmOptions, canReportApprovals } = await this.#loadPolicyForAdviceAsync();
       const extensionAdvice: string | undefined = getPackageExtensionsAdvice(snapshot, pnpmOptions);
       if (extensionAdvice) {
         this.#terminal.writeWarningLine(extensionAdvice);
@@ -466,7 +489,8 @@ export class RushPnpmCommandLineParser {
         this.#getBuildSettingsToUpdate(
           pnpmOptions ?? this.#getApproveBuildsPnpmOptionsOrThrow(),
           await import('semver')
-        )
+        ),
+        canReportApprovals
       );
       if (advice) {
         this.#terminal.writeWarningLine(`PNPM failed, so Rush did not save its decisions.  ${advice}`);
@@ -478,17 +502,29 @@ export class RushPnpmCommandLineParser {
     }
   }
 
-  #loadPnpmOptionsForAdvice(): PnpmOptionsConfiguration | undefined {
+  async #loadPolicyForAdviceAsync(): Promise<{
+    pnpmOptions: PnpmOptionsConfiguration | undefined;
+    canReportApprovals: boolean;
+  }> {
+    let pnpmOptions: PnpmOptionsConfiguration | undefined;
     try {
-      return PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        this.#subspace.getPnpmConfigFilePath(),
-        this.#subspace.getSubspaceTempFolderPath()
+      const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        this.#rushConfiguration.rushJsonFile
       );
+      const subspace: Subspace = current.getSubspace(this.#subspace.subspaceName);
+      pnpmOptions = subspace.getPnpmOptions();
+      if (!pnpmOptions) throw new Error(`${subspace.getPnpmConfigFilePath()} does not exist.`);
+      const ignoreScripts: boolean = await checkPnpmApprovalEnvironmentAsync(
+        current,
+        subspace,
+        this.#terminal
+      );
+      return { pnpmOptions, canReportApprovals: ignoreScripts === this.#approvalIgnoreScripts };
     } catch (error) {
       this.#terminal.writeWarningLine(
         `Rush could not check the current build policy: ${(error as Error).message}`
       );
-      return undefined;
+      return { pnpmOptions, canReportApprovals: false };
     }
   }
 
@@ -658,11 +694,6 @@ export class RushPnpmCommandLineParser {
         case 'approve-builds': {
           this.#checkApprovalInputs('before PNPM could start');
           const semver: typeof import('semver') = await import('semver');
-          /**
-           * The "approve-builds" command was introduced in PNPM version 10.1.0
-           * to approve packages for running build scripts when onlyBuiltDependencies is used.
-           * In PNPM 11.0.0, it was updated to use allowBuilds in pnpm-workspace.yaml.
-           */
           if (semver.lt(this.#rushConfiguration.packageManagerToolVersion, '10.1.0')) {
             this.#terminal.writeErrorLine(
               PrintUtilities.wrapWords(
@@ -686,52 +717,36 @@ export class RushPnpmCommandLineParser {
             throw new AlreadyReportedError();
           }
           // Reject before PNPM runs, because it would run the approved build scripts without Rush recording them
-          const approveBuildsPnpmOptions: PnpmOptionsConfiguration =
-            this.#getApproveBuildsPnpmOptionsOrThrow();
+          const pnpmOptions: PnpmOptionsConfiguration = this.#getApproveBuildsPnpmOptionsOrThrow();
           // PNPM 12.11 and newer record the decisions in "permissions" if pnpm-workspace.yaml has that setting, and
           // its rules take precedence over "allowBuilds", so Rush could neither find nor apply what it saves
           if (
             semver.gte(this.#rushConfiguration.packageManagerToolVersion, '12.11.0') &&
-            approveBuildsPnpmOptions.pnpmWorkspaceSettings &&
-            Object.prototype.hasOwnProperty.call(
-              approveBuildsPnpmOptions.pnpmWorkspaceSettings,
-              'permissions'
-            )
+            pnpmOptions.pnpmWorkspaceSettings &&
+            Object.hasOwn(pnpmOptions.pnpmWorkspaceSettings, 'permissions')
           ) {
             throw new Error(
               `The "rush-pnpm approve-builds" command cannot save the decisions of PNPM because "permissions" ` +
-                `is set in "pnpmWorkspaceSettings" in ${approveBuildsPnpmOptions.jsonFilename ?? pnpmOptionsJsonFilename}, ` +
+                `is set in "pnpmWorkspaceSettings" in ${pnpmOptions.jsonFilename ?? pnpmOptionsJsonFilename}, ` +
                 'where PNPM would record them instead of "allowBuilds".  Edit the build rules in "permissions" ' +
                 'yourself, or migrate the rules to "globalAllowBuilds", remove "permissions" and run "rush update".'
             );
           }
-          const settings: PnpmBuildSetting[] = this.#getBuildSettingsToUpdate(
-            approveBuildsPnpmOptions,
-            semver
-          );
+          const settings: PnpmBuildSetting[] = this.#getBuildSettingsToUpdate(pnpmOptions, semver);
           this.#throwIfSharedBuildConfig(settings, this.#rushConfiguration);
-          await approveBuildsPnpmOptions._checkCanSaveAsync();
+          await pnpmOptions._checkCanSaveAsync();
+          const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
           if (settings.includes('globalAllowBuilds')) {
-            if (
-              approveBuildsPnpmOptions.globalOnlyBuiltDependencies ||
-              approveBuildsPnpmOptions.globalNeverBuiltDependencies
-            ) {
+            if (globalOnlyBuiltDependencies || globalNeverBuiltDependencies) {
               // The legacy lists become "globalAllowBuilds" entries, which fails if another file defines them
-              await approveBuildsPnpmOptions._checkGlobalAllowBuildsUpdateAsync(
-                getEffectiveAllowBuilds(approveBuildsPnpmOptions)
-              );
+              await pnpmOptions._checkGlobalAllowBuildsUpdateAsync(getEffectiveAllowBuilds(pnpmOptions));
             }
           } else {
             // PNPM 10 with the legacy lists: the approvals are added to "globalOnlyBuiltDependencies"
-            if (
-              approveBuildsPnpmOptions.globalNeverBuiltDependencies &&
-              !approveBuildsPnpmOptions.globalOnlyBuiltDependencies
-            ) {
+            if (globalNeverBuiltDependencies && !globalOnlyBuiltDependencies) {
               throw new Error(getNeverBuiltDependenciesConflictMessage());
             }
-            await approveBuildsPnpmOptions._checkGlobalOnlyBuiltDependenciesUpdateAsync(
-              approveBuildsPnpmOptions.globalOnlyBuiltDependencies ?? []
-            );
+            await pnpmOptions._checkGlobalOnlyBuiltDependenciesUpdateAsync(globalOnlyBuiltDependencies ?? []);
           }
           break;
         }
@@ -837,9 +852,9 @@ export class RushPnpmCommandLineParser {
         pnpmEnvironmentMap.set(npmName, value);
       }
     }
-    // PNPM 11.0.0-5 enumerates only lowercase names. Its frozen rebuild needs the same store and peer settings.
+    // PNPM 11.0.0-5 enumerates only lowercase names.
     if (isPnpm11OrNewer && (await import('semver')).lt(version, '11.0.6')) {
-      for (const setting of ['AUTO_INSTALL_PEERS', 'STORE_DIR', 'CACHE_DIR', 'STATE_DIR']) {
+      for (const setting of ['AUTO_INSTALL_PEERS', 'STORE_DIR', 'CACHE_DIR', 'STATE_DIR', 'IGNORE_SCRIPTS']) {
         const key: string = `PNPM_CONFIG_${setting}`;
         const value: string | undefined = pnpmEnvironmentMap.get(key);
         if (value !== undefined) {
@@ -1310,11 +1325,12 @@ export class RushPnpmCommandLineParser {
       );
     } catch (error) {
       // A conflict can stop the whole batch before the first save. Report the other decisions too.
-      const current: PnpmOptionsConfiguration | undefined = this.#loadPnpmOptionsForAdvice();
+      const { pnpmOptions: current, canReportApprovals } = await this.#loadPolicyForAdviceAsync();
       const advice: string = getUnsavedDecisionsAdvice(
         decisions,
         current,
-        current ? this.#getBuildSettingsToUpdate(current, semver) : settings
+        current ? this.#getBuildSettingsToUpdate(current, semver) : settings,
+        canReportApprovals
       );
       throw new Error(
         [(error as Error).message, advice, getPackageExtensionsAdvice(snapshot, current)]
@@ -1327,7 +1343,7 @@ export class RushPnpmCommandLineParser {
     if (snapshot.projectScopedOptionalPeers || Object.keys(snapshot.packageExtensions).length > 0) {
       const extensionAdvice: string | undefined = getPackageExtensionsAdvice(
         snapshot,
-        this.#loadPnpmOptionsForAdvice()
+        (await this.#loadPolicyForAdviceAsync()).pnpmOptions
       );
       if (extensionAdvice) {
         throw new Error(
@@ -1595,14 +1611,14 @@ export class RushPnpmCommandLineParser {
   }
 
   async #checkApprovalSelectorsAsync(denials: readonly string[]): Promise<void> {
-    const operands: string[] = getApprovalOperands(this.#pnpmArgs.slice(1));
+    const { operands, mayPrompt } = getApprovalOperands(this.#pnpmArgs.slice(1));
     if (!denials.length) return;
-    const overlap = (selector: string): string | undefined =>
-      denials.find((denial) => InstallHelpers.doBuildSelectorsOverlap(selector, denial));
     // Explicit approvals bypass PNPM's filtering of packages that were already denied.
     for (const selector of operands) {
       if (selector.startsWith('!')) continue;
-      const denied: string | undefined = overlap(selector);
+      const denied: string | undefined = denials.find((entry) =>
+        InstallHelpers.doBuildSelectorsOverlap(selector, entry)
+      );
       if (denied !== undefined) {
         throw new Error(
           `Cannot approve "${selector}" because pnpm-config.json denies "${denied}". ` +
@@ -1610,23 +1626,10 @@ export class RushPnpmCommandLineParser {
         );
       }
     }
-    // An old install can still offer a denied package for interactive approval or --all.
     // PNPM 10 ignores named arguments and always uses the pending list.
-    if (!operands.length || this.#rushConfiguration.packageManagerToolVersion.startsWith('10.')) {
-      const modulesFolder: string = path.join(
-        this.#subspace.getSubspaceTempFolderPath(),
-        RushConstants.nodeModulesFolderName
-      );
-      const { ignoredBuilds = [] } = (await readPnpmModulesManifestAsync(modulesFolder)) ?? {};
-      for (const pending of ignoredBuilds) {
-        const denied: string | undefined = overlap(pending);
-        if (denied !== undefined) {
-          throw new Error(
-            `PNPM still lists "${pending}" for approval but pnpm-config.json denies "${denied}". ` +
-              'Run "rush install --purge" to refresh the pending builds or edit the decisions manually.'
-          );
-        }
-      }
+    const version: string = this.#rushConfiguration.packageManagerToolVersion;
+    if (mayPrompt || version.startsWith('10.')) {
+      await checkPendingBuildsAsync(version, this.#subspace.getSubspaceTempFolderPath(), denials);
     }
   }
 
@@ -1881,7 +1884,8 @@ function getNeverBuiltDependenciesConflictMessage(): string {
 function getUnsavedDecisionsAdvice(
   { approved, denied }: IBuildDecisions,
   pnpmOptions: PnpmOptionsConfiguration | undefined,
-  settings: readonly PnpmBuildSetting[]
+  settings: readonly PnpmBuildSetting[],
+  canReportApprovals: boolean
 ): string {
   // The current policy may have changed while PNPM was prompting. Never advise overriding a denial.
   const current: Record<string, boolean> | undefined = pnpmOptions && getEffectiveAllowBuilds(pnpmOptions);
@@ -1897,8 +1901,7 @@ function getUnsavedDecisionsAdvice(
   const approvals: string[] =
     pnpmOptions &&
     !hasPermissions &&
-    !pnpmOptions.pnpmWorkspaceSettings?.ignoreScripts &&
-    !pnpmOptions.pnpmWorkspaceSettings?.dangerouslyAllowAllBuilds &&
+    canReportApprovals &&
     getOnlyBuiltDependenciesFile(pnpmOptions) === undefined
       ? approved.filter(
           (name) =>

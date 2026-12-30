@@ -1420,6 +1420,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       'configDependencies',
       'ignorePnpmfile',
       'lockfileDir',
+      'sharedWorkspaceLockfile',
+      'modulesDir',
+      'settingsDir',
+      'workspaceDir',
       'include'
     ]) {
       if (

@@ -813,9 +813,8 @@ function _createEnvironmentForRushCommand(options: ICreateEnvironmentForRushComm
   }
 
   for (const key of Object.getOwnPropertyNames(options.initialEnvironment)) {
-    // URL-scoped PNPM configuration embeds a registry path in the variable name. Preserve its
-    // casing because registry paths may be case-sensitive even on Windows.
-    const preserveKeyCasing: boolean = /^pnpm_config_\/\//i.test(key);
+    // Registry URL paths are case sensitive, and PNPM 11.0.0-5 enumerates only lowercase settings.
+    const preserveKeyCasing: boolean = /^pnpm_config_\/\//i.test(key) || key === 'pnpm_config_ignore_scripts';
     const normalizedKey: string = IS_WINDOWS && !preserveKeyCasing ? key.toUpperCase() : key;
 
     // If Rush itself was invoked inside a lifecycle script, this may be set and would interfere

@@ -191,11 +191,15 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     async (version) => {
       process.env.npm_config_auto_install_peers = 'true';
       process.env.npm_config_store_dir = '/ignored';
+      process.env.npm_config_ignore_scripts = 'false';
       const { environment } = await executeAsync(version, {
-        PNPM_CONFIG_AUTO_INSTALL_PEERS: { value: 'true', override: true }
+        PNPM_CONFIG_AUTO_INSTALL_PEERS: { value: 'true', override: true },
+        PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'true', override: true }
       });
       const spelling = (key: string): string => (version === '11.0.6' ? key : key.toLowerCase());
       expect(environment?.[spelling('PNPM_CONFIG_AUTO_INSTALL_PEERS')]).toBe('false');
+      expect(environment?.[spelling('PNPM_CONFIG_IGNORE_SCRIPTS')]).toBe('true');
+      expect(environment?.npm_config_ignore_scripts).toBe('true');
       for (const setting of ['STORE_DIR', 'CACHE_DIR', 'STATE_DIR']) {
         expect(environment?.[spelling(`PNPM_CONFIG_${setting}`)]).toBe(storePath);
       }

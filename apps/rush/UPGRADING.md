@@ -34,18 +34,25 @@ the new field.
    previous incremental results even if the policy is unchanged, since PNPM can rebuild pending packages.
    Run `rush update` after changing approvals, denials or `pnpmWorkspaceSettings.ignoreScripts`.
    Naming a package in `approve-builds` cannot override an existing denial, even for a specific
-   version or local tarball. If PNPM still lists a denied package as pending, run `rush install --purge`.
+   version or local tarball. If the prompt or `--all` groups a pending version with a denied version
+   under one package name, edit the per-version entries in `globalAllowBuilds` manually. For stale
+   pending builds, run `rush install --purge`.
    Rush checks for stale decisions, including PNPM 10 lists in `package.json` that workspace settings
    override, before PNPM can rebuild a previously approved package without prompting.
    On PNPM 10 and 11, edit approvals manually when `ignoreScripts` is in effect, including via the
    environment or PNPM 10's `.npmrc`. The approval command can run scripts despite that setting.
    On PNPM 10, move build rules from `unsupportedPackageJsonSettings.pnpm` and active
    `only-built-dependencies[]` grants from `.npmrc` to the dedicated fields in `pnpm-config.json`.
-   Remove any `lockfile-dir` or `lockfileDir` setting that redirects approvals to another workspace.
+   Keep the approval command in the selected workspace: omit `--dir`, `--prefix` and their aliases.
+   Keep `sharedWorkspaceLockfile` enabled and remove settings that redirect pending builds or
+   saved decisions, such as `lockfileDir`, `modulesDir` or PNPM 11's `settingsDir`.
    On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
    `npm_config_allow_builds` alias: they replace the workspace policy, even during a regular install.
-   Keep build settings and hooks out of `include` when using `approve-builds`. If a PNPM plugin
-   or custom pnpmfile can change settings through `updateConfig`, edit the decisions manually
+   PNPM 12.15+ installs honor `ignoreScripts: true` in local YAML includes even if the environment
+   sets it to `false`. Remove that override if the setting comes from a config dependency that Rush
+   cannot read before installing. Keep build settings and hooks out of `include` when using
+   `approve-builds`. If a PNPM plugin or custom pnpmfile can change settings through
+   `updateConfig`, edit the decisions manually
    and run `rush update`. Rush's generated pnpmfile shims do not expose `updateConfig`.
    On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules to
    `globalAllowBuilds`, remove `permissions` and run
@@ -69,8 +76,10 @@ the new field.
    `globalNeverBuiltDependencies` without `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy
    list that a file it `extends` defines (even one that is not a list) would become visible again. If
    PNPM fails after recording decisions or Rush cannot merge or save the answers, Rush lists the decisions
-   still to record and where to put them. Add them manually to the subspace's own file; running the
-   command again may not ask about the same packages. An `inheritanceType`
+   still to record and where to put them. On PNPM 12 this includes approvals recorded with scripts
+   disabled. Rush withholds approvals if script suppression changed or it cannot verify the current
+   policy. Add the reported decisions manually to the subspace's own file; running the command
+   again may not ask about the same packages. An `inheritanceType`
    that you set on these settings is honored (`replace` is kept, `merge` keeps the entries and `null`
    masks that the file has). A list, map or `pnpmWorkspaceSettings` that the file hides with `null`,
    including `ignoredBuiltDependencies` hidden inside merged `pnpmWorkspaceSettings`, is written with
