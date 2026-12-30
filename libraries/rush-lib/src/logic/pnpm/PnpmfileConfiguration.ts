@@ -87,7 +87,7 @@ export class PnpmfileConfiguration {
    * Transform a package.json file using the pnpmfile.js hook.
    * @returns the transformed object, or the original input if pnpmfile.js was not found.
    */
-  public transform(packageJson: IPackageJson): IPackageJson {
+  public transform(packageJson: IPackageJson): IPackageJson | Promise<IPackageJson> {
     if (!pnpmfile.hooks?.readPackage || !this.#context) {
       return packageJson;
     } else {

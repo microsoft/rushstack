@@ -534,8 +534,6 @@ export function getPnpmLinkTarget(
 }
 
 export type TransformPnpmProject = (project: RushConfigurationProject) => Promise<PackageJsonEditor>;
-// PNPM awaits each readPackage hook, so a hook can be async.
-type ReadPackageResult = IPackageJson | Promise<IPackageJson> | undefined;
 
 /** Apply the workspace's pnpmfiles once per project, before selecting overrides or comparing importers. */
 export async function createPnpmProjectTransformerAsync(
@@ -566,13 +564,13 @@ export async function createPnpmProjectTransformerAsync(
 
   return async (project) => {
     const packageJson: IPackageJson = project.packageJsonEditor.saveToObject();
-    const globalResult: ReadPackageResult = subspacePnpmfile?.hooks?.readPackage?.(packageJson, {
+    const globalResult: IPackageJson | undefined = await subspacePnpmfile?.hooks?.readPackage?.(packageJson, {
       // eslint-disable-next-line no-console
       log: (message) => console.log(message)
     });
-    const transformed: IPackageJson = (await globalResult) ?? packageJson;
-    const result: ReadPackageResult = pnpmfile.transform(transformed);
-    return PackageJsonEditor.fromObject((await result) ?? transformed, project.packageJsonEditor.filePath);
+    const transformed: IPackageJson = globalResult ?? packageJson;
+    const result: IPackageJson = await pnpmfile.transform(transformed);
+    return PackageJsonEditor.fromObject(result ?? transformed, project.packageJsonEditor.filePath);
   };
 }
 
@@ -1369,13 +1367,17 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         project.rushConfiguration,
         subspace
       );
-      this.#transformProject ??= await createPnpmProjectTransformerAsync(
-        project.rushConfiguration,
-        subspace,
-        variant,
-        settings.ignorePnpmfile
-      );
-      editor = await this.#transformProject(project);
+      if (settings.ignorePnpmfile) {
+        editor = project.packageJsonEditor;
+      } else {
+        this.#transformProject ??= await createPnpmProjectTransformerAsync(
+          project.rushConfiguration,
+          subspace,
+          variant,
+          false
+        );
+        editor = await this.#transformProject(project);
+      }
       autoInstallPeers = this.getEffectiveAutoInstallPeers(settings.autoInstallPeers);
     }
 

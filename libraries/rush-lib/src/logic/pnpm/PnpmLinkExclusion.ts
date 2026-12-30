@@ -67,29 +67,25 @@ export async function getPnpmLinkExclusionAsync(
       const globalFile: string = path.join(configDir, 'config.yaml');
       if (await FileSystem.existsAsync(globalFile)) {
         globalSettings = await readYamlAsync(globalFile);
-        value = getYamlSetting(globalSettings, version, env);
+        value = getYamlSetting(globalSettings, version, env, settingName);
       }
     }
   }
 
   // Rush sorts top-level workspace keys before PNPM expands them. The last spelling wins.
-  const local: unknown = getYamlSetting(workspace, version, env, true);
+  const local: unknown = getYamlSetting(workspace, version, env, settingName, true);
   if (local !== undefined) {
     value = local;
   }
-  let unknown: boolean = false;
-  let hooks: boolean = false;
-  if (workspace.include && semver.gte(version, '12.15.0')) {
-    const included: IIncludedSetting = await readIncludedSettingAsync(
-      workspace,
-      workingDirectory,
-      version,
-      env
-    );
-    ({ unknown, hooks } = included);
-    if (included.value !== undefined) {
-      value = included.value;
-    }
+  const included: IIncludedSetting = await readIncludedSettingAsync(
+    workspace,
+    workingDirectory,
+    version,
+    env,
+    settingName
+  );
+  if (included.value !== undefined) {
+    value = included.value;
   }
   const override: boolean | undefined = getEnvironmentOverride(
     version,
@@ -97,16 +93,16 @@ export async function getPnpmLinkExclusionAsync(
   );
   if (override !== undefined) {
     value = override;
-    unknown = false;
   }
   if (value === undefined && npmrcText !== undefined) {
     value = false;
   }
   // Read everything first, so that invalid configuration is still reported.
   if (
-    unknown ||
+    (included.unknown && override === undefined) ||
     (semver.gte(version, '10.8.0') &&
-      (hooks || hasConfigHooks(rushConfiguration, workspace, npmrc, globalSettings, workingDirectory, env)))
+      (included.hooks ||
+        hasConfigHooks(rushConfiguration, workspace, npmrc, globalSettings, workingDirectory, env)))
   ) {
     return undefined;
   }
@@ -144,9 +140,19 @@ export async function getPnpmInstallSettingsAsync(
     npmrc = await readNpmrcAsync(npmrcText, env, version, cwd, home, configDir, terminal);
   }
 
+  const local: unknown = getYamlSetting(workspace, version, env, 'ignorePnpmfile', true);
+  const included: IIncludedSetting = await readIncludedSettingAsync(
+    workspace,
+    workingDirectory,
+    version,
+    env,
+    'ignorePnpmfile'
+  );
+  // InstallHelpers normalizes pnpm_config_* and npm_config_* to PNPM_CONFIG_* even on POSIX.
   const ignorePnpmfile: unknown =
     getEnvironmentOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE) ??
-    workspace.ignorePnpmfile ??
+    included.value ??
+    local ??
     npmrc['ignore-pnpmfile'];
 
   let autoInstallPeers: boolean | undefined = rushConfiguration.pnpmOptions.autoInstallPeers;
@@ -168,7 +174,8 @@ export async function getPnpmInstallSettingsAsync(
       autoInstallPeers = fromNpmrc;
     }
   }
-  return { autoInstallPeers, ignorePnpmfile: ignorePnpmfile === true };
+  // JS PNPM tests truthiness (even an interpolated "false"); PNPM 12 parses YAML booleans.
+  return { autoInstallPeers, ignorePnpmfile: !!ignorePnpmfile };
 }
 
 function getPnpmEnvironment(
@@ -422,14 +429,15 @@ function getYamlSetting(
   settings: Settings,
   version: string,
   env: NodeJS.ProcessEnv,
+  name: string,
   sortKeys: boolean = false
 ): unknown {
   const rust: boolean = semver.major(version) >= 12;
-  let value: unknown = settings[settingName];
+  let value: unknown = settings[name];
   if (!rust && semver.gte(version, '10.7.0')) {
     const keys: string[] = Object.keys(settings);
     for (const key of sortKeys ? keys.sort() : keys) {
-      if (expandSetting(key, env) === settingName) {
+      if (expandSetting(key, env) === name) {
         value = settings[key];
       }
     }
@@ -444,7 +452,7 @@ function getYamlSetting(
     return value ?? undefined;
   }
   if (value !== 'true' && value !== 'false') {
-    throw new Error(`PNPM requires a boolean for "pnpmWorkspaceSettings.${settingName}".`);
+    throw new Error(`PNPM requires a boolean for "pnpmWorkspaceSettings.${name}".`);
   }
   return value === 'true';
 }
@@ -453,26 +461,30 @@ async function readIncludedSettingAsync(
   workspace: Settings,
   cwd: string,
   version: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  name: typeof settingName | 'ignorePnpmfile'
 ): Promise<IIncludedSetting> {
+  const result: IIncludedSetting = { unknown: false, hooks: false };
+  if (!workspace.include || semver.lt(version, '12.15.0')) {
+    return result;
+  }
   if (!isMapping(workspace.include)) {
     throw new Error('Expected a mapping for "include" in pnpm-workspace.yaml.');
   }
-  const result: IIncludedSetting = { unknown: false, hooks: false };
   let claimed: boolean = false;
   let workspaceFolder: string | undefined;
   const claim = (): void => {
-    if (claimed || Object.hasOwn(workspace, settingName)) {
-      throw new Error(`Multiple sources own "${settingName}" in pnpm-workspace.yaml.`);
+    if (claimed || Object.hasOwn(workspace, name)) {
+      throw new Error(`Multiple sources own "${name}" in pnpm-workspace.yaml.`);
     }
     claimed = true;
   };
   for (const [source, keys] of Object.entries(workspace.include)) {
     const all: boolean = keys === '*';
     const names: unknown[] = Array.isArray(keys) ? keys : [];
-    const owns: boolean = all || names.includes(settingName);
+    const owns: boolean = all || names.includes(name);
     const pnpmfiles: boolean =
-      all || names.some((name) => typeof name === 'string' && isPnpmfileSetting(name));
+      name === settingName && (all || names.some((key) => typeof key === 'string' && isPnpmfileSetting(key)));
     if (!owns && !pnpmfiles) {
       continue;
     }
@@ -486,9 +498,9 @@ async function readIncludedSettingAsync(
       ) {
         result.hooks = true;
       }
-      if (owns && (!all || Object.hasOwn(settings, settingName))) {
+      if (owns && (!all || Object.hasOwn(settings, name))) {
         claim();
-        result.value = getYamlSetting(settings, version, env);
+        result.value = getYamlSetting(settings, version, env, name);
       }
     } else if (
       PackageName.isValidName(source) &&
@@ -504,7 +516,7 @@ async function readIncludedSettingAsync(
         result.unknown = true;
       }
     } else if (owns) {
-      throw new Error(`Invalid PNPM configuration source for "${settingName}".`);
+      throw new Error(`Invalid PNPM configuration source for "${name}".`);
     }
   }
   return result;

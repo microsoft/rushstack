@@ -3,13 +3,7 @@
 
 import * as path from 'node:path';
 
-import {
-  AlreadyReportedError,
-  FileSystem,
-  type IPackageJson,
-  JsonFile,
-  Path
-} from '@rushstack/node-core-library';
+import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
@@ -150,6 +144,7 @@ describe(WorkspaceInstallManager.name, () => {
       for (const name of ['ignore_pnpmfile', 'auto_install_peers']) {
         for (const prefix of ['npm_config_', 'NPM_CONFIG_', 'pnpm_config_', 'PNPM_CONFIG_']) {
           delete process.env[prefix + name];
+          delete process.env[prefix + name.toUpperCase()];
         }
       }
       delete process.env.npm_config_globalconfig;
@@ -1395,6 +1390,21 @@ importers:
       await expectLinkExclusionAsync(config, false);
     });
 
+    async function expectIgnoredPnpmfileAsync(
+      config: RushConfiguration,
+      ignored: boolean,
+      npmrcText?: string
+    ): Promise<void> {
+      const initialize = jest.spyOn(PnpmfileConfiguration, 'initializeAsync');
+      jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation((pkg) => ({
+        ...pkg,
+        dependencies: { ...pkg.dependencies, ...(pkg.name === 'a' && { alias: 'link:../b' }) }
+      }));
+      await expectProjectLinkGuardAsync(config, !ignored, npmrcText);
+      // An ignored pnpmfile might require a config dependency that is not installed yet.
+      expect(initialize).toHaveBeenCalledTimes(ignored ? 0 : 1);
+    }
+
     it.each([
       ['9.15.9', 'ignore-pnpmfile=true', undefined, true],
       ['10.27.0', 'ignore-pnpmfile=', undefined, true],
@@ -1411,26 +1421,85 @@ importers:
         if (environment !== undefined) {
           process.env.PNPM_CONFIG_IGNORE_PNPMFILE = environment;
         }
-        const initialize = jest.spyOn(PnpmfileConfiguration, 'initializeAsync');
-        jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation((pkg) => ({
-          ...pkg,
-          dependencies: { ...pkg.dependencies, ...(pkg.name === 'a' && { alias: 'link:../b' }) }
-        }));
-        await expectProjectLinkGuardAsync(config, !ignored, npmrcText);
-        // An ignored pnpmfile might require a config dependency that is not installed yet.
-        expect(initialize).toHaveBeenCalledTimes(ignored ? 0 : 1);
+        await expectIgnoredPnpmfileAsync(config, ignored, npmrcText);
       }
     );
 
+    it.each([
+      ['12.14.0', ['ignorePnpmfile'], true, undefined, false],
+      ['12.15.0', ['ignorePnpmfile'], true, undefined, true],
+      ['12.24.0', '*', true, undefined, true],
+      ['12.24.0', '*', false, undefined, false],
+      ['12.24.0', ['ignorePnpmfile'], false, 'true', true],
+      ['12.24.0', '*', true, 'false', false]
+    ] as const)(
+      'honors PNPM %s include %j with ignorePnpmfile=%s and pnpm_config_ignore_pnpmfile=%s',
+      async (pnpmVersion, keys, included, environment, ignored) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { include: { './shared.yaml': keys } }
+        });
+        await FileSystem.writeFileAsync(
+          `${config.defaultSubspace.getSubspaceTempFolderPath()}/shared.yaml`,
+          `ignorePnpmfile: ${included}`
+        );
+        if (environment !== undefined) {
+          process.env.pnpm_config_ignore_pnpmfile = environment;
+        }
+        await expectIgnoredPnpmfileAsync(config, ignored);
+      }
+    );
+
+    it.each([
+      ['10.27.0', 'false', true],
+      ['11.29.0', 'false', true],
+      ['12.29.0', 'false', false],
+      ['12.29.0', 'true', true]
+    ] as const)(
+      'expands PNPM %s workspace ignorePnpmfile with IGNORE_FILE=%s',
+      async (pnpmVersion, value, ignored) => {
+        process.env.IGNORE_FILE = value;
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { ignorePnpmfile: '${IGNORE_FILE}' }
+        });
+        await expectIgnoredPnpmfileAsync(config, ignored);
+      }
+    );
+
+    it('does not cache ignorePnpmfile across standalone comparisons of the same lockfile', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        workspaceSettings: { include: { './shared.yaml': ['ignorePnpmfile'] } }
+      });
+      const project = config.getProjectByName('b')!;
+      const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/shared.yaml`;
+      const lockfile = PnpmShrinkwrapFile.loadFromString(
+        JSON.stringify({
+          lockfileVersion: '9.0',
+          importers: { '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } } }
+        }),
+        { subspaceHasNoProjects: false }
+      );
+      jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation((pkg) => ({
+        ...pkg,
+        dependencies: { foo: '2.0.0' }
+      }));
+      for (const ignored of [true, false, true]) {
+        await FileSystem.writeFileAsync(file, `ignorePnpmfile: ${ignored}`);
+        await expect(
+          lockfile.isWorkspaceProjectModifiedAsync(project, config.defaultSubspace, undefined)
+        ).resolves.toBe(!ignored);
+      }
+      expect(configQuery).not.toHaveBeenCalled();
+    });
+
     it.each([false, true])('awaits an async pnpmfile that adds a link=%s', async (addsLink) => {
       const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
-      jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation(
-        (pkg) =>
-          Promise.resolve({
-            ...pkg,
-            dependencies: { ...pkg.dependencies, ...(addsLink && pkg.name === 'a' && { alias: 'link:../b' }) }
-          }) as unknown as IPackageJson
-      );
+      jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation(async (pkg) => ({
+        ...pkg,
+        dependencies: { ...pkg.dependencies, ...(addsLink && pkg.name === 'a' && { alias: 'link:../b' }) }
+      }));
       if (addsLink) {
         await expectProjectLinkGuardAsync(config, true);
       } else {

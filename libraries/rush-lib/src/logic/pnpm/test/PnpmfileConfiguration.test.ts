@@ -39,11 +39,15 @@ describe(PnpmfileConfiguration.name, () => {
     expect(shimJson.allPreferredVersions).toHaveProperty('find-up', '5.0.0');
   });
 
-  it.each([false, true])('refines preferred versions after a user hook (async=%s)', async (isAsync) => {
-    const userPnpmfilePath: string = `${__dirname}/temp/PnpmfileShim/${isAsync ? 'async' : 'sync'}.cjs`;
+  it.each([
+    ['sync', '{ ...pkg }'],
+    ['async', 'Promise.resolve({ ...pkg })'],
+    ['thenable', '{ then(resolve) { resolve({ ...pkg }); } }']
+  ])('refines preferred versions after a %s user hook', async (kind, expression) => {
+    const userPnpmfilePath: string = `${__dirname}/temp/PnpmfileShim/${kind}.cjs`;
     await FileSystem.writeFileAsync(
       userPnpmfilePath,
-      `module.exports = { hooks: { ${isAsync ? 'async ' : ''}readPackage(pkg) { return { ...pkg }; } } };`,
+      `module.exports = { hooks: { readPackage(pkg) { return ${expression}; } } };`,
       { ensureFolderExists: true }
     );
     pnpmfileShim.reset();
@@ -58,7 +62,7 @@ describe(PnpmfileConfiguration.name, () => {
       { name: 'app', version: '1.0.0', dependencies: { ms: '^2.0.0' } },
       { log: () => {}, pnpmfileShimSettings }
     );
-    expect(result instanceof Promise).toBe(isAsync);
+    expect(result instanceof Promise).toBe(kind !== 'sync');
     expect((await result).dependencies).toEqual({ ms: '2.1.2' });
   });
 
@@ -95,7 +99,7 @@ describe(PnpmfileConfiguration.name, () => {
         undefined
       );
 
-      const transformed: IPackageJson = pnpmfileConfiguration.transform({
+      const transformed: IPackageJson = await pnpmfileConfiguration.transform({
         name: 'some-external-package',
         version: '1.0.0',
         dependencies: {
