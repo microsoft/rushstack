@@ -26,7 +26,6 @@ import {
   type IPnpmNativePackageSnapshot
 } from './PnpmLockfileEditor';
 import { PnpmShrinkwrapFile, parsePnpm9DependencyKey, parsePnpmDependencyKey } from './PnpmShrinkwrapFile';
-import { PnpmYamlUtilities } from './PnpmYamlUtilities';
 
 const DEPENDENCY_FIELDS: readonly ['dependencies', 'devDependencies', 'optionalDependencies'] = [
   'dependencies',
@@ -132,7 +131,7 @@ export class PnpmVersionBumpReconciler {
           );
         }
       }
-      const native: IPnpmNativeLockfile = (await PnpmYamlUtilities.createAsync()).parse(
+      const native: IPnpmNativeLockfile = (await PnpmLockfileEditor.loadYamlAsync()).parse(
         lockfileContents
       ) as IPnpmNativeLockfile;
       const majorVersion: number = Math.floor(Number(native.lockfileVersion));
