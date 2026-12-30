@@ -1,6 +1,6 @@
 {
   "name": "@rushstack/heft-json-schema-typings-plugin",
-  "version": "1.2.37",
+  "version": "1.2.38",
   "description": "A Heft plugin for generating TypeScript typings from JSON schema files.",
   "repository": {
     "type": "git",
@@ -20,7 +20,7 @@
     "_phase:test": "heft run --only test -- --clean"
   },
   "peerDependencies": {
-    "@rushstack/heft": "1.4.3"
+    "@rushstack/heft": "1.4.4"
   },
   "dependencies": {
     "@rushstack/node-core-library": "workspace:*",

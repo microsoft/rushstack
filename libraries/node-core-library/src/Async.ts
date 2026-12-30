@@ -361,6 +361,8 @@ async function _forEachWeightedAsync<TReturn, TEntry extends { weight: number; e
     const concurrency: number =
       options?.concurrency && options.concurrency > 0 ? options.concurrency : Infinity;
     let concurrentUnitsInProgress: number = 0;
+    // Tracked separately from the units, because an operation with a weight of 0 doesn't take up any units
+    let operationsInProgress: number = 0;
 
     const iterator: Iterator<TEntry> | AsyncIterator<TEntry> = (iterable as AsyncIterable<TEntry>)[
       Symbol.asyncIterator
@@ -409,11 +411,13 @@ async function _forEachWeightedAsync<TReturn, TEntry extends { weight: number; e
           // eslint-disable-next-line require-atomic-updates
           nextIterator = undefined;
           concurrentUnitsInProgress += weight;
+          operationsInProgress++;
 
           Promise.resolve(callback(currentIteratorValue.element, arrayIndex++))
             .then(async () => {
               // Remove the operation completely from the in progress units.
               concurrentUnitsInProgress -= weight;
+              operationsInProgress--;
               await onOperationCompletionAsync();
             })
             .catch((error) => {
@@ -433,7 +437,7 @@ async function _forEachWeightedAsync<TReturn, TEntry extends { weight: number; e
 
     async function onOperationCompletionAsync(): Promise<void> {
       if (!promiseHasResolvedOrRejected) {
-        if (concurrentUnitsInProgress === 0 && iteratorIsComplete) {
+        if (concurrentUnitsInProgress === 0 && operationsInProgress === 0 && iteratorIsComplete) {
           promiseHasResolvedOrRejected = true;
           resolve();
         } else if (!iteratorIsComplete) {

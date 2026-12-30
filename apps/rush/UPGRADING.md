@@ -1,5 +1,10 @@
 # Upgrade notes for @microsoft/rush
 
+### Rush 5.184.0
+
+The public `RepoStateFile.refreshState()` function has been made asynchronous in this release
+and renamed to `RepoStateFile.refreshStateAsync()`. Callers must now await its result.
+
 ### Moving a workspace to PNPM 12
 
 Upgrade `rushVersion` in `rush.json` and any project dependencies on `@microsoft/rush-lib` that

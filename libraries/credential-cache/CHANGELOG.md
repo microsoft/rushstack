@@ -1,6 +1,13 @@
 # Change Log - @rushstack/credential-cache
 
-This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+This log was last generated on Wed, 30 Dec 2026 00:16:38 GMT and should not be manually modified.
+
+## 0.2.37
+Wed, 30 Dec 2026 00:16:38 GMT
+
+### Patches
+
+- Fix an issue where a credential saved by another process could be lost if this process was waiting for the lock at the time.
 
 ## 0.2.36
 Mon, 21 Dec 2026 01:01:45 GMT

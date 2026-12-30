@@ -1,7 +1,10 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { Text } from '../Text';
+import * as os from 'node:os';
+import { Readable } from 'node:stream';
+
+import { NewlineKind, Text } from '../Text';
 
 describe(Text.name, () => {
   describe(Text.padEnd.name, () => {
@@ -104,6 +107,19 @@ describe(Text.name, () => {
     });
   });
 
+  describe(Text.ensureTrailingNewline.name, () => {
+    it('appends the requested newline', () => {
+      expect(Text.ensureTrailingNewline('abc')).toEqual('abc\n');
+      expect(Text.ensureTrailingNewline('abc', NewlineKind.CrLf)).toEqual('abc\r\n');
+      expect(Text.ensureTrailingNewline('abc', NewlineKind.OsDefault)).toEqual(`abc${os.EOL}`);
+    });
+
+    it('keeps an existing newline', () => {
+      expect(Text.ensureTrailingNewline('abc\n', NewlineKind.CrLf)).toEqual('abc\n');
+      expect(Text.ensureTrailingNewline('abc\r\n', NewlineKind.OsDefault)).toEqual('abc\r\n');
+    });
+  });
+
   describe(Text.escapeRegExp.name, () => {
     it('escapes special characters', () => {
       expect(Text.escapeRegExp('')).toEqual('');
@@ -152,6 +168,31 @@ describe(Text.name, () => {
         'a',
         'b'
       ]);
+    });
+
+    it('does not corrupt a character whose bytes span two chunks', async () => {
+      const bytes: Buffer = Buffer.from('aé\n€\n😀');
+      for (let i: number = 1; i < bytes.length; i++) {
+        const chunks: Buffer[] = [bytes.subarray(0, i), bytes.subarray(i)];
+        expect(Array.from(Text.readLinesFromIterable(chunks))).toEqual(['aé', '€', '😀']);
+
+        const lines: string[] = [];
+        for await (const line of Text.readLinesFromIterableAsync(Readable.from(chunks))) {
+          lines.push(line);
+        }
+        expect(lines).toEqual(['aé', '€', '😀']);
+      }
+    });
+
+    it('keeps an incomplete character before the string chunk that follows it', async () => {
+      const chunks: (string | Buffer)[] = [Buffer.from([0x61, 0xc3]), 'b\n', Buffer.from('é')];
+      expect(Array.from(Text.readLinesFromIterable(chunks))).toEqual(['a\uFFFDb', 'é']);
+
+      const lines: string[] = [];
+      for await (const line of Text.readLinesFromIterableAsync(Readable.from(chunks))) {
+        lines.push(line);
+      }
+      expect(lines).toEqual(['a\uFFFDb', 'é']);
     });
 
     it('returns a line as soon as its newline arrives', () => {
