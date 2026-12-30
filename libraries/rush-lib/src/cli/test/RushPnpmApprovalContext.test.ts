@@ -810,7 +810,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
           undefined
         )
       };
-      const dependencies = hooks.readPackage!(JsonFile.load(providerFile), context).dependencies;
+      const { dependencies } = await hooks.readPackage!(JsonFile.load(providerFile), context);
       const fresh = RushConfiguration.loadFromConfigurationFile(rushFile).getSubspace(name);
       expect({ dependencies, hash: fresh.getRepoState().packageJsonInjectedDependenciesHash }).toMatchObject({
         dependencies: change === 'catalog' ? { lodash: '^2.4.2' } : { unrelated: 'file:../unrelated' },
