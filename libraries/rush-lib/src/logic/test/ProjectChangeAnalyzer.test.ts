@@ -111,11 +111,17 @@ const OriginalPnpmShrinkwrapFile: typeof PnpmShrinkwrapFile = jest.requireActual
 jest.mock('../pnpm/PnpmShrinkwrapFile', () => {
   return {
     PnpmShrinkwrapFile: {
-      loadFromFile: (fullShrinkwrapPath: string, options: ILoadFromFileOptions): PnpmShrinkwrapFile => {
-        return OriginalPnpmShrinkwrapFile.loadFromString(_getMockedPnpmShrinkwrapFile(), options);
+      loadFromFileAsync: async (
+        fullShrinkwrapPath: string,
+        options: ILoadFromFileOptions
+      ): Promise<PnpmShrinkwrapFile> => {
+        return await OriginalPnpmShrinkwrapFile.loadFromStringAsync(_getMockedPnpmShrinkwrapFile(), options);
       },
-      loadFromString: (text: string, options: ILoadFromStringOptions): PnpmShrinkwrapFile => {
-        return OriginalPnpmShrinkwrapFile.loadFromString(
+      loadFromStringAsync: async (
+        text: string,
+        options: ILoadFromStringOptions
+      ): Promise<PnpmShrinkwrapFile> => {
+        return await OriginalPnpmShrinkwrapFile.loadFromStringAsync(
           _getMockedPnpmShrinkwrapFile()
             // Change dependencies version
             .replace(/1\.0\.1/g, '1.0.0')
@@ -715,10 +721,7 @@ describe(ProjectChangeAnalyzer.name, () => {
 
       mockGetRepoChanges.mockReturnValue(
         new Map<string, IFileDiffStatus>([
-          [
-            'b/package.json',
-            { mode: 'modified', newhash: 'newhash-b', oldhash: 'oldhash-b', status: 'M' }
-          ]
+          ['b/package.json', { mode: 'modified', newhash: 'newhash-b', oldhash: 'oldhash-b', status: 'M' }]
         ])
       );
       const packageJsonByHash: Record<string, object> = {

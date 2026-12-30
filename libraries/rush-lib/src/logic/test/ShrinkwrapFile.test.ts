@@ -17,11 +17,14 @@ import type { RushConfigurationProject } from '../../api/RushConfigurationProjec
 
 describe(NpmShrinkwrapFile.name, () => {
   const shrinkwrapFilePath: string = `${__dirname}/shrinkwrapFile/npm-shrinkwrap.json`;
-  const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
-    packageManager: 'npm',
-    shrinkwrapFilePath,
-    subspaceHasNoProjects: false
-  })!;
+  let shrinkwrapFile: BaseShrinkwrapFile;
+  beforeAll(async () => {
+    shrinkwrapFile = (await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+      packageManager: 'npm',
+      shrinkwrapFilePath,
+      subspaceHasNoProjects: false
+    }))!;
+  });
 
   it('verifies root-level dependency', () => {
     expect(shrinkwrapFile.hasCompatibleTopLevelDependency(new DependencySpecifier('q', '~1.5.0'))).toEqual(
@@ -55,39 +58,40 @@ describe(NpmShrinkwrapFile.name, () => {
 
 describe(PnpmShrinkwrapFile.name, () => {
   describe('non-workspace', () => {
-    function validateNonWorkspaceLockfile(shrinkwrapFile: BaseShrinkwrapFile): void {
+    function validateNonWorkspaceLockfile(getShrinkwrapFile: () => BaseShrinkwrapFile): void {
       it('verifies root-level dependency', () => {
         expect(
-          shrinkwrapFile.hasCompatibleTopLevelDependency(new DependencySpecifier('q', '~1.5.0'))
+          getShrinkwrapFile().hasCompatibleTopLevelDependency(new DependencySpecifier('q', '~1.5.0'))
         ).toEqual(false);
       });
 
       it('verifies temp project dependencies', () => {
         expect(
-          shrinkwrapFile.tryEnsureCompatibleDependency(
+          getShrinkwrapFile().tryEnsureCompatibleDependency(
             new DependencySpecifier('jquery', '>=1.0.0 <2.0.0'),
             '@rush-temp/project1'
           )
         ).toEqual(true);
         expect(
-          shrinkwrapFile.tryEnsureCompatibleDependency(
+          getShrinkwrapFile().tryEnsureCompatibleDependency(
             new DependencySpecifier('q', '~1.5.0'),
             '@rush-temp/project2'
           )
         ).toEqual(true);
         expect(
-          shrinkwrapFile.tryEnsureCompatibleDependency(
+          getShrinkwrapFile().tryEnsureCompatibleDependency(
             new DependencySpecifier('pad-left', '^2.0.0'),
             '@rush-temp/project1'
           )
         ).toEqual(false);
 
+        const shrinkwrapFile: BaseShrinkwrapFile = getShrinkwrapFile();
         if (
           shrinkwrapFile instanceof PnpmShrinkwrapFile &&
           shrinkwrapFile.shrinkwrapFileMajorVersion >= ShrinkwrapFileMajorVersion.V9
         ) {
           expect(
-            shrinkwrapFile.tryEnsureCompatibleDependency(
+            getShrinkwrapFile().tryEnsureCompatibleDependency(
               new DependencySpecifier(
                 '@scope/testDep',
                 'https://github.com/jonschlinkert/pad-left/tarball/2.1.0'
@@ -97,7 +101,7 @@ describe(PnpmShrinkwrapFile.name, () => {
           ).toEqual(true);
         } else {
           expect(
-            shrinkwrapFile.tryEnsureCompatibleDependency(
+            getShrinkwrapFile().tryEnsureCompatibleDependency(
               new DependencySpecifier('@scope/testDep', '>=2.0.0 <3.0.0'),
               '@rush-temp/project3'
             )
@@ -106,7 +110,7 @@ describe(PnpmShrinkwrapFile.name, () => {
       });
 
       it('extracts temp projects successfully', () => {
-        const tempProjectNames: ReadonlyArray<string> = shrinkwrapFile.getTempProjectNames();
+        const tempProjectNames: ReadonlyArray<string> = getShrinkwrapFile().getTempProjectNames();
 
         expect(tempProjectNames).toEqual([
           '@rush-temp/project1',
@@ -121,14 +125,19 @@ describe(PnpmShrinkwrapFile.name, () => {
         __dirname,
         '../../../src/logic/test/shrinkwrapFile/non-workspace-pnpm-lock-v5.yaml'
       );
-      const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
-        packageManager: 'pnpm',
-        shrinkwrapFilePath,
-        subspaceHasNoProjects: false
-      })!;
+      let shrinkwrapFile: BaseShrinkwrapFile;
+      beforeAll(async () => {
+        shrinkwrapFile = (await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+          packageManager: 'pnpm',
+          shrinkwrapFilePath,
+          subspaceHasNoProjects: false
+        }))!;
+      });
 
-      validateNonWorkspaceLockfile(shrinkwrapFile);
-      expect(shrinkwrapFile.isWorkspaceCompatible).toBe(false);
+      validateNonWorkspaceLockfile(() => shrinkwrapFile);
+      beforeAll(() => {
+        expect(shrinkwrapFile.isWorkspaceCompatible).toBe(false);
+      });
     });
 
     describe('V5.3 lockfile', () => {
@@ -136,14 +145,19 @@ describe(PnpmShrinkwrapFile.name, () => {
         __dirname,
         '../../../src/logic/test/shrinkwrapFile/non-workspace-pnpm-lock-v5.3.yaml'
       );
-      const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
-        packageManager: 'pnpm',
-        shrinkwrapFilePath,
-        subspaceHasNoProjects: false
-      })!;
+      let shrinkwrapFile: BaseShrinkwrapFile;
+      beforeAll(async () => {
+        shrinkwrapFile = (await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+          packageManager: 'pnpm',
+          shrinkwrapFilePath,
+          subspaceHasNoProjects: false
+        }))!;
+      });
 
-      validateNonWorkspaceLockfile(shrinkwrapFile);
-      expect(shrinkwrapFile.isWorkspaceCompatible).toBe(false);
+      validateNonWorkspaceLockfile(() => shrinkwrapFile);
+      beforeAll(() => {
+        expect(shrinkwrapFile.isWorkspaceCompatible).toBe(false);
+      });
     });
 
     describe('V6.1 lockfile', () => {
@@ -151,14 +165,19 @@ describe(PnpmShrinkwrapFile.name, () => {
         __dirname,
         '../../../src/logic/test/shrinkwrapFile/non-workspace-pnpm-lock-v6.1.yaml'
       );
-      const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
-        packageManager: 'pnpm',
-        shrinkwrapFilePath,
-        subspaceHasNoProjects: false
-      })!;
+      let shrinkwrapFile: BaseShrinkwrapFile;
+      beforeAll(async () => {
+        shrinkwrapFile = (await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+          packageManager: 'pnpm',
+          shrinkwrapFilePath,
+          subspaceHasNoProjects: false
+        }))!;
+      });
 
-      validateNonWorkspaceLockfile(shrinkwrapFile);
-      expect(shrinkwrapFile.isWorkspaceCompatible).toBe(false);
+      validateNonWorkspaceLockfile(() => shrinkwrapFile);
+      beforeAll(() => {
+        expect(shrinkwrapFile.isWorkspaceCompatible).toBe(false);
+      });
     });
 
     describe('V9 lockfile', () => {
@@ -166,13 +185,18 @@ describe(PnpmShrinkwrapFile.name, () => {
         __dirname,
         '../../../src/logic/test/shrinkwrapFile/non-workspace-pnpm-lock-v9.yaml'
       );
-      const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
-        packageManager: 'pnpm',
-        shrinkwrapFilePath,
-        subspaceHasNoProjects: false
-      })!;
-      validateNonWorkspaceLockfile(shrinkwrapFile);
-      expect(shrinkwrapFile.isWorkspaceCompatible).toBe(false);
+      let shrinkwrapFile: BaseShrinkwrapFile;
+      beforeAll(async () => {
+        shrinkwrapFile = (await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+          packageManager: 'pnpm',
+          shrinkwrapFilePath,
+          subspaceHasNoProjects: false
+        }))!;
+      });
+      validateNonWorkspaceLockfile(() => shrinkwrapFile);
+      beforeAll(() => {
+        expect(shrinkwrapFile.isWorkspaceCompatible).toBe(false);
+      });
     });
   });
 
@@ -186,7 +210,7 @@ describe(PnpmShrinkwrapFile.name, () => {
       jsonSaveAsyncSpy.mockRestore();
     });
 
-    function validateWorkspaceLockfile(shrinkwrapFile: BaseShrinkwrapFile): void {
+    function validateWorkspaceLockfile(getShrinkwrapFile: () => BaseShrinkwrapFile): void {
       it('verifies project dependencies', async () => {
         const projectNames: string[] = ['project1', 'project2', 'project3'];
         for (const projectName of projectNames) {
@@ -202,7 +226,7 @@ describe(PnpmShrinkwrapFile.name, () => {
             }
           } as RushConfigurationProject;
 
-          const projectShrinkwrap = shrinkwrapFile.getProjectShrinkwrap(rushConfigurationProject);
+          const projectShrinkwrap = getShrinkwrapFile().getProjectShrinkwrap(rushConfigurationProject);
           await projectShrinkwrap?.updateProjectShrinkwrapAsync();
           expect(jsonSaveAsyncSpy).toHaveBeenCalledTimes(1);
           expect(jsonSaveAsyncSpy.mock.calls).toMatchSnapshot(projectName);
@@ -210,7 +234,7 @@ describe(PnpmShrinkwrapFile.name, () => {
       });
 
       it('does not have any temp projects', () => {
-        const tempProjectNames: ReadonlyArray<string> = shrinkwrapFile.getTempProjectNames();
+        const tempProjectNames: ReadonlyArray<string> = getShrinkwrapFile().getTempProjectNames();
         expect(tempProjectNames).toHaveLength(0);
       });
     }
@@ -220,14 +244,19 @@ describe(PnpmShrinkwrapFile.name, () => {
         __dirname,
         '../../../src/logic/test/shrinkwrapFile/workspace-pnpm-lock-v5.3.yaml'
       );
-      const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
-        packageManager: 'pnpm',
-        shrinkwrapFilePath,
-        subspaceHasNoProjects: false
-      })!;
+      let shrinkwrapFile: BaseShrinkwrapFile;
+      beforeAll(async () => {
+        shrinkwrapFile = (await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+          packageManager: 'pnpm',
+          shrinkwrapFilePath,
+          subspaceHasNoProjects: false
+        }))!;
+      });
 
-      validateWorkspaceLockfile(shrinkwrapFile);
-      expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+      validateWorkspaceLockfile(() => shrinkwrapFile);
+      beforeAll(() => {
+        expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+      });
     });
 
     describe('V6.1 lockfile', () => {
@@ -235,14 +264,19 @@ describe(PnpmShrinkwrapFile.name, () => {
         __dirname,
         '../../../src/logic/test/shrinkwrapFile/workspace-pnpm-lock-v5.3.yaml'
       );
-      const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
-        packageManager: 'pnpm',
-        shrinkwrapFilePath,
-        subspaceHasNoProjects: false
-      })!;
+      let shrinkwrapFile: BaseShrinkwrapFile;
+      beforeAll(async () => {
+        shrinkwrapFile = (await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+          packageManager: 'pnpm',
+          shrinkwrapFilePath,
+          subspaceHasNoProjects: false
+        }))!;
+      });
 
-      validateWorkspaceLockfile(shrinkwrapFile);
-      expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+      validateWorkspaceLockfile(() => shrinkwrapFile);
+      beforeAll(() => {
+        expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+      });
     });
 
     describe('V9 lockfile', () => {
@@ -251,14 +285,19 @@ describe(PnpmShrinkwrapFile.name, () => {
         '../../../src/logic/test/shrinkwrapFile/workspace-pnpm-lock-v9.yaml'
       );
 
-      const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
-        packageManager: 'pnpm',
-        shrinkwrapFilePath,
-        subspaceHasNoProjects: false
-      })!;
+      let shrinkwrapFile: BaseShrinkwrapFile;
+      beforeAll(async () => {
+        shrinkwrapFile = (await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+          packageManager: 'pnpm',
+          shrinkwrapFilePath,
+          subspaceHasNoProjects: false
+        }))!;
+      });
 
-      validateWorkspaceLockfile(shrinkwrapFile);
-      expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+      validateWorkspaceLockfile(() => shrinkwrapFile);
+      beforeAll(() => {
+        expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+      });
     });
 
     describe('V9 lockfile with no projects', () => {
@@ -267,13 +306,14 @@ describe(PnpmShrinkwrapFile.name, () => {
         '../../../src/logic/test/shrinkwrapFile/workspace-pnpm-lock-no-projects-v9.yaml'
       );
 
-      const shrinkwrapFile: BaseShrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
-        packageManager: 'pnpm',
-        shrinkwrapFilePath,
-        subspaceHasNoProjects: true
-      })!;
-
-      expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+      it('recognizes an empty workspace', async () => {
+        const shrinkwrapFile: BaseShrinkwrapFile = (await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
+          packageManager: 'pnpm',
+          shrinkwrapFilePath,
+          subspaceHasNoProjects: true
+        }))!;
+        expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
+      });
     });
   });
 });

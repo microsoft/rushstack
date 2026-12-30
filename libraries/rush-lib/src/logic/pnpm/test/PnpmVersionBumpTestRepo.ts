@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { FileSystem, JsonFile, type IPackageJson } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../../../api/RushConfiguration';
-import { serializePnpmYaml } from '../PnpmYamlUtilities';
+import { PnpmYamlUtilities } from '../PnpmYamlUtilities';
 
 export interface IVersionBumpFixture {
   folder: string;
@@ -16,11 +16,11 @@ export interface IVersionBumpFixture {
   statePath: string;
 }
 
-export function createVersionBumpFixture(
+export async function createVersionBumpFixture(
   folders: string[],
   lockfileVersion: number = 9,
   lockedPeer?: string
-): IVersionBumpFixture {
+): Promise<IVersionBumpFixture> {
   const folder: string = fs.realpathSync.native(
     fs.mkdtempSync(path.join(__dirname, 'version-bump-lockfile-'))
   );
@@ -148,7 +148,7 @@ export function createVersionBumpFixture(
   ] as const) {
     FileSystem.writeFile(
       path.join(folder, 'common/config/subspaces', name, 'pnpm-lock.yaml'),
-      serializePnpmYaml(data),
+      (await PnpmYamlUtilities.createAsync()).serialize(data),
       { ensureFolderExists: true }
     );
   }
@@ -157,7 +157,7 @@ export function createVersionBumpFixture(
     path.join(folder, 'rush.json')
   );
   for (const subspace of configuration.subspaces) {
-    subspace.getRepoState().refreshState(configuration, subspace);
+    await subspace.getRepoState().refreshStateAsync(configuration, subspace);
   }
   return {
     folder,

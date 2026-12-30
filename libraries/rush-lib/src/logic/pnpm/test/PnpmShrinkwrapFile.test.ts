@@ -17,9 +17,31 @@ const VERSION: string = '1.4.0';
 const PRERELEASE_VERSION: string = '1.4.0-prerelease.0';
 
 describe(PnpmShrinkwrapFile.name, () => {
+  it('shares the cached lockfile when concurrent asynchronous loads finish', async () => {
+    PnpmShrinkwrapFile.clearCache();
+    const contents: string = "lockfileVersion: '9.0'\nimporters:\n  .: {}\n";
+    const [first, second] = await Promise.all([
+      PnpmShrinkwrapFile.loadFromStringAsync(contents, { subspaceHasNoProjects: true }),
+      PnpmShrinkwrapFile.loadFromStringAsync(contents, { subspaceHasNoProjects: true })
+    ]);
+    expect(second).toBe(first);
+  });
+
+  it('returns undefined for a missing lockfile but rejects malformed YAML with its file path', async () => {
+    const invalidPath: string = `${__dirname}/yamlFiles/invalid-pnpm-lock.yaml`;
+    await expect(
+      PnpmShrinkwrapFile.loadFromFileAsync(`${__dirname}/yamlFiles/missing-pnpm-lock.yaml`, {
+        subspaceHasNoProjects: false
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      PnpmShrinkwrapFile.loadFromFileAsync(invalidPath, { subspaceHasNoProjects: false })
+    ).rejects.toThrow(`Error reading "${invalidPath}"`);
+  });
+
   describe('lockfiles without package snapshots', () => {
-    it('detects excluded workspace targets by path, including aliases but not external links', () => {
-      const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+    it('detects excluded workspace targets by path, including aliases but not external links', async () => {
+      const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
         `
 lockfileVersion: '9.0'
 importers:
@@ -45,8 +67,8 @@ importers:
 
     it.each(["'9.0'", '9.0'])(
       'normalizes workspace-only v9 importers with lockfileVersion %s',
-      (lockfileVersion: string) => {
-        const shrinkwrapFile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+      async (lockfileVersion: string) => {
+        const shrinkwrapFile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
           `
 lockfileVersion: ${lockfileVersion}
 importers:
@@ -85,8 +107,8 @@ importers:
       }
     );
 
-    it('normalizes the root importer of an empty v9 subspace', () => {
-      const shrinkwrapFile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+    it('normalizes the root importer of an empty v9 subspace', async () => {
+      const shrinkwrapFile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
         "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
         { subspaceHasNoProjects: true }
       );
@@ -304,7 +326,7 @@ importers:
   });
 
   describe('getIntegrityForImporter', () => {
-    it('produces different hashes when sub-dependency resolutions change', () => {
+    it('produces different hashes when sub-dependency resolutions change', async () => {
       // This test verifies that changes to sub-dependency resolutions are detected.
       // The issue is that if package A depends on B, and B's resolution of C changes
       // (e.g., from C@1.3 to C@1.2), the integrity hash for A should change.
@@ -366,10 +388,10 @@ snapshots:
   bar@1.2.0: {}
 `;
 
-      const shrinkwrapFile1 = PnpmShrinkwrapFile.loadFromString(shrinkwrapContent1, {
+      const shrinkwrapFile1 = await PnpmShrinkwrapFile.loadFromStringAsync(shrinkwrapContent1, {
         subspaceHasNoProjects: false
       });
-      const shrinkwrapFile2 = PnpmShrinkwrapFile.loadFromString(shrinkwrapContent2, {
+      const shrinkwrapFile2 = await PnpmShrinkwrapFile.loadFromStringAsync(shrinkwrapContent2, {
         subspaceHasNoProjects: false
       });
 
@@ -395,7 +417,7 @@ snapshots:
       expect(fooIntegrity1).not.toEqual(fooIntegrity2);
     });
 
-    it('includes workspace-local link: dependencies by recursing into their importer entries', () => {
+    it('includes workspace-local link: dependencies by recursing into their importer entries', async () => {
       // This test verifies that link: (workspace-local) dependencies are no longer filtered out.
       // The shrinkwrap-deps.json for an importer should include hashes from its workspace
       // dependencies' importer sections, all the way down the tree.
@@ -431,7 +453,7 @@ snapshots:
   lodash@4.17.21: {}
 `;
 
-      const shrinkwrapFile = PnpmShrinkwrapFile.loadFromString(shrinkwrapContent, {
+      const shrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(shrinkwrapContent, {
         subspaceHasNoProjects: false
       });
 
@@ -454,7 +476,7 @@ snapshots:
       expect(proj2IntegrityMap!.has('lodash@4.17.21')).toBe(true);
     });
 
-    it('produces different hashes when a workspace-local dependency changes', () => {
+    it('produces different hashes when a workspace-local dependency changes', async () => {
       // This test verifies that changing the dependencies of a workspace-local package
       // causes the dependent importer's integrity to differ.
       //
@@ -486,10 +508,10 @@ snapshots:
   lodash@${lodashVersion}: {}
 `;
 
-      const shrinkwrapFile1 = PnpmShrinkwrapFile.loadFromString(buildContent('4.17.21'), {
+      const shrinkwrapFile1 = await PnpmShrinkwrapFile.loadFromStringAsync(buildContent('4.17.21'), {
         subspaceHasNoProjects: false
       });
-      const shrinkwrapFile2 = PnpmShrinkwrapFile.loadFromString(buildContent('4.17.20'), {
+      const shrinkwrapFile2 = await PnpmShrinkwrapFile.loadFromStringAsync(buildContent('4.17.20'), {
         subspaceHasNoProjects: false
       });
 
@@ -512,7 +534,7 @@ snapshots:
       expect(proj2Integrity1).not.toEqual(proj2Integrity2);
     });
 
-    it('scenario 1: workspace project 1 -> workspace project 2 -> external dep 1 -> external dep 2', () => {
+    it('scenario 1: workspace project 1 -> workspace project 2 -> external dep 1 -> external dep 2', async () => {
       // Tests the full chain: project-1 links to project-2, project-2 depends on ext-a,
       // and ext-a transitively depends on ext-b. All four should appear in project-1's integrity map.
 
@@ -548,7 +570,7 @@ snapshots:
   ext-b@1.0.0: {}
 `;
 
-      const shrinkwrapFile = PnpmShrinkwrapFile.loadFromString(shrinkwrapContent, {
+      const shrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(shrinkwrapContent, {
         subspaceHasNoProjects: false
       });
 
@@ -565,7 +587,7 @@ snapshots:
       expect(proj1IntegrityMap!.has('ext-b@1.0.0')).toBe(true);
     });
 
-    it('scenario 2: workspace project 1 -> external dep 1 -> (link:) workspace project 2 -> external dep 2', () => {
+    it('scenario 2: workspace project 1 -> external dep 1 -> (link:) workspace project 2 -> external dep 2', async () => {
       // Tests that when an external package's snapshot has a link: dependency pointing back into
       // the workspace, the linked workspace project's integrity is fully captured.
       //
@@ -606,7 +628,7 @@ snapshots:
   ext-b@2.0.0: {}
 `;
 
-      const shrinkwrapFile = PnpmShrinkwrapFile.loadFromString(shrinkwrapContent, {
+      const shrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(shrinkwrapContent, {
         subspaceHasNoProjects: false
       });
 
@@ -651,7 +673,7 @@ snapshots:
         const project: RushConfigurationProject = getMockRushProject();
         jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
         const subspace: Subspace = project.rushConfiguration.defaultSubspace;
-        const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+        const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
           `
 lockfileVersion: '${pnpmVersion.startsWith('8.') ? '6.0' : '9.0'}'
 overrides:
@@ -678,7 +700,7 @@ importers:
         jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '8.15.9');
         const subspace: Subspace = project.rushConfiguration.defaultSubspace;
         const target: string = path.resolve(subspace.getSubspaceTempFolderPath(), relativeTarget);
-        const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+        const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
           `
 lockfileVersion: '6.0'
 overrides:
@@ -701,7 +723,7 @@ importers:
     describe('pnpm lockfile major version 5', () => {
       it('can detect not modified', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v5/not-modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -716,7 +738,7 @@ importers:
 
       it('can detect modified', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v5/modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -731,7 +753,7 @@ importers:
 
       it('can detect overrides', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v5/overrides-not-modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -748,7 +770,7 @@ importers:
     describe('pnpm lockfile major version 6', () => {
       it('can detect not modified', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v6/not-modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -763,7 +785,7 @@ importers:
 
       it('can detect modified', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v6/modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -778,7 +800,7 @@ importers:
 
       it('can detect overrides', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v6/overrides-not-modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -793,7 +815,7 @@ importers:
 
       it('can handle the inconsistent version of a package declared in dependencies and devDependencies', async () => {
         const project = getMockRushProject2();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v6/inconsistent-dep-devDep.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -810,7 +832,7 @@ importers:
     describe('pnpm lockfile major version 9', () => {
       it('can detect not modified', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v9/not-modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -825,7 +847,7 @@ importers:
 
       it('can detect modified', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v9/modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -840,7 +862,7 @@ importers:
 
       it('can detect overrides', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v9/overrides-not-modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -855,7 +877,7 @@ importers:
 
       it('can handle the inconsistent version of a package declared in dependencies and devDependencies', async () => {
         const project = getMockRushProject2();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v9/inconsistent-dep-devDep.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -871,7 +893,7 @@ importers:
       it('can detect not modified when dependencies reference catalogs', async () => {
         // preferredVersions must not cause the pnpmfile to rewrite the "catalog:" specifiers
         const project = getMockRushProjectWithCatalogs();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v9/catalogs-not-modified.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -887,7 +909,7 @@ importers:
       it('can detect a devDependency that is still listed under dependencies in the importer', async () => {
         // Regression: moving a dep from dependencies to devDependencies should be detected as modified.
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v9/stale-dev-in-dependencies.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -902,7 +924,7 @@ importers:
 
       it('sha1 integrity can be handled when disallowInsecureSha1', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v9/sha1-integrity.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -935,7 +957,7 @@ importers:
 
       it('sha1 integrity can be handled when disallowInsecureSha1', async () => {
         const project = getMockRushProject();
-        const pnpmShrinkwrapFile = getPnpmShrinkwrapFileFromFile(
+        const pnpmShrinkwrapFile = await getPnpmShrinkwrapFileFromFile(
           `${__dirname}/yamlFiles/pnpm-lock-v9/sha1-integrity-non-exempted-package.yaml`,
           project.rushConfiguration.defaultSubspace
         );
@@ -965,8 +987,11 @@ importers:
   });
 });
 
-function getPnpmShrinkwrapFileFromFile(filepath: string, subspace: Subspace): PnpmShrinkwrapFile {
-  const pnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromFile(filepath, {
+async function getPnpmShrinkwrapFileFromFile(
+  filepath: string,
+  subspace: Subspace
+): Promise<PnpmShrinkwrapFile> {
+  const pnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromFileAsync(filepath, {
     subspaceHasNoProjects: subspace.getProjects().length === 0
   });
   if (!pnpmShrinkwrapFile) {
