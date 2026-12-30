@@ -233,6 +233,18 @@ export class TypingsGenerator<TFileContents = string> {
     await this.#reprocessFilesAsync(relativeFilePaths!, checkFilePaths);
   }
 
+  /**
+   * Generate typings only for the explicitly supplied source-relative input paths and their
+   * registered consumers, without discovering inputs. An empty array is a no-op.
+   *
+   * @remarks
+   * Uses the same reading, parsing, dependency reprocessing and error logging as
+   * {@link TypingsGenerator.generateTypingsAsync}. It does not infer or handle removed inputs.
+   */
+  public async generateTypingsForFilesAsync(relativeFilePaths: readonly string[]): Promise<void> {
+    await this.#reprocessFilesAsync(relativeFilePaths, true);
+  }
+
   public async runWatcherAsync(): Promise<void> {
     await FileSystem.ensureFolderAsync(this._options.generatedTsFolder);
 
