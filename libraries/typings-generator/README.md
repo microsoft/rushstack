@@ -132,6 +132,8 @@ a nonempty array processes only the supplied paths, relative to `srcFolder`.
 Neither form infers removed inputs or deletes stale declarations.
 
 `runWatcherAsync()` owns a standalone watcher and removes enumerated outputs when it observes an unlink.
+Change bursts are processed after a 100 ms debounce. Output-enumeration and deletion failures during
+unlink cleanup are logged to the configured terminal instead of escaping as unhandled listener rejections.
 Hosts that already own a watcher must handle removed inputs separately; invoking the batch method does
 not run the standalone unlink handler.
 
