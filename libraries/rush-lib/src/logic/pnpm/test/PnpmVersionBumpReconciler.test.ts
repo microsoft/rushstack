@@ -24,11 +24,11 @@ describe(PnpmVersionBumpReconciler.name, () => {
     edit: (lock: IPnpmNativeLockfile & Record<string, unknown>) => void
   ): Promise<void> {
     const filePath: string = fixture.configuration.getSubspace(subspace).getCommittedShrinkwrapFilePath();
-    const lock = (await PnpmYamlUtilities.createAsync()).parse(
+    const lock = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(filePath)
     ) as IPnpmNativeLockfile & Record<string, unknown>;
     edit(lock);
-    FileSystem.writeFile(filePath, (await PnpmYamlUtilities.createAsync()).serialize(lock));
+    FileSystem.writeFile(filePath, (await PnpmLockfileEditor.loadYamlAsync()).serialize(lock));
   }
 
   async function refresh(fixture: IVersionBumpFixture): Promise<RushConfiguration> {
@@ -498,7 +498,7 @@ describe(PnpmVersionBumpReconciler.name, () => {
     await reconciler.reconcileAsync(applyFixtureVersionBump(fixture));
 
     const filePath: string = configuration.defaultSubspace.getCommittedShrinkwrapFilePath();
-    const lock = (await PnpmYamlUtilities.createAsync()).parse(
+    const lock = (await PnpmLockfileEditor.loadYamlAsync()).parse(
       FileSystem.readFile(filePath)
     ) as IPnpmNativeLockfile;
     expect(lock.importers!['../../../plugin'].dependencies!.tool).toEqual({
