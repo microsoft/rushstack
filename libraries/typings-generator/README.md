@@ -151,6 +151,23 @@ not run the standalone unlink handler.
 A parser returning `undefined` skips emission and leaves existing declarations untouched. This is not
 a request to delete the input's outputs, and parsers that cache their own content should account for it.
 
+### Explicit deletion for externally managed watchers
+
+Hosts that own watching can call `deleteTypingsAsync(deletedInputPaths)` with source-relative input
+filenames. It removes only those inputs' enumerated declarations, enabled maps, secondary copies and
+additional outputs. Filename suffixes are applied automatically. Missing outputs are ignored, and
+`deleteTypingsAsync([])` does nothing.
+
+```TypeScript
+await generator.deleteTypingsAsync(['nested/removed.svg']);
+```
+
+All supplied input paths are validated before deletion starts; absolute paths and upward traversal
+are rejected. Output paths and additional files must be exclusively owned by this generator.
+The method does not scan or empty output folders, infer removals, regenerate dependents or persist
+input history. A host such as Heft must compare its input snapshots and handle restart cleanup itself.
+Deletion failures reject the returned promise; some outputs may already have been removed.
+
 ## `StringValuesTypingsGenerator`
 
 There is an extension of this utility specifically for file types where typings should be a simple

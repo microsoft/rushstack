@@ -121,6 +121,7 @@ export class StringValuesTypingsGenerator<TFileContents = string> extends Typing
 export class TypingsGenerator<TFileContents = string> {
     constructor(options: TFileContents extends string ? ITypingsGeneratorOptions<string | IGeneratedTypings | undefined, TFileContents> : never);
     constructor(options: ITypingsGeneratorOptionsWithCustomReadFile<string | IGeneratedTypings | undefined, TFileContents>);
+    deleteTypingsAsync(relativeFilePaths: readonly string[]): Promise<void>;
     generateTypingsAsync(relativeFilePaths?: string[]): Promise<void>;
     generateTypingsForFilesAsync(relativeFilePaths: readonly string[]): Promise<void>;
     // (undocumented)
