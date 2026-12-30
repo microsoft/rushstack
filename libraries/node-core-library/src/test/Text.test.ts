@@ -1,9 +1,10 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as os from 'node:os';
 import { Readable } from 'node:stream';
 
-import { Text } from '../Text';
+import { NewlineKind, Text } from '../Text';
 
 describe(Text.name, () => {
   describe(Text.padEnd.name, () => {
@@ -103,6 +104,19 @@ describe(Text.name, () => {
       expect(Text.convertToLf('\nX\n\r')).toEqual('\nX\n');
       expect(Text.convertToLf('\rX\r')).toEqual('\nX\n');
       expect(Text.convertToLf('\r \n')).toEqual('\n \n');
+    });
+  });
+
+  describe(Text.ensureTrailingNewline.name, () => {
+    it('appends the requested newline', () => {
+      expect(Text.ensureTrailingNewline('abc')).toEqual('abc\n');
+      expect(Text.ensureTrailingNewline('abc', NewlineKind.CrLf)).toEqual('abc\r\n');
+      expect(Text.ensureTrailingNewline('abc', NewlineKind.OsDefault)).toEqual(`abc${os.EOL}`);
+    });
+
+    it('keeps an existing newline', () => {
+      expect(Text.ensureTrailingNewline('abc\n', NewlineKind.CrLf)).toEqual('abc\n');
+      expect(Text.ensureTrailingNewline('abc\r\n', NewlineKind.OsDefault)).toEqual('abc\r\n');
     });
   });
 
