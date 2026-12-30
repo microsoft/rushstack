@@ -3,19 +3,24 @@
 
 import type { DumpOptions, LoadOptions } from 'js-yaml';
 
-import { Import } from '@rushstack/node-core-library';
-
 import { PNPM_SHRINKWRAP_YAML_FORMAT } from './PnpmYamlCommon';
 
-const yamlModule: typeof import('js-yaml') = Import.lazy('js-yaml', require);
+export class PnpmYamlUtilities {
+  readonly #yaml: typeof import('js-yaml');
 
-export function parsePnpmYaml(contents: string, options?: LoadOptions): unknown {
-  return yamlModule.load(contents, options);
-}
+  private constructor(yaml: typeof import('js-yaml')) {
+    this.#yaml = yaml;
+  }
 
-export function serializePnpmYaml(
-  value: unknown,
-  options: DumpOptions = PNPM_SHRINKWRAP_YAML_FORMAT
-): string {
-  return yamlModule.dump(value, options);
+  public static async createAsync(): Promise<PnpmYamlUtilities> {
+    return new PnpmYamlUtilities(await import('js-yaml'));
+  }
+
+  public parse(contents: string, options?: LoadOptions): unknown {
+    return this.#yaml.load(contents, options);
+  }
+
+  public serialize(value: unknown, options: DumpOptions = PNPM_SHRINKWRAP_YAML_FORMAT): string {
+    return this.#yaml.dump(value, options);
+  }
 }
