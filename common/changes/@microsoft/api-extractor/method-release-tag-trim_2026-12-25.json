@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/api-extractor",
+      "comment": "Fix an issue where the doc model always omitted class methods marked `@internal` or `@alpha`, ignoring `docModel.releaseTagsToTrim`. Note that with the default setting, `@alpha` methods are now included, like other `@alpha` items.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/api-extractor"
+}
