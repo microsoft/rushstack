@@ -282,17 +282,21 @@ export class TypingsGenerator<TFileContents = string> {
           clearTimeout(timeout);
         }
 
-        setTimeout(debouncedFlush, 100);
+        timeout = setTimeout(debouncedFlush, 100);
       };
 
       watcher.on('add', onChange);
       watcher.on('change', onChange);
       watcher.on('unlink', async (relativePath) => {
-        await Promise.all(
-          this.#getOutputFilePathsWithoutCheck(relativePath).map(async (outputFile: string) => {
-            await FileSystem.deleteFileAsync(outputFile);
-          })
-        );
+        try {
+          await Promise.all(
+            this.#getOutputFilePathsWithoutCheck(relativePath).map(async (outputFile: string) => {
+              await FileSystem.deleteFileAsync(outputFile);
+            })
+          );
+        } catch (error) {
+          this.terminal.writeError(`Error removing generated typings for file "${relativePath}": ${error}`);
+        }
       });
       watcher.on('error', reject);
     });
