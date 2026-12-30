@@ -227,9 +227,6 @@ export class VersionManager {
     clonedProject: IPackageJson,
     projectVersionChanged: boolean
   ): boolean {
-    if (!clonedProject.dependencies && !clonedProject.devDependencies) {
-      return false;
-    }
     const changes: IChangeInfo[] = [];
     let updated: boolean = false;
     if (
@@ -246,6 +243,17 @@ export class VersionManager {
     if (
       this.#updateProjectDependencies(
         clonedProject.devDependencies,
+        changes,
+        clonedProject,
+        rushProject,
+        projectVersionChanged
+      )
+    ) {
+      updated = true;
+    }
+    if (
+      this.#updateProjectDependencies(
+        clonedProject.optionalDependencies,
         changes,
         clonedProject,
         rushProject,

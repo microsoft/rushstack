@@ -223,3 +223,23 @@ describe(`${VersionManager.name} (workspace)`, () => {
   });
   /* eslint-enable dot-notation */
 });
+
+describe('Optional dependencies', () => {
+  it('updates the version of a bumped optional dependency', () => {
+    const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+      `${__dirname}/repo/rush.json`
+    );
+    const { packageJson } = rushConfiguration.getProjectByName('h')!;
+    packageJson.optionalDependencies = packageJson.dependencies;
+    delete packageJson.dependencies;
+
+    const versionManager: VersionManager = new VersionManager(
+      rushConfiguration,
+      'test@microsoft.com',
+      rushConfiguration.versionPolicyConfiguration
+    );
+    versionManager.ensure('testPolicy1');
+
+    expect(versionManager.updatedProjects.get('h')?.optionalDependencies).toEqual({ a: '~10.10.0' });
+  });
+});

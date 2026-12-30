@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix an issue where \"rush publish\" and \"rush version\" did not update local projects listed in \"optionalDependencies\".",
+      "type": "none"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
