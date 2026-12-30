@@ -11,17 +11,31 @@ import type { ITerminal } from '@rushstack/terminal';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { trimNpmrcFileLines } from '../../utilities/npmrcUtilities';
+import {
+  pnpmfileShimFilename,
+  scriptsFolderPath,
+  subspacePnpmfileShimFilename
+} from '../../utilities/PathConstants';
 import { InstallHelpers } from '../installManager/InstallHelpers';
-import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
+import { RushConstants } from '../RushConstants';
+import { getEffectiveAllowBuilds, getEffectivePnpmOptions } from './EffectivePnpmOptions';
 import {
   getPnpmBooleanOverride,
+  getPnpmConfigCwd,
   getPnpmConfigEnvironment,
   getYamlSetting,
+  hasConfigHooks,
   type IPnpmConfigFileOptions,
+  isPnpmfileIgnored,
   readLocalPnpmIncludeAsync,
   readPnpmConfigFilesAsync
 } from './PnpmLinkExclusion';
-import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
+import {
+  getPnpm10IgnoredBuilds,
+  getPnpmManifestSettings,
+  PNPM_MANIFEST_BUILD_SETTINGS,
+  PnpmOptionsConfiguration
+} from './PnpmOptionsConfiguration';
 
 type Settings = Record<string, unknown>;
 
@@ -38,11 +52,6 @@ function checkBuildEnvironment(
         'variable (including its npm_config_allow_builds alias) and use "globalAllowBuilds" in pnpm-config.json.'
     );
   }
-  if (getPnpmBooleanOverride(version, env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS)) {
-    throw new Error(
-      'Remove PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS. It can bypass the individual build decisions in pnpm-config.json.'
-    );
-  }
   if (
     semver.major(version) >= 11 &&
     env.PNPM_CONFIG_WORKSPACE_DIR &&
@@ -52,6 +61,35 @@ function checkBuildEnvironment(
       'Remove PNPM_CONFIG_WORKSPACE_DIR so PNPM uses the selected Rush workspace and its build policy.'
     );
   }
+}
+
+function getWorkspaceBuildSettings(options: PnpmOptionsConfiguration, version: string): Settings {
+  if (semver.major(version) >= 11) {
+    return { ...options.pnpmWorkspaceSettings, allowBuilds: getEffectiveAllowBuilds(options) };
+  }
+  const extra: Settings = getPnpmManifestSettings(options);
+  return {
+    configDependencies: extra.configDependencies,
+    onlyBuiltDependenciesFile: extra.onlyBuiltDependenciesFile,
+    ...options.pnpmWorkspaceSettings,
+    ignoredBuiltDependencies: getPnpm10IgnoredBuilds(options),
+    allowBuilds: options.globalAllowBuilds ?? extra.allowBuilds,
+    onlyBuiltDependencies: options.globalOnlyBuiltDependencies ?? extra.onlyBuiltDependencies,
+    neverBuiltDependencies: options.globalNeverBuiltDependencies ?? extra.neverBuiltDependencies
+  };
+}
+
+// Starting in 10.13 PNPM discards global grants if the project defines any build option,
+// even an empty list or an explicit false. ignoredBuiltDependencies alone does not count.
+function usesPnpm10FallbackGrants(version: string, workspace: Settings): boolean {
+  return (
+    workspace.onlyBuiltDependencies == null &&
+    (semver.lt(version, '10.26.0') || workspace.allowBuilds == null) &&
+    (semver.lt(version, '10.13.0') ||
+      (workspace.neverBuiltDependencies == null &&
+        workspace.onlyBuiltDependenciesFile == null &&
+        workspace.dangerouslyAllowAllBuilds == null))
+  );
 }
 
 /** Use the same build policy for a regular install, the approval preflight and its immediate update. */
@@ -67,20 +105,33 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
   });
   const version: string = rushConfiguration.packageManagerToolVersion;
   const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
-  const workspace: Settings = pnpmOptions.pnpmWorkspaceSettings ?? {};
+  const workspace: Settings = getWorkspaceBuildSettings(pnpmOptions, version);
   if (semver.major(version) >= 11) {
-    checkBuildEnvironment(version, env, workspaceFolder, workspaceFolder);
-    if (workspace.ignoreScripts === true) {
+    const childEnv: NodeJS.ProcessEnv = getPnpmConfigEnvironment(
+      env,
+      InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
+    );
+    checkBuildEnvironment(version, childEnv, workspaceFolder, workspaceFolder);
+    // On PNPM 11 and early 12 the blanket switch takes precedence even over explicit denials.
+    if (
+      getPnpmBooleanOverride(version, childEnv.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS) &&
+      (workspace.allowBuilds ||
+        workspace.permissions ||
+        getYamlSetting(workspace, version, childEnv, 'dangerouslyAllowAllBuilds', true) === false)
+    ) {
+      throw new Error(
+        'Remove PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS. It can bypass the individual build decisions in pnpm-config.json.'
+      );
+    }
+    if (getYamlSetting(workspace, version, childEnv, 'ignoreScripts', true)) {
       env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
     }
   } else if (
     semver.gte(version, '10.6.0') &&
     Array.isArray(workspace.ignoredBuiltDependencies) &&
     workspace.ignoredBuiltDependencies.length &&
-    !pnpmOptions.globalOnlyBuiltDependencies &&
-    !(pnpmOptions.globalAllowBuilds && semver.gte(version, '10.26.0'))
+    usesPnpm10FallbackGrants(version, workspace)
   ) {
-    // Without an explicit allowlist, PNPM 10 uses .npmrc grants even for a package that the YAML ignores.
     const external: Settings = await readPnpmConfigFilesAsync({
       version,
       env: getPnpmConfigEnvironment(env, InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)),
@@ -111,13 +162,17 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
 // Preview the file that BaseInstallManager will generate, without changing the installed .npmrc.
 function getInstallNpmrc(rushConfiguration: RushConfiguration, subspace: Subspace): string {
   const lines: string[] = [];
-  for (const folder of new Set([
-    rushConfiguration.commonRushConfigFolder,
-    subspace.getSubspaceConfigFolderPath()
-  ])) {
+  const append = (folder: string): void => {
     const filename: string = path.join(folder, '.npmrc');
     if (FileSystem.exists(filename)) lines.push(...FileSystem.readFile(filename).split('\n'));
+  };
+  if (rushConfiguration.subspacesFeatureEnabled) {
+    append(rushConfiguration.commonRushConfigFolder);
+    lines.push(
+      `global-pnpmfile=${subspace.getSubspaceTempFolderPath()}/${RushConstants.pnpmfileGlobalFilename}`
+    );
   }
+  append(subspace.getSubspaceConfigFolderPath());
   return trimNpmrcFileLines(
     lines,
     process.env,
@@ -127,14 +182,42 @@ function getInstallNpmrc(rushConfiguration: RushConfiguration, subspace: Subspac
   ).join('\n');
 }
 
+// Do not load a hook to inspect it. A default filename alone doesn't make it a Rush-generated shim.
+function hasUnexpectedPnpmfile(folder: string, major: number): boolean {
+  const changed = (filename: string, shim: string): boolean => {
+    const installed: string = path.join(folder, filename);
+    return (
+      FileSystem.exists(installed) &&
+      !FileSystem.readFileToBuffer(installed).equals(
+        FileSystem.readFileToBuffer(path.join(scriptsFolderPath, shim))
+      )
+    );
+  };
+  return (
+    (major >= 11 && FileSystem.exists(path.join(folder, '.pnpmfile.mjs'))) ||
+    changed(RushConstants.pnpmfileV6Filename, pnpmfileShimFilename) ||
+    changed(RushConstants.pnpmfileGlobalFilename, subspacePnpmfileShimFilename)
+  );
+}
+
 async function checkScriptSettingsAsync(
+  rushConfiguration: RushConfiguration,
   workspace: Settings,
   files: IPnpmConfigFileOptions
 ): Promise<boolean> {
   const { env, version } = files;
   const major: number = semver.major(version);
   if (semver.gte(version, '12.15.0') && Objects.isRecord(workspace.include)) {
-    const keys: string[] = ['allowBuilds', 'permissions', 'dangerouslyAllowAllBuilds', 'ignoreScripts'];
+    const keys: string[] = [
+      'allowBuilds',
+      'permissions',
+      'dangerouslyAllowAllBuilds',
+      'ignoreScripts',
+      'pnpmfile',
+      'globalPnpmfile',
+      'ignorePnpmfile',
+      'configDependencies'
+    ];
     for (const [source, selection] of Object.entries(workspace.include)) {
       if (selection === '*') {
         const included: Settings | undefined = await readLocalPnpmIncludeAsync(files.workspaceFolder, source);
@@ -149,14 +232,35 @@ async function checkScriptSettingsAsync(
     }
   }
   const external: Settings = await readPnpmConfigFilesAsync(files);
+  if (major === 10) {
+    // PNPM chooses the manifest for write-back before reading the YAML, but can then read pending
+    // builds from the YAML's lockfileDir. Both must refer to the workspace that Rush snapshots.
+    for (const directory of [
+      external['lockfile-dir'],
+      getYamlSetting(workspace, version, env, 'lockfileDir', true)
+    ]) {
+      if (
+        directory != null &&
+        (typeof directory !== 'string' ||
+          !Path.isEqual(
+            path.resolve(getPnpmConfigCwd(files.cwd), directory),
+            getPnpmConfigCwd(files.workspaceFolder)
+          ))
+      ) {
+        throw new Error(
+          'PNPM 10 can read or save approvals in another workspace. Remove "lockfile-dir" from .npmrc ' +
+            'or the environment and "lockfileDir" from workspace settings, then run "rush update".'
+        );
+      }
+    }
+  }
   // PNPM 10 can copy unrelated grants from .npmrc into the answers as if the user selected them.
   const grants: unknown = external['only-built-dependencies'];
   if (
     major === 10 &&
     Array.isArray(grants) &&
     grants.length &&
-    workspace.onlyBuiltDependencies === undefined &&
-    (semver.lt(version, '10.26.0') || workspace.allowBuilds === undefined)
+    usesPnpm10FallbackGrants(version, workspace)
   ) {
     throw new Error(
       'PNPM 10 can copy "only-built-dependencies" from .npmrc into its build decisions. ' +
@@ -166,6 +270,25 @@ async function checkScriptSettingsAsync(
   const getSetting = (name: string, npmrcName: string): unknown =>
     getYamlSetting(workspace, version, env, name, true) ??
     (major < 11 ? external[npmrcName] : getYamlSetting(external, version, env, name));
+  if (
+    semver.gte(version, '10.8.0') &&
+    !isPnpmfileIgnored(version, env, workspace, external) &&
+    (hasConfigHooks(
+      rushConfiguration,
+      workspace,
+      major === 10 ? external : {},
+      major >= 11 ? { globalPnpmfile: external.globalPnpmfile } : {},
+      files.workspaceFolder,
+      env,
+      files.cwd
+    ) ||
+      hasUnexpectedPnpmfile(files.workspaceFolder, major))
+  ) {
+    throw new Error(
+      'A PNPM plugin or pnpmfile can change the build policy in an "updateConfig" hook. ' +
+        'Edit the build settings in pnpm-config.json manually, or run "rush update" to refresh the generated shims.'
+    );
+  }
   if (
     workspace.dangerouslyAllowAllBuilds === true ||
     (getPnpmBooleanOverride(version, env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS) ??
@@ -205,11 +328,19 @@ export async function checkPnpmApprovalEnvironmentAsync(
   const version: string = rushConfiguration.packageManagerToolVersion;
   const workspaceFolder: string = subspace.getSubspaceTempFolderPath();
   const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
-  const workspace: Settings = {
-    ...pnpmOptions.pnpmWorkspaceSettings,
-    allowBuilds: pnpmOptions.globalAllowBuilds,
-    onlyBuiltDependencies: pnpmOptions.globalOnlyBuiltDependencies
-  };
+  if (semver.major(version) === 10) {
+    const extra: Settings = getPnpmManifestSettings(pnpmOptions);
+    const setting: string | undefined = PNPM_MANIFEST_BUILD_SETTINGS.find(
+      (key) => extra[key] !== undefined && (key !== 'allowBuilds' || semver.gte(version, '10.26.0'))
+    );
+    if (setting) {
+      throw new Error(
+        `Rush cannot save approvals to "unsupportedPackageJsonSettings.pnpm.${setting}". ` +
+          'Move the decisions to the dedicated PNPM settings in pnpm-config.json and run "rush update".'
+      );
+    }
+  }
+  const workspace: Settings = getWorkspaceBuildSettings(pnpmOptions, version);
   const environment: NodeJS.ProcessEnv = await getPnpmWorkspaceInstallEnvironmentAsync(
     rushConfiguration,
     subspace,
@@ -218,7 +349,7 @@ export async function checkPnpmApprovalEnvironmentAsync(
       terminal
     }
   );
-  const ignoreScripts: boolean = await checkScriptSettingsAsync(workspace, {
+  const ignoreScripts: boolean = await checkScriptSettingsAsync(rushConfiguration, workspace, {
     version,
     env: getPnpmConfigEnvironment(
       environment,
@@ -232,13 +363,17 @@ export async function checkPnpmApprovalEnvironmentAsync(
   if (command) {
     const env: NodeJS.ProcessEnv = getPnpmConfigEnvironment(command.env, { keepEnvironment: true });
     checkBuildEnvironment(version, env, workspaceFolder, command.cwd);
-    const commandIgnoreScripts: boolean = await checkScriptSettingsAsync(command.workspace, {
-      version,
-      env,
-      cwd: command.cwd,
-      workspaceFolder,
-      terminal
-    });
+    const commandIgnoreScripts: boolean = await checkScriptSettingsAsync(
+      rushConfiguration,
+      command.workspace,
+      {
+        version,
+        env,
+        cwd: command.cwd,
+        workspaceFolder,
+        terminal
+      }
+    );
     if (ignoreScripts !== commandIgnoreScripts) {
       throw new Error(
         'The effective "ignoreScripts" setting differs between "approve-builds" and "rush update". ' +

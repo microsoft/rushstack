@@ -33,8 +33,10 @@ import { FileSystem, JsonFile, LockFile, Path } from '@rushstack/node-core-libra
 import type { IDetailedRepoState } from '@rushstack/package-deps-hash';
 import type { IReporterEmitEventInput, IReporterEventSink } from '@rushstack/rush-reporter';
 import type { CommandLineAction } from '@rushstack/ts-command-line';
+import { PhasedCommandEngine } from '../../api/PhasedCommandEngine';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { Autoinstaller } from '../../logic/Autoinstaller';
+import { ProjectChangeAnalyzer } from '../../logic/ProjectChangeAnalyzer';
 import type { IOperationGraphRequestResult } from '../../logic/operations/IOperationGraph';
 import { OperationStatus } from '../../logic/operations/OperationStatus';
 import { RUSH_PNPM_LOCK_NAME } from '../../logic/pnpm/RushPnpmSyncState';
@@ -48,6 +50,7 @@ import {
   type SpawnMockArgs,
   type SpawnMockCall,
   isolateEnvironmentConfigurationForTests,
+  TEST_REPO_FOLDER_PATH,
   type IEnvironmentConfigIsolation
 } from './TestUtils';
 import { IS_WINDOWS } from '../../utilities/executionUtilities';
@@ -154,6 +157,119 @@ describe('RushCommandLineParser', () => {
     afterEach(() => {
       jest.clearAllMocks();
       _envIsolation.restore();
+    });
+
+    describe('build after a partial install', () => {
+      let repoPath: string;
+      let originalExitCode: typeof process.exitCode;
+      let lockSpy: jest.SpiedFunction<typeof LockFile.tryAcquire>;
+
+      beforeEach(async () => {
+        originalExitCode = process.exitCode;
+        lockSpy = jest.spyOn(LockFile, 'tryAcquire');
+        repoPath = `${TEST_REPO_FOLDER_PATH}/subspaces-${performance.now()}`;
+        await FileSystem.copyFilesAsync({
+          sourcePath: `${__dirname}/basicAndRunBuildActionRepo`,
+          destinationPath: repoPath
+        });
+        JsonFile.save(
+          {
+            rushVersion: '5.166.0',
+            pnpmVersion: '11.29.0',
+            projectFolderMinDepth: 1,
+            projects: [
+              { packageName: 'a', projectFolder: 'a', subspaceName: 'tools' },
+              { packageName: 'b', projectFolder: 'b' }
+            ]
+          },
+          `${repoPath}/rush.json`
+        );
+        JsonFile.save({ useWorkspaces: true }, `${repoPath}/common/config/rush/pnpm-config.json`);
+        JsonFile.save(
+          { subspacesEnabled: true, subspaceNames: ['tools'] },
+          `${repoPath}/common/config/rush/subspaces.json`
+        );
+        for (const name of ['default', 'tools']) {
+          FileSystem.ensureFolder(`${repoPath}/common/config/subspaces/${name}`);
+        }
+        JsonFile.save({}, `${repoPath}/common/temp/default/last-link.flag`, { ensureFolderExists: true });
+      });
+
+      afterEach(() => {
+        process.exitCode = originalExitCode;
+        for (const result of lockSpy.mock.results) {
+          if (result.type === 'return' && result.value && !result.value.isReleased) {
+            result.value.release();
+          }
+        }
+        lockSpy.mockRestore();
+      });
+
+      it.each(['--only a', '--to b', '--only b --include-phase-deps'])(
+        'requires reinstall before executing a selection that includes tools: %s',
+        async (selection: string) => {
+          const { RushCommandLineParser } = await import('../RushCommandLineParser');
+          const parser = new RushCommandLineParser({ cwd: repoPath });
+          const spawnMock = setSpawnMock();
+          const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+          const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+          try {
+            await parser.executeAsync(['build', ...selection.split(' ')]);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(exitSpy).toHaveBeenCalledWith(1);
+            expect(spawnMock).not.toHaveBeenCalled();
+            expect(errorSpy.mock.calls.flat().join(' ')).toContain('rush install --subspace tools');
+          } finally {
+            exitSpy.mockRestore();
+            errorSpy.mockRestore();
+          }
+        }
+      );
+
+      it('does not require a subspace used only by a disabled dependency', async () => {
+        const { RushCommandLineParser } = await import('../RushCommandLineParser');
+        const parser = new RushCommandLineParser({ cwd: repoPath });
+        const spawnMock = setSpawnMock();
+        await parser.executeAsync(['build', '--only', 'b']);
+        expect(spawnMock).toHaveBeenCalledTimes(1);
+        cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/b`);
+      });
+
+      it('checks each engine request, not all the projects in the shared graph', async () => {
+        const rushConfiguration = RushConfiguration.loadFromConfigurationFile(`${repoPath}/rush.json`);
+        const parseAsync = (project: string): Promise<PhasedCommandEngine> =>
+          PhasedCommandEngine.parseAsync({
+            argv: ['build', '--only', project],
+            cwd: repoPath,
+            rushConfiguration,
+            terminalProvider: new StringBufferTerminalProvider()
+          });
+        const buildB = await parseAsync('b');
+        const snapshotSpy = jest
+          .spyOn(ProjectChangeAnalyzer.prototype, '_tryGetSnapshotProviderAsync')
+          .mockResolvedValue(async () => ({
+            hashes: new Map(),
+            rootDirectory: repoPath,
+            hasUncommittedChanges: false,
+            getTrackedFileHashesForOperation: () => new Map(),
+            getOperationOwnStateHash: (project) => project.projectRelativeFolder
+          }));
+        let engine: Awaited<ReturnType<PhasedCommandEngine['createEngineAsync']>> | undefined;
+        try {
+          engine = await buildB.createEngineAsync();
+          const { operationGraph } = engine;
+          expect((await buildB.selectOperationsAsync(operationGraph)).size).toBe(1);
+          const buildA = await parseAsync('a');
+          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
+            'rush install --subspace tools'
+          );
+          JsonFile.save({}, `${repoPath}/common/temp/tools/last-link.flag`, { ensureFolderExists: true });
+          expect((await buildA.selectOperationsAsync(operationGraph)).size).toBe(1);
+        } finally {
+          snapshotSpy.mockRestore();
+          await engine?.[Symbol.asyncDispose]();
+        }
+      });
     });
 
     describe('in basic repo', () => {

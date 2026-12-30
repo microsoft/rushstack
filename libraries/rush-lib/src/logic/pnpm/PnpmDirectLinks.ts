@@ -30,7 +30,8 @@ const pnpmKitV9: typeof import('@rushstack/rush-pnpm-kit-v9') = Import.lazy(
 );
 
 interface IImporterLinks {
-  store: string;
+  // A link-only PNPM 10 installation may not have a modules manifest identifying the store.
+  store?: string;
   // Legacy store targets are captured before the package metadata disappears on upgrade.
   dependencies: Record<string, string | string[]>;
 }
@@ -49,7 +50,7 @@ function getLegacyLayout(installed: PnpmShrinkwrapFile, layout: IInstalledLayout
 
 function getLinks(
   importer: IPnpmShrinkwrapImporterYaml,
-  store: string,
+  store: string | undefined,
   legacy?: ILegacyLayout
 ): IImporterLinks {
   const refs: Record<string, string> = {
@@ -176,14 +177,24 @@ export class PnpmDirectLinks {
   public async reconcileAsync(
     repoRoot: string,
     projectFolders: string[],
-    wanted: PnpmShrinkwrapFile
+    wanted: PnpmShrinkwrapFile,
+    recordLinksWithoutManifest: boolean = false
   ): Promise<void> {
     const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace);
-    if (!layout) {
+    if (
+      !layout &&
+      (await FileSystem.existsAsync(
+        path.join(this.#workspace, 'node_modules', RushConstants.pnpmModulesFilename)
+      ))
+    ) {
+      // Never interpret a hoisted or global store as a link-only installation.
       return;
     }
-    const legacy: ILegacyLayout | undefined = getLegacyLayout(wanted, layout);
     const importers: Record<string, IImporterLinks> = await this.#loadAsync();
+    if (!layout && !recordLinksWithoutManifest && !Object.values(importers).some(({ store }) => !store)) {
+      return;
+    }
+    const legacy: ILegacyLayout | undefined = layout && getLegacyLayout(wanted, layout);
     const root: string = await realpath(repoRoot);
     await Async.forEachAsync(
       projectFolders,
@@ -194,7 +205,10 @@ export class PnpmDirectLinks {
           return;
         }
         const previous: IImporterLinks | undefined = importers[id];
-        const current: IImporterLinks = getLinks(importer, layout.virtualStoreDir, legacy);
+        if (!layout && !recordLinksWithoutManifest && (!previous || previous.store)) {
+          return;
+        }
+        const current: IImporterLinks = getLinks(importer, layout?.virtualStoreDir, legacy);
         if (previous) {
           const project: string = path.resolve(root, path.relative(repoRoot, projectFolder));
           const names: string[] = Object.keys(current.dependencies);
@@ -205,6 +219,14 @@ export class PnpmDirectLinks {
                 (currentName) => currentName.toLowerCase() === lowerName
               );
               await removeObsoleteLinkAsync(project, name, version, previous.store, caseVariants);
+            }
+          }
+        }
+        if (!layout) {
+          // Without a store, only explicit link targets can be matched on the repair install.
+          for (const [name, version] of Object.entries(current.dependencies)) {
+            if (typeof version !== 'string' || !version.startsWith('link:')) {
+              delete current.dependencies[name];
             }
           }
         }
@@ -260,7 +282,7 @@ async function removeObsoleteLinkAsync(
   project: string,
   name: string,
   version: string | string[],
-  store: string,
+  store: string | undefined,
   caseVariants: string[]
 ): Promise<void> {
   const { scope, unscopedName, error } = PackageNameParsers.permissive.tryParse(name);
@@ -282,15 +304,17 @@ async function removeObsoleteLinkAsync(
       }
     }
     const target: string = path.resolve(parent, await readlink(link));
-    if (Array.isArray(version)) {
+    if (typeof version === 'string' && version.startsWith('link:')) {
+      if (!Path.isEqual(target, path.resolve(project, version.slice('link:'.length)))) {
+        return;
+      }
+    } else if (!store) {
+      return;
+    } else if (Array.isArray(version)) {
       if (
         !Path.isUnder(target, store) ||
         !version.includes(Path.convertToSlashes(path.relative(store, target)))
       ) {
-        return;
-      }
-    } else if (version.startsWith('link:')) {
-      if (!Path.isEqual(target, path.resolve(project, version.slice('link:'.length)))) {
         return;
       }
     } else {

@@ -86,6 +86,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     ): {
       config: RushConfiguration;
       owner: string;
+      temp: string;
       before: string;
       runPnpm: jest.Mock;
       update: jest.SpiedFunction<typeof InstallManagerFactory.getInstallManagerAsync>;
@@ -132,7 +133,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
       const initializeAsync = (): Promise<RushPnpmCommandLineParser> =>
         RushPnpmCommandLineParser.initializeAsync({ terminalProvider });
-      return { config, owner, before, runPnpm, update, initializeAsync, errors };
+      return { config, owner, temp, before, runPnpm, update, initializeAsync, errors };
     }
 
     it('rejects a PNPM downgrade during initial project enumeration', async () => {
@@ -264,18 +265,25 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expectLockReleased(config.commonTempFolder, false);
     });
 
-    it.each(['--global', '-C', '--env-file', '--config.ignore-scripts=false', '--config.allow-builds={}'])(
-      'refuses to change the checked approval context via %s',
-      async (option) => {
-        const { initializeAsync, runPnpm, errors } = setup();
-        process.argv.push(option, 'probe');
-        const parser = await initializeAsync();
-        await parser.executeAsync();
-        expect(process.exitCode).toBe(1);
-        expect(errors()).toContain('workspace or its build policy');
-        expect(runPnpm).not.toHaveBeenCalled();
-      }
-    );
+    it.each([
+      '--global',
+      '-C',
+      '--env-file',
+      '--config.ignore-scripts=false',
+      '--config.allow-builds={}',
+      '--config.pnpmfile=./hook.cjs',
+      '--global-pnpmfile',
+      '--no-ignore-pnpmfile',
+      '--config.config-dependencies'
+    ])('refuses to change the checked approval context via %s', async (option) => {
+      const { initializeAsync, runPnpm, errors } = setup();
+      process.argv.push(option, 'probe');
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toContain('workspace or its build policy');
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
 
     it('refuses a workspace option before a dispatched approve-builds verb', async () => {
       const { initializeAsync, runPnpm, errors } = setup();
@@ -357,6 +365,196 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(runPnpm).toHaveBeenCalledTimes(1);
       expect(update).not.toHaveBeenCalled();
     });
+
+    it.each(['12.24.0', '11.29.0'])(
+      'keeps interpolated suppression for PNPM %s and npm aliases',
+      async (version) => {
+        const { initializeAsync, runPnpm, owner, temp, errors } = setup(version);
+        const common = `${folder}/common/config/rush/pnpm-config.json`;
+        const environmentVariables = { BLOCK_BUILDS: { value: 'true', override: true } };
+        JsonFile.save({ ...JsonFile.load(common), environmentVariables }, common);
+        const pnpmWorkspaceSettings = { ignoreScripts: '${BLOCK_BUILDS}' };
+        JsonFile.save({ ...JsonFile.load(owner), pnpmWorkspaceSettings }, owner);
+        JsonFile.save({ packages: [], ...pnpmWorkspaceSettings }, `${temp}/pnpm-workspace.yaml`);
+        process.env.npm_config_ignore_scripts = 'false';
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        if (version === '11.29.0') {
+          expect(errors()).toMatch(/ignoreScripts/);
+          expect(runPnpm).not.toHaveBeenCalled();
+        } else {
+          expect(errors()).toBe('');
+          expect(runPnpm.mock.calls[0][0].environment).toMatchObject({
+            PNPM_CONFIG_IGNORE_SCRIPTS: 'true',
+            ['npm_config_ignore_scripts']: 'true'
+          });
+          expect(JsonFile.load(owner).globalAllowBuilds).toEqual({ allowed: true });
+        }
+      }
+    );
+
+    it('rejects a stale placeholder even when the environment overrides it', async () => {
+      const { initializeAsync, runPnpm, temp, errors } = setup();
+      JsonFile.save({ packages: [], ignoreScripts: '${BLOCK_BUILDS}' }, `${temp}/pnpm-workspace.yaml`);
+      process.env.BLOCK_BUILDS = 'true';
+      process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'false';
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(errors()).toMatch(/ignoreScripts.*rush update/);
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it('rejects a blanket setting even on the first approval', async () => {
+      const { initializeAsync, runPnpm, errors } = setup();
+      process.env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS = 'true';
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(errors()).toMatch(/dangerouslyAllowAllBuilds/);
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['10.27.0', 'npmrc'],
+      ['10.34.9', 'manifest plugin'],
+      ['11.29.0', '.pnpmfile.mjs'],
+      ['12.8.0', '.pnpmfile.cjs'],
+      ['12.24.0', 'global-pnpmfile.cjs'],
+      ['12.24.0', 'workspace plugin'],
+      ['12.29.0', 'environment'],
+      ['12.29.0', 'project relative'],
+      ['12.29.0', 'global'],
+      ['12.29.0', 'included']
+    ])('rejects a possible PNPM %s updateConfig hook via %s without loading it', async (version, source) => {
+      const { initializeAsync, runPnpm, update, temp, errors, owner, before } = setup(version);
+      const configDependencies = { '@scope/pnpm-plugin-test': '1.0.0+sha512-YQ==' };
+      if (source === 'manifest plugin') {
+        JsonFile.save({ pnpm: { configDependencies } }, `${temp}/package.json`);
+      } else if (source === 'workspace plugin') {
+        JsonFile.save({ configDependencies }, `${temp}/pnpm-workspace.yaml`);
+      } else if (source === 'npmrc') {
+        FileSystem.writeFile(`${temp}/.npmrc`, 'pnpmfile[]=./hook.cjs\n');
+      } else if (source.endsWith('js')) {
+        FileSystem.writeFile(`${temp}/${source}`, 'throw new Error("not loaded");');
+        if (source === 'global-pnpmfile.cjs') {
+          JsonFile.save({ globalPnpmfile: `${temp}/${source}` }, `${temp}/pnpm-workspace.yaml`);
+        }
+      } else if (source === 'project relative') {
+        jest.spyOn(process, 'cwd').mockReturnValue(folder);
+        process.env.PNPM_CONFIG_PNPMFILE = './.pnpmfile.cjs';
+      } else if (source === 'global') {
+        JsonFile.save(
+          { globalPnpmfile: './hook.cjs', ignorePnpmfile: true },
+          `${folder}/config/pnpm/config.yaml`,
+          {
+            ensureFolderExists: true
+          }
+        );
+      } else if (source === 'included') {
+        JsonFile.save({ include: { './settings.yaml': '*' } }, `${temp}/pnpm-workspace.yaml`);
+        JsonFile.save({ pnpmfile: './hook.cjs' }, `${temp}/settings.yaml`);
+      } else {
+        process.env.PNPM_CONFIG_PNPMFILE = './hook.cjs';
+        process.env.PNPM_CONFIG_IGNORE_PNPMFILE = 'false';
+        JsonFile.save({ ignorePnpmfile: true }, `${temp}/pnpm-workspace.yaml`);
+      }
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toMatch(/updateConfig|delegated via "include"/);
+      expect(runPnpm).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(Utilities.executeCommandAndCaptureOutputAsync).not.toHaveBeenCalled();
+      expect(FileSystem.readFile(owner)).toBe(before);
+    });
+
+    it.each([false, true])(
+      'permits Rush shims and inactive plugins (ignorePnpmfile: %s)',
+      async (ignorePnpmfile) => {
+        const { config, initializeAsync, runPnpm, temp, owner, errors } = setup();
+        await SubspacePnpmfileConfiguration.writeCommonTempSubspaceGlobalPnpmfileAsync(
+          config,
+          config.getSubspace(name),
+          undefined
+        );
+        const plugin = ignorePnpmfile ? 'pnpm-plugin-test' : 'ordinary-config';
+        const pnpmWorkspaceSettings = {
+          ignorePnpmfile,
+          configDependencies: { [plugin]: '1.0.0+sha512-YQ==' }
+        };
+        JsonFile.save({ ...JsonFile.load(owner), pnpmWorkspaceSettings }, owner);
+        JsonFile.save(
+          { ...pnpmWorkspaceSettings, globalPnpmfile: `${temp}/global-pnpmfile.cjs` },
+          `${temp}/pnpm-workspace.yaml`
+        );
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(errors()).toBe('');
+        expect(runPnpm).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('stops before the follow-up update when a hook appears during approval', async () => {
+      const { initializeAsync, runPnpm, update, errors } = setup('12.29.0', () => {
+        process.env.PNPM_CONFIG_PNPMFILE = './hook.cjs';
+      });
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toMatch(/saved.*updateConfig/);
+      expect(runPnpm).toHaveBeenCalledTimes(1);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it.each(['project', 'environment', 'user', 'workspace', 'install'])(
+      'checks PNPM 10 lockfile-dir from %s before approving in another installation',
+      async (source) => {
+        const { initializeAsync, runPnpm, update, temp, owner, before, errors } = setup('10.34.9');
+        jest.spyOn(process, 'cwd').mockReturnValue(folder);
+        JsonFile.save({ name: 'app' }, `${folder}/package.json`);
+        JsonFile.save({ lockfileDir: source === 'workspace' ? '.' : temp }, `${temp}/pnpm-workspace.yaml`);
+        if (source === 'environment') {
+          process.env.NPM_CONFIG_LOCKFILE_DIR = `${folder}/alternate`;
+        } else if (source !== 'workspace') {
+          const cwd =
+            source === 'user' ? `${folder}/home` : source === 'install' ? path.dirname(owner) : folder;
+          FileSystem.writeFile(`${cwd}/.npmrc`, 'lockfile-dir=./alternate\n');
+        }
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toMatch(/lockfile-dir.*workspace/);
+        expect(runPnpm).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+        expect(FileSystem.readFile(owner)).toBe(before);
+      }
+    );
+
+    it('accepts a PNPM 10 project lockfile-dir resolving to the selected subspace', async () => {
+      const { initializeAsync, runPnpm, temp, errors } = setup('10.27.0');
+      jest.spyOn(process, 'cwd').mockReturnValue(folder);
+      JsonFile.save({ name: 'app' }, `${folder}/package.json`);
+      FileSystem.writeFile(`${folder}/.npmrc`, `lockfile-dir=${path.relative(folder, temp)}\n`);
+      runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(errors()).toBe('');
+      expect(runPnpm.mock.calls[0][0].environment.NPM_CONFIG_LOCKFILE_DIR).toBe(temp);
+    });
+
+    it.each(['installed', 'configured'])(
+      'rejects an unmanaged PNPM 10 package.json policy (%s)',
+      async (source) => {
+        const { initializeAsync, runPnpm, owner, temp, errors } = setup('10.27.0');
+        const pnpm = { allowBuilds: { probe: true } };
+        if (source === 'installed') JsonFile.save({ pnpm }, `${temp}/package.json`);
+        else JsonFile.save({ ...JsonFile.load(owner), unsupportedPackageJsonSettings: { pnpm } }, owner);
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(errors()).toMatch(/allowBuilds.*rush update/);
+        expect(runPnpm).not.toHaveBeenCalled();
+      }
+    );
 
     it.each([
       ['10.27.0', 'cwd'],
@@ -457,13 +655,18 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(runPnpm).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['before', 'during'])('rechecks inherited ignoreScripts %s approval', async (when) => {
+    it.each([
+      ['before', true],
+      ['during', true],
+      ['during', '${BLOCK_BUILDS}']
+    ] as const)('rechecks inherited ignoreScripts %s approval (%s)', async (when, ignoreScripts) => {
+      process.env.BLOCK_BUILDS = 'true';
       const { config, initializeAsync, runPnpm, owner, errors, update } = setup('12.24.0', () => {
         if (when === 'during') disableScripts();
       });
       const parent = path.resolve(path.dirname(owner), '../base.json');
       function disableScripts(): void {
-        JsonFile.save({ pnpmWorkspaceSettings: { ignoreScripts: true } }, parent);
+        JsonFile.save({ pnpmWorkspaceSettings: { ignoreScripts } }, parent);
       }
       JsonFile.save({}, parent);
       JsonFile.save({ ...JsonFile.load(owner), extends: '../base.json' }, owner);
@@ -618,7 +821,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
           undefined
         )
       };
-      const dependencies = hooks.readPackage!(JsonFile.load(providerFile), context).dependencies;
+      const { dependencies } = await hooks.readPackage!(JsonFile.load(providerFile), context);
       const fresh = RushConfiguration.loadFromConfigurationFile(rushFile).getSubspace(name);
       expect({ dependencies, hash: fresh.getRepoState().packageJsonInjectedDependenciesHash }).toMatchObject({
         dependencies: change === 'catalog' ? { lodash: '^2.4.2' } : { unrelated: 'file:../unrelated' },

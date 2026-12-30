@@ -288,6 +288,24 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     expect(environment?.PNPM_CONFIG_AUTO_INSTALL_PEERS).toBe('true');
   });
 
+  it.each(['11.0.0', '11.0.5', '11.0.6'])(
+    'uses the PNPM %s spelling for the frozen approval install without losing npm aliases',
+    async (version) => {
+      process.env.npm_config_auto_install_peers = 'true';
+      process.env.npm_config_store_dir = '/ignored';
+      const { environment } = await executeAsync(version, {
+        PNPM_CONFIG_AUTO_INSTALL_PEERS: { value: 'true', override: true }
+      });
+      const spelling = (key: string): string => (version === '11.0.6' ? key : key.toLowerCase());
+      expect(environment?.[spelling('PNPM_CONFIG_AUTO_INSTALL_PEERS')]).toBe('false');
+      for (const setting of ['STORE_DIR', 'CACHE_DIR', 'STATE_DIR']) {
+        expect(environment?.[spelling(`PNPM_CONFIG_${setting}`)]).toBe(storePath);
+      }
+      expect(environment?.npm_config_auto_install_peers).toBe('false');
+      expect(environment?.npm_config_store_dir).toBe(storePath);
+    }
+  );
+
   it.each(['11.29.0', '12.24.0'])(
     'keeps the "rush install" auto-install-peers value over configured and inherited environment variables for PNPM %s',
     async (pnpmVersion: string) => {

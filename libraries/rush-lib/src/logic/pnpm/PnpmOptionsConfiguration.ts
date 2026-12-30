@@ -152,14 +152,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export const PNPM_MANIFEST_BUILD_SETTINGS: readonly string[] = [
+  'allowBuilds',
+  'onlyBuiltDependencies',
+  'neverBuiltDependencies',
+  'ignoredBuiltDependencies'
+];
+
+/** Extra fields merged into the generated package.json after Rush's own PNPM 10 settings. */
+export function getPnpmManifestSettings(
+  options: Pick<IPnpmOptionsJson, 'unsupportedPackageJsonSettings'>
+): Record<string, unknown> {
+  const extra: unknown = options.unsupportedPackageJsonSettings;
+  return isRecord(extra) && isRecord(extra.pnpm) ? extra.pnpm : {};
+}
+
+/** Check grants against both sources, even if one of PNPM's lists shadows the other. */
+export function getPnpm10IgnoredBuilds(options: PnpmOptionsConfiguration): string[] {
+  return [
+    ...getStringArray(getPnpmManifestSettings(options).ignoredBuiltDependencies),
+    ...getStringArray(options.pnpmWorkspaceSettings?.ignoredBuiltDependencies)
+  ];
+}
+
 /** PNPM 10 can append grants from a file even when an allowBuilds entry explicitly denies the package. */
 export function getOnlyBuiltDependenciesFile(
   options: Pick<IPnpmOptionsJson, 'pnpmWorkspaceSettings' | 'unsupportedPackageJsonSettings'>
 ): unknown {
-  const extra: unknown = options.unsupportedPackageJsonSettings;
   return (
     options.pnpmWorkspaceSettings?.onlyBuiltDependenciesFile ??
-    (isRecord(extra) && isRecord(extra.pnpm) ? extra.pnpm.onlyBuiltDependenciesFile : undefined)
+    getPnpmManifestSettings(options).onlyBuiltDependenciesFile
   );
 }
 
@@ -1633,6 +1655,9 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       'ignoreScripts',
       'ignoreDepScripts',
       'dangerouslyAllowAllBuilds',
+      'configDependencies',
+      'ignorePnpmfile',
+      'lockfileDir',
       'include'
     ]) {
       if (
@@ -1644,6 +1669,13 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     }
     if (getOnlyBuiltDependenciesFile(this) !== getOnlyBuiltDependenciesFile(current)) {
       changed.push('onlyBuiltDependenciesFile');
+    }
+    const before: Record<string, unknown> = getPnpmManifestSettings(this);
+    const after: Record<string, unknown> = getPnpmManifestSettings(current);
+    for (const setting of [...PNPM_MANIFEST_BUILD_SETTINGS, 'configDependencies']) {
+      if (getStableJson(before[setting]) !== getStableJson(after[setting])) {
+        changed.push(`unsupportedPackageJsonSettings.pnpm.${setting}`);
+      }
     }
     return changed;
   }

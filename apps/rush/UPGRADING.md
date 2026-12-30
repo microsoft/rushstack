@@ -39,10 +39,14 @@ the new field.
    override, before PNPM can rebuild a previously approved package without prompting.
    On PNPM 10 and 11, edit approvals manually when `ignoreScripts` is in effect, including via the
    environment or PNPM 10's `.npmrc`. The approval command can run scripts despite that setting.
-   Move PNPM 10 `only-built-dependencies[]` grants from `.npmrc` to `pnpm-config.json` to avoid
-   importing unrelated approvals. On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
+   On PNPM 10, move build rules from `unsupportedPackageJsonSettings.pnpm` and active
+   `only-built-dependencies[]` grants from `.npmrc` to the dedicated fields in `pnpm-config.json`.
+   Remove any `lockfile-dir` or `lockfileDir` setting that redirects approvals to another workspace.
+   On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
    `npm_config_allow_builds` alias: they replace the workspace policy, even during a regular install.
-   Keep build settings out of `include` when using `approve-builds`.
+   Keep build settings and hooks out of `include` when using `approve-builds`. If a PNPM plugin
+   or custom pnpmfile can change settings through `updateConfig`, edit the decisions manually
+   and run `rush update`. Rush's generated pnpmfile shims do not expose `updateConfig`.
    On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules to
    `globalAllowBuilds`, remove `permissions` and run
    `rush update` before using `approve-builds`.
@@ -165,18 +169,25 @@ dependencies hash after the injected dependencies were removed, `rush install` n
 out of date. Run `rush update` for that installation once to remove the hash.
 
 Neither `rush install --check-only` nor `rush install --resolution-only` selects an installed variant.
-Resolution restores the previous temporary lockfiles if PNPM or a hook fails and does not run `afterInstall`
-plugins. This keeps `rush link`, the resolver cache and incremental builds in sync with the installed
-packages. Rush stages the temporary lockfiles before removing packages linked by `rush link-package`
-or `rush bridge-package` for a `beforeInstall` plugin. This prevents a cache restore from overwriting
+Whether `--resolution-only` succeeds or fails, Rush restores the previous temporary lockfiles and does
+not run `afterInstall` plugins. The resolved result is not saved in `common/temp/pnpm-lock.yaml` or
+the corresponding subspace file. Rush stages the temporary lockfiles before removing packages linked by
+`rush link-package` or `rush bridge-package` for a `beforeInstall` plugin. This prevents a cache restore from overwriting
 the linked projects' files. If staging fails, the links and pnpm-sync metadata stay intact.
 
 PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check, resolution-only run
 or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both
 the install and link flags if PNPM could have changed these configuration packages or if Rush started
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
-building again in these cases. If Rush was interrupted or could not restore the files, run `rush install --purge`
-instead: the remaining success flags may not describe the installed packages.
+building again in these cases. Builds check the link flag for each selected subspace. To repair one
+subspace, run `rush install --subspace <name>`. If Rush was interrupted or could not restore the files,
+run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
+
+A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
+If PNPM has not installed that dependency yet, or has installed a version that doesn't match, Rush checks how the
+hooks change the projects after PNPM installs it, but before accepting the installation. In this case,
+`rush update` saves the lockfile that PNPM resolves using the installed hooks, and `rush install --check-only`
+fails until `rush install` installs the configuration dependencies.
 
 `rush-pnpm` now takes the repository lock even for queries. Wait for other Rush commands to finish
 before running it. Some PNPM versions can delete packages during `dedupe --check` or run project

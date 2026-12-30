@@ -55,6 +55,7 @@ import {
   type PnpmCatalogs
 } from '../logic/pnpm/EffectivePnpmOptions';
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
+import { getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import {
   applyWorkspaceCatalogChanges,
@@ -1181,7 +1182,8 @@ export class RushPnpmCommandLineParser {
   async #executeAsync(): Promise<void> {
     const rushConfiguration: RushConfiguration = this.#rushConfiguration;
     const workspaceFolder: string = this.#subspace.getSubspaceTempFolderPath();
-    const isPnpm11OrNewer: boolean = parseInt(rushConfiguration.packageManagerToolVersion, 10) >= 11;
+    const version: string = rushConfiguration.packageManagerToolVersion;
+    const isPnpm11OrNewer: boolean = parseInt(version, 10) >= 11;
     const npmConfigAliases: Map<string, string> = new Map();
     const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(
       isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env, npmConfigAliases) : process.env
@@ -1205,27 +1207,28 @@ export class RushPnpmCommandLineParser {
             )
           : rushConfiguration.pnpmOptions.environmentVariables;
       for (const [envKey, { value: envValue, override }] of Object.entries(environmentVariables)) {
-        if (override) {
+        if (override || pnpmEnvironmentMap.get(envKey) === undefined) {
           pnpmEnvironmentMap.set(envKey, envValue);
-        } else {
-          if (undefined === pnpmEnvironmentMap.get(envKey)) {
-            pnpmEnvironmentMap.set(envKey, envValue);
-          }
         }
       }
     }
 
     if (isPnpm11OrNewer) {
-      // "rush install" passes this setting on the command line (defaulting to false), which takes precedence over
-      // any environment variable, and PNPM 11 and newer reject a lockfile that was generated with a different value
-      // (ERR_PNPM_LOCKFILE_CONFIG_MISMATCH). So this must also replace a value from the inherited or configured
-      // environment variables.
+      // Match "rush install"'s CLI override even if the environment requests a different value.
       pnpmEnvironmentMap.set(
         'PNPM_CONFIG_AUTO_INSTALL_PEERS',
         String(rushConfiguration.pnpmOptions.autoInstallPeers ?? false)
       );
-      if (this.#approveBuildsBaseline?.workspace.ignoreScripts === true) {
-        // An environment variable can override even a matching ignoreScripts in pnpm-workspace.yaml.
+      if (
+        this.#approveBuildsBaseline &&
+        getYamlSetting(
+          this.#approveBuildsBaseline.workspace,
+          version,
+          pnpmEnvironmentMap.toObject(),
+          'ignoreScripts',
+          true
+        )
+      ) {
         pnpmEnvironmentMap.set('PNPM_CONFIG_IGNORE_SCRIPTS', 'true');
       }
     }
@@ -1236,6 +1239,17 @@ export class RushPnpmCommandLineParser {
       const value: string | undefined = pnpmEnvironmentMap.get(pnpmName);
       if (value !== undefined) {
         pnpmEnvironmentMap.set(npmName, value);
+      }
+    }
+    // PNPM 11.0.0-5 enumerates only lowercase names. Its frozen rebuild needs the same store and peer settings.
+    if (isPnpm11OrNewer && (await import('semver')).lt(version, '11.0.6')) {
+      for (const setting of ['AUTO_INSTALL_PEERS', 'STORE_DIR', 'CACHE_DIR', 'STATE_DIR']) {
+        const key: string = `PNPM_CONFIG_${setting}`;
+        const value: string | undefined = pnpmEnvironmentMap.get(key);
+        if (value !== undefined) {
+          pnpmEnvironmentMap.unset(key);
+          pnpmEnvironmentMap.set(key.toLowerCase(), value);
+        }
       }
     }
 
@@ -1280,6 +1294,8 @@ export class RushPnpmCommandLineParser {
           { rushConfiguration, subspace: this.#subspace, approvalInputs: this.#approvalInputs },
           this.#terminal
         );
+        // PNPM 10 requires an absolute path to load the generated shim even for an equivalent relative root.
+        if (!isPnpm11OrNewer) environment.NPM_CONFIG_LOCKFILE_DIR = workspaceFolder;
       }
       checkApprovalInputs(
         this.#approvalInputs,

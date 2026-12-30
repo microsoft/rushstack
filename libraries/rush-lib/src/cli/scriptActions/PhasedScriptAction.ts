@@ -680,6 +680,12 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         for (const dependency of operation.dependencies) selected.set(dependency, true);
       }
     }
+    if (this.rushConfiguration.subspacesFeatureEnabled) {
+      // An engine's graph contains every project, but each request can select different subspaces.
+      await this.#validateInstallStateAsync(
+        new Set(Array.from(selected.keys(), (operation) => operation.associatedProject.subspace))
+      );
+    }
     if (this.#changedProjectsOnlyParameter?.value) {
       for (const operation of selected.keys()) {
         if (!operation.settings?.ignoreChangedProjectsOnlyFlag) {
@@ -731,7 +737,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     // Initialize the stopwatch's start time at 0 (process startup).
     const stopwatch: Stopwatch = Stopwatch.start(0);
 
-    const { defaultSubspace } = this.rushConfiguration;
+    const { defaultSubspace, subspacesFeatureEnabled } = this.rushConfiguration;
     if (this.#alwaysInstall || this.#installParameter?.value) {
       await measureAsyncFn(`${PERF_PREFIX}:install`, async () => {
         const { doBasicInstallAsync } = await import(
@@ -765,7 +771,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       });
     }
 
-    await this.#validateInstallStateAsync();
+    if (!subspacesFeatureEnabled) {
+      await this.#validateInstallStateAsync([defaultSubspace]);
+    }
     abortSignal?.throwIfAborted();
 
     measureFn(`${PERF_PREFIX}:doBeforeTask`, () => this.#doBeforeTask());
@@ -1050,6 +1058,15 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       );
       abortSignal?.throwIfAborted();
 
+      if (subspacesFeatureEnabled && !onEngine) {
+        // Include phase dependencies, but not disabled operations used for hashing or a full watch graph.
+        const subspaces: Set<Subspace> = new Set();
+        for (const operation of operations) {
+          if (operation.enabled) subspaces.add(operation.associatedProject.subspace);
+        }
+        await this.#validateInstallStateAsync(subspaces);
+      }
+
       const [getInputsSnapshotAsync, initialSnapshot] = await measureAsyncFn(
         `${PERF_PREFIX}:analyzeRepoState`,
         async () => {
@@ -1103,7 +1120,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           ? () =>
               // Git reads the repository state while the configuration is checked
               runDuringChecksAsync(getInputsSnapshotAsync, async () => {
-                await this.#validateInstallStateAsync();
+                if (!subspacesFeatureEnabled) {
+                  await this.#validateInstallStateAsync([defaultSubspace]);
+                }
                 const currentConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration> =
                   await this.#loadEngineProjectConfigurationsAsync(relevantProjects, terminal);
                 if (
@@ -1412,24 +1431,26 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     }
   }
 
-  async #validateInstallStateAsync(): Promise<void> {
+  async #validateInstallStateAsync(subspaces: Iterable<Subspace>): Promise<void> {
     if (!this._runsBeforeInstall) {
       await measureAsyncFn(`${PERF_PREFIX}:checkInstallFlag`, async () => {
-        const {
-          defaultSubspace,
-          subspacesFeatureEnabled,
-          pnpmOptions: { useWorkspaces }
-        } = this.rushConfiguration;
-        // TODO: Replace with last-install.flag when "rush link" and "rush unlink" are removed
-        const lastLinkFlag: FlagFile = new FlagFile(
-          defaultSubspace.getSubspaceTempFolderPath(),
-          RushConstants.lastLinkFlagFilename,
-          {}
-        );
-        if (!(await lastLinkFlag.isValidAsync()) && !subspacesFeatureEnabled) {
-          if (useWorkspaces) {
-            throw new Error('Link flag invalid.\nDid you run "rush install" or "rush update"?');
-          } else {
+        for (const subspace of subspaces) {
+          // TODO: Replace with last-install.flag when "rush link" and "rush unlink" are removed
+          const lastLinkFlag: FlagFile = new FlagFile(
+            subspace.getSubspaceTempFolderPath(),
+            RushConstants.lastLinkFlagFilename,
+            {}
+          );
+          if (!(await lastLinkFlag.isValidAsync())) {
+            if (this.rushConfiguration.subspacesFeatureEnabled) {
+              throw new Error(
+                `Link flag invalid for subspace "${subspace.subspaceName}".\n` +
+                  `Run "rush install --subspace ${subspace.subspaceName}" before building.`
+              );
+            }
+            if (this.rushConfiguration.pnpmOptions.useWorkspaces) {
+              throw new Error('Link flag invalid.\nDid you run "rush install" or "rush update"?');
+            }
             throw new Error('Link flag invalid.\nDid you run "rush link"?');
           }
         }

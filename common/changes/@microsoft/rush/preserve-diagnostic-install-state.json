@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Preserve the installed variant, temporary lockfiles and PNPM hook settings during `rush install --check-only`, `rush install --resolution-only` and when Rush refuses a PNPM install during validation. With `usePnpmFrozenLockfileForRushInstall`, check the frozen lockfile before switching variants or removing packages. Stage lockfiles before removing local links for a `beforeInstall` plugin. Invalidate success flags on rollback if link removal or the plugin started, or PNPM could have changed configuration dependencies. `rush update --full` ignores lockfiles restored by a `beforeInstall` plugin. The first real install in each subspace after upgrading replaces older flags with a clean install.",
+      "comment": "Preserve the installed variant, temporary lockfiles and PNPM hook settings during `rush install --check-only`, `rush install --resolution-only` and when Rush refuses a PNPM install during validation. With `usePnpmFrozenLockfileForRushInstall`, check the frozen lockfile before switching variants or removing packages. Stage lockfiles before removing local links for a `beforeInstall` plugin. Invalidate success flags on rollback if link removal or the plugin started, or PNPM could have changed configuration dependencies. Builds now check the link flag for each selected subspace. `rush update --full` ignores lockfiles restored by a `beforeInstall` plugin. When a pnpmfile loads its hooks from a configuration dependency that PNPM has not installed yet, Rush checks their changes after PNPM installs it and before accepting the installation. The first real install in each subspace after upgrading replaces older flags with a clean install.",
       "type": "patch"
     }
   ],

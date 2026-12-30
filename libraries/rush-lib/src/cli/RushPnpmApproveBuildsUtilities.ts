@@ -68,6 +68,7 @@ export interface IBuildPolicySnapshot {
   /** The boolean entries of "allowBuilds" in pnpm-workspace.yaml */
   allowBuilds: Record<string, boolean>;
   hasAllowBuilds: boolean;
+  hasManifestAllowBuilds: boolean;
   /** Even an empty "permissions" map changes where PNPM records decisions. */
   hasPermissions: boolean;
   workspace: Record<string, unknown>;
@@ -124,8 +125,8 @@ function getUnsavedBuildDecisions(
   const approvals: string[] =
     pnpmOptions &&
     pnpmOptions.pnpmWorkspaceSettings?.permissions === undefined &&
-    pnpmOptions.pnpmWorkspaceSettings?.ignoreScripts !== true &&
-    pnpmOptions.pnpmWorkspaceSettings?.dangerouslyAllowAllBuilds !== true &&
+    !pnpmOptions.pnpmWorkspaceSettings?.ignoreScripts &&
+    !pnpmOptions.pnpmWorkspaceSettings?.dangerouslyAllowAllBuilds &&
     getOnlyBuiltDependenciesFile(pnpmOptions) === undefined
       ? approved.filter(
           (name) =>
@@ -356,6 +357,7 @@ export async function readBuildPolicySnapshotAsync(
   return {
     allowBuilds,
     hasAllowBuilds: !!entries,
+    hasManifestAllowBuilds: pnpmSection?.allowBuilds !== undefined,
     hasPermissions: Object.prototype.hasOwnProperty.call(yamlSettings, 'permissions'),
     // PNPM 10's package.json lists (including empty ones) supersede lists from .npmrc.
     workspace: pnpmVersion.startsWith('10.') ? { ...pnpmSection, ...yamlSettings } : yamlSettings,
@@ -381,6 +383,7 @@ export async function readBuildPolicySnapshotAsync(
 export const EMPTY_BUILD_POLICY_SNAPSHOT: Readonly<IBuildPolicySnapshot> = {
   allowBuilds: {},
   hasAllowBuilds: false,
+  hasManifestAllowBuilds: false,
   hasPermissions: false,
   workspace: {},
   hasOnlyBuiltDependenciesFile: false,
@@ -425,11 +428,19 @@ function checkInstalledBuildPolicy(
   semver: typeof import('semver')
 ): string[] {
   const version: string = rushConfiguration.packageManagerToolVersion;
-  const ignoreScripts: boolean = pnpmOptions.pnpmWorkspaceSettings?.ignoreScripts === true;
-  if (ignoreScripts !== (installed.workspace.ignoreScripts === true)) {
+  if (
+    (pnpmOptions.pnpmWorkspaceSettings?.ignoreScripts ?? false) !==
+    (installed.workspace.ignoreScripts ?? false)
+  ) {
     throw new Error(
       'The generated pnpm-workspace.yaml does not match "pnpmWorkspaceSettings.ignoreScripts". ' +
         'Run "rush update" before approving builds.'
+    );
+  }
+  if (installed.hasManifestAllowBuilds && semver.satisfies(version, '>=10.26.0 <11')) {
+    throw new Error(
+      'The generated package.json still contains "allowBuilds". Move the decisions to "globalAllowBuilds" ' +
+        'in pnpm-config.json and run "rush update" before approving builds.'
     );
   }
   if (installed.hasOnlyBuiltDependenciesFile || getOnlyBuiltDependenciesFile(pnpmOptions) !== undefined) {
@@ -531,6 +542,11 @@ const APPROVAL_POLICY_OPTIONS: ReadonlySet<string> = new Set([
   'globalconfig',
   'lockfiledir',
   'modulesdir',
+  'pnpmfile',
+  'globalpnpmfile',
+  'ignorepnpmfile',
+  'configdependencies',
+  'include',
   'allowbuilds',
   'onlybuiltdependencies',
   'onlybuiltdependenciesfile',
