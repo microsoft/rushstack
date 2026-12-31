@@ -1247,6 +1247,11 @@ describe('WorkspaceInstallManager install state', () => {
       const wanted: string = subspace.getTempShrinkwrapFilename();
       const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
       await FileSystem.writeFileAsync(preinstall, 'previous');
+      // PNPM 11 validates the configuration document of a lockfile visible to the settings query.
+      configQuery.mockImplementation(async () => {
+        expect(await FileSystem.existsAsync(wanted)).toBe(false);
+        return configResult({});
+      });
       const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
         expect(await FileSystem.existsAsync(wanted)).toBe(false);
         expect(await FileSystem.existsAsync(installedLockfile)).toBe(false);
@@ -1314,7 +1319,7 @@ describe('WorkspaceInstallManager install state', () => {
       locked: '{}',
       stale: true
     },
-    // PNPM 11 doesn't add the configuration document to an existing lockfile.
+    // A lockfile without the configuration document isn't compared.
     {
       pnpmVersion: '11.29.0',
       change: 'no document',
@@ -1329,10 +1334,33 @@ describe('WorkspaceInstallManager install state', () => {
       locked: lockedGraph,
       stale: true
     },
-    { pnpmVersion: '12.24.0', change: 'included', requested: undefined, locked: lockedGraph, stale: false }
+    { pnpmVersion: '12.24.0', change: 'included', requested: undefined, locked: lockedGraph, stale: false },
+    {
+      pnpmVersion: '11.29.0',
+      change: 'tarball',
+      requested: { cfg: { tarball: 'https://example.test/cfg.tgz', integrity: '1.0.0+sha512-YQ==' } },
+      locked: lockedGraph,
+      stale: false
+    },
+    {
+      pnpmVersion: '11.29.0',
+      change: 'retargeted tarball',
+      requested: { cfg: { tarball: 'https://example.test/cfg.tgz', integrity: '2.0.0+sha512-YQ==' } },
+      locked: lockedGraph,
+      stale: true,
+      retargeted: true
+    },
+    {
+      pnpmVersion: '12.24.0',
+      change: 'retargeted tarball',
+      requested: { cfg: { tarball: 'https://example.test/cfg.tgz', integrity: '2.0.0+sha512-YQ==' } },
+      locked: lockedGraph,
+      stale: true,
+      retargeted: true
+    }
   ])(
     'compares PNPM $pnpmVersion configuration dependencies with the lockfile ($change)',
-    async ({ pnpmVersion, change, requested, locked, stale }) => {
+    async ({ pnpmVersion, change, requested, locked, stale, retargeted }) => {
       const config: RushConfiguration = await prepareFixtureRepoAsync({
         pnpmVersion,
         workspaceSettings:
@@ -1365,9 +1393,71 @@ describe('WorkspaceInstallManager install state', () => {
         stale
           ? {
               shrinkwrapIsUpToDate: false,
-              shrinkwrapWarnings: ['The configDependencies setting does not match the current shrinkwrap.']
+              shrinkwrapWarnings: [
+                'The configDependencies setting does not match the current shrinkwrap.',
+                ...(retargeted
+                  ? [
+                      'A tarball in configDependencies pins a different version. If PNPM rejects its ' +
+                        'integrity, run "rush update --full".'
+                    ]
+                  : [])
+              ]
             }
           : { shrinkwrapIsUpToDate: true, shrinkwrapWarnings: [] }
+      );
+      if (retargeted) {
+        // PNPM rejects the new integrity until a full update discards the locked resolution.
+        await FileSystem.writeFileAsync(
+          subspace.getCommittedShrinkwrapFilePath(),
+          environment + getShrinkwrapText('18.3.1')
+        );
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+        const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+        await expect(
+          createInstallManager(config, subspace, undefined, {
+            allowShrinkwrapUpdates: false,
+            checkOnly: true,
+            terminal: new Terminal(terminalProvider)
+          }).doInstallAsync()
+        ).rejects.toThrow(AlreadyReportedError);
+        expect(terminalProvider.getErrorOutput()).toContain('You need to run "rush update --full".');
+      }
+    }
+  );
+
+  it.each([
+    { command: 'update', added: true, saved: true },
+    { command: 'update', added: false, saved: false },
+    { command: 'install', added: true, saved: false }
+  ])(
+    'saves the configuration document PNPM 11 adds to a lockfile without one ($command, added: $added)',
+    async ({ command, added, saved }) => {
+      const config: RushConfiguration = await prepareFixtureRepoAsync({
+        pnpmVersion: '11.29.0',
+        workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
+      });
+      const subspace: Subspace = config.defaultSubspace;
+      const { packageJsonEditor } = config.getProjectByName('a')!;
+      packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
+      await packageJsonEditor.saveIfModifiedAsync();
+      await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync(undefined);
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const committed: string = getShrinkwrapText('18.3.1');
+      await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), committed);
+      const installed: string = `---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: ${lockedGraph}\n---\n${committed}`;
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        if (added) {
+          await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), installed);
+        }
+      });
+
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: command === 'update'
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(
+        saved ? installed : committed
       );
     }
   );

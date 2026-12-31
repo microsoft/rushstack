@@ -825,28 +825,44 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
   /**
    * Compares the requested configuration dependencies with the lockfile's configuration document.
-   * PNPM 11 doesn't add that document to an existing lockfile, so a lockfile without it isn't compared.
+   * A lockfile without that document isn't compared: PNPM 10 never writes one, and PNPM 11 adds it only
+   * when it installs new configuration dependencies.
+   * @returns `'retargeted'` if a tarball entry pins a different version than the lockfile records, which
+   * PNPM rejects until a full update; `'modified'` for other changes; otherwise `undefined`.
    */
-  public isConfigDependencyGraphModified(requested: Record<string, unknown> | undefined): boolean {
+  public getConfigDependencyGraphChange(
+    requested: Record<string, unknown> | undefined
+  ): 'modified' | 'retargeted' | undefined {
     const root: unknown = this.#environmentLockfile?.importers?.['.'];
     if (!Objects.isRecord(root) || !Objects.isRecord(root.configDependencies)) {
-      return false;
+      return undefined;
     }
     const locked: Record<string, unknown> = root.configDependencies;
     const entries: [string, unknown][] = Object.entries(requested ?? {});
-    if (entries.length !== Object.keys(locked).length) {
-      return true;
-    }
-    return entries.some(([name, specifier]) => {
+    let change: 'modified' | undefined =
+      entries.length !== Object.keys(locked).length ? 'modified' : undefined;
+    for (const [name, specifier] of entries) {
       const entry: unknown = Object.hasOwn(locked, name) ? locked[name] : undefined;
-      // PNPM records the version of a PNPM 10 style "1.0.0+sha512-..." specifier.
-      return (
-        !Objects.isRecord(entry) ||
-        (typeof specifier === 'string' &&
-          typeof entry.specifier === 'string' &&
-          specifier.replace(/\+sha\d+-.*$/, '') !== entry.specifier)
-      );
-    });
+      if (!Objects.isRecord(entry)) {
+        change = 'modified';
+        continue;
+      }
+      // PNPM records only the version of a "1.0.0+sha512-..." pin, including a tarball entry's integrity.
+      const pin: unknown = Objects.isRecord(specifier) ? specifier.integrity : specifier;
+      const version: string | undefined =
+        typeof pin !== 'string'
+          ? undefined
+          : Objects.isRecord(specifier)
+            ? /^(.+?)\+sha\d+-/.exec(pin)?.[1]
+            : pin.replace(/\+sha\d+-.*$/, '');
+      if (version !== undefined && typeof entry.specifier === 'string' && version !== entry.specifier) {
+        if (Objects.isRecord(specifier)) {
+          return 'retargeted';
+        }
+        change = 'modified';
+      }
+    }
+    return change;
   }
 
   public getShrinkwrapHash(experimentsConfig?: IExperimentsJson): string {
