@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "With PNPM 11 and newer, warn that the settings under `unsupportedPackageJsonSettings.pnpm` in pnpm-config.json are ignored, instead of dropping them silently.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
