@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/api-documenter",
+      "comment": "Fix an issue where the text of a `{@link}` tag was omitted from the generated documentation if its declaration reference could not be resolved.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/api-documenter",
+  "email": "26165459+Andr1mon@users.noreply.github.com"
+}
