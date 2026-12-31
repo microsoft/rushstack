@@ -496,14 +496,15 @@ export class PublishAction extends BaseRushAction {
     const args: string[] = [];
     this.#addSharedNpmConfig(env, args);
 
+    const packageVersion: string = packageConfig.packageJsonEditor.version;
+
     const publishedVersions: string[] = await Npm.getPublishedVersionsAsync(
       packageConfig.packageName,
+      packageVersion,
       packageConfig.publishFolder,
       env,
       args
     );
-
-    const packageVersion: string = packageConfig.packageJsonEditor.version;
 
     // SemVer supports an obscure (and generally deprecated) feature where "build metadata" can be
     // appended to a version.  For example if our version is "1.2.3-beta.4+extra567", then "+extra567" is the
