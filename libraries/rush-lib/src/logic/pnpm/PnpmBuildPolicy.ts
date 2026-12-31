@@ -29,6 +29,7 @@ import {
   hasConfigHooks,
   type IPnpmConfigFileOptions,
   isPnpmfileIgnored,
+  type PnpmYamlSettingName,
   readIncludedSettingAsync,
   readLocalPnpmIncludeAsync,
   readPnpmConfigFilesAsync
@@ -271,7 +272,7 @@ function checkApprovalDirectories(
       );
     }
   };
-  const setting = (key: string): unknown => getYamlSetting(workspace, version, env, key, true);
+  const setting = (key: PnpmYamlSettingName): unknown => getYamlSetting(workspace, version, env, key, true);
   if (major === 10) {
     check('lockfile-dir', external['lockfile-dir'], root);
     check('modules-dir', external['modules-dir'], modules);
@@ -349,7 +350,7 @@ async function checkScriptSettingsAsync(
         'Move the intended entries to pnpm-config.json and run "rush update" before approving builds.'
     );
   }
-  const getSetting = (name: string, npmrcName: string): unknown =>
+  const getSetting = (name: PnpmYamlSettingName, npmrcName: string): unknown =>
     getYamlSetting(workspace, version, env, name, true) ??
     (major < 11 ? external[npmrcName] : getYamlSetting(external, version, env, name));
   if (

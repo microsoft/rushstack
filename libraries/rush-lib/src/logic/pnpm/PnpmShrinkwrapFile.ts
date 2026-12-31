@@ -534,7 +534,7 @@ export async function createPnpmProjectTransformerAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   variant: string | undefined,
-  ignorePnpmfile: boolean
+  { ignorePnpmfile, globalPnpmfile: globalFilename }: Omit<IPnpmInstallSettings, 'autoInstallPeers'>
 ): Promise<TransformPnpmProject> {
   if (ignorePnpmfile) {
     // PNPM loads neither Rush's shims nor the pnpmfiles that they call.
@@ -545,20 +545,13 @@ export async function createPnpmProjectTransformerAsync(
     subspace,
     variant
   );
-  let subspacePnpmfile: IPnpmfile | undefined;
-  if (rushConfiguration.subspacesFeatureEnabled) {
-    const filename: string = path.join(
-      subspace.getSubspaceTempFolderPath(),
-      RushConstants.pnpmfileGlobalFilename
-    );
-    if (await FileSystem.existsAsync(filename)) {
-      subspacePnpmfile = require(filename);
-    }
-  }
+  // Like PNPM, skip a global pnpmfile that does not exist.
+  const globalPnpmfile: IPnpmfile | undefined =
+    globalFilename && (await FileSystem.existsAsync(globalFilename)) ? require(globalFilename) : undefined;
 
   return async (project) => {
     const packageJson: IPackageJson = project.packageJsonEditor.saveToObject();
-    const globalResult: IPackageJson | undefined = await subspacePnpmfile?.hooks?.readPackage?.(packageJson, {
+    const globalResult: IPackageJson | undefined = await globalPnpmfile?.hooks?.readPackage?.(packageJson, {
       // eslint-disable-next-line no-console
       log: (message) => console.log(message)
     });
@@ -1372,7 +1365,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           project.rushConfiguration,
           subspace,
           variant,
-          false
+          settings
         );
         editor = await this.#transformProject(project);
       }

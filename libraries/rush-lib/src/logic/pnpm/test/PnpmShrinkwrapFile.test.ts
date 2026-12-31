@@ -783,6 +783,8 @@ snapshots:
       ['11.29.0', 'eslint', 'catalog:tools', { 'es*nt@9': '9.37.0' }, 'catalog:tools', '9.37.0'],
       ['12.24.0', 'eslint', 'catalog:tools', { 'es*l*nt@9': '9.37.0' }, '9.37.0', 'catalog:tools'],
       ['12.24.0', 'ms', '^3.0.0', { 'ms@': '2.1.2' }, '^3.0.0', '2.1.2'],
+      ['12.24.0', 'ms', '^2.0.0', { 'ms@': '2.1.1', ' ms@ ': '3.0.0' }, '^2.0.0', '2.1.1'],
+      ['12.24.0', 'ms', '^2.0.0', { ' ms@ ': '3.0.0', 'ms@': '2.1.1' }, '2.1.1', '^2.0.0'],
       ['12.24.0', 'ms', '^2.1.0', { 'ms@2': '2.1.1', '@scope/app>ms': '2.1.2' }, '2.1.2', '2.1.1'],
       ['12.24.0', 'ms', '^2.1.0', { 'ms@2': '2.1.1', 'other>ms': '2.1.2' }, '2.1.1', '2.1.2'],
       ['12.24.0', 'ms', '^2.1.0', { '@scope/app>ms': '2.1.1', '@scope/app@1>ms': '2.1.2' }, '2.1.2', '2.1.1'],
@@ -860,7 +862,6 @@ snapshots:
         }
       }
     );
-
     const groupOverrides = { 'ms@^2:prod': '2.1.2', 'ms@2:optional': '2.1.1', 'ms:peer': '2.1.0' };
     it.each([
       ['12.24.0', 'dependencies', groupOverrides, '2.1.2'],
@@ -979,7 +980,6 @@ snapshots:
     const link = 'link:../../common/vendor/ms';
     const retained = { dependencies: { ms: { specifier: link, version: link } } };
     const devLink = { devDependencies: retained.dependencies };
-
     async function isLinkModifiedAsync(
       project: RushConfigurationProject,
       importer: Record<string, Record<string, { specifier: string; version: string }>>,

@@ -28,6 +28,17 @@ const yaml: typeof import('js-yaml') = Import.lazy('js-yaml', require);
 const settingName: 'excludeLinksFromLockfile' = 'excludeLinksFromLockfile';
 const npmrcName: 'exclude-links-from-lockfile' = 'exclude-links-from-lockfile';
 type Settings = Record<string, unknown>;
+type IncludedSettingName = typeof settingName | 'ignorePnpmfile' | 'globalPnpmfile' | 'ignoreScripts';
+export type PnpmYamlSettingName =
+  | IncludedSettingName
+  | 'configDependencies'
+  | 'dangerouslyAllowAllBuilds'
+  | 'ignoreDepScripts'
+  | 'lockfileDir'
+  | 'modulesDir'
+  | 'settingsDir'
+  | 'sharedWorkspaceLockfile'
+  | 'workspaceDir';
 class UnresolvedVariableError extends Error {}
 
 interface IIncludedSetting {
@@ -120,6 +131,8 @@ export interface IPnpmInstallSettings {
   /** Undefined if Rush cannot determine the setting. PNPM then verifies the recorded setting. */
   autoInstallPeers: boolean | undefined;
   ignorePnpmfile: boolean;
+  /** The absolute path of the global pnpmfile, whose hooks PNPM runs before the project pnpmfile. */
+  globalPnpmfile: string | undefined;
 }
 
 /**
@@ -179,7 +192,74 @@ export async function getPnpmInstallSettingsAsync(
       autoInstallPeers = !!fromNpmrc;
     }
   }
-  return { autoInstallPeers, ignorePnpmfile };
+  return {
+    autoInstallPeers,
+    ignorePnpmfile,
+    globalPnpmfile: await getGlobalPnpmfileAsync(
+      rushConfiguration,
+      workspace,
+      npmrc,
+      npmrcText !== undefined,
+      env,
+      workingDirectory
+    )
+  };
+}
+
+/**
+ * Resolves the global pnpmfile without loading it. Rush sets its own only for subspaces: in the generated .npmrc
+ * after the copied lines, or from PNPM 11 in the generated pnpm-workspace.yaml.
+ */
+async function getGlobalPnpmfileAsync(
+  rushConfiguration: RushConfiguration,
+  workspace: Settings,
+  npmrc: Settings,
+  prepared: boolean,
+  env: NodeJS.ProcessEnv,
+  workingDirectory: string
+): Promise<string | undefined> {
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  const rushPnpmfile: string | undefined = rushConfiguration.subspacesFeatureEnabled
+    ? path.join(workingDirectory, RushConstants.pnpmfileGlobalFilename)
+    : undefined;
+  let value: unknown;
+  if (semver.major(version) < 11) {
+    // Without a prepared .npmrc, assume that only Rush sets the global pnpmfile.
+    value = prepared ? npmrc['global-pnpmfile'] : rushPnpmfile;
+  } else {
+    const included: IIncludedSetting = await readIncludedSettingAsync(
+      workspace,
+      workingDirectory,
+      version,
+      env,
+      'globalPnpmfile'
+    );
+    if (rushPnpmfile && included.value !== undefined) {
+      // Rush writes its own globalPnpmfile to pnpm-workspace.yaml. PNPM reports ERR_PNPM_DUPLICATE_SETTING.
+      throw new Error('Multiple sources own "globalPnpmfile" in pnpm-workspace.yaml.');
+    }
+    // The environment overrides pnpm-workspace.yaml, which overrides the global config.yaml.
+    value = env.PNPM_CONFIG_GLOBAL_PNPMFILE || included.value || rushPnpmfile;
+    if (!value && prepared && (semver.major(version) === 11 || semver.gte(version, '12.22.0'))) {
+      const settings: Settings = await readPnpmConfigFilesAsync({
+        version,
+        env,
+        cwd: workingDirectory,
+        workspaceFolder: workingDirectory
+      });
+      value = getYamlSetting(settings, version, env, 'globalPnpmfile');
+    }
+  }
+  if (value == null || value === '') {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new Error('Invalid PNPM "globalPnpmfile" setting.');
+  }
+  // Like PNPM, resolve a relative path from the workspace and "~/" from the home folder.
+  return /^~[\\/]/.test(value)
+    ? path.resolve(env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir(), value.slice(2))
+    : path.resolve(workingDirectory, value);
 }
 
 function getPnpmEnvironment(
@@ -488,7 +568,7 @@ export function getYamlSetting(
   settings: Settings,
   version: string,
   env: NodeJS.ProcessEnv,
-  name: string,
+  name: PnpmYamlSettingName,
   sortKeys: boolean = false
 ): unknown {
   const rust: boolean = semver.major(version) >= 12;
@@ -504,7 +584,7 @@ export function getYamlSetting(
   if (typeof value === 'string' && semver.satisfies(version, '>=10.7.0 <12 || >=12.7.0')) {
     value = expandSetting(value, env, rust);
   }
-  if (!rust || name === 'lockfileDir' || name === 'modulesDir') {
+  if (!rust || name === 'globalPnpmfile' || name === 'lockfileDir' || name === 'modulesDir') {
     return value;
   }
   if (value == null || typeof value === 'boolean') {
@@ -521,7 +601,7 @@ export async function readIncludedSettingAsync(
   cwd: string,
   version: string,
   env: NodeJS.ProcessEnv,
-  name: typeof settingName | 'ignorePnpmfile' | 'ignoreScripts'
+  name: IncludedSettingName
 ): Promise<IIncludedSetting> {
   const result: IIncludedSetting = { unknown: false, hooks: false };
   if (!workspace.include || semver.lt(version, '12.15.0')) {

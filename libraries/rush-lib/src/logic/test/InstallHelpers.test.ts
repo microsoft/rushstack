@@ -1431,6 +1431,46 @@ describe(InstallHelpers.name, () => {
       }
     });
 
+    it.each([
+      ['12.30.0', { '*s': 'catalog:' }, { '@types/ms': '^2.1.0', ms: '2.1.2' }],
+      [
+        '12.30.0',
+        { 'p>m*@^2:prod': 'catalog:', 'p>r*': '18.0.0' },
+        { 'p>ms@^2:prod': '2.1.2', 'p>r*': '18.0.0' }
+      ],
+      ['12.30.0', { 'm*': 'catalog:', 'p>ms': '2.1.1' }, { ms: '2.1.2', 'p>ms': '2.1.1' }],
+      ['12.30.0', { 'p@1>m*@^2 ': 'catalog:' }, { 'p@1>ms@^2': '2.1.2' }],
+      ...['m*@', ' @types/*@', 'p>m*@', 'm*@:prod', 'm*@^2:dev'].map(
+        (key) => ['12.30.0', { [key]: 'catalog:' }, `cannot parse the globalOverrides selector "${key}"`] as const
+      ),
+      ['12.30.0', { 'x*': 'catalog:' }, 'no catalog entry matches "x*"'],
+      ['12.30.0', { 'm*': 'catalog:', ms: '2.1.1' }, 'selectors "ms" and "ms" overlap'],
+      ['12.30.0', { '*s': '2.1.1', 'm*': 'catalog:' }, 'selectors "ms" and "*s" overlap'],
+      ['12.29.0', { 'm*': 'catalog:' }, 'cannot resolve "catalog:" in globalOverrides for "m*"']
+    ] as const)('expands PNPM %s wildcard catalog overrides %o', (version, overrides, expected) => {
+      const rushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`
+      );
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: version });
+      const subspace = rushConfiguration.defaultSubspace;
+      const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
+      Object.defineProperty(pnpmOptions, 'globalOverrides', { value: overrides });
+      Object.defineProperty(pnpmOptions, 'globalCatalogs', {
+        value: { default: { '@types/ms': '^2.1.0', ms: '2.1.2', react: '^18.0.0' } }
+      });
+      const resolve = (): Record<string, string> | undefined =>
+        InstallHelpers.resolvePnpmSettings(
+          rushConfiguration,
+          subspace,
+          new Terminal(new StringBufferTerminalProvider())
+        )?.configuredOverrides;
+      if (typeof expected === 'string') {
+        expect(resolve).toThrow(expected);
+      } else {
+        expect(resolve()).toEqual(expected);
+      }
+    });
+
     it('writes the same catalogs that the repo-state.json catalog hash is computed from', () => {
       const RUSH_JSON_FILENAME: string = `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`;
       const rushConfiguration: RushConfiguration =
