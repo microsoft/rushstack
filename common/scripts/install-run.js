@@ -90,7 +90,10 @@ function escapeArgumentIfNeeded(command, isWindows = IS_WINDOWS) {
 __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   getNpmrcEnvironmentVariables: () => (/* binding */ getNpmrcEnvironmentVariables),
+/* harmony export */   getNpmrcSettingNames: () => (/* binding */ getNpmrcSettingNames),
+/* harmony export */   isSensitiveNpmConfigEnvironmentVariable: () => (/* binding */ isSensitiveNpmConfigEnvironmentVariable),
 /* harmony export */   isVariableSetInNpmrcFile: () => (/* binding */ isVariableSetInNpmrcFile),
+/* harmony export */   normalizePnpmEnvironmentVariables: () => (/* binding */ normalizePnpmEnvironmentVariables),
 /* harmony export */   syncNpmrc: () => (/* binding */ syncNpmrc),
 /* harmony export */   trimNpmrcFileLines: () => (/* binding */ trimNpmrcFileLines)
 /* harmony export */ });
@@ -101,6 +104,50 @@ __webpack_require__.r(__webpack_exports__);
 // IMPORTANT - do not use any non-built-in libraries in this file
 
 
+/**
+ * Migrates legacy npm configuration names for PNPM 11+, keeping the workspace and userconfig names.
+ * Explicit pnpm configuration names take precedence over legacy aliases.
+ * Optionally record original spellings for tools launched by rush-pnpm.
+ */
+function normalizePnpmEnvironmentVariables(environment, npmConfigAliases) {
+    const result = {};
+    const keys = new Map();
+    const set = (key, value) => {
+        const lookupKey = process.platform === 'win32' ? key.toUpperCase() : key;
+        const previousKey = keys.get(lookupKey);
+        if (previousKey !== undefined && previousKey !== key) {
+            delete result[previousKey];
+        }
+        keys.set(lookupKey, key);
+        result[key] = value;
+    };
+    for (const [key, value] of Object.entries(environment)) {
+        const uppercaseKey = key.toUpperCase();
+        if (uppercaseKey === 'NPM_CONFIG_USERCONFIG') {
+            // PNPM reads the lowercase spelling first on POSIX. Merge both spellings under one name.
+            set(uppercaseKey, environment.npm_config_userconfig ?? value);
+        }
+        else if (uppercaseKey === 'NPM_CONFIG_WORKSPACE_DIR') {
+            set(uppercaseKey, environment.NPM_CONFIG_WORKSPACE_DIR ?? value);
+        }
+        else if (uppercaseKey.startsWith('NPM_CONFIG_')) {
+            const suffix = key.slice('NPM_CONFIG_'.length);
+            const pnpmName = `PNPM_CONFIG_${suffix.startsWith('//') ? suffix : suffix.toUpperCase()}`;
+            npmConfigAliases?.set(key, pnpmName);
+            set(pnpmName, value);
+        }
+        else if (!uppercaseKey.startsWith('PNPM_CONFIG_')) {
+            set(key, value);
+        }
+    }
+    for (const [key, value] of Object.entries(environment)) {
+        if (key.toUpperCase().startsWith('PNPM_CONFIG_')) {
+            const suffix = key.slice('PNPM_CONFIG_'.length);
+            set(`PNPM_CONFIG_${suffix.startsWith('//') ? suffix : suffix.toUpperCase()}`, value);
+        }
+    }
+    return result;
+}
 /**
  * This function reads the content for given .npmrc file path, and also trims
  * unusable lines from the .npmrc file.
@@ -195,6 +242,21 @@ const AUTH_VALUE_SETTING_NAMES = new Set([
     'cert',
     'key'
 ]);
+const AUTH_ENVIRONMENT_SETTING_NAMES = new Set([
+    ...Array.from(AUTH_VALUE_SETTING_NAMES, (name) => name.toLowerCase()),
+    'urltokenhelper'
+]);
+/**
+ * Returns whether an npm or pnpm configuration environment variable contains credential material.
+ */
+function isSensitiveNpmConfigEnvironmentVariable(name) {
+    const match = name.match(/^(?:npm|pnpm)_config_(.*)$/i);
+    if (!match) {
+        return false;
+    }
+    const settingName = match[1];
+    return AUTH_ENVIRONMENT_SETTING_NAMES.has(settingName.substring(settingName.lastIndexOf(':') + 1).toLowerCase());
+}
 /**
  * The names of .npmrc settings that determine where PNPM sends a request. PNPM 10.34.2 and newer
  * refuse to expand `${VAR}` tokens in these settings when they come from a project or workspace
@@ -533,6 +595,29 @@ function isVariableSetInNpmrcFile(sourceNpmrcFolder, variableKey, supportEnvVarF
     });
     const variableKeyRegExp = new RegExp(`^${variableKey}=`, 'm');
     return trimmedNpmrcFile.match(variableKeyRegExp) !== null;
+}
+/**
+ * Returns the names of the settings in the `.npmrc` file in the specified folder, excluding comments and
+ * settings that reference undefined environment variables.  The `[]` suffix of array settings is removed.
+ */
+function getNpmrcSettingNames(sourceNpmrcFolder, supportEnvVarFallbackSyntax) {
+    const settingNames = new Set();
+    const sourceNpmrcPath = `${sourceNpmrcFolder}/.npmrc`;
+    if (!node_fs__WEBPACK_IMPORTED_MODULE_0__.existsSync(sourceNpmrcPath)) {
+        return settingNames;
+    }
+    const trimmedNpmrcFile = _trimNpmrcFile({
+        sourceNpmrcPath,
+        supportEnvVarFallbackSyntax,
+        filterNpmIncompatibleProperties: false
+    });
+    for (const line of trimmedNpmrcFile.split('\n')) {
+        const match = line.match(/^([^#;=\[\s][^=\[\s]*)(?:\[\])?\s*=/);
+        if (match) {
+            settingNames.add(match[1]);
+        }
+    }
+    return settingNames;
 }
 /**
  * Returns the `npm_config_*` environment variables that must be passed to the package manager to

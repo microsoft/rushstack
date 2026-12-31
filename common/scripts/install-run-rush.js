@@ -959,7 +959,7 @@ function _run() {
             env: process.env,
             rushJsonFolder,
             rushVersion: rushVersion.version,
-            bootstrapVersion: "5.182.1",
+            bootstrapVersion: "5.182.2",
             commandName: bin,
             quiet
         });
