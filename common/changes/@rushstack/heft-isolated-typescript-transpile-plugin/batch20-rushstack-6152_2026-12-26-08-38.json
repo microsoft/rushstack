@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/heft-isolated-typescript-transpile-plugin",
+      "comment": "Unmap synthesized SWC spans that point to the start of an unrelated file in ES5 source maps.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/heft-isolated-typescript-transpile-plugin",
+  "email": "144215777+atharvmantri@users.noreply.github.com"
+}
