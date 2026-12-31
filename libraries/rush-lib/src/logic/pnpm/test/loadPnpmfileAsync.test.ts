@@ -1,0 +1,59 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+import { spawnSync } from 'node:child_process';
+
+import { FileSystem } from '@rushstack/node-core-library';
+
+const tempFolderPath: string = `${__dirname}/temp/loadPnpmfileAsync`;
+const NAMED: string = "export const hooks = { readPackage: () => 'named' };";
+const DEFAULT: string = "export default { hooks: { readPackage: () => 'default' } };";
+const files: Record<string, string> = {
+  'both.mjs': `${NAMED}\n${DEFAULT}`,
+  'default.mjs': DEFAULT,
+  'default-await.mjs': `await Promise.resolve();\n${DEFAULT}`,
+  'named-await.mjs': `await Promise.resolve();\n${NAMED}`,
+  'module/package.json': '{ "type": "module" }',
+  'module/default.js': DEFAULT,
+  'default.cjs': "module.exports = { default: { hooks: { readPackage: () => 'default' } } };"
+};
+// Jest can't import ES modules, so load them in a separate Node process.
+const LOAD_SCRIPT: string = [
+  'const [loader, file, version] = process.argv.slice(1);',
+  'require(loader).loadPnpmfileAsync(file, version).then(',
+  "  (m) => process.stdout.write(m?.hooks?.readPackage?.() ?? 'none'),",
+  '  (e) => process.stdout.write(e.code ?? e.message)',
+  ');'
+].join('\n');
+
+describe('loadPnpmfileAsync', () => {
+  beforeAll(async () => {
+    await FileSystem.ensureEmptyFolderAsync(tempFolderPath);
+    for (const [name, text] of Object.entries(files)) {
+      await FileSystem.writeFileAsync(`${tempFolderPath}/${name}`, text, { ensureFolderExists: true });
+    }
+  });
+
+  it.each([
+    ['10.27.0', 'both.mjs', 'named'],
+    ['10.27.0', 'default.mjs', 'none'],
+    ['10.27.0', 'default-await.mjs', 'ERR_REQUIRE_ASYNC_MODULE'],
+    ['11.29.1', 'default-await.mjs', 'none'],
+    ['11.29.1', 'named-await.mjs', 'named'],
+    ['12.1.0', 'default.mjs', 'none'],
+    ['12.24.0', 'both.mjs', 'named'],
+    ['12.24.0', 'default.mjs', 'default'],
+    ['12.24.0', 'default-await.mjs', 'default'],
+    ['12.30.1', 'named-await.mjs', 'named'],
+    ['12.30.1', 'module/default.js', 'default'],
+    ['12.30.1', 'default.cjs', 'none']
+  ])('loads hooks like PNPM %s from %s: %s', (pnpmVersion, name, expected) => {
+    const { stdout, stderr } = spawnSync(
+      process.execPath,
+      ['-e', LOAD_SCRIPT, require.resolve('../loadPnpmfileAsync'), `${tempFolderPath}/${name}`, pnpmVersion],
+      { encoding: 'utf8' }
+    );
+    // Show the error output if the process fails before writing its result.
+    expect(stdout || stderr).toBe(expected);
+  });
+});

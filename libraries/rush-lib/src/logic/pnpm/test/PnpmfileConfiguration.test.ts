@@ -67,23 +67,36 @@ describe(PnpmfileConfiguration.name, () => {
   });
 
   it.each([
-    ['hooks', 'module.exports = { hooks: { updateConfig: (c) => c } };', true],
-    ['default export hooks', 'module.exports = { default: { hooks: { updateConfig: (c) => c } } };', true],
-    ['readPackage only', 'module.exports = { hooks: { readPackage: (p) => p } };', false]
-  ])('reports whether the global pnpmfile defines updateConfig (%s)', async (kind, source, expected) => {
-    const globalPnpmfilePath: string = `${__dirname}/temp/PnpmfileWorker/${kind.replace(/ /g, '-')}.cjs`;
-    await FileSystem.writeFileAsync(globalPnpmfilePath, source, { ensureFolderExists: true });
-    const pnpmfileConfiguration: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
-      rushConfiguration,
-      rushConfiguration.defaultSubspace,
-      undefined
-    );
-    const result = await pnpmfileConfiguration.transformInWorkerAsync(
-      [{ name: 'app', version: '1.0.0' }],
-      globalPnpmfilePath
-    );
-    expect(result).toEqual({ packages: [{ name: 'app', version: '1.0.0' }], updateConfig: expected });
-  });
+    ['hooks', '12.30.1', 'cjs', 'module.exports = { hooks: { updateConfig: (c) => c } };', true],
+    // Only an ES module's default export provides hooks, and only from PNPM 12.6.
+    [
+      'CommonJS default',
+      '12.30.1',
+      'cjs',
+      'module.exports = { default: { hooks: { updateConfig: (c) => c } } };',
+      false
+    ],
+    ['ES module default', '12.30.1', 'mjs', 'export default { hooks: { updateConfig: (c) => c } };', true],
+    ['ES module default', '11.29.1', 'mjs', 'export default { hooks: { updateConfig: (c) => c } };', false],
+    ['readPackage only', '12.30.1', 'cjs', 'module.exports = { hooks: { readPackage: (p) => p } };', false]
+  ])(
+    'reports whether the global pnpmfile defines updateConfig (%s, PNPM %s)',
+    async (kind, pnpmVersion, extension, source, expected) => {
+      const globalPnpmfilePath: string = `${__dirname}/temp/PnpmfileWorker/${pnpmVersion}-${kind.replace(/ /g, '-')}.${extension}`;
+      await FileSystem.writeFileAsync(globalPnpmfilePath, source, { ensureFolderExists: true });
+      jest.replaceProperty(rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+      const pnpmfileConfiguration: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
+        rushConfiguration,
+        rushConfiguration.defaultSubspace,
+        undefined
+      );
+      const result = await pnpmfileConfiguration.transformInWorkerAsync(
+        [{ name: 'app', version: '1.0.0' }],
+        globalPnpmfilePath
+      );
+      expect(result).toEqual({ packages: [{ name: 'app', version: '1.0.0' }], updateConfig: expected });
+    }
+  );
 
   describe('with PNPM catalogs', () => {
     const catalogRushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(

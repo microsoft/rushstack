@@ -4,11 +4,15 @@
 import type { IPackageJson } from '@rushstack/node-core-library';
 
 import type { IPnpmfile, IPnpmfileContext, IPnpmfileShimSettings } from './IPnpmfile';
+import type { IPnpmfileTransformResult } from './PnpmfileConfiguration';
 import { hooks } from './PnpmfileShim';
+import { loadPnpmfileAsync } from './loadPnpmfileAsync';
 
 export interface IPnpmfileTransformInput {
   packages: IPackageJson[];
   globalPnpmfilePath: string | undefined;
+  /** PNPM's version, which determines how PNPM loads the global pnpmfile. */
+  pnpmVersion: string;
   pnpmfileShimSettings: IPnpmfileShimSettings | undefined;
 }
 
@@ -19,26 +23,20 @@ export interface IPnpmfileTransformError {
   requireStack?: unknown;
 }
 
-export interface IPnpmfileTransformResult {
-  packages: IPackageJson[];
-  /** Whether the global pnpmfile, which PNPM loads directly, defines an "updateConfig" hook. */
-  updateConfig: boolean;
-}
-
 export type PnpmfileTransformOutput = IPnpmfileTransformResult | { error: IPnpmfileTransformError };
 
 async function transformAsync({
   packages,
   globalPnpmfilePath,
+  pnpmVersion,
   pnpmfileShimSettings
 }: IPnpmfileTransformInput): Promise<IPnpmfileTransformResult> {
-  const globalFile: (IPnpmfile & { default?: IPnpmfile }) | undefined =
-    globalPnpmfilePath && require(globalPnpmfilePath);
+  const globalFile: IPnpmfile | undefined = globalPnpmfilePath
+    ? await loadPnpmfileAsync(globalPnpmfilePath, pnpmVersion)
+    : undefined;
   // Rush's shims don't forward "updateConfig", so only the global pnpmfile can define one for PNPM.
-  // Some PNPM versions also read the hooks of a default export.
-  const updateConfig: boolean = [globalFile?.hooks, globalFile?.default?.hooks].some(
-    (globalHooks) => (globalHooks as Record<string, unknown> | undefined)?.updateConfig !== undefined
-  );
+  const updateConfig: boolean =
+    (globalFile?.hooks as Record<string, unknown> | undefined)?.updateConfig !== undefined;
   const context: IPnpmfileContext = { log: () => {}, pnpmfileShimSettings };
   for (const [index, pkg] of packages.entries()) {
     const transformed: IPackageJson =

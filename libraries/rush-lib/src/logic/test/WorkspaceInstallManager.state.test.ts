@@ -23,14 +23,14 @@ import {
   createInstallManager,
   getShrinkwrapText,
   installedInjectedLockfile,
-  prepareWorkspaceRepoAsync,
+  createFixtureRepoAsync,
   setupWorkspaceTestAsync,
   type TestWorkspaceInstallManager
-} from './WorkspaceInstallManagerTestUtils';
+} from './WorkspaceInstallManagerTestUtilities';
 
 describe('WorkspaceInstallManager install state', () => {
   const tempFolderPath: string = `${__dirname}/temp/WorkspaceInstallManagerState`;
-  const prepareFixtureRepoAsync = prepareWorkspaceRepoAsync.bind(undefined, tempFolderPath);
+  const prepareFixtureRepoAsync = createFixtureRepoAsync.bind(undefined, tempFolderPath);
   let configQuery: jest.SpyInstance;
   beforeEach(async () => {
     configQuery = await setupWorkspaceTestAsync(tempFolderPath);

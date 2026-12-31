@@ -44,11 +44,16 @@ the new field.
    pending builds, run `rush install --purge`.
    Rush checks for stale decisions, including PNPM 10 lists in `package.json` that workspace settings
    override, before PNPM can rebuild a previously approved package without prompting.
+   Use literal build setting names in `pnpmWorkspaceSettings`. On PNPM 10.7 through 11, an
+   interpolated key such as `${POLICY}` can replace a build rule. Rush rejects these keys when
+   approving builds or installing with an existing build policy. Package selectors inside
+   `globalAllowBuilds` are literal, not environment variable references.
    On PNPM 10 and 11, edit approvals manually when `ignoreScripts` is in effect, including via the
    environment or PNPM 10's `.npmrc`. The approval command can run scripts despite that setting.
    On PNPM 10, move build rules from `unsupportedPackageJsonSettings.pnpm` and active
    `only-built-dependencies[]` grants from `.npmrc` to the dedicated fields in `pnpm-config.json`.
-   Keep the approval command in the selected workspace: omit `--dir`, `--prefix` and their aliases.
+   Keep the approval command in the selected workspace: omit `--dir`, `--prefix`, `--lockfile-directory`,
+   `--shrinkwrap-directory` and their abbreviations.
    Keep `sharedWorkspaceLockfile` enabled and remove settings that redirect pending builds or
    saved decisions, such as `lockfileDir`, `modulesDir` or PNPM 11's `settingsDir`.
    On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
@@ -210,7 +215,9 @@ missing or the installed configuration doesn't match the requested resolution, r
 a lockfile check, and `rush install` still runs PNPM to restore it, even without a pnpmfile. With PNPM 10.8 or newer,
 Rush rejects a global pnpmfile with an `updateConfig` hook, which could change PNPM's settings after Rush checks them. If Rush can
 only load it after PNPM installs its configuration dependencies, Rush rejects the installation before it marks the
-installation as successful or saves the lockfile.
+installation as successful or saves the lockfile. Rush cannot read a `globalPnpmfile` that a configuration dependency
+can provide through `include`, so unless `ignorePnpmfile` is set or `PNPM_CONFIG_GLOBAL_PNPMFILE` overrides it, Rush
+stops. Include `globalPnpmfile` from a local file instead, or list the included settings without it.
 
 PNPM 11 and later can record the configuration dependencies in a separate document at the start of the lockfile.
 PNPM 11 adds this document to an existing lockfile when it installs new configuration dependencies, and
@@ -239,6 +246,15 @@ For workspace installs that use `--frozen-lockfile` with the `usePnpmFrozenLockf
 experiment, PNPM checks the lockfile with `--lockfile-only` before Rush switches variants or removes
 packages. This adds one PNPM invocation unless the install is already up to date. If PNPM rejects the
 lockfile, for example after an `autoInstallPeers` change, run `rush update` for that variant.
+
+PNPM `updateConfig` hooks can change these settings after Rush checks them. On PNPM 10.8 and newer, an update
+that needs to refresh the lockfile stops if PNPM would load a pnpmfile other than Rush's that may have this hook.
+Rush loads a global pnpmfile, for example from `global-pnpmfile` in `.npmrc` or a `PNPM_CONFIG_GLOBAL_PNPMFILE`
+environment variable, in a separate process, and allows one without an `updateConfig` hook. If it can't load only
+because it imports a configuration dependency that PNPM hasn't installed yet, Rush checks it after the installation
+instead. It doesn't load a global pnpmfile when `ignorePnpmfile` is set, so the update stops. On PNPM 10.13 and newer, it
+also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
+`configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
