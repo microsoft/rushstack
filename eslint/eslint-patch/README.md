@@ -10,7 +10,7 @@ companion tools such as the ESLint extensions for VS Code and WebStorm.
 This package provides several independently loadable features:
 
 - **eslint-bulk-suppressions**: enables you to roll out new lint rules in your monorepo without having to
-  clutter up source files with thousands of machine-generated `// eslint-ignore-next-line` directives.
+  clutter up source files with thousands of machine-generated `// eslint-disable-next-line` directives.
   Instead, the "bulk suppressions" for legacy violations are managed in a separate file called
   **.eslint-bulk-suppressions.json**.
 
@@ -39,15 +39,15 @@ As your monorepo evolves and grows, there's an ongoing need to expand and improv
 new rule is enabled, there may be hundreds or thousands of "legacy violations" in existing source files.
 How to handle that? We could fix the old code, but that's often prohibitively expensive and may even cause
 regressions. We could disable the rule for those projects or files, but we want new code to follow the rule.
-An effective solution is to inject thousands of `// eslint-ignore-next-line` lines, but these "bulk suppressions"
+An effective solution is to inject thousands of `// eslint-disable-next-line` lines, but these "bulk suppressions"
 have an unintended side effect:  It normalizes the practice of suppressing lint rules.  If people get used to
-seeing `// eslint-ignore-next-line` everywhere, nobody will notice when humans suppress the rules for new code.
+seeing `// eslint-disable-next-line` everywhere, nobody will notice when humans suppress the rules for new code.
 That would undermine the mission of establishing better code standards.
 
 The `eslint-bulk-suppressions` feature introduces a way to store machine-generated suppressions in a separate
 file **.eslint-bulk-suppressions.json** which can even be protected using `CODEOWNERS` policies, since that file
 will generally only change when new lint rules are introduced, or in occasional circumstances when existing files
-are being moved or renamed.  In this way `// eslint-ignore-next-line` remains a directive written by humans
+are being moved or renamed.  In this way `// eslint-disable-next-line` remains a directive written by humans
 and hopefully rarely needed.
 
 
