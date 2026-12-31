@@ -458,6 +458,137 @@ importers:
       }
     );
 
+    it.each([
+      ['10.27.0', 'workspace'],
+      ['11.0.5', 'workspace'],
+      ['11.29.1', 'workspace'],
+      ['11.29.1', 'interpolated'],
+      ['11.29.1', 'global'],
+      ['12.8.0', 'global'],
+      ['12.11.2', 'workspace']
+    ])('protects denials from the PNPM %s blanket switch in %s settings', async (pnpmVersion, source) => {
+      // JS PNPM treats even the interpolated string "false" as truthy. Before 11.0.6 it ignores uppercase options.
+      process.env.ALLOW_ALL = 'false';
+      if (pnpmVersion === '11.0.5') process.env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS = 'false';
+      if (source === 'global') {
+        JsonFile.save({ dangerouslyAllowAllBuilds: true }, `${tempFolderPath}/config/pnpm/config.yaml`, {
+          ensureFolderExists: true
+        });
+      }
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        workspaceSettings:
+          source === 'global'
+            ? {}
+            : { dangerouslyAllowAllBuilds: source === 'interpolated' ? '${ALLOW_ALL}' : true }
+      });
+      await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+      await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(
+        /dangerouslyAllowAllBuilds.*pnpm-config\.json/
+      );
+      expect(configQuery).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['10.27.0', 'never'],
+      ['10.34.10', 'ignored'],
+      ['10.12.1', 'npmrc'],
+      ['10.27.0', 'npmrc']
+    ])('protects PNPM %s legacy denials against a blanket grant (%s)', async (pnpmVersion, source) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        buildSettings: source === 'never' ? { globalNeverBuiltDependencies: ['probe'] } : undefined,
+        workspaceSettings: {
+          ...(source !== 'never' && { ignoredBuiltDependencies: ['probe'] }),
+          ...(source !== 'npmrc' && { dangerouslyAllowAllBuilds: true })
+        }
+      });
+      if (source === 'npmrc') {
+        FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'dangerously-allow-all-builds=true\n');
+      }
+      await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(/dangerouslyAllowAllBuilds/);
+      expect(configQuery).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['10.27.0', 'npmrc'],
+      ['11.0.6', 'environment'],
+      ['11.29.1', 'workspace'],
+      ['12.8.0', 'environment'],
+      ['12.12.0', 'exceptions'],
+      ['12.30.1', 'exceptions']
+    ])('allows PNPM %s to enforce denials with %s precedence', async (pnpmVersion, source) => {
+      if (source === 'npmrc') {
+        FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'dangerously-allow-all-builds=true\n');
+      }
+      if (source === 'environment') process.env.npm_config_dangerously_allow_all_builds = 'false';
+      if (source === 'workspace') {
+        JsonFile.save({ dangerouslyAllowAllBuilds: true }, `${tempFolderPath}/config/pnpm/config.yaml`, {
+          ensureFolderExists: true
+        });
+      }
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        workspaceSettings: source === 'npmrc' ? {} : { dangerouslyAllowAllBuilds: source !== 'workspace' }
+      });
+      await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+      await prepareWithBuildPolicyAsync(config);
+      expect(configQuery).toHaveBeenCalled();
+    });
+
+    it('checks the PNPM 12.11 build capability even without allowBuilds', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.11.2',
+        workspaceSettings: { dangerouslyAllowAllBuilds: true, permissions: { probe: { build: false } } }
+      });
+      await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(/dangerouslyAllowAllBuilds/);
+      expect(configQuery).not.toHaveBeenCalled();
+    });
+
+    it('preserves PNPM 10.12 denials already enforced by neverBuiltDependencies', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.12.1',
+        buildSettings: { globalNeverBuiltDependencies: ['probe'] },
+        workspaceSettings: { ignoredBuiltDependencies: ['probe'], dangerouslyAllowAllBuilds: true }
+      });
+      await prepareWithBuildPolicyAsync(config);
+      expect(configQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['10.27.0', '11.29.1'])(
+      'rechecks the generated PNPM %s blanket setting after a beforeInstall hook',
+      async (pnpmVersion) => {
+        const legacy = pnpmVersion.startsWith('10.');
+        const ignoredBuiltDependencies = ['probe'];
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: legacy ? { ignoredBuiltDependencies, dangerouslyAllowAllBuilds: false } : {}
+        });
+        const subspace = config.defaultSubspace;
+        if (legacy) {
+          FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'dangerously-allow-all-builds=true\n');
+        } else {
+          await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+        }
+        const filename = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        const beforeInstallAsync = async (): Promise<void> => {
+          // Removing the explicit false on PNPM 10 makes the .npmrc grant effective again.
+          if (legacy) await JsonFile.saveAsync({ ignoredBuiltDependencies }, filename);
+          else await FileSystem.appendToFileAsync(filename, 'dangerouslyAllowAllBuilds: true\n');
+        };
+        const manager = createInstallManager(config, subspace, undefined, {
+          recheckShrinkwrap: true,
+          beforeInstallAsync
+        });
+        const { validateAfterHookAsync } = (await manager.prepareCommonTempForTestAsync(subspace)) as {
+          validateAfterHookAsync?: () => Promise<void>;
+        };
+        await beforeInstallAsync();
+        await expect(validateAfterHookAsync!()).rejects.toThrow(/dangerouslyAllowAllBuilds/);
+        expect(configQuery).toHaveBeenCalledTimes(legacy ? 2 : 1);
+      }
+    );
+
     it.each(['missing lockfile', 'successful check-only'])(
       'preserves the installed variant and lockfiles on a %s',
       async (scenario) => {

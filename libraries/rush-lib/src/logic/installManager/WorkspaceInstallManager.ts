@@ -813,16 +813,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     loadsPnpmfiles: boolean
   ): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-    const environment: NodeJS.ProcessEnv = await getPnpmWorkspaceInstallEnvironmentAsync(
-      this.rushConfiguration,
-      subspace,
-      this.options
-    );
-    const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
-    const pnpmMajor: number = semver.major(pnpmVersion);
     const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
       `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
     );
+    const environment: NodeJS.ProcessEnv = await getPnpmWorkspaceInstallEnvironmentAsync(
+      this.rushConfiguration,
+      subspace,
+      this.options,
+      workspaceSettings
+    );
+    const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
+    const pnpmMajor: number = semver.major(pnpmVersion);
     if (
       pnpmMajor === 10 &&
       semver.gte(pnpmVersion, '10.8.0') &&
@@ -955,7 +956,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     const packageManagerEnv: NodeJS.ProcessEnv =
       this.#validatedEnvironment ??
-      (await getPnpmWorkspaceInstallEnvironmentAsync(this.rushConfiguration, subspace, this.options));
+      (await getPnpmWorkspaceInstallEnvironmentAsync(
+        this.rushConfiguration,
+        subspace,
+        this.options,
+        this.options.beforeInstallAsync
+          ? await readWorkspaceSettingsAsync(
+              `${subspace.getSubspaceTempFolderPath()}/${RushConstants.pnpmWorkspaceFileName}`
+            )
+          : undefined
+      ));
     const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
       InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration);
     if (ConsoleTerminalProvider.supportsColor) {

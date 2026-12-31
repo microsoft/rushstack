@@ -43,6 +43,19 @@ import {
 
 type Settings = Record<string, unknown>;
 
+export function checkBuildSettingsUnchanged(
+  pnpmOptions: PnpmOptionsConfiguration,
+  when: 'before PNPM could start' | 'while PNPM was running'
+): void {
+  const changedSettings: string[] = pnpmOptions._getBuildSettingsChangedOnDisk();
+  if (changedSettings.length > 0) {
+    throw new Error(
+      `The ${changedSettings.map((name) => `"${name}"`).join(', ')} in ` +
+        `${pnpmOptions.jsonFilename ?? RushConstants.pnpmConfigFilename} changed ${when}.`
+    );
+  }
+}
+
 // JS PNPM expands top-level YAML keys before merging settings. A second spelling can replace
 // the literal policy that Rush checked, and PNPM can copy its decisions into a new approval.
 function checkBuildSettingNames(version: string, env: NodeJS.ProcessEnv, workspace: Settings): void {
@@ -87,19 +100,29 @@ function checkBuildEnvironment(
   }
 }
 
-function getWorkspaceBuildSettings(options: PnpmOptionsConfiguration, version: string): Settings {
+function getWorkspaceBuildSettings(
+  options: PnpmOptionsConfiguration,
+  version: string,
+  generated?: Settings
+): Settings {
   if (semver.major(version) >= 11) {
-    return { ...options.pnpmWorkspaceSettings, allowBuilds: getEffectiveAllowBuilds(options) };
+    return generated ?? { ...options.pnpmWorkspaceSettings, allowBuilds: getEffectiveAllowBuilds(options) };
   }
+  // PNPM 10 layers the YAML over package.json. A hook can remove a YAML setting that masked .npmrc
+  // without removing the manifest's lists. Keep checking denials from both sources.
   const extra: Settings = getPnpmManifestSettings(options);
+  const ignoredBuiltDependencies: unknown[] = getPnpm10IgnoredBuilds(options);
+  if (Array.isArray(generated?.ignoredBuiltDependencies)) {
+    ignoredBuiltDependencies.push(...generated.ignoredBuiltDependencies);
+  }
   return {
     configDependencies: extra.configDependencies,
     onlyBuiltDependenciesFile: extra.onlyBuiltDependenciesFile,
-    ...options.pnpmWorkspaceSettings,
-    ignoredBuiltDependencies: getPnpm10IgnoredBuilds(options),
-    allowBuilds: options.globalAllowBuilds ?? extra.allowBuilds,
     onlyBuiltDependencies: options.globalOnlyBuiltDependencies ?? extra.onlyBuiltDependencies,
-    neverBuiltDependencies: options.globalNeverBuiltDependencies ?? extra.neverBuiltDependencies
+    neverBuiltDependencies: options.globalNeverBuiltDependencies ?? extra.neverBuiltDependencies,
+    ...(generated ?? options.pnpmWorkspaceSettings),
+    allowBuilds: (generated ? generated.allowBuilds : options.globalAllowBuilds) ?? extra.allowBuilds,
+    ignoredBuiltDependencies
   };
 }
 
@@ -116,11 +139,145 @@ function usesPnpm10FallbackGrants(version: string, workspace: Settings): boolean
   );
 }
 
+function hasDenialsAtRisk(version: string, workspace: Settings): boolean {
+  const { allowBuilds, permissions, neverBuiltDependencies, ignoredBuiltDependencies } = workspace;
+  if (
+    semver.gte(version, '10.26.0') &&
+    Objects.isRecord(allowBuilds) &&
+    Object.values(allowBuilds).includes(false)
+  ) {
+    return true;
+  }
+  if (semver.major(version) === 10) {
+    // PNPM 10.27 started checking the blanket switch before neverBuiltDependencies.
+    if (Array.isArray(neverBuiltDependencies) && neverBuiltDependencies.length > 0) {
+      return semver.gte(version, '10.27.0');
+    }
+    return Array.isArray(ignoredBuiltDependencies) && ignoredBuiltDependencies.length > 0;
+  }
+  return (
+    semver.gte(version, '12.11.0') &&
+    Objects.isRecord(permissions) &&
+    Object.values(permissions).some((entry) => Objects.isRecord(entry) && entry.build === false)
+  );
+}
+
+// CLI options can introduce a grant. Don't depend on them to mask an unsafe configuration:
+// early PNPM 12 ignores --config overrides, and JS PNPM may consume a switch as another option's value.
+function hasBlanketBuildOption(major: number, args: readonly string[]): boolean {
+  let seen: boolean = false;
+  for (const [index, arg] of args.entries()) {
+    if (arg === '--') break;
+    if (!arg.startsWith('-')) continue;
+    const option: string = arg.split('=', 1)[0];
+    // PNPM accepts punctuation as word separators in --config.<setting> names.
+    const name: string = option
+      .replace(/^-+(?:config\.)?/i, '')
+      .replace(/[^a-z]/gi, '')
+      .toLowerCase();
+    if (name !== 'dangerouslyallowallbuilds') continue;
+    const value: string = arg === option ? (args[index + 1] ?? '') : arg.slice(option.length + 1);
+    if (major < 12) {
+      // JS PNPM treats "0", "FALSE", and even [false, false] from a repeated option as truthy.
+      if (seen || value !== 'false') return true;
+      seen = true;
+    } else if (!/^(?:0|false)$/i.test(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Check the effective blanket grant against both Rush's policy and the workspace PNPM will read. */
+export async function checkPnpmBuildGrantsAsync(
+  pnpmOptions: PnpmOptionsConfiguration,
+  files: IPnpmConfigFileOptions,
+  generated?: Settings,
+  args?: readonly string[]
+): Promise<void> {
+  const { version, env, workspaceFolder, cwd } = files;
+  const major: number = semver.major(version);
+  const workspace: Settings = getWorkspaceBuildSettings(pnpmOptions, version);
+  const active: Settings = generated ? getWorkspaceBuildSettings(pnpmOptions, version, generated) : workspace;
+  if (
+    workspace.allowBuilds ||
+    workspace.onlyBuiltDependencies ||
+    workspace.neverBuiltDependencies ||
+    workspace.onlyBuiltDependenciesFile ||
+    (Array.isArray(active.ignoredBuiltDependencies) && active.ignoredBuiltDependencies.length)
+  ) {
+    checkBuildSettingNames(version, env, workspace);
+    if (generated) checkBuildSettingNames(version, env, generated);
+  }
+  let externalGrant: unknown;
+  let override: boolean | undefined;
+  if (major >= 11) {
+    checkBuildEnvironment(version, env, workspaceFolder, cwd);
+    override = getPnpmBooleanOverride(version, env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS);
+    if (
+      override &&
+      (workspace.allowBuilds ||
+        workspace.permissions ||
+        getYamlSetting(workspace, version, env, 'dangerouslyAllowAllBuilds', true) === false)
+    ) {
+      throw new Error(
+        'Remove PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS. It can bypass the individual build decisions in pnpm-config.json.'
+      );
+    }
+  } else if (
+    semver.gte(version, '10.6.0') &&
+    Array.isArray(active.ignoredBuiltDependencies) &&
+    active.ignoredBuiltDependencies.length &&
+    usesPnpm10FallbackGrants(version, active)
+  ) {
+    const external: Settings = await readPnpmConfigFilesAsync(files);
+    externalGrant = external['dangerously-allow-all-builds'];
+    const grants: unknown = external['only-built-dependencies'];
+    if (Array.isArray(grants)) {
+      for (const denied of active.ignoredBuiltDependencies) {
+        if (
+          typeof denied === 'string' &&
+          grants.some(
+            (entry) => typeof entry === 'string' && InstallHelpers.doBuildSelectorsOverlap(entry, denied)
+          )
+        ) {
+          throw new Error(
+            `PNPM 10 would run scripts for "${denied}" because "only-built-dependencies" in .npmrc ` +
+              'overrides "ignoredBuiltDependencies". Remove the conflicting grant and use pnpm-config.json.'
+          );
+        }
+      }
+    }
+  }
+
+  // PNPM 12.12 and newer treat explicit denials as exceptions to the workspace's blanket grant.
+  if (
+    semver.lt(version, '10.9.0') ||
+    semver.gte(version, '12.12.0') ||
+    (!hasDenialsAtRisk(version, workspace) && !(generated && hasDenialsAtRisk(version, active)))
+  ) {
+    return;
+  }
+  const blanket: unknown =
+    override ??
+    getYamlSetting(active, version, env, 'dangerouslyAllowAllBuilds', true) ??
+    (major === 10
+      ? externalGrant
+      : getYamlSetting(await readPnpmConfigFilesAsync(files), version, env, 'dangerouslyAllowAllBuilds'));
+  if (blanket || (args && hasBlanketBuildOption(major, args))) {
+    throw new Error(
+      `PNPM ${version} cannot enforce individual build denials with "dangerouslyAllowAllBuilds" enabled. ` +
+        'Remove the blanket grant and use per-package decisions in pnpm-config.json.'
+    );
+  }
+}
+
 /** Use the same build policy for a regular install, the approval preflight and its immediate update. */
 export async function getPnpmWorkspaceInstallEnvironmentAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
-  options: { debug?: boolean; suppressOutput?: boolean; terminal: ITerminal }
+  options: { debug?: boolean; suppressOutput?: boolean; terminal: ITerminal },
+  generated?: Settings
 ): Promise<NodeJS.ProcessEnv> {
   const workspaceFolder: string = subspace.getSubspaceTempFolderPath();
   const env: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
@@ -129,33 +286,17 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
   });
   const version: string = rushConfiguration.packageManagerToolVersion;
   const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
-  const workspace: Settings = getWorkspaceBuildSettings(pnpmOptions, version);
   const childEnv: NodeJS.ProcessEnv = getPnpmConfigEnvironment(
     env,
     InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
   );
-  if (
-    workspace.allowBuilds ||
-    workspace.onlyBuiltDependencies ||
-    workspace.neverBuiltDependencies ||
-    workspace.onlyBuiltDependenciesFile ||
-    (Array.isArray(workspace.ignoredBuiltDependencies) && workspace.ignoredBuiltDependencies.length)
-  ) {
-    checkBuildSettingNames(version, childEnv, workspace);
-  }
+  await checkPnpmBuildGrantsAsync(
+    pnpmOptions,
+    { version, env: childEnv, cwd: workspaceFolder, workspaceFolder, terminal: options.terminal },
+    generated
+  );
   if (semver.major(version) >= 11) {
-    checkBuildEnvironment(version, childEnv, workspaceFolder, workspaceFolder);
-    // On PNPM 11 and early 12 the blanket switch takes precedence even over explicit denials.
-    if (
-      getPnpmBooleanOverride(version, childEnv.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS) &&
-      (workspace.allowBuilds ||
-        workspace.permissions ||
-        getYamlSetting(workspace, version, childEnv, 'dangerouslyAllowAllBuilds', true) === false)
-    ) {
-      throw new Error(
-        'Remove PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS. It can bypass the individual build decisions in pnpm-config.json.'
-      );
-    }
+    const workspace: Settings = pnpmOptions.pnpmWorkspaceSettings ?? {};
     if (getYamlSetting(workspace, version, childEnv, 'ignoreScripts', true)) {
       env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
     } else if (getPnpmBooleanOverride(version, childEnv.PNPM_CONFIG_IGNORE_SCRIPTS) === false) {
@@ -178,35 +319,6 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
     if (semver.lt(version, '11.0.6') && env.PNPM_CONFIG_IGNORE_SCRIPTS !== undefined) {
       env.pnpm_config_ignore_scripts = env.PNPM_CONFIG_IGNORE_SCRIPTS;
       delete env.PNPM_CONFIG_IGNORE_SCRIPTS;
-    }
-  } else if (
-    semver.gte(version, '10.6.0') &&
-    Array.isArray(workspace.ignoredBuiltDependencies) &&
-    workspace.ignoredBuiltDependencies.length &&
-    usesPnpm10FallbackGrants(version, workspace)
-  ) {
-    const external: Settings = await readPnpmConfigFilesAsync({
-      version,
-      env: childEnv,
-      cwd: workspaceFolder,
-      workspaceFolder,
-      terminal: options.terminal
-    });
-    const grants: unknown = external['only-built-dependencies'];
-    if (Array.isArray(grants)) {
-      for (const denied of workspace.ignoredBuiltDependencies) {
-        if (
-          typeof denied === 'string' &&
-          grants.some(
-            (entry) => typeof entry === 'string' && InstallHelpers.doBuildSelectorsOverlap(entry, denied)
-          )
-        ) {
-          throw new Error(
-            `PNPM 10 would run scripts for "${denied}" because "only-built-dependencies" in .npmrc ` +
-              'overrides "ignoredBuiltDependencies". Remove the conflicting grant and use pnpm-config.json.'
-          );
-        }
-      }
     }
   }
   return env;
@@ -397,12 +509,29 @@ async function checkScriptSettingsAsync(
   return ignoreScripts;
 }
 
-/** Check the actual selection PNPM offers, not just the individual versions that are pending. */
-export async function checkPendingBuildsAsync(
+/** Check explicit selections as well as what PNPM offers in the interactive prompt. */
+export async function checkApprovalSelectorsAsync(
   version: string,
   workspaceFolder: string,
-  denials: readonly string[]
+  denials: readonly string[],
+  { operands, mayPrompt }: { operands: string[]; mayPrompt: boolean }
 ): Promise<void> {
+  if (!denials.length) return;
+  // Explicit approvals bypass PNPM's filtering of packages that were already denied.
+  for (const selector of operands) {
+    if (selector.startsWith('!')) continue;
+    const denied: string | undefined = denials.find((entry) =>
+      InstallHelpers.doBuildSelectorsOverlap(selector, entry)
+    );
+    if (denied !== undefined) {
+      throw new Error(
+        `Cannot approve "${selector}" because pnpm-config.json denies "${denied}". ` +
+          'Remove the conflicting argument or review the denial and run "rush update" first.'
+      );
+    }
+  }
+  // PNPM 10 ignores named arguments and always uses the pending list.
+  if (!mayPrompt && !version.startsWith('10.')) return;
   const modulesFolder: string = path.join(workspaceFolder, RushConstants.nodeModulesFolderName);
   const { ignoredBuilds = [] } = (await readPnpmModulesManifestAsync(modulesFolder)) ?? {};
   for (const pending of ignoredBuilds) {
@@ -485,18 +614,20 @@ export async function checkPnpmApprovalEnvironmentAsync(
           'Review your PNPM configuration and run "rush update" before approving builds.'
       );
     }
-    // Both environments use the common options, even when the approvals belong to a subspace.
-    const common: PnpmOptionsConfiguration = rushConfiguration.pnpmOptions;
-    if (common.jsonFilename) {
-      const current: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        common.jsonFilename,
-        rushConfiguration.commonTempFolder
-      );
-      if (!Objects.areDeepEqual(common.environmentVariables, current.environmentVariables)) {
-        throw new Error(
-          'The common PNPM environmentVariables changed before PNPM could start. Review them and retry.'
-        );
-      }
+  }
+  // Recheck these after the asynchronous reads, even if the approvals belong to a different file.
+  const common: PnpmOptionsConfiguration = rushConfiguration.pnpmOptions;
+  if (common.jsonFilename) {
+    const current: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+      common.jsonFilename,
+      rushConfiguration.commonTempFolder
+    );
+    const when: string = command ? 'before PNPM could start' : 'while PNPM was running';
+    if (common.useWorkspaces !== current.useWorkspaces) {
+      throw new Error(`The "useWorkspaces" setting changed ${when}.`);
+    }
+    if (!Objects.areDeepEqual(common.environmentVariables, current.environmentVariables)) {
+      throw new Error(`The common PNPM environmentVariables changed ${when}. Review them and retry.`);
     }
   }
   return ignoreScripts;

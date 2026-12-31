@@ -402,6 +402,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         const workspace = `${config.getSubspace(name).getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
         JsonFile.save({ packages: [], allowBuilds: { probe: false } }, workspace);
         JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: { probe: false } }, owner);
+        const before = FileSystem.readFile(owner);
         if (source === 'process') process.env.npm_config_allow_builds = override;
         if (source === 'configuration') configure();
         const parser = await initializeAsync();
@@ -413,14 +414,11 @@ describe('rush-pnpm approve-builds repository inputs', () => {
           source === 'before launch' ? 'environmentVariables changed' : 'PNPM_CONFIG_ALLOW_BUILDS'
         );
         expect(output).not.toContain(override);
-        if (source === 'during approval') {
-          expect(output).toMatch(/saved.*rush update/);
-          expect(JsonFile.load(owner).globalAllowBuilds.allowed).toBe(true);
-        }
+        expect(output).not.toContain('"allowed": true');
         expect(runPnpm).toHaveBeenCalledTimes(source === 'during approval' ? 1 : 0);
         expect(update).not.toHaveBeenCalled();
         expect(Utilities.executeCommandAndCaptureOutputAsync).not.toHaveBeenCalled();
-        expect(JsonFile.load(owner).globalAllowBuilds.probe).toBe(false);
+        expect(FileSystem.readFile(owner)).toBe(before);
       }
     );
 
@@ -474,17 +472,65 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       }
     );
 
-    it('does not lift global PNPM 12 suppression during the follow-up update', async () => {
-      const filename = `${folder}/config/pnpm/config.yaml`;
-      const { initializeAsync, runPnpm, errors, update } = setup('12.24.0', () =>
-        FileSystem.deleteFile(filename)
-      );
-      FileSystem.writeFile(filename, 'ignoreScripts: true\n', { ensureFolderExists: true });
+    it.each([
+      ['10.25.0', 'enabled'],
+      ['10.27.0', 'enabled'],
+      ['11.29.1', 'enabled'],
+      ['12.24.0', 'enabled'],
+      ['12.24.0', 'disabled'],
+      ['12.30.1', 'invalid']
+    ])(
+      'does not save PNPM %s decisions when global script suppression becomes %s during a successful prompt',
+      async (version, change) => {
+        const globalFile = `${folder}/config/pnpm/config.yaml`;
+        if (change === 'disabled') {
+          JsonFile.save({ ignoreScripts: true }, globalFile, { ensureFolderExists: true });
+        }
+        const { initializeAsync, runPnpm, errors, update, owner, before } = setup(version, () => {
+          if (version.startsWith('10.')) {
+            FileSystem.writeFile(`${folder}/home/.npmrc`, 'ignore-scripts=true\n');
+          } else if (change === 'disabled') {
+            FileSystem.deleteFile(globalFile);
+          } else {
+            JsonFile.save({ ignoreScripts: change === 'invalid' ? 'invalid' : true }, globalFile, {
+              ensureFolderExists: true
+            });
+          }
+        });
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(runPnpm).toHaveBeenCalledTimes(1);
+        expect(process.exitCode).toBe(1);
+        expect(update).not.toHaveBeenCalled();
+        expect(Utilities.executeCommandAndCaptureOutputAsync).not.toHaveBeenCalled();
+        expect(FileSystem.readFile(owner)).toBe(before);
+        const message = errors();
+        expect(message).toContain('ignoreScripts');
+        expect(message).not.toMatch(/Rush saved|"allowed"/);
+        if (version === '10.25.0') expect(message).toContain('"declined"');
+      }
+    );
+
+    it('rechecks the common environment after reading the global policy before saving', async () => {
+      const globalFile = path.join(folder, 'config/pnpm/config.yaml');
+      JsonFile.save({}, globalFile, { ensureFolderExists: true });
+      const { initializeAsync, owner, before, update, errors } = setup('12.24.0', () => {
+        const read = FileSystem.readFileAsync;
+        jest.spyOn(FileSystem, 'readFileAsync').mockImplementation(async (filename, options) => {
+          const contents = await read(filename, options);
+          if (filename === globalFile) {
+            const common = `${folder}/common/config/rush/pnpm-config.json`;
+            const environmentVariables = { PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'true', override: true } };
+            JsonFile.save({ ...JsonFile.load(common), environmentVariables }, common);
+          }
+          return contents;
+        });
+      });
       const parser = await initializeAsync();
       await parser.executeAsync();
       expect(process.exitCode).toBe(1);
-      expect(errors()).toMatch(/saved.*ignoreScripts/);
-      expect(runPnpm).toHaveBeenCalledTimes(1);
+      expect(errors()).toContain('environmentVariables changed');
+      expect(FileSystem.readFile(owner)).toBe(before);
       expect(update).not.toHaveBeenCalled();
     });
 
@@ -533,6 +579,98 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       await parser.executeAsync();
       expect(errors()).toMatch(/dangerouslyAllowAllBuilds/);
       expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['approve', '--capability=build', 'probe'],
+      ['approve', '--', '--help'],
+      ['permissions', 'approve', 'probe'],
+      ['permissions', '--yes', 'approve', 'probe']
+    ])('refuses the unsynchronized PNPM 12 approval command %s %s %s', async (...args) => {
+      const { initializeAsync, runPnpm, errors } = setup('12.30.1');
+      process.argv.splice(4, 1, ...args);
+      await expect(initializeAsync()).rejects.toThrow('exit 1');
+      expect(errors()).toContain('rush-pnpm approve-builds');
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['permissions'],
+      ['permissions', 'list'],
+      ['permissions', 'help', 'approve'],
+      ['ignored-builds'],
+      ['approve', '--help']
+    ])('allows the PNPM 12 permission query %s', async (...args) => {
+      const { initializeAsync, runPnpm, errors } = setup();
+      process.argv.splice(4, 1, ...args);
+      runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(errors()).toBe('');
+      expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
+    });
+
+    it.each([
+      ['12.8.0', 'rebuild', []],
+      ['12.8.0', 'rb', ['--config.dangerously-allow-all-builds=true', '--', '--help']],
+      ['12.8.0', 'rb', ['--config.dangerously.allow.all.builds=true']],
+      ['12.8.0', 'update', ['--config.dangerouslyAllowAllBuilds=true']],
+      ['12.8.0', 'up', ['--dangerously-allow-all-builds']],
+      ['12.8.0', 'upgrade', ['--config.dangerously_allow_all_builds=1']],
+      ['11.29.1', 'update', ['--config.dangerously-allow-all-builds=true', '--loglevel', '-h']],
+      [
+        '11.29.1',
+        'rb',
+        ['-r', '--config.dangerously-allow-all-builds=false', '--config.dangerously-allow-all-builds=false']
+      ],
+      [
+        '10.27.0',
+        'update',
+        ['--config.dangerously-allow-all-builds=false', '--config.dangerously-allow-all-builds=false']
+      ],
+      ['10.27.0', 'up', ['--config.dangerously-allow-all-builds=0']]
+    ] as const)(
+      'checks the effective PNPM %s blanket setting before %s can build dependencies (%j)',
+      async (version, command, flags) => {
+        const { initializeAsync, owner, temp, runPnpm, errors } = setup(version);
+        process.argv[4] = command;
+        const allowBuilds = { probe: false };
+        const settings = version.startsWith('10.') ? { ignoredBuiltDependencies: ['probe'] } : undefined;
+        const policy = settings ? { pnpmWorkspaceSettings: settings } : { globalAllowBuilds: allowBuilds };
+        JsonFile.save({ ...JsonFile.load(owner), ...policy }, owner);
+        JsonFile.save({ packages: [], ...(settings ?? { allowBuilds }) }, `${temp}/pnpm-workspace.yaml`);
+        if (flags.length) {
+          process.argv.push(...flags);
+        } else {
+          JsonFile.save({ dangerouslyAllowAllBuilds: true }, `${folder}/config/pnpm/config.yaml`, {
+            ensureFolderExists: true
+          });
+        }
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toContain('dangerouslyAllowAllBuilds');
+        expect(runPnpm).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      ['--dangerously-allow-all-builds', 'false'],
+      ['--config.dangerously-allow-all-builds=0'],
+      ['--config.dangerously-allow-all-builds=false', '--config.dangerously-allow-all-builds=false'],
+      ['--no-dangerously-allow-all-builds'],
+      ['--', '--dangerously-allow-all-builds']
+    ])('does not mistake %s for a blanket grant on PNPM 12.8', async (...args) => {
+      const { initializeAsync, owner, temp, runPnpm, errors } = setup('12.8.0');
+      process.argv.splice(4, 1, 'rebuild', 'probe', ...args);
+      const allowBuilds = { probe: false };
+      JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
+      JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
+      runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(errors()).toBe('');
+      expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args: ['rebuild', 'probe', ...args] }));
     });
 
     it.each([
@@ -616,14 +754,15 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       }
     );
 
-    it('stops before the follow-up update when a hook appears during approval', async () => {
-      const { initializeAsync, runPnpm, update, errors } = setup('12.29.0', () => {
+    it('stops before saving when a hook appears during approval', async () => {
+      const { initializeAsync, runPnpm, update, errors, owner, before } = setup('12.29.0', () => {
         process.env.PNPM_CONFIG_PNPMFILE = './hook.cjs';
       });
       const parser = await initializeAsync();
       await parser.executeAsync();
       expect(process.exitCode).toBe(1);
-      expect(errors()).toMatch(/saved.*updateConfig/);
+      expect(errors()).toContain('updateConfig');
+      expect(FileSystem.readFile(owner)).toBe(before);
       expect(runPnpm).toHaveBeenCalledTimes(1);
       expect(update).not.toHaveBeenCalled();
     });
@@ -1207,6 +1346,16 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     expect(process.exitCode).toBe(0);
     expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
     expect(JsonFile.load(owner).pnpmWorkspaceSettings.ignoredBuiltDependencies).toEqual(['declined']);
+  });
+
+  it('also checks for changed suppression when PNPM 10 records only a denial', async () => {
+    const { owner, before, error, doRushUpdateAsync } = await approveAsync(() => {
+      FileSystem.writeFile(`${folder}/home/.npmrc`, 'ignore-scripts=true\n');
+    });
+    expect(process.exitCode).toBe(1);
+    expect(error).toMatch(/ignoreScripts.*"declined".*ignoredBuiltDependencies/);
+    expect(FileSystem.readFile(owner)).toBe(before);
+    expect(doRushUpdateAsync).not.toHaveBeenCalled();
   });
 
   it.each(['created', 'edited', 'removed'])(

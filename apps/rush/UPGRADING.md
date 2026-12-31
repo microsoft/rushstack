@@ -20,6 +20,9 @@ the new field.
    `globalAllowBuilds` (PNPM 10.26 and newer accept it too); Rush rejects a `pnpm-config.json`
    that specifies both. `globalAllowBuilds` requires `useWorkspaces` and cannot be combined with
    `onlyBuiltDependenciesFile`: PNPM 10 can run a script from that file despite an explicit denial.
+   Before PNPM 12.12, Rush blocks installations when `dangerouslyAllowAllBuilds` conflicts with
+   explicit denials. PNPM 12.12 and newer honor denials as exceptions to the workspace setting,
+   but still build unlisted dependencies.
    To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
    and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
    The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
@@ -64,16 +67,17 @@ the new field.
    `approve-builds`. If a PNPM plugin or custom pnpmfile can change settings through
    `updateConfig`, edit the decisions manually
    and run `rush update`. Rush's generated pnpmfile shims do not expose `updateConfig`.
-   On PNPM 12.11 and newer, manage `permissions` manually or migrate the build rules to
-   `globalAllowBuilds`, remove `permissions` and run
-   `rush update` before using `approve-builds`.
+   On PNPM 12.11 and newer, `rush-pnpm` blocks `approve` and `permissions approve` because they
+   write to generated files. Edit `pnpmWorkspaceSettings.permissions` manually, or migrate the build
+   rules to `globalAllowBuilds`, remove `permissions` and run `rush update` before using `approve-builds`.
    PNPM 12.30 and newer can add optional Node peers for builds targeting different Node versions.
    Rush reports unsaved settings even on a retry or if the build or save fails. On success Rush saves
    the decisions but stops before the update would overwrite the generated settings. Merge the reported extensions
    into `globalPackageExtensions` and, if reported, set `projectScopedOptionalPeers: true` in
    `pnpmWorkspaceSettings` in the subspace's `pnpm-config.json`, then run `rush update`.
-   Rush checks the effective build policy on disk under the lock before starting PNPM and again before
-   saving. If you change it while PNPM waits for answers, Rush stops instead of overwriting your changes.
+   Rush checks the effective build policy under the lock before starting PNPM and before each save.
+   If `ignoreScripts` changes during the prompt, even in your user configuration, Rush stops before
+   writing the decisions to `pnpm-config.json` or running `rush update`.
    On PNPM 10.x, keep approval and denial selectors disjoint: for example, `"pkg": false` does not
    override `"pkg@1.2.3": true`. Rush rejects these conflicts rather than saving an ineffective denial.
    With the legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
