@@ -3,6 +3,7 @@
 
 import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import * as semver from 'semver';
 
@@ -23,11 +24,21 @@ export function isMissingConfigImport(
   subspace: Subspace,
   configDependencies: Record<string, unknown>
 ): boolean {
-  if (!Objects.isRecord(error) || error.code !== 'MODULE_NOT_FOUND' || typeof error.message !== 'string') {
+  if (!Objects.isRecord(error) || typeof error.message !== 'string') {
     return false;
   }
-  const importer: unknown = Array.isArray(error.requireStack) && error.requireStack[0];
-  const request: string | undefined = /^Cannot find module '(.+)'/.exec(error.message)?.[1];
+  let importer: unknown;
+  let request: string | undefined;
+  if (error.code === 'MODULE_NOT_FOUND') {
+    importer = Array.isArray(error.requireStack) && error.requireStack[0];
+    request = /^Cannot find module '(.+)'/.exec(error.message)?.[1];
+  } else if (error.code === 'ERR_MODULE_NOT_FOUND') {
+    // An ES module reports the resolved path (or a bare package name) and its importer only in the message.
+    const match: RegExpExecArray | null =
+      /^Cannot find (?:module|package) '([^']+)' imported from ([^\r\n]+)/.exec(error.message);
+    request = match?.[1];
+    importer = match?.[2]?.startsWith('file:') ? fileURLToPath(match[2]) : match?.[2];
+  }
   if (typeof importer !== 'string' || !request) {
     return false;
   }
