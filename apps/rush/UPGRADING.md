@@ -189,7 +189,8 @@ not run `afterInstall` plugins. The resolved result is not saved in `common/temp
 the corresponding subspace file. Rush stages the temporary lockfiles before removing packages linked by
 `rush link-package` or `rush bridge-package` for a `beforeInstall` plugin. This prevents a cache restore from overwriting
 the linked projects' files. If staging fails, the links and pnpm-sync metadata stay intact. If the plugin restores
-different temporary lockfiles, Rush stages the requested lockfile again before validating and installing it.
+different temporary lockfiles, Rush stages the requested lockfile again before validating and installing it. Rush
+replaces the restored files rather than writing through links to the plugin's cache.
 
 PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check, resolution-only run
 or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both

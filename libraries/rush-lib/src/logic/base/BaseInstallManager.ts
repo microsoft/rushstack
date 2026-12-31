@@ -1517,17 +1517,26 @@ ${gitLfsHookHandling}
       subspace.getTempShrinkwrapFilename(),
       subspace.getTempShrinkwrapPreinstallFilePath()
     ]) {
-      let current: Buffer | undefined;
+      let stats: FileSystemStats | undefined;
       try {
-        current = await FileSystem.readFileToBufferAsync(file);
+        stats = await FileSystem.getLinkStatisticsAsync(file);
       } catch (error) {
         if (!FileSystem.isNotExistError(error)) {
           throw error;
         }
       }
-      if (!current?.equals(requested)) {
-        await FileSystem.writeFileAsync(file, requested);
+      if (stats) {
+        // A cache restore can link the file to its cache. Replace the link instead of writing through it.
+        if (
+          !stats.isSymbolicLink() &&
+          stats.nlink === 1 &&
+          (await FileSystem.readFileToBufferAsync(file)).equals(requested)
+        ) {
+          continue;
+        }
+        await FileSystem.deleteFileAsync(file);
       }
+      await FileSystem.writeFileAsync(file, requested);
     }
   }
 
