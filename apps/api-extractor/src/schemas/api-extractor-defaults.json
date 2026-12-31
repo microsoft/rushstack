@@ -1,8 +1,6 @@
 {
   "projectFolder": "<lookup>",
 
-  // ("mainEntryPointFilePath" is required)
-
   "bundledPackages": [],
 
   "trimUnusedImports": false,
@@ -17,7 +15,6 @@
   },
 
   "apiReport": {
-    // ("enabled" is required)
     "reportFileName": "<unscopedPackageName>.api.md",
     "reportFolder": "<projectFolder>/etc/",
     "reportTempFolder": "<projectFolder>/temp/",
@@ -25,13 +22,11 @@
   },
 
   "docModel": {
-    // ("enabled" is required)
     "apiJsonFilePath": "<projectFolder>/temp/<unscopedPackageName>.api.json",
     "includeForgottenExports": false
   },
 
   "dtsRollup": {
-    // ("enabled" is required)
     "untrimmedFilePath": "<projectFolder>/dist/<unscopedPackageName>.d.ts",
     "alphaTrimmedFilePath": "",
     "betaTrimmedFilePath": "",
