@@ -1036,6 +1036,21 @@ describe('WorkspaceInstallManager install state', () => {
       locked: lockedGraph,
       stale: true
     },
+    // PNPM keeps a range's resolution when a pin with the same version and integrity replaces the range.
+    {
+      pnpmVersion: '11.29.0',
+      change: 'pinned resolved range',
+      requested: { cfg: '1.0.0+sha512-YQ==' },
+      locked: '{ cfg: { specifier: ^1.0.0, version: 1.0.0 } }',
+      stale: false
+    },
+    {
+      pnpmVersion: '12.24.0',
+      change: 'pinned resolved range',
+      requested: { cfg: '1.0.0+sha512-YQ==' },
+      locked: '{ cfg: { specifier: ^1.0.0, version: 1.0.0 } }',
+      stale: false
+    },
     // PNPM rejects a pinned integrity that differs from the locked resolution, even for the same version.
     {
       pnpmVersion: '11.29.0',

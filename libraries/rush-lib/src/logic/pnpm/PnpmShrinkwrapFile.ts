@@ -841,14 +841,15 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       }
       const [, version, integrity] = /^(.+?)\+(sha\d+-.*)$/.exec(pin) ?? [];
       if (integrity !== undefined) {
-        // PNPM checks the pinned version and integrity against the locked resolution.
+        // PNPM checks the pinned version and integrity against the locked resolution. It keeps a locked
+        // entry whose specifier is a range that resolved to the pinned version.
         const metadata: unknown =
           Objects.isRecord(packages) && typeof entry.version === 'string'
             ? packages[`${name}@${entry.version}`]
             : undefined;
         const resolution: unknown = Objects.isRecord(metadata) ? metadata.resolution : undefined;
         if (
-          version !== entry.specifier ||
+          version !== entry.version ||
           !Objects.isRecord(resolution) ||
           resolution.integrity !== integrity
         ) {
