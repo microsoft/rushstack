@@ -2,6 +2,27 @@
   "name": "@microsoft/api-extractor",
   "entries": [
     {
+      "version": "7.61.4",
+      "tag": "@microsoft/api-extractor_v7.61.4",
+      "date": "Thu, 31 Dec 2026 01:20:08 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor-model\" to `7.33.22`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.14`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.24`"
+          }
+        ]
+      }
+    },
+    {
       "version": "7.61.3",
       "tag": "@microsoft/api-extractor_v7.61.3",
       "date": "Wed, 30 Dec 2026 00:16:38 GMT",

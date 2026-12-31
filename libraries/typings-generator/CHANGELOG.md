@@ -1,6 +1,19 @@
 # Change Log - @rushstack/typings-generator
 
-This log was last generated on Wed, 30 Dec 2026 00:16:38 GMT and should not be manually modified.
+This log was last generated on Thu, 31 Dec 2026 01:20:08 GMT and should not be manually modified.
+
+## 0.19.0
+Thu, 31 Dec 2026 01:20:08 GMT
+
+### Minor changes
+
+- Add deleteTypingsAsync for explicitly removing generated files when a host owns input watching.
+- Add generateTypingsForFilesAsync for explicit input batches where an empty array does not trigger discovery.
+
+### Patches
+
+- Include possible declaration maps in output enumeration so standalone watcher unlink cleanup removes maps alongside declarations.
+- Correct standalone watcher debouncing and log unlink cleanup failures instead of leaving unhandled listener rejections.
 
 ## 0.18.0
 Wed, 30 Dec 2026 00:16:38 GMT

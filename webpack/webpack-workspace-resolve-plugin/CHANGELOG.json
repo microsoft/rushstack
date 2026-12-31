@@ -2,6 +2,21 @@
   "name": "@rushstack/webpack-workspace-resolve-plugin",
   "entries": [
     {
+      "version": "0.7.3",
+      "tag": "@rushstack/webpack-workspace-resolve-plugin_v0.7.3",
+      "date": "Thu, 31 Dec 2026 01:20:09 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/lookup-by-path\" to `0.10.27`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.5`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.7.2",
       "tag": "@rushstack/webpack-workspace-resolve-plugin_v0.7.2",
       "date": "Wed, 30 Dec 2026 00:16:39 GMT",
