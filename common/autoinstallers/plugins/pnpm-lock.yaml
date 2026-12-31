@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@rushstack/rush-published-versions-json-plugin':
-        specifier: 0.1.29
-        version: 0.1.29
+        specifier: 0.1.30
+        version: 0.1.30
 
 packages:
 
@@ -48,8 +48,8 @@ packages:
       '@types/node':
         optional: true
 
-  '@rushstack/node-core-library@5.26.0':
-    resolution: {integrity: sha512-KL1zvkCp9bc6OwkCZztuE0OurjRQAO/FUNHOCXsLSwVhJb5FrdDy1EV8iyGy9COexUJapwWP3hZbEPrKodSXQA==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@rushstack/node-core-library/-/node-core-library-5.26.0.tgz}
+  '@rushstack/node-core-library@5.26.1':
+    resolution: {integrity: sha512-nYd0MgVTljuDKzIc5h4H8gZu5YbNGQGqDbPK7WGHoN15X0YAIMEbcQqPhwHTecvIWVki/fmrPMSG4/wvMf2G3A==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@rushstack/node-core-library/-/node-core-library-5.26.1.tgz}
     engines: {node: '>=20.9.0'}
     peerDependencies:
       '@types/node': '*'
@@ -69,8 +69,8 @@ packages:
       '@types/node':
         optional: true
 
-  '@rushstack/rush-published-versions-json-plugin@0.1.29':
-    resolution: {integrity: sha512-KmkEYDOyUp54GjOJk5HPqpj8zF+cYT5an2ANUhJsg5v4DxMZPS8IC22qJ6zU6X9qlbdKuhew/O62m1DW/MjKzA==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@rushstack/rush-published-versions-json-plugin/-/rush-published-versions-json-plugin-0.1.29.tgz}
+  '@rushstack/rush-published-versions-json-plugin@0.1.30':
+    resolution: {integrity: sha512-gFHNnmDqAntGSRdq3aFywQYrIRtZRr0sEBefKrvRyDvI3/DyZSh7TTLgJnxljb7QR7AdCFtgAbAnll+R7ZzdFg==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@rushstack/rush-published-versions-json-plugin/-/rush-published-versions-json-plugin-0.1.30.tgz}
     engines: {node: '>=20.9.0'}
 
   '@rushstack/rush-reporter@0.4.6':
@@ -94,8 +94,8 @@ packages:
       '@types/node':
         optional: true
 
-  '@rushstack/terminal@0.24.12':
-    resolution: {integrity: sha512-BKHyJTbirdORR0em66DP5Ru6DHp7l+n4o7q4D06mWzowhzV5607ClsQCWNN0ZsTfPSf2dwNggd19Qzw+1EXmVQ==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@rushstack/terminal/-/terminal-0.24.12.tgz}
+  '@rushstack/terminal@0.24.13':
+    resolution: {integrity: sha512-lXfkPLvzsYy9tZh5YjrpIRfA/mfqXzaDZVa1Ahh3A/OhTTzxzkaQjqwaXSg7zvyiMpow7S5Vtb0/WMmzwkHmTg==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@rushstack/terminal/-/terminal-0.24.13.tgz}
     engines: {node: '>=20.9.0'}
     peerDependencies:
       '@types/node': '*'
@@ -154,8 +154,8 @@ packages:
     resolution: {integrity: sha1-6OtidIOgpD2jwD8+NVSL5csMwVM=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/import-lazy/-/import-lazy-4.0.0.tgz}
     engines: {node: '>=8'}
 
-  is-core-module@2.18.0:
-    resolution: {integrity: sha512-qyax9fgaKOEC4qK8WZn7Q4IcoZC9RC1O1fFxRcRTq/oMMkWT/uXpqpXa12kzWR409zAt1drYN9N9BO26UmBCmw==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/is-core-module/-/is-core-module-2.18.0.tgz}
+  is-core-module@2.19.0:
+    resolution: {integrity: sha512-9RFA8t3DI4yJRmG7MC+rbUmT7pRwW+YdIUdHqSmXgsjNdFNRqqWmlZm8iVxqL6SvuGXFK+MUhGZVPa68KUbZHw==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/is-core-module/-/is-core-module-2.19.0.tgz}
     engines: {node: '>= 0.4'}
 
   jju@1.4.0:
@@ -230,7 +230,7 @@ snapshots:
       resolve: 1.22.14
       semver: 7.7.4
 
-  '@rushstack/node-core-library@5.26.0':
+  '@rushstack/node-core-library@5.26.1':
     dependencies:
       ajv: 8.20.0
       ajv-draft-04: 1.0.0(ajv@8.20.0)
@@ -248,11 +248,11 @@ snapshots:
 
   '@rushstack/problem-matcher@0.2.1': {}
 
-  '@rushstack/rush-published-versions-json-plugin@0.1.29':
+  '@rushstack/rush-published-versions-json-plugin@0.1.30':
     dependencies:
-      '@rushstack/node-core-library': 5.26.0
+      '@rushstack/node-core-library': 5.26.1
       '@rushstack/rush-sdk': 5.183.0
-      '@rushstack/terminal': 0.24.12
+      '@rushstack/terminal': 0.24.13
     transitivePeerDependencies:
       - '@types/node'
 
@@ -279,9 +279,9 @@ snapshots:
       '@rushstack/problem-matcher': 0.2.1
       supports-color: 8.1.1
 
-  '@rushstack/terminal@0.24.12':
+  '@rushstack/terminal@0.24.13':
     dependencies:
-      '@rushstack/node-core-library': 5.26.0
+      '@rushstack/node-core-library': 5.26.1
       '@rushstack/problem-matcher': 0.2.1
       supports-color: 8.1.1
 
@@ -324,7 +324,7 @@ snapshots:
 
   import-lazy@4.0.0: {}
 
-  is-core-module@2.18.0:
+  is-core-module@2.19.0:
     dependencies:
       hasown: 2.0.4
 
@@ -345,7 +345,7 @@ snapshots:
   resolve@1.22.14:
     dependencies:
       es-errors: 1.3.0
-      is-core-module: 2.18.0
+      is-core-module: 2.19.0
       path-parse: 1.0.7
       supports-preserve-symlinks-flag: 1.0.0
 
