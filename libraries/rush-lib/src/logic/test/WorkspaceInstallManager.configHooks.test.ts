@@ -462,8 +462,65 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
         } else {
           expect(terminalProvider.getWarningOutput()).toBe('');
         }
+        // A redirected link doesn't change, so it waits for the next installation that runs PNPM.
+        await createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false
+        }).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.existsAsync(marker)).toBe(!!redirect);
       }
     );
+
+    it('runs PNPM and checks again during the next installation if it could not remove a link left by an interrupted install', async () => {
+      const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
+      const a: string = config.getProjectByName('a')!.projectFolder;
+      const link: string = `${a}/node_modules/b`;
+      const marker: string = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockImplementation(installConfigDependencyAsync);
+      jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      // For example, Rush was killed after PNPM created a link that a hook added.
+      await FileSystem.writeFileAsync(marker, '', { ensureFolderExists: true });
+      await FileSystem.ensureFolderAsync(`${a}/node_modules`);
+      FileSystem.createSymbolicLinkJunction({
+        linkTargetPath: config.getProjectByName('b')!.projectFolder,
+        newLinkPath: link
+      });
+      const { deleteFileAsync } = FileSystem;
+      const deleteFile = jest
+        .spyOn(FileSystem, 'deleteFileAsync')
+        .mockImplementation(async (file, options) => {
+          if (path.basename(file) === 'b' && path.basename(path.dirname(file)) === 'node_modules') {
+            // For example, another process has the folder open on Windows.
+            throw Object.assign(new Error('not permitted'), {
+              code: 'EPERM',
+              errno: -4048,
+              syscall: 'unlink'
+            });
+          }
+          await deleteFileAsync.call(FileSystem, file, options);
+        });
+      const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+      const runInstallAsync = (): Promise<void> =>
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          terminal: new Terminal(terminalProvider)
+        }).doInstallAsync();
+      await runInstallAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.existsAsync(link)).toBe(true);
+      expect(await FileSystem.existsAsync(marker)).toBe(true);
+      expect(terminalProvider.getWarningOutput()).toContain(`${path.join('node_modules', 'b')} (EPERM)`);
+
+      deleteFile.mockRestore();
+      await runInstallAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(await FileSystem.existsAsync(link)).toBe(false);
+      expect(await FileSystem.existsAsync(marker)).toBe(false);
+      await runInstallAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+    });
 
     it.each(['^1.0.0', 'latest'])(
       'defers a hook that needs a newer version of a configuration dependency %s for "rush update --full"',

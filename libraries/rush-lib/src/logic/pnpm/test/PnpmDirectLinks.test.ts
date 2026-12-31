@@ -519,6 +519,10 @@ describe(PnpmDirectLinks.name, () => {
   });
 
   describe(removeUndeclaredProjectLinksAsync.name, () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
     it('keeps an undeclared link that is the same file system entry as a differently cased declaration', async () => {
       link('library');
       const caseInsensitive: boolean = FileSystem.exists(path.join(modules, 'LIBRARY'));
@@ -529,7 +533,8 @@ describe(PnpmDirectLinks.name, () => {
       expect(isLinked('library')).toBe(caseInsensitive);
       expect(result).toEqual({
         removed: caseInsensitive ? [] : [path.join(modules, 'library')],
-        unchecked: []
+        redirected: [],
+        failed: []
       });
     });
 
@@ -552,11 +557,40 @@ describe(PnpmDirectLinks.name, () => {
         library
       ]);
       expect(result.removed).toEqual([path.join(modules, 'library')]);
-      expect(result.unchecked.sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+      expect(result.redirected).toEqual([]);
+      expect(result.failed.sort((a, b) => a.path.localeCompare(b.path))).toEqual([
         { path: path.join(modules, '@loop'), reason: 'ELOOP' },
         { path: path.join(modules, 'zz'), reason: 'ELOOP' }
       ]);
       expect(isLinked('library')).toBe(false);
+    });
+
+    it('reports only the links that it removed, even if a command disappears while it checks them', async () => {
+      link('library');
+      link('vanished', app);
+      FileSystem.writeFile(path.join(modules, '.bin', 'library.cmd'), '@SETLOCAL\n', {
+        ensureFolderExists: true
+      });
+      const { deleteFileAsync } = FileSystem;
+      jest
+        .spyOn(FileSystem, 'readFileAsync')
+        .mockRejectedValue(
+          Object.assign(new Error('not found'), { code: 'ENOENT', errno: -2, syscall: 'open' })
+        );
+      jest.spyOn(FileSystem, 'deleteFileAsync').mockImplementation(async (filePath, options) => {
+        if (filePath === path.join(modules, 'vanished')) {
+          // For example, another process removed the link after Rush checked it.
+          await deleteFileAsync.call(FileSystem, filePath);
+        }
+        await deleteFileAsync.call(FileSystem, filePath, options);
+      });
+      const result = await removeUndeclaredProjectLinksAsync(root, new Map([[app, new Set<string>()]]), [
+        app,
+        library
+      ]);
+      expect(result).toEqual({ removed: [path.join(modules, 'library')], redirected: [], failed: [] });
+      expect(isLinked('library')).toBe(false);
+      expect(isLinked('vanished')).toBe(false);
     });
   });
 });

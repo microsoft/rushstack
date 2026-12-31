@@ -170,6 +170,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
   #configDependencyHooks: boolean = false;
   #pendingLinkCheck: boolean = false;
+  #retryLinkCheck: boolean = false;
   #loadsUserPnpmfilesAsync: (() => Promise<boolean>) | undefined;
   #configDependencyShrinkwrap: PnpmShrinkwrapFile | undefined;
   #checkProjectsAfterInstallAsync:
@@ -894,8 +895,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       !this.options.onlyShrinkwrap &&
       !this.options.resolutionOnly;
     // Only an installation that tracks the links can remove them.
-    this.#pendingLinkCheck =
-      tracksLinks && (await FileSystem.existsAsync(this.#getPendingLinkCheckPath(subspace)));
+    let pendingLinkCheck: string | undefined;
+    if (tracksLinks) {
+      try {
+        pendingLinkCheck = await FileSystem.readFileAsync(this.#getPendingLinkCheckPath(subspace));
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
+        }
+      }
+    }
+    this.#pendingLinkCheck = pendingLinkCheck !== undefined;
+    // The marker lists the entries that the last check could not read or remove, which may now succeed.
+    this.#retryLinkCheck = !!pendingLinkCheck;
     // A beforeInstall plugin can add or replace a pnpmfile after this check.
     this.#checkProjectsAfterInstallAsync =
       configDependencies || this.options.beforeInstallAsync || this.#pendingLinkCheck
@@ -1269,7 +1281,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   ): Promise<boolean> {
     // A missing package under .pnpm-config need not change the node_modules timestamp. An earlier
     // "rush install" can't save the configuration document that PNPM 11 added, so "rush update" must run.
-    if (this.#needsConfigDependencyInstall || this.#mayAddConfigDependencyDocument) {
+    if (this.#needsConfigDependencyInstall || this.#mayAddConfigDependencyDocument || this.#retryLinkCheck) {
       return false;
     }
     if (!(await super.canSkipInstallAsync(lastModifiedDate, subspace, variant))) {
@@ -1512,7 +1524,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       // The beforeInstall plugin left no pnpmfile that could change the projects.
       this.#checkProjectsAfterInstallAsync = undefined;
     }
-    if (this.#directLinks && this.#checkProjectsAfterInstallAsync) {
+    if (this.#directLinks && this.#checkProjectsAfterInstallAsync && !this.#pendingLinkCheck) {
       // If PNPM fails or is interrupted after it creates links that a hook adds, the next installation
       // must find them even if the hook no longer adds them.
       await FileSystem.writeFileAsync(pendingLinkCheck, '');
@@ -1552,12 +1564,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       // Even when the hook is rejected, remember the links PNPM created for the repair install.
       await this.#reconcileDirectLinksAsync(subspace);
     }
-    if (this.#directLinks) {
-      if (
-        !this.#pendingLinkCheck ||
-        (check && (await this.#removeUndeclaredProjectLinksAsync(subspace, check.dependencyNames)))
-      ) {
+    if (this.#directLinks && (!this.#pendingLinkCheck || check)) {
+      const remaining: string | undefined =
+        this.#pendingLinkCheck && check
+          ? await this.#removeUndeclaredProjectLinksAsync(subspace, check.dependencyNames)
+          : undefined;
+      if (remaining === undefined) {
         await FileSystem.deleteFileAsync(pendingLinkCheck);
+      } else {
+        await FileSystem.writeFileAsync(pendingLinkCheck, remaining);
       }
     }
 
@@ -1572,12 +1587,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   /**
    * After an installation that didn't finish, removes each project's links to Rush projects that neither its
    * transformed manifest nor the wanted lockfile declares. Only a hook that no longer runs can have added them.
-   * @returns false if Rush could not check every link, so that the next installation tries again
+   * @returns undefined if Rush checked every link. Otherwise, the entries that Rush could not read or remove,
+   * which the next installation checks again even if nothing else changed.
    */
   async #removeUndeclaredProjectLinksAsync(
     subspace: Subspace,
     dependencyNames: Map<string, Set<string>>
-  ): Promise<boolean> {
+  ): Promise<string | undefined> {
     const wanted: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
       subspace.getTempShrinkwrapFilename(),
       { subspaceHasNoProjects: dependencyNames.size === 0 }
@@ -1598,7 +1614,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         ])
       );
     }
-    const { removed, unchecked } = await removeUndeclaredProjectLinksAsync(
+    const { removed, redirected, failed } = await removeUndeclaredProjectLinksAsync(
       this.rushConfiguration.rushJsonFolder,
       declarations,
       this.rushConfiguration.projects.map(({ projectFolder }) => projectFolder)
@@ -1608,15 +1624,25 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         `Removed "${link}", a link to a Rush project that the installation does not declare.`
       );
     }
-    if (unchecked.length) {
+    if (redirected.length) {
       this._terminal.writeWarningLine(
-        'Rush could not check or remove these entries, which an earlier installation may have left as links ' +
-          'to Rush projects. Remove them if no dependency declares them. Rush will check them again during ' +
-          'the next installation:\n' +
-          unchecked.map(({ path: entry, reason }) => `  ${entry} (${reason})`).join('\n')
+        'Rush did not remove these links to Rush projects, which an earlier installation may have left, ' +
+          'because a folder in their path is redirected. Remove them if no dependency declares them. ' +
+          'Rush will check them again during the next installation that runs PNPM:\n' +
+          redirected.map((link) => `  ${link}`).join('\n')
       );
     }
-    return !unchecked.length;
+    if (failed.length) {
+      this._terminal.writeWarningLine(
+        'Rush could not read or remove these entries, which an earlier installation may have left as links ' +
+          'to Rush projects. Remove them if no dependency declares them. Rush will check them again during ' +
+          'the next installation:\n' +
+          failed.map(({ path: entry, reason }) => `  ${entry} (${reason})`).join('\n')
+      );
+    }
+    return redirected.length || failed.length
+      ? failed.map(({ path: entry, reason }) => `${entry} (${reason})\n`).join('')
+      : undefined;
   }
 
   async #reconcileDirectLinksAsync(subspace: Subspace): Promise<void> {

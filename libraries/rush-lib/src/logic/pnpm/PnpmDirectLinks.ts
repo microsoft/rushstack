@@ -310,10 +310,11 @@ async function matchesStoreFolderAsync(folder: string, packageId: string): Promi
 }
 
 /**
- * An entry that {@link removeUndeclaredProjectLinksAsync} could not check or remove
+ * An entry that {@link removeUndeclaredProjectLinksAsync} could not read or remove
  */
-export interface IUncheckedLink {
+export interface IFailedLinkCheck {
   path: string;
+  /** The error code, or the message of an error without one */
   reason: string;
 }
 
@@ -323,8 +324,10 @@ export interface IUncheckedLink {
 export interface IUndeclaredProjectLinks {
   /** The links that Rush removed */
   removed: string[];
-  /** The entries that may link to Rush projects, which Rush could not check or remove */
-  unchecked: IUncheckedLink[];
+  /** The links to Rush projects that Rush didn't remove because a folder in their path is redirected */
+  redirected: string[];
+  /** The entries that may link to Rush projects, which Rush could not read or remove */
+  failed: IFailedLinkCheck[];
 }
 
 /**
@@ -343,13 +346,13 @@ export async function removeUndeclaredProjectLinksAsync(
 ): Promise<IUndeclaredProjectLinks> {
   const realRoot: string = await realpath(repoRoot);
   const rushProjects: Set<string> = new Set(await Promise.all(rushProjectFolders.map(tryGetRealPathAsync)));
-  const result: IUndeclaredProjectLinks = { removed: [], unchecked: [] };
+  const result: IUndeclaredProjectLinks = { removed: [], redirected: [], failed: [] };
   const tryCheckAsync = async (entry: string, checkAsync: () => Promise<void>): Promise<void> => {
     try {
       await checkAsync();
     } catch (error) {
       if (!FileSystem.isNotExistError(error)) {
-        result.unchecked.push({ path: entry, reason: getErrorReason(error) });
+        result.failed.push({ path: entry, reason: getErrorReason(error) });
       }
     }
   };
@@ -360,7 +363,7 @@ export async function removeUndeclaredProjectLinksAsync(
         ? path.resolve(realRoot, path.relative(repoRoot, projectFolder))
         : path.join(await tryGetRealPathAsync(path.dirname(projectFolder)), path.basename(projectFolder));
       const modules: string = path.join(project, RushConstants.nodeModulesFolderName);
-      for (const name of await listDirectDependencyNamesAsync(modules, result.unchecked)) {
+      for (const name of await listDirectDependencyNamesAsync(modules, result.failed)) {
         if (declared.has(name)) {
           continue;
         }
@@ -379,15 +382,24 @@ export async function removeUndeclaredProjectLinksAsync(
           const target: string | undefined = await getDirectLinkTargetAsync(link);
           if (target) {
             if (rushProjects.has(await tryGetRealPathAsync(target))) {
-              await removeObsoleteBinsAsync(modules, link);
-              await FileSystem.deleteFileAsync(link);
+              try {
+                // If this fails, the link remains, so the next check removes the remaining commands.
+                await removeObsoleteBinsAsync(modules, link);
+              } catch (error) {
+                // A command that disappeared must not hide the link.
+                if (!FileSystem.isNotExistError(error)) {
+                  throw error;
+                }
+              }
+              // Only report a link that this check removed.
+              await FileSystem.deleteFileAsync(link, { throwIfNotExists: true });
               result.removed.push(link);
             }
           } else if (
             (await FileSystem.getLinkStatisticsAsync(link)).isSymbolicLink() &&
             rushProjects.has(await tryGetRealPathAsync(link))
           ) {
-            result.unchecked.push({ path: link, reason: 'a folder in its path is redirected' });
+            result.redirected.push(link);
           }
         });
       }
@@ -417,7 +429,7 @@ async function tryGetRealPathAsync(target: string): Promise<string> {
  */
 async function listDirectDependencyNamesAsync(
   modules: string,
-  unchecked: IUncheckedLink[]
+  failed: IFailedLinkCheck[]
 ): Promise<string[]> {
   const names: string[] = [];
   let entries: import('node:fs').Dirent[];
@@ -445,7 +457,7 @@ async function listDirectDependencyNamesAsync(
         }
       } catch (error) {
         if (!FileSystem.isNotExistError(error)) {
-          unchecked.push({ path: scope, reason: getErrorReason(error) });
+          failed.push({ path: scope, reason: getErrorReason(error) });
           continue;
         }
       }
