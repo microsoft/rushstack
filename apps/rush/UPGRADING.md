@@ -81,6 +81,13 @@ for each affected named variant. Include subspaces that inject a project using t
 if their own catalog definitions did not change. The injected project's catalog references are resolved
 before PNPM writes the consumer's lockfile.
 
+With subspaces, a `rush update` that selects only some of a subspace's projects stops before running PNPM
+if PNPM would leave the lockfile out of date for the other projects. Before PNPM 12, this happens when one
+of them uses a changed catalog entry, or when one of them has injected dependencies and the `package.json`
+files or catalogs of the subspace's injected dependencies changed. Before PNPM 11.28.6, it also happens for
+a catalog entry that only unselected projects use, because those versions remove it from the lockfile. Run
+`rush update --subspace <name>` or `rush update` without selecting projects instead.
+
 If your repository uses **both installation variants and injected dependencies**, run `rush update`
 for the default installation and `rush update --variant <name>` for each named variant once after
 upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older versions stored

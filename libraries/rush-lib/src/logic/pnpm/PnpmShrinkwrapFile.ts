@@ -530,6 +530,20 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return false;
   }
 
+  /**
+   * Returns the specifier of a catalog entry that PNPM recorded in the lockfile, if any.
+   */
+  public tryGetCatalogSpecifier(catalogName: string, packageName: string): string | undefined {
+    const catalogs: Lockfile['catalogs'] = this.#shrinkwrapJson.catalogs;
+    if (!catalogs || !Object.prototype.hasOwnProperty.call(catalogs, catalogName)) {
+      return undefined;
+    }
+    const entries: NonNullable<Lockfile['catalogs']>[string] = catalogs[catalogName];
+    return Object.prototype.hasOwnProperty.call(entries, packageName)
+      ? entries[packageName].specifier
+      : undefined;
+  }
+
   public override validateShrinkwrapAfterUpdate(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
@@ -542,9 +556,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     const { pnpmLockfilePolicies } = pnpmOptions;
 
     if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
+      // Rush checks the settings that disable lockfile writes before running PNPM.
+      const updateCommand: string = rushConfiguration.subspacesFeatureEnabled
+        ? `rush update --subspace ${subspace.subspaceName}`
+        : 'rush update';
       throw new Error(
-        `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}". ` +
-          'Make sure lockfile generation is enabled and run "rush update" again.'
+        `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
+          `save it. Update every project that uses the catalogs by running "${updateCommand}".`
       );
     }
 
