@@ -28,11 +28,17 @@ const yaml: typeof import('js-yaml') = Import.lazy('js-yaml', require);
 const settingName: 'excludeLinksFromLockfile' = 'excludeLinksFromLockfile';
 const npmrcName: 'exclude-links-from-lockfile' = 'exclude-links-from-lockfile';
 type Settings = Record<string, unknown>;
-type IncludedSettingName = typeof settingName | 'ignorePnpmfile' | 'globalPnpmfile' | 'ignoreScripts';
+type IncludedSettingName =
+  | typeof settingName
+  | 'ignorePnpmfile'
+  | 'globalPnpmfile'
+  | 'ignoreScripts'
+  | 'allowBuilds'
+  | 'permissions'
+  | 'dangerouslyAllowAllBuilds';
 export type PnpmYamlSettingName =
   | IncludedSettingName
   | 'configDependencies'
-  | 'dangerouslyAllowAllBuilds'
   | 'ignoreDepScripts'
   | 'lockfileDir'
   | 'modulesDir'
@@ -584,7 +590,7 @@ export function getYamlSetting(
   if (typeof value === 'string' && semver.satisfies(version, '>=10.7.0 <12 || >=12.7.0')) {
     value = expandSetting(value, env, rust);
   }
-  if (!rust || name === 'globalPnpmfile' || name === 'lockfileDir' || name === 'modulesDir') {
+  if (!rust || ['globalPnpmfile', 'lockfileDir', 'modulesDir', 'allowBuilds', 'permissions'].includes(name)) {
     return value;
   }
   if (value == null || typeof value === 'boolean') {

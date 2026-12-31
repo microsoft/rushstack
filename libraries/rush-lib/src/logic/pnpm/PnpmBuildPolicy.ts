@@ -16,7 +16,11 @@ import {
   scriptsFolderPath,
   subspacePnpmfileShimFilename
 } from '../../utilities/PathConstants';
-import { InstallHelpers } from '../installManager/InstallHelpers';
+import {
+  getNamedRegistryVersion,
+  InstallHelpers,
+  parseBuildSelector
+} from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
 import { readPnpmModulesManifestAsync } from './checkExternalVirtualStoreLayout';
 import { getEffectiveAllowBuilds, getEffectivePnpmOptions } from './EffectivePnpmOptions';
@@ -106,7 +110,9 @@ function getWorkspaceBuildSettings(
   generated?: Settings
 ): Settings {
   if (semver.major(version) >= 11) {
-    return generated ?? { ...options.pnpmWorkspaceSettings, allowBuilds: getEffectiveAllowBuilds(options) };
+    if (generated) return generated;
+    const allowBuilds: Record<string, boolean> | undefined = getEffectiveAllowBuilds(options);
+    return { ...options.pnpmWorkspaceSettings, ...(allowBuilds && { allowBuilds }) };
   }
   // PNPM 10 layers the YAML over package.json. A hook can remove a YAML setting that masked .npmrc
   // without removing the manifest's lists. Keep checking denials from both sources.
@@ -126,6 +132,27 @@ function getWorkspaceBuildSettings(
   };
 }
 
+// PNPM 12.15 introduced includes before it fixed named-registry denials in 12.23.
+async function resolveBuildIncludesAsync(
+  workspace: Settings,
+  files: IPnpmConfigFileOptions
+): Promise<Settings> {
+  const { version, env, workspaceFolder } = files;
+  if (!workspace.include || !semver.satisfies(version, '>=12.15.0 <12.23.0')) return workspace;
+  const settings: Settings = { ...workspace };
+  for (const key of ['allowBuilds', 'permissions', 'dangerouslyAllowAllBuilds'] as const) {
+    const { value, unknown } = await readIncludedSettingAsync(workspace, workspaceFolder, version, env, key);
+    if (unknown) {
+      throw new Error(
+        `Rush cannot check "${key}" from a config dependency in "include" before installation. ` +
+          'Keep the build rules in pnpm-config.json or upgrade to PNPM 12.23 or newer.'
+      );
+    }
+    if (value !== undefined) settings[key] = value;
+  }
+  return settings;
+}
+
 // Starting in 10.13 PNPM discards global grants if the project defines any build option,
 // even an empty list or an explicit false. ignoredBuiltDependencies alone does not count.
 function usesPnpm10FallbackGrants(version: string, workspace: Settings): boolean {
@@ -139,15 +166,48 @@ function usesPnpm10FallbackGrants(version: string, workspace: Settings): boolean
   );
 }
 
-function hasDenialsAtRisk(version: string, workspace: Settings): boolean {
+/**
+ * Reject conflicting named-registry approvals and report whether the blanket grant can override a denial.
+ * PNPM 12.12 respects denials except that it still compares `pkg@lab:1.0.0` only with the qualified
+ * selector. PNPM 12.23 also checks `pkg@1.0.0`, including when the grant names the registry explicitly.
+ */
+export function checkBuildDenials(version: string, workspace: Settings): boolean {
   const { allowBuilds, permissions, neverBuiltDependencies, ignoredBuiltDependencies } = workspace;
-  if (
-    semver.gte(version, '10.26.0') &&
-    Objects.isRecord(allowBuilds) &&
-    Object.values(allowBuilds).includes(false)
-  ) {
-    return true;
+  if (semver.gte(version, '12.23.0')) return false;
+  const decisions: [string, unknown][] =
+    semver.gte(version, '10.26.0') && Objects.isRecord(allowBuilds) ? Object.entries(allowBuilds) : [];
+  if (semver.gte(version, '12.11.0') && Objects.isRecord(permissions)) {
+    for (const [selector, entry] of Object.entries(permissions)) {
+      if (Objects.isRecord(entry)) decisions.push([selector, entry.build]);
+    }
   }
+  const hasDenials: boolean = decisions.some(([, allowed]) => allowed === false);
+  if (semver.major(version) === 12 && hasDenials) {
+    const deniedVersions: Map<string, string> = new Map();
+    const namedGrants: Map<string, string> = new Map();
+    for (const [selector, allowed] of decisions) {
+      const { name, versions } = parseBuildSelector(selector);
+      for (const part of versions ?? []) {
+        if (allowed === false && semver.valid(part)) {
+          deniedVersions.set(`${name}@${part}`, selector);
+        } else if (allowed === true) {
+          const unqualified: string | undefined = getNamedRegistryVersion(part);
+          if (unqualified) namedGrants.set(`${name}@${unqualified}`, selector);
+        }
+      }
+    }
+    for (const [key, grant] of namedGrants) {
+      const denial: string | undefined = deniedVersions.get(key);
+      if (denial) {
+        throw new Error(
+          `PNPM ${version} allows "${grant}" despite the build denial for "${denial}". ` +
+            'Remove the conflicting grant or upgrade to PNPM 12.23 or newer.'
+        );
+      }
+    }
+    return semver.lt(version, '12.12.0') || deniedVersions.size > 0;
+  }
+  if (hasDenials) return true;
   if (semver.major(version) === 10) {
     // PNPM 10.27 started checking the blanket switch before neverBuiltDependencies.
     if (Array.isArray(neverBuiltDependencies) && neverBuiltDependencies.length > 0) {
@@ -155,33 +215,53 @@ function hasDenialsAtRisk(version: string, workspace: Settings): boolean {
     }
     return Array.isArray(ignoredBuiltDependencies) && ignoredBuiltDependencies.length > 0;
   }
+  return false;
+}
+
+/** PNPM 12 accepts a directory attached to a short option cluster, e.g. `-yrC../other`. */
+export function isPnpmDirectoryOption(arg: string): boolean {
+  if (!arg.startsWith('-')) return false;
+  const option: string = arg.split('=', 1)[0];
+  const name: string = option.replace(/^-+(?:no-)*(?:config\.)?(?:no-)*/i, '');
+  const key: string = name.split(/[.[]/, 1)[0].replace(/[-_]/g, '').toLowerCase();
+  // -F consumes the rest of the argument as a filter. --config.d abbreviates --config.dir, unlike -d.
   return (
-    semver.gte(version, '12.11.0') &&
-    Objects.isRecord(permissions) &&
-    Object.values(permissions).some((entry) => Objects.isRecord(entry) && entry.build === false)
+    /^-[a-zA-EG-Z?]*C/.test(option) ||
+    /^[sdLrqhH?vflpgSDPEOwiy]*C[sdLrqhH?vflpgSDPEOCwiFy]*$/.test(name) ||
+    (key === 'd' && /config\./i.test(option)) ||
+    (key.length > 1 && ('dir'.startsWith(key) || 'prefix'.startsWith(key)))
   );
+}
+
+/** JS PNPM accepts unambiguous abbreviations, even `-da` on `update`. */
+export function isPnpmBlanketBuildOption(option: string, major: number = 11): boolean {
+  const key: string = option
+    .replace(/^-+(?:no-)*(?:config\.)?(?:no-)*/i, '')
+    .replace(/[^a-z]/gi, '')
+    .toLowerCase();
+  const name: string = 'dangerouslyallowallbuilds';
+  return key === name || (major < 12 && key.length >= 2 && name.startsWith(key));
 }
 
 // CLI options can introduce a grant. Don't depend on them to mask an unsafe configuration:
 // early PNPM 12 ignores --config overrides, and JS PNPM may consume a switch as another option's value.
 function hasBlanketBuildOption(major: number, args: readonly string[]): boolean {
-  let seen: boolean = false;
+  let seenConfig: boolean = false;
   for (const [index, arg] of args.entries()) {
     if (arg === '--') break;
     if (!arg.startsWith('-')) continue;
     const option: string = arg.split('=', 1)[0];
-    // PNPM accepts punctuation as word separators in --config.<setting> names.
-    const name: string = option
-      .replace(/^-+(?:config\.)?/i, '')
-      .replace(/[^a-z]/gi, '')
-      .toLowerCase();
-    if (name !== 'dangerouslyallowallbuilds') continue;
+    if (!isPnpmBlanketBuildOption(option, major)) continue;
     const value: string = arg === option ? (args[index + 1] ?? '') : arg.slice(option.length + 1);
+    const negated: boolean = (option.match(/no-/gi)?.length ?? 0) % 2 === 1;
     if (major < 12) {
-      // JS PNPM treats "0", "FALSE", and even [false, false] from a repeated option as truthy.
-      if (seen || value !== 'false') return true;
-      seen = true;
-    } else if (!/^(?:0|false)$/i.test(value)) {
+      // "0" and "FALSE" are truthy. Repeated --config flags can produce a truthy [false, false].
+      if (negated === (value === 'false')) return true;
+      if (/config\./i.test(option)) {
+        if (seenConfig) return true;
+        seenConfig = true;
+      }
+    } else if (!negated && !/^(?:0|false)$/i.test(value)) {
       return true;
     }
   }
@@ -197,8 +277,35 @@ export async function checkPnpmBuildGrantsAsync(
 ): Promise<void> {
   const { version, env, workspaceFolder, cwd } = files;
   const major: number = semver.major(version);
-  const workspace: Settings = getWorkspaceBuildSettings(pnpmOptions, version);
-  const active: Settings = generated ? getWorkspaceBuildSettings(pnpmOptions, version, generated) : workspace;
+  const workspace: Settings = await resolveBuildIncludesAsync(
+    getWorkspaceBuildSettings(pnpmOptions, version),
+    files
+  );
+  const active: Settings = generated
+    ? await resolveBuildIncludesAsync(getWorkspaceBuildSettings(pnpmOptions, version, generated), files)
+    : workspace;
+  // JS PNPM reparses an attached option-like value, e.g. `--reporter=--dangerously` or `--reporter=-C=...`.
+  const tokens: readonly string[] | undefined =
+    major < 12 ? args?.flatMap((arg) => arg.split(/=(?=-)/)) : args;
+  if (
+    tokens?.some(isPnpmDirectoryOption) &&
+    [workspace, active].some(
+      (settings) =>
+        settings.allowBuilds ||
+        settings.permissions ||
+        settings.onlyBuiltDependencies ||
+        settings.onlyBuiltDependenciesFile ||
+        settings.neverBuiltDependencies ||
+        settings.ignoreScripts ||
+        settings.ignoreDepScripts ||
+        (Array.isArray(settings.ignoredBuiltDependencies) && settings.ignoredBuiltDependencies.length > 0)
+    )
+  ) {
+    throw new Error(
+      'Remove "--dir" or "-C" so PNPM uses the selected workspace and its build policy. ' +
+        'Run the command from the project folder instead.'
+    );
+  }
   if (
     workspace.allowBuilds ||
     workspace.onlyBuiltDependencies ||
@@ -250,21 +357,17 @@ export async function checkPnpmBuildGrantsAsync(
     }
   }
 
-  // PNPM 12.12 and newer treat explicit denials as exceptions to the workspace's blanket grant.
-  if (
-    semver.lt(version, '10.9.0') ||
-    semver.gte(version, '12.12.0') ||
-    (!hasDenialsAtRisk(version, workspace) && !(generated && hasDenialsAtRisk(version, active)))
-  ) {
-    return;
-  }
+  if (semver.lt(version, '10.9.0')) return;
+  const configuredRisk: boolean = checkBuildDenials(version, workspace);
+  const generatedRisk: boolean = !!generated && checkBuildDenials(version, active);
+  if (!configuredRisk && !generatedRisk) return;
   const blanket: unknown =
     override ??
     getYamlSetting(active, version, env, 'dangerouslyAllowAllBuilds', true) ??
     (major === 10
       ? externalGrant
       : getYamlSetting(await readPnpmConfigFilesAsync(files), version, env, 'dangerouslyAllowAllBuilds'));
-  if (blanket || (args && hasBlanketBuildOption(major, args))) {
+  if (blanket || (tokens && hasBlanketBuildOption(major, tokens))) {
     throw new Error(
       `PNPM ${version} cannot enforce individual build denials with "dangerouslyAllowAllBuilds" enabled. ` +
         'Remove the blanket grant and use per-package decisions in pnpm-config.json.'

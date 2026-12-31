@@ -487,9 +487,9 @@ export class InstallHelpers {
    * "ignoredBuiltDependencies" entry. A selector is a package name, optionally followed by "@" and either a
    * "||" union of exact versions or the version part of a dependency path.
    */
-  public static doBuildSelectorsOverlap(firstSelector: string, secondSelector: string): boolean {
-    const first: IBuildSelector = parseBuildSelector(firstSelector);
-    const second: IBuildSelector = parseBuildSelector(secondSelector);
+  public static doBuildSelectorsOverlap(approval: string, denial: string): boolean {
+    const first: IBuildSelector = parseBuildSelector(approval);
+    const second: IBuildSelector = parseBuildSelector(denial);
     if (first.name !== second.name) {
       return false;
     }
@@ -499,7 +499,12 @@ export class InstallHelpers {
     return (
       !firstVersions ||
       !secondVersions ||
-      firstVersions.some((version: string) => secondVersions.includes(version))
+      // A denial without a registry covers the same version from any named registry, not vice versa.
+      firstVersions.some((version: string) => {
+        if (secondVersions.includes(version)) return true;
+        const unqualified: string | undefined = getNamedRegistryVersion(version);
+        return unqualified !== undefined && secondVersions.includes(unqualified);
+      })
     );
   }
 
@@ -990,7 +995,33 @@ interface IBuildSelector {
   versions: string[] | undefined;
 }
 
-function parseBuildSelector(selector: string): IBuildSelector {
+// PNPM reserves these protocols; in particular, `file:1.0.0` isn't a named registry version.
+const RESERVED_PROTOCOLS: ReadonlySet<string> = new Set([
+  'bitbucket',
+  'catalog',
+  'custom',
+  'file',
+  'git',
+  'github',
+  'gitlab',
+  'http',
+  'https',
+  'jsr',
+  'link',
+  'npm',
+  'pkg',
+  'runtime',
+  'ssh',
+  'tool',
+  'workspace'
+]);
+
+export function getNamedRegistryVersion(version: string): string | undefined {
+  const match: RegExpExecArray | null = /^([a-z][a-z0-9._-]*):(.+)$/i.exec(version);
+  if (match && !RESERVED_PROTOCOLS.has(match[1].toLowerCase())) return semver.valid(match[2]) ?? undefined;
+}
+
+export function parseBuildSelector(selector: string): IBuildSelector {
   // The "@" of a scope is the first character, so the version starts after the next "@"
   const versionIndex: number = selector.indexOf('@', 1);
   if (versionIndex < 0) {

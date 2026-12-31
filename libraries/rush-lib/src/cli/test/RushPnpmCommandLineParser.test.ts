@@ -340,32 +340,35 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
   });
 
-  it('writes updated catalog versions from pnpm-workspace.yaml back to pnpm-config.json', async () => {
-    // Simulate "pnpm up" having bumped a catalog entry in the generated workspace file
-    const workspaceYamlFilename: string = `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`;
-    const bumpedWorkspaceYaml: string = [
-      'packages:',
-      "  - '../../apps/*'",
-      'catalogs:',
-      '  default:',
-      '    react: ^18.2.0',
-      '    react-dom: ^18.2.0',
-      ''
-    ].join('\n');
-    await FileSystem.writeFileAsync(workspaceYamlFilename, bumpedWorkspaceYaml);
+  it.each(['up', 'update', 'upgrade'])(
+    'writes catalog versions changed by %s back to pnpm-config.json',
+    async (command) => {
+      // Simulate "pnpm up" having bumped a catalog entry in the generated workspace file
+      const workspaceYamlFilename: string = `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`;
+      const bumpedWorkspaceYaml: string = [
+        'packages:',
+        "  - '../../apps/*'",
+        'catalogs:',
+        '  default:',
+        '    react: ^18.2.0',
+        '    react-dom: ^18.2.0',
+        ''
+      ].join('\n');
+      await FileSystem.writeFileAsync(workspaceYamlFilename, bumpedWorkspaceYaml);
 
-    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'up');
-    await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, command);
+      await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
 
-    const updatedConfig: { globalCatalogs?: Record<string, Record<string, string>> } =
-      await JsonFile.loadAsync(pnpmConfigFilename);
-    expect(updatedConfig.globalCatalogs).toEqual({
-      default: {
-        react: '^18.2.0',
-        'react-dom': '^18.2.0'
-      }
-    });
-  });
+      const updatedConfig: { globalCatalogs?: Record<string, Record<string, string>> } =
+        await JsonFile.loadAsync(pnpmConfigFilename);
+      expect(updatedConfig.globalCatalogs).toEqual({
+        default: {
+          react: '^18.2.0',
+          'react-dom': '^18.2.0'
+        }
+      });
+    }
+  );
 
   it('does not modify pnpm-config.json when the catalog is unchanged', async () => {
     const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'up');

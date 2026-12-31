@@ -1456,11 +1456,15 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * Adds packages to the "ignoredBuiltDependencies" list in "pnpmWorkspaceSettings", which is where PNPM 10
    * reads the packages that must not build when no "allowBuilds" setting is used. Entries that are already
    * listed are not changed or removed. The other settings are the ones that the file has now, which can differ
-   * from the ones that this object loaded.
+   * from the ones that this object loaded. If the same prompt approved packages, pass the resulting
+   * "globalOnlyBuiltDependencies" list to verify and save both lists in one replacement.
    *
    * @internal
    */
-  public async _addIgnoredBuiltDependenciesAsync(packageNames: readonly string[]): Promise<void> {
+  public async _addIgnoredBuiltDependenciesAsync(
+    packageNames: readonly string[],
+    onlyBuiltDependencies?: string[]
+  ): Promise<void> {
     const filename: string = this.#getJsonFilenameOrThrow();
     const previousJson: string = FileSystem.readFile(filename);
     const current: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
@@ -1471,13 +1475,18 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     const currentlyIgnored: string[] = getStringArray(currentSettings?.ignoredBuiltDependencies);
     const added: string[] = packageNames.filter((packageName) => !currentlyIgnored.includes(packageName));
     if (added.length === 0) {
+      if (onlyBuiltDependencies) await this.updateGlobalOnlyBuiltDependenciesAsync(onlyBuiltDependencies);
       return;
     }
 
-    const fileJson: JsonObject = JsonFile.parseString(previousJson);
+    const updates: IBuildSettingsUpdate = onlyBuiltDependencies
+      ? this.#getOnlyBuiltDependenciesUpdate(onlyBuiltDependencies)
+      : {};
+    const fileJson: JsonObject = this.#getFileContent(JsonFile.parseString(previousJson), updates);
     const ignoredBuiltDependencies: string[] = [...currentlyIgnored, ...added];
     const expected: IEffectiveSettings = {
       ...getEffectiveSettings(current),
+      ...updates,
       pnpmWorkspaceSettings: { ...currentSettings, ignoredBuiltDependencies }
     };
 
@@ -1539,6 +1548,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
 
     await this.#saveBuildFileAsync(previousJson, verified.content);
 
+    this.#commitBuildSettings(updates);
     const saved: Record<string, unknown> | undefined = verified.settings.#pnpmWorkspaceSettings;
     this.#json.pnpmWorkspaceSettings = saved;
     this.#pnpmWorkspaceSettings = saved;

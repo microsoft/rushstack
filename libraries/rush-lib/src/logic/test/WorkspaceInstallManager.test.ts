@@ -536,11 +536,80 @@ importers:
       expect(configQuery).toHaveBeenCalled();
     });
 
-    it('checks the PNPM 12.11 build capability even without allowBuilds', async () => {
+    it.each([
+      ['12.11.2', 'probe', 'permissions', true],
+      ['12.12.0', 'probe', 'permissions', false],
+      ['12.12.0', 'probe@1.0.0', 'allowBuilds', true],
+      ['12.17.0', '@scope/probe@1.0.0 || 2.0.0', 'permissions', true],
+      ['12.22.0', 'probe@1.0.0-beta.1', 'allowBuilds', true],
+      ['12.22.0', 'probe@lab:1.0.0', 'permissions', false],
+      ['12.22.0', 'probe@file:../../probe.tgz', 'allowBuilds', false],
+      ['12.23.0', 'probe@1.0.0', 'allowBuilds', false],
+      ['12.23.0', '@scope/probe@1.0.0', 'permissions', false]
+    ] as const)(
+      'checks PNPM %s blanket exceptions for %s via %s',
+      async (pnpmVersion, selector, setting, reject) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: {
+            dangerouslyAllowAllBuilds: true,
+            ...(setting === 'permissions' && { permissions: { [selector]: { build: false } } })
+          }
+        });
+        if (setting === 'allowBuilds') {
+          await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ [selector]: false });
+        }
+        const preparing = prepareWithBuildPolicyAsync(config);
+        if (reject) {
+          await expect(preparing).rejects.toThrow(/dangerouslyAllowAllBuilds/);
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await preparing;
+          expect(configQuery).toHaveBeenCalled();
+        }
+      }
+    );
+
+    it.each([
+      ['12.8.0', 'probe@lab:1.0.0', true],
+      ['12.17.0', 'probe@lab:1.0.0', true],
+      ['12.17.0', 'probe@lab:3.0.0', false],
+      ['12.17.0', 'probe@file:1.0.0', false],
+      ['12.23.0', 'probe@lab:1.0.0', false]
+    ] as const)(
+      'checks whether PNPM %s can grant %s despite a version denial',
+      async (pnpmVersion, grant, reject) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion });
+        await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({
+          'probe@1.0.0 || 2.0.0': false,
+          [grant]: true
+        });
+        const preparing = prepareWithBuildPolicyAsync(config);
+        if (reject) {
+          await expect(preparing).rejects.toThrow(/probe@lab:1\.0\.0.*probe@1\.0\.0.*12\.23/);
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await preparing;
+        }
+      }
+    );
+
+    it.each([
+      [{ dangerouslyAllowAllBuilds: true }, ['dangerouslyAllowAllBuilds']],
+      [{ allowBuilds: { 'probe@1.0.0': false } }, '*'],
+      [{ permissions: { 'probe@1.0.0': { build: false } } }, ['permissions']]
+    ] as const)('checks named registry decisions delegated via include: %j', async (included, selection) => {
+      const grant = 'dangerouslyAllowAllBuilds' in included;
       const config = await prepareFixtureRepoAsync({
-        pnpmVersion: '12.11.2',
-        workspaceSettings: { dangerouslyAllowAllBuilds: true, permissions: { probe: { build: false } } }
+        pnpmVersion: '12.17.0',
+        workspaceSettings: {
+          include: { './shared.yaml': selection },
+          ...(!grant && { dangerouslyAllowAllBuilds: true })
+        }
       });
+      const subspace = config.defaultSubspace;
+      if (grant) await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ 'probe@1.0.0': false });
+      JsonFile.save(included, `${subspace.getSubspaceTempFolderPath()}/shared.yaml`);
       await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(/dangerouslyAllowAllBuilds/);
       expect(configQuery).not.toHaveBeenCalled();
     });

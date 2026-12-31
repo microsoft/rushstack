@@ -20,9 +20,12 @@ the new field.
    `globalAllowBuilds` (PNPM 10.26 and newer accept it too); Rush rejects a `pnpm-config.json`
    that specifies both. `globalAllowBuilds` requires `useWorkspaces` and cannot be combined with
    `onlyBuiltDependenciesFile`: PNPM 10 can run a script from that file despite an explicit denial.
-   Before PNPM 12.12, Rush blocks installations when `dangerouslyAllowAllBuilds` conflicts with
-   explicit denials. PNPM 12.12 and newer honor denials as exceptions to the workspace setting,
-   but still build unlisted dependencies.
+   `dangerouslyAllowAllBuilds` permits unlisted packages to build. Rush blocks it when PNPM cannot
+   enforce individual denials. PNPM 12.12 honors package-name denials, but versions before 12.23
+   can still build `pkg@lab:1.0.0` from a named registry despite `"pkg@1.0.0": false`. Rush rejects
+   both blanket grants and conflicting registry-specific approvals in that case. Remove the grant
+   or upgrade to PNPM 12.23 or newer. These checks also apply to `pnpmWorkspaceSettings.permissions`
+   and to `rush-pnpm` commands that can install or rebuild dependencies.
    To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
    and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
    The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
@@ -55,8 +58,11 @@ the new field.
    environment or PNPM 10's `.npmrc`. The approval command can run scripts despite that setting.
    On PNPM 10, move build rules from `unsupportedPackageJsonSettings.pnpm` and active
    `only-built-dependencies[]` grants from `.npmrc` to the dedicated fields in `pnpm-config.json`.
-   Keep the approval command in the selected workspace: omit `--dir`, `--prefix`, `--lockfile-directory`,
-   `--shrinkwrap-directory` and their abbreviations.
+   Run the command from the selected workspace instead of passing `--dir`, `-C` (including
+   `-C<path>`), `--prefix`, `--lockfile-directory`, `--shrinkwrap-directory` or their abbreviations.
+   When PNPM accepts a recursive prefix (`recursive`, `multi` or `m`), Rush still checks and saves
+   the approvals.
+   If Rush cannot tell which command follows a prefix, put the command first.
    Keep `sharedWorkspaceLockfile` enabled and remove settings that redirect pending builds or
    saved decisions, such as `lockfileDir`, `modulesDir` or PNPM 11's `settingsDir`.
    On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
@@ -80,12 +86,13 @@ the new field.
    writing the decisions to `pnpm-config.json` or running `rush update`.
    On PNPM 10.x, keep approval and denial selectors disjoint: for example, `"pkg": false` does not
    override `"pkg@1.2.3": true`. Rush rejects these conflicts rather than saving an ineffective denial.
-   With the legacy lists, approvals are added to `globalOnlyBuiltDependencies` and denials to
-   `ignoredBuiltDependencies` in `pnpmWorkspaceSettings`. Saving denials requires `useWorkspaces`
-   and PNPM 10.6 or newer. Otherwise Rush keeps saved approvals, reports the unsaved denials and
-   exits nonzero without running `rush update`. PNPM 10 does not build a package that is
-   already installed when its approval changes, so run `rush install --purge` afterwards (or migrate to
-   `globalAllowBuilds` with PNPM 10.26 or newer). The command stops before running PNPM if it could not
+   With the legacy lists, Rush saves approvals in `globalOnlyBuiltDependencies` and denials in
+   `pnpmWorkspaceSettings.ignoredBuiltDependencies` in one file replacement. Saving denials requires
+   `useWorkspaces` and PNPM 10.6 or newer. If either list cannot be saved, Rush leaves both lists
+   unchanged, reports the unsaved decisions and exits nonzero without running `rush update`.
+   PNPM 10 does not rebuild an installed package when its legacy approval changes. Run
+   `rush install --purge` afterwards or migrate to `globalAllowBuilds` with PNPM 10.26 or newer.
+   The command stops before running PNPM if it could not
    record the result, for example when `pnpm-config.json` cannot be written, for
    `globalNeverBuiltDependencies` without `globalOnlyBuiltDependencies` on PNPM 10, or when a legacy
    list that a file it `extends` defines (even one that is not a list) would become visible again. If
@@ -108,7 +115,6 @@ the new field.
    folder. External editors do not take the Rush lock, so avoid simultaneous edits. Before running PNPM,
    Rush checks that the file is writable and that it can create and remove a copy in that folder.
    If cleanup still fails after retries, Rush reports the temporary file path and the original save error.
-   If saving a PNPM 10 denial fails, previously saved approvals stay intact.
    An explicit empty list or map is saved as such, because it is not the same as no setting.
    See the credential migration below for private registries.
 2. Keep PNPM 12's default v9 `pnpm-lock.yaml`. Rush does not support `lockfile.format: v13`,
