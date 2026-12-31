@@ -103,8 +103,10 @@ The hook receives the requested variant as its third argument; the installed var
 previous installation until this check passes.
 
 PNPM `updateConfig` hooks can change these settings after Rush checks them. On PNPM 10.8 and newer, an update
-that needs to refresh the lockfile stops if PNPM would load a pnpmfile other than Rush's, for example from
-`global-pnpmfile` in `.npmrc` or a `PNPM_CONFIG_GLOBAL_PNPMFILE` environment variable. On PNPM 10.13 and newer, it
+that needs to refresh the lockfile stops if PNPM would load a pnpmfile other than Rush's that may have this hook.
+Rush loads a global pnpmfile, for example from `global-pnpmfile` in `.npmrc` or a `PNPM_CONFIG_GLOBAL_PNPMFILE`
+environment variable, in a separate process, and allows one without an `updateConfig` hook. It doesn't load a
+global pnpmfile when `ignorePnpmfile` is set, so the update stops. On PNPM 10.13 and newer, it
 also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
 `configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 

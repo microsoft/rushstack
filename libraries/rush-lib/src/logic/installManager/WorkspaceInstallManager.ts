@@ -12,6 +12,7 @@ import {
   FileConstants,
   AlreadyReportedError,
   Async,
+  Executable,
   type IDependenciesMetaTable,
   InternalError,
   JsonFile,
@@ -782,13 +783,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     ) {
       // Check before BaseInstallManager replaces the temporary lockfiles. Injected catalog ranges aren't in
       // the consumer's lockfile, and a compatible edit may legitimately keep it byte-identical.
-      await this.#validateEffectiveLockfileSettingsAsync(subspace);
+      await this.#validateEffectiveLockfileSettingsAsync(subspace, !installSettings.ignorePnpmfile);
       if (this.options.beforeInstallAsync && needsUpdate) {
         return {
           shrinkwrapIsUpToDate,
           shrinkwrapWarnings,
           validateAfterHookAsync: async () => {
-            this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(subspace);
+            this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(
+              subspace,
+              !installSettings.ignorePnpmfile
+            );
           }
         };
       }
@@ -808,8 +812,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
    * installation will use. The effective configuration is not printed, since it can contain credentials.
    * This check must not change the installation, since Rush keeps the previous installation flag if it fails.
+   * @param loadsPnpmfiles - Whether PNPM loads pnpmfiles, so that Rush may load them to inspect their hooks
    */
-  async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<NodeJS.ProcessEnv> {
+  async #validateEffectiveLockfileSettingsAsync(
+    subspace: Subspace,
+    loadsPnpmfiles: boolean
+  ): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
     const environment: NodeJS.ProcessEnv = this.#getPackageManagerEnvironment(subspace);
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
@@ -857,12 +865,14 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       sources
     );
     const { pnpmfileFilename } = this.rushConfiguration.packageManagerWrapper as PnpmPackageManager;
-    const hookSources: string[] = getUpdateConfigHookSources(
+    const hookSources: string[] = await getUpdateConfigHookSourcesAsync(
       pnpmVersion,
       settings,
       workspaceSettings,
       workingDirectory,
-      [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename]
+      [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename],
+      // Don't load a pnpmfile that PNPM ignores, since it may require a config dependency that isn't installed.
+      loadsPnpmfiles ? environment : undefined
     );
     if (hookSources.length > 0) {
       throw new Error(
@@ -1462,17 +1472,53 @@ async function hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string
 
 const PNPMFILE_SETTING_NAMES: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
 
+// Like PNPM, import an ES module that can't be required. PNPM 12 also reads the hooks of its default export.
+// Exits with 0 only if the pnpmfile loads without an "updateConfig" hook.
+const UPDATE_CONFIG_HOOK_PROBE: string = [
+  'const file = require.resolve(process.argv[1]);',
+  'const report = (m) => process.exit([m?.hooks, m?.default?.hooks].some((h) => h?.updateConfig !== undefined) ? 2 : 0);',
+  'try { report(require(file)); } catch (e) {',
+  "  if (e?.code !== 'ERR_REQUIRE_ESM' && e?.code !== 'ERR_REQUIRE_ASYNC_MODULE') process.exit(1);",
+  "  import(require('node:url').pathToFileURL(file).href).then(report, () => process.exit(1));",
+  '}'
+].join(' ');
+
+/**
+ * Loads the current version of a pnpmfile in a new process with the environment that PNPM will use.
+ */
+async function mayDefineUpdateConfigHookAsync(
+  filename: string,
+  workingDirectory: string,
+  environment: NodeJS.ProcessEnv
+): Promise<boolean> {
+  try {
+    const { exitCode } = await Executable.waitForExitAsync(
+      Executable.spawn(process.execPath, ['-e', UPDATE_CONFIG_HOOK_PROBE, filename], {
+        currentWorkingDirectory: workingDirectory,
+        environment,
+        stdio: 'ignore'
+      })
+    );
+    return exitCode !== 0;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Since PNPM 10.8, "updateConfig" hooks can change any setting after "pnpm config list" reports it.
  * Rush's generated pnpmfiles don't have this hook, so only other pnpmfiles and config dependency plugins matter.
+ * PNPM loads a global pnpmfile that it doesn't ignore before the update anyway, so Rush loads it to allow
+ * one without "updateConfig".
  */
-function getUpdateConfigHookSources(
+async function getUpdateConfigHookSourcesAsync(
   pnpmVersion: string,
   settings: Record<string, unknown>,
   workspaceSettings: Record<string, unknown>,
   workingDirectory: string,
-  rushPnpmfiles: string[]
-): string[] {
+  rushPnpmfiles: string[],
+  environment: NodeJS.ProcessEnv | undefined
+): Promise<string[]> {
   if (semver.lt(pnpmVersion, '10.8.0')) {
     return [];
   }
@@ -1488,12 +1534,26 @@ function getUpdateConfigHookSources(
           !rushPnpmfilePaths.some((filename) =>
             Path.isEqual(path.resolve(workingDirectory, value), filename)
           ));
-  const sources: string[] = Object.keys(settings)
-    .filter(
-      (key) =>
-        PNPMFILE_SETTING_NAMES.has(key.replace(/[-_]/g, '').toLowerCase()) && isOtherPnpmfile(settings[key])
-    )
-    .map((key) => `the "${key}" setting`);
+  const sources: string[] = [];
+  for (const [key, value] of Object.entries(settings)) {
+    const name: string = key.replace(/[-_]/g, '').toLowerCase();
+    if (
+      PNPMFILE_SETTING_NAMES.has(name) &&
+      isOtherPnpmfile(value) &&
+      !(
+        name === 'globalpnpmfile' &&
+        environment &&
+        typeof value === 'string' &&
+        !(await mayDefineUpdateConfigHookAsync(
+          path.resolve(workingDirectory, value),
+          workingDirectory,
+          environment
+        ))
+      )
+    ) {
+      sources.push(`the "${key}" setting`);
+    }
+  }
   // PNPM 10.13 added config dependency plugins.
   const { configDependencies } = workspaceSettings;
   if (semver.gte(pnpmVersion, '10.13.0') && configDependencies && typeof configDependencies === 'object') {
