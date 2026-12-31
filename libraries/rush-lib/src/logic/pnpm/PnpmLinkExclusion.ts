@@ -121,6 +121,8 @@ export interface IPnpmInstallSettings {
   autoInstallPeers: boolean | undefined;
   ignorePnpmfile: boolean;
   configDependencies: Settings | undefined;
+  /** False if a PNPM include can provide "configDependencies", which Rush does not read. */
+  configDependenciesKnown: boolean;
 }
 
 /**
@@ -183,7 +185,13 @@ export async function getPnpmInstallSettingsAsync(
   return {
     autoInstallPeers,
     ignorePnpmfile,
-    configDependencies: getConfigDependencies(workspace, version, env)
+    configDependencies: getConfigDependencies(workspace, version, env),
+    configDependenciesKnown:
+      semver.lt(version, '12.15.0') ||
+      !isMapping(workspace.include) ||
+      !Object.values(workspace.include).some(
+        (keys) => keys === '*' || (Array.isArray(keys) && keys.includes('configDependencies'))
+      )
   };
 }
 

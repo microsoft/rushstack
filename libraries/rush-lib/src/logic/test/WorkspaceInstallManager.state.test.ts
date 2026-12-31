@@ -7,10 +7,12 @@ import { AlreadyReportedError, Async, FileSystem, JsonFile } from '@rushstack/no
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { getCommonTempFlag, LastInstallFlag } from '../../api/LastInstallFlag';
+import { DependencyType } from '../../api/PackageJsonEditor';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
+import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { ProjectImpactGraphGenerator } from '../ProjectImpactGraphGenerator';
 import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
@@ -914,6 +916,103 @@ describe('WorkspaceInstallManager install state', () => {
       expect(install).toHaveBeenCalledTimes(1);
       expect(await FileSystem.existsAsync(`${wanted}.rush-backup`)).toBe(false);
       expect(await FileSystem.existsAsync(`${preinstall}.rush-backup`)).toBe(false);
+    }
+  );
+
+  const lockedGraph: string = '{ cfg: { specifier: 1.0.0, version: 1.0.0 } }';
+  it.each([
+    {
+      pnpmVersion: '11.29.0',
+      change: 'none',
+      requested: { cfg: '1.0.0' },
+      locked: lockedGraph,
+      stale: false
+    },
+    {
+      pnpmVersion: '11.29.0',
+      change: 'pinned integrity',
+      requested: { cfg: '1.0.0+sha512-YQ==' },
+      locked: lockedGraph,
+      stale: false
+    },
+    {
+      pnpmVersion: '11.29.0',
+      change: 'changed',
+      requested: { cfg: '2.0.0' },
+      locked: lockedGraph,
+      stale: true
+    },
+    {
+      pnpmVersion: '11.29.0',
+      change: 'added',
+      requested: { cfg: '1.0.0', other: '1.0.0' },
+      locked: lockedGraph,
+      stale: true
+    },
+    { pnpmVersion: '11.29.0', change: 'removed', requested: undefined, locked: lockedGraph, stale: true },
+    { pnpmVersion: '11.29.0', change: 'removal recorded', requested: undefined, locked: '{}', stale: false },
+    {
+      pnpmVersion: '11.29.0',
+      change: 'added after removal',
+      requested: { cfg: '1.0.0' },
+      locked: '{}',
+      stale: true
+    },
+    // PNPM 11 doesn't add the configuration document to an existing lockfile.
+    {
+      pnpmVersion: '11.29.0',
+      change: 'no document',
+      requested: { cfg: '1.0.0' },
+      locked: undefined,
+      stale: false
+    },
+    {
+      pnpmVersion: '12.24.0',
+      change: 'changed',
+      requested: { cfg: '2.0.0' },
+      locked: lockedGraph,
+      stale: true
+    },
+    { pnpmVersion: '12.24.0', change: 'included', requested: undefined, locked: lockedGraph, stale: false }
+  ])(
+    'compares PNPM $pnpmVersion configuration dependencies with the lockfile ($change)',
+    async ({ pnpmVersion, change, requested, locked, stale }) => {
+      const config: RushConfiguration = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        workspaceSettings:
+          change === 'included'
+            ? { include: { './shared.yaml': ['configDependencies'] } }
+            : { ...(requested && { configDependencies: requested }) }
+      });
+      const subspace: Subspace = config.defaultSubspace;
+      await JsonFile.saveAsync(
+        { configDependencies: { cfg: '1.0.0' } },
+        `${subspace.getSubspaceTempFolderPath()}/shared.yaml`
+      );
+      const { packageJsonEditor } = config.getProjectByName('a')!;
+      packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
+      await packageJsonEditor.saveIfModifiedAsync();
+      await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync(undefined);
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const environment: string =
+        locked === undefined
+          ? ''
+          : `---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: ${locked}\n---\n`;
+      const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
+        environment + getShrinkwrapText('18.3.1'),
+        { subspaceHasNoProjects: false }
+      );
+
+      await expect(
+        createInstallManager(config).prepareCommonTempForTestAsync(subspace, lockfile)
+      ).resolves.toEqual(
+        stale
+          ? {
+              shrinkwrapIsUpToDate: false,
+              shrinkwrapWarnings: ['The configDependencies setting does not match the current shrinkwrap.']
+            }
+          : { shrinkwrapIsUpToDate: true, shrinkwrapWarnings: [] }
+      );
     }
   );
 

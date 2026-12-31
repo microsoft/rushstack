@@ -204,6 +204,11 @@ doesn't match the requested resolution, run `rush install` before `rush install 
 configuration package that the pnpmfile doesn't import does not prevent a lockfile check, and `rush install`
 still runs PNPM to restore it.
 
+PNPM 11 and later can record the configuration dependencies in a separate document at the start of the lockfile.
+When the committed lockfile has this document, Rush compares it with `configDependencies`. After adding, changing
+or removing a configuration dependency, run `rush update` to save the new graph. Until then, `rush install`
+reports that the lockfile is out of date.
+
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
 resolution-only run, replaces older flags with a clean install, even if no variants are currently

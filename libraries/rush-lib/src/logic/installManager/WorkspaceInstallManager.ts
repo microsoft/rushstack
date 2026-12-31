@@ -601,6 +601,14 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText ?? '',
       this._terminal
     );
+    if (
+      installSettings.configDependenciesKnown &&
+      shrinkwrapFile?.isConfigDependencyGraphModified(installSettings.configDependencies)
+    ) {
+      // PNPM 11 resolves the new graph, but Rush would otherwise not save the lockfile.
+      shrinkwrapWarnings.push('The configDependencies setting does not match the current shrinkwrap.');
+      shrinkwrapIsUpToDate = false;
+    }
     // PNPM 8+ auto-installs peers by default.
     const autoInstallPeers: boolean =
       shrinkwrapFile?.getEffectiveAutoInstallPeers(installSettings.autoInstallPeers) ??

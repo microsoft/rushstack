@@ -793,6 +793,32 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return Objects.isRecord(entry) && typeof entry.version === 'string' ? entry.version : undefined;
   }
 
+  /**
+   * Compares the requested configuration dependencies with the lockfile's configuration document.
+   * PNPM 11 doesn't add that document to an existing lockfile, so a lockfile without it isn't compared.
+   */
+  public isConfigDependencyGraphModified(requested: Record<string, unknown> | undefined): boolean {
+    const root: unknown = this.#environmentLockfile?.importers?.['.'];
+    if (!Objects.isRecord(root) || !Objects.isRecord(root.configDependencies)) {
+      return false;
+    }
+    const locked: Record<string, unknown> = root.configDependencies;
+    const entries: [string, unknown][] = Object.entries(requested ?? {});
+    if (entries.length !== Object.keys(locked).length) {
+      return true;
+    }
+    return entries.some(([name, specifier]) => {
+      const entry: unknown = Object.hasOwn(locked, name) ? locked[name] : undefined;
+      // PNPM records the version of a PNPM 10 style "1.0.0+sha512-..." specifier.
+      return (
+        !Objects.isRecord(entry) ||
+        (typeof specifier === 'string' &&
+          typeof entry.specifier === 'string' &&
+          specifier.replace(/\+sha\d+-.*$/, '') !== entry.specifier)
+      );
+    });
+  }
+
   public getShrinkwrapHash(experimentsConfig?: IExperimentsJson): string {
     // The 'omitImportersFromPreventManualShrinkwrapChanges' experiment skips the 'importers' section
     // when computing the hash, since the main concern is changes to the overall external dependency footprint
