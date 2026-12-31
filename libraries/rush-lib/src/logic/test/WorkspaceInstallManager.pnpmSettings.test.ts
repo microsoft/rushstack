@@ -4,6 +4,8 @@
 import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 
+import yaml from 'js-yaml';
+
 import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
@@ -863,14 +865,18 @@ describe(WorkspaceInstallManager.name, () => {
 
     const linkHook: string =
       "exports.hooks = { readPackage: (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p };";
+    const pnpmfilesChanged: string =
+      'The pnpmfiles that PNPM loads, or the settings that select them, changed';
     /**
      * Runs a stale update whose "beforeInstall" hook calls `change`. When Rush rejects the change, it must keep
      * the previous install state: the install and link flags, the temporary lockfile and the installed variant.
+     * The error must name the `changedInputs`.
      */
     async function expectBeforeInstallChangeAsync(
       config: RushConfiguration,
       change: () => Promise<void>,
-      rejected: boolean
+      rejected: boolean,
+      changedInputs: string[] = []
     ): Promise<void> {
       jest.spyOn(console, 'log').mockImplementation(() => undefined);
       jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
@@ -889,9 +895,18 @@ describe(WorkspaceInstallManager.name, () => {
       }
       const beforeInstallAsync = jest.fn(change);
 
-      await expect(
-        createInstallManager(config, undefined, undefined, { beforeInstallAsync }).doInstallAsync()
-      ).rejects.toThrow(rejected ? 'The pnpmfiles that PNPM loads changed' : 'PNPM ran');
+      const error: Error = await createInstallManager(config, undefined, undefined, {
+        beforeInstallAsync
+      })
+        .doInstallAsync()
+        .then(
+          () => new Error('Expected the installation to fail'),
+          (e: Error) => e
+        );
+      expect(error.message).toContain(rejected ? pnpmfilesChanged : 'PNPM ran');
+      for (const input of changedInputs) {
+        expect(error.message).toContain(input);
+      }
       expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
       expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
       if (rejected) {
@@ -930,6 +945,8 @@ describe(WorkspaceInstallManager.name, () => {
       ['10.27.0', '.npmrc', 'ignore-pnpmfile=true', true],
       ['10.27.0', '.npmrc', 'pnpmfile=HOOK', true],
       ['10.27.0', '.npmrc', '//registry.example/:_authToken=changed', false],
+      // PNPM ignores an .npmrc file with an undefined variable, including the global pnpmfile that Rush sets.
+      ['10.27.0', '.npmrc', '//registry.example/:_authToken=${RUSH_TEST_UNDEFINED_VARIABLE}', true],
       // PNPM 11 and newer don't read pnpmfile settings from .npmrc.
       ['11.29.0', '.npmrc', 'global-pnpmfile=HOOK', false],
       ['11.29.0', 'pnpm-workspace.yaml', 'globalPnpmfile: HOOK', true],
@@ -958,7 +975,51 @@ describe(WorkspaceInstallManager.name, () => {
           const lines = text.split('\n').filter((l) => !l.startsWith(`${key}:`) && !l.startsWith(`${key}=`));
           await FileSystem.writeFileAsync(file, [...lines, setting, ''].join('\n'));
         };
-        await expectBeforeInstallChangeAsync(config, changeSettingAsync, rejected);
+        const changedInputs: string[] = !rejected
+          ? []
+          : filename === '.pnpmfile.mjs'
+            ? [file]
+            : setting.includes('${')
+              ? ['the effective "globalPnpmfile" setting', 'because an environment variable is undefined']
+              : [`"${key}" in ${file}`];
+        await expectBeforeInstallChangeAsync(config, changeSettingAsync, rejected, changedInputs);
+      }
+    );
+
+    it.each([
+      ['reorders', false],
+      ['adds an entry to', true]
+    ])(
+      'checks configDependencies before PNPM runs after a beforeInstall hook %s them',
+      async (change, rejected) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          workspaceSettings: { configDependencies: { alpha: '1.0.0', beta: '2.0.0' } }
+        });
+        const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        const reverseKeys = (value: unknown): unknown =>
+          value && typeof value === 'object' && !Array.isArray(value)
+            ? Object.fromEntries(
+                Object.entries(value)
+                  .reverse()
+                  .map(([k, v]) => [k, reverseKeys(v)])
+              )
+            : value;
+        await expectBeforeInstallChangeAsync(
+          config,
+          async () => {
+            const text: string = await FileSystem.readFileAsync(file);
+            const settings = reverseKeys(yaml.load(text)) as { configDependencies: Record<string, string> };
+            if (rejected) {
+              settings.configDependencies.gamma = '3.0.0';
+            }
+            const changed: string = yaml.dump(settings);
+            expect(changed).not.toBe(text);
+            await FileSystem.writeFileAsync(file, changed);
+          },
+          rejected,
+          rejected ? [`"configDependencies" in ${file}`] : []
+        );
       }
     );
 
@@ -976,7 +1037,9 @@ describe(WorkspaceInstallManager.name, () => {
           expect(changed).not.toBe(text);
           await FileSystem.writeFileAsync(file, changed);
         },
-        true
+        true,
+        // Rush reads the setting from pnpm-config.json, but PNPM reads the generated file.
+        [`"ignorePnpmfile" in ${file}`]
       );
     });
 
@@ -989,7 +1052,8 @@ describe(WorkspaceInstallManager.name, () => {
         async () => {
           process.env.PNPM_CONFIG_PNPMFILE = hook;
         },
-        true
+        true,
+        ['the PNPM_CONFIG_PNPMFILE environment variable']
       );
     });
 
@@ -1012,7 +1076,9 @@ describe(WorkspaceInstallManager.name, () => {
       ['global pnpmfile', true],
       ['workspace pnpmfile', true],
       ['ignored global pnpmfile', false],
-      ['PNPM_CONFIG_IGNORE_PNPMFILE', true]
+      ['PNPM_CONFIG_IGNORE_PNPMFILE', true],
+      ['pnpmfile setting in pnpm-workspace.yaml', true],
+      ['.pnpmfile.mjs', true]
     ])('checks a %s again before a frozen install: %s', async (changed, rejected) => {
       const hook = `${tempFolderPath}/frozen-${changed.replace(/ /g, '-')}.cjs`;
       await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
@@ -1028,17 +1094,32 @@ describe(WorkspaceInstallManager.name, () => {
         .mockRejectedValue(new Error('PNPM ran'));
       const manager = createInstallManager(config, undefined, undefined, { allowShrinkwrapUpdates: false });
       await manager.prepareCommonTempForTestAsync(config.defaultSubspace);
+      const temp = config.defaultSubspace.getSubspaceTempFolderPath();
+      let changedInput: string | undefined;
       if (changed === 'workspace pnpmfile') {
         await FileSystem.writeFileAsync(config.defaultSubspace.getPnpmfilePath(), linkHook);
       } else if (changed === 'PNPM_CONFIG_IGNORE_PNPMFILE') {
         process.env.PNPM_CONFIG_IGNORE_PNPMFILE = 'true';
+        changedInput = 'the effective "ignorePnpmfile" setting';
+      } else if (changed === '.pnpmfile.mjs') {
+        changedInput = `${temp}/.pnpmfile.mjs`;
+        await FileSystem.writeFileAsync(changedInput, 'export const hooks = {};');
+      } else if (changed.startsWith('pnpmfile setting')) {
+        const file = `${temp}/pnpm-workspace.yaml`;
+        const text: string = await FileSystem.readFileAsync(file);
+        expect(text).not.toMatch(/^pnpmfile:/m);
+        await FileSystem.writeFileAsync(file, `${text}pnpmfile: ${hook.replace(/\\/g, '/')}\n`);
+        changedInput = `"pnpmfile" in ${file}`;
       } else {
         await FileSystem.writeFileAsync(hook, linkHook);
       }
 
-      await expect(manager.installForTestAsync(config.defaultSubspace)).rejects.toThrow(
-        rejected ? 'The pnpmfiles that PNPM loads changed' : 'PNPM ran'
+      const error: Error = await manager.installForTestAsync(config.defaultSubspace).then(
+        () => new Error('Expected the installation to fail'),
+        (e: Error) => e
       );
+      expect(error.message).toContain(rejected ? pnpmfilesChanged : 'PNPM ran');
+      expect(error.message).toContain(changedInput ?? '');
       expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
     });
 

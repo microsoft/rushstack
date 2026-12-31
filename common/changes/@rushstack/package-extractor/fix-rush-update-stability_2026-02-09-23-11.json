@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/package-extractor",
-      "comment": "Allow `transformPackageJson` to return a promise, so that asynchronous pnpm `readPackage` hooks can transform manifests during extraction.",
+      "comment": "Allow `transformPackageJson` to return a promise, so that asynchronous pnpm `readPackage` hooks can transform manifests during extraction. Code that calls the `transformPackageJson` function of `IExtractorOptions` or `IExtractorSubspace` must now await its result. Since this package's version is below 1.0, this breaking change is released as a minor version.",
       "type": "minor"
     }
   ],

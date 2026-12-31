@@ -2,7 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
-import { createHash, type Hash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 
 import * as semver from 'semver';
@@ -20,7 +20,12 @@ import {
   Path,
   Sort
 } from '@rushstack/node-core-library';
-import { Colorize, ConsoleTerminalProvider } from '@rushstack/terminal';
+import {
+  Colorize,
+  ConsoleTerminalProvider,
+  StringBufferTerminalProvider,
+  Terminal
+} from '@rushstack/terminal';
 
 import { BaseInstallManager } from '../base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
@@ -621,7 +626,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       await FileSystem.deleteFileAsync(esmPnpmfile);
     }
     // Digest the pnpmfiles before loading them, so that later edits are detected.
-    const pnpmfilesDigest: string = await getPnpmfilesDigestAsync(
+    const pnpmfileInputDigests: IPnpmfileInputDigests = await getPnpmfileInputDigestsAsync(
       this.rushConfiguration,
       subspace,
       variant,
@@ -638,23 +643,32 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           throw error;
         }
       }
+      // Report why settings changed, for example if PNPM ignores an .npmrc file with an undefined variable.
+      const warnings: StringBufferTerminalProvider = new StringBufferTerminalProvider();
       const currentSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
         this.rushConfiguration,
         subspace,
-        currentNpmrcText ?? ''
+        currentNpmrcText ?? '',
+        new Terminal(warnings)
       );
-      if (
-        (await getPnpmfilesDigestAsync(
+      const changedInputs: string[] = getChangedPnpmfileInputs(
+        pnpmfileInputDigests,
+        await getPnpmfileInputDigestsAsync(
           this.rushConfiguration,
           subspace,
           variant,
           currentSettings,
           currentNpmrcText
-        )) !== pnpmfilesDigest
-      ) {
+        )
+      );
+      if (changedInputs.length > 0) {
+        const causes: string = warnings.getWarningOutput({ normalizeSpecialCharacters: false }).trim();
         throw new Error(
-          'The pnpmfiles that PNPM loads changed after Rush checked the dependencies that they add, for ' +
-            'example in a "beforeInstall" plugin hook. Change them before running "rush install" or "rush update".'
+          'The pnpmfiles that PNPM loads, or the settings that select them, changed after Rush checked the ' +
+            'dependencies that they add, for example in a "beforeInstall" plugin hook:\n' +
+            changedInputs.map((input) => `  ${input}\n`).join('') +
+            (causes ? `${causes}\n` : '') +
+            'Change them before running "rush install" or "rush update".'
         );
       }
       return currentSettings;
@@ -1567,48 +1581,88 @@ async function mayDefineUpdateConfigHookAsync(
   }
 }
 
+interface IPnpmfileInputDigests {
+  /** Digests of the settings that select pnpmfiles, by description */
+  settings: Map<string, string>;
+  /** Digests of the pnpmfiles that PNPM loads, by path */
+  files: Map<string, string>;
+}
+
+function getDigest(value: string | Buffer): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/**
+ * Serializes a setting with sorted object keys, so that reformatting a settings file doesn't change it.
+ * Arrays keep their order.
+ */
+function stringifySetting(value: unknown): string {
+  return (
+    JSON.stringify(value, (key: string, item: unknown) =>
+      item && typeof item === 'object' && !Array.isArray(item)
+        ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+        : item
+    ) ?? 'undefined'
+  );
+}
+
 /**
  * Digests the effective pnpmfile settings and the pnpmfiles that PNPM loads, so that Rush can detect changes
  * after it validated their effects. Modules that the pnpmfiles load are not included.
  * @param npmrcText - The .npmrc file in the workspace folder
  */
-async function getPnpmfilesDigestAsync(
+async function getPnpmfileInputDigestsAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   variant: string | undefined,
   { ignorePnpmfile, globalPnpmfile }: IPnpmInstallSettings,
   npmrcText: string | undefined
-): Promise<string> {
+): Promise<IPnpmfileInputDigests> {
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const pnpmMajor: number = semver.major(rushConfiguration.packageManagerToolVersion);
+  const settings: Map<string, string> = new Map();
+  const addSetting = (name: string, value: unknown): void => {
+    settings.set(name, getDigest(stringifySetting(value)));
+  };
+  addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
+  addSetting('the effective "globalPnpmfile" setting', globalPnpmfile);
   // Rush doesn't resolve every setting that selects pnpmfiles, so also digest those settings where PNPM
   // reads them, even if PNPM ignores pnpmfiles. Other settings in these files, such as credentials, can change.
-  const isPnpmfileSource = (key: string): boolean =>
-    /pnpmfile/i.test(key) || key === 'include' || key === 'configDependencies';
-  const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
-    `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
-  );
-  const hash: Hash = createHash('sha256').update(
-    JSON.stringify([
-      ignorePnpmfile,
-      globalPnpmfile,
-      // PNPM 11 and newer don't read pnpmfile settings from .npmrc.
-      pnpmMajor < 11
-        ? (npmrcText ?? '')
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter((line) => /^[^;#=]*pnpmfile/i.test(line))
-        : [],
-      Object.entries(workspaceSettings).filter(([key]) => isPnpmfileSource(key)),
-      Object.entries(process.env)
-        .filter(([name]) => /^p?npm_config_.*pnpmfile$/i.test(name))
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    ])
-  );
+  // PNPM 11 and newer don't read pnpmfile settings from .npmrc.
+  if (pnpmMajor < 11) {
+    const npmrcLines: Map<string, string[]> = new Map();
+    for (const line of (npmrcText ?? '').split(/\r?\n/)) {
+      const setting: string = line.trim();
+      if (/^[^;#=]*pnpmfile/i.test(setting)) {
+        const key: string = setting.split('=', 1)[0].trim();
+        npmrcLines.set(key, [...(npmrcLines.get(key) ?? []), setting]);
+      }
+    }
+    for (const [key, lines] of npmrcLines) {
+      addSetting(`"${key}" in ${workingDirectory}/.npmrc`, lines);
+    }
+  }
+  const workspaceFilename: string = `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`;
+  for (const [key, value] of Object.entries(await readWorkspaceSettingsAsync(workspaceFilename))) {
+    if (/pnpmfile/i.test(key) || key === 'include' || key === 'configDependencies') {
+      addSetting(`"${key}" in ${workspaceFilename}`, value);
+    }
+  }
+  for (const [name, value] of Object.entries(process.env)) {
+    if (/^p?npm_config_.*pnpmfile$/i.test(name)) {
+      // Windows variable names are case-insensitive.
+      addSetting(
+        `the ${process.platform === 'win32' ? name.toUpperCase() : name} environment variable`,
+        value
+      );
+    }
+  }
+
+  const files: Map<string, string> = new Map();
   if (!ignorePnpmfile) {
     const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
     // Rush's shims load their settings and the user's pnpmfile.
-    const files: (string | undefined)[] = [
+    const filenames: (string | undefined)[] = [
       globalPnpmfile,
       subspace.getPnpmfilePath(variant),
       ...[
@@ -1618,24 +1672,38 @@ async function getPnpmfilesDigestAsync(
         ...(pnpmMajor >= 11 ? [ESM_PNPMFILE_FILENAME] : [])
       ].map((filename) => `${workingDirectory}/${filename}`)
     ];
-    for (const file of files) {
-      if (file) {
+    for (const filename of filenames) {
+      if (filename) {
         let contents: Buffer | undefined;
         try {
-          contents = await FileSystem.readFileToBufferAsync(file);
+          contents = await FileSystem.readFileToBufferAsync(filename);
         } catch (error) {
           if (!FileSystem.isNotExistError(error)) {
             throw error;
           }
         }
-        hash.update(`\0${file}\0${contents ? 'file' : 'missing'}\0`);
-        if (contents) {
-          hash.update(contents);
-        }
+        files.set(filename, contents ? getDigest(contents) : 'missing');
       }
     }
   }
-  return hash.digest('hex');
+  return { settings, files };
+}
+
+/**
+ * Lists the settings and pnpmfiles whose digests differ. A changed setting can select or ignore pnpmfiles,
+ * so pnpmfiles that only one of the digests includes are listed only if no setting changed.
+ */
+function getChangedPnpmfileInputs(previous: IPnpmfileInputDigests, current: IPnpmfileInputDigests): string[] {
+  const getChangedKeys = (a: Map<string, string>, b: Map<string, string>): string[] =>
+    [...new Set([...a.keys(), ...b.keys()])].filter((key) => a.get(key) !== b.get(key));
+  const changedSettings: string[] = getChangedKeys(previous.settings, current.settings);
+  const changedFiles: string[] = getChangedKeys(previous.files, current.files);
+  return changedSettings.length > 0
+    ? [
+        ...changedSettings,
+        ...changedFiles.filter((file) => previous.files.has(file) && current.files.has(file))
+      ]
+    : changedFiles;
 }
 
 /**
