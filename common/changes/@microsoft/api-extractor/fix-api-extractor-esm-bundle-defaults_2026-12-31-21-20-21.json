@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Fix an issue where importing `@microsoft/api-extractor` failed with a \"File does not exist\" error for `api-extractor-defaults.json` when the package was bundled into ESM output.",
+      "type": "patch",
+      "packageName": "@microsoft/api-extractor"
+    }
+  ],
+  "packageName": "@microsoft/api-extractor",
+  "email": "97141225+MAmmaadTehseen@users.noreply.github.com"
+}

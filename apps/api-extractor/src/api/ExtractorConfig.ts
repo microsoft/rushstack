@@ -31,6 +31,7 @@ import type {
 import { PackageMetadataManager } from '../analyzer/PackageMetadataManager';
 import { MessageRouter } from '../collector/MessageRouter';
 import type { IApiModelGenerationOptions } from '../generators/ApiModelGenerator';
+import apiExtractorDefaults from '../schemas/api-extractor-defaults.json';
 import apiExtractorSchema from '../schemas/api-extractor.schema.json';
 
 /**
@@ -228,9 +229,10 @@ interface IExtractorConfigParameters {
   enumMemberOrder: EnumMemberOrder;
 }
 
-const _defaultConfig: Partial<IConfigFile> = JsonFile.load(
-  path.join(__dirname, '../schemas/api-extractor-defaults.json')
-);
+// This file is imported rather than read from disk, so that it is included when API Extractor is bundled.
+// It must not contain comments.  It omits these required settings, which have no default:
+// "mainEntryPointFilePath", "apiReport.enabled", "docModel.enabled", and "dtsRollup.enabled".
+const _defaultConfig: Partial<IConfigFile> = apiExtractorDefaults as unknown as Partial<IConfigFile>;
 
 /**
  * Match all three flavors for type declaration files (.d.ts, .d.mts, .d.cts)
