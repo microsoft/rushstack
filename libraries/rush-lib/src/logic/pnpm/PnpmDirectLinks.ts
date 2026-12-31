@@ -109,11 +109,17 @@ function getPnpm8Targets(installed: PnpmShrinkwrapFile, name: string, version: s
 export class PnpmDirectLinks {
   readonly #workspace: string;
   readonly #stateFile: string;
+  readonly #projectLinksOnly: boolean;
   readonly #rejectedLinks: Map<string, { name: string; target: string }[]> = new Map();
 
-  public constructor(workspace: string) {
+  /**
+   * @param projectLinksOnly - For the global virtual store, which other checkouts share. Only explicit links,
+   * such as the project links that a hook adds, are recorded and later removed.
+   */
+  public constructor(workspace: string, projectLinksOnly: boolean = false) {
     this.#workspace = workspace;
     this.#stateFile = path.join(workspace, 'rush-pnpm-direct-links.json');
+    this.#projectLinksOnly = projectLinksOnly;
   }
 
   public async hasReceiptAsync(): Promise<boolean> {
@@ -189,9 +195,12 @@ export class PnpmDirectLinks {
     wanted: PnpmShrinkwrapFile,
     recordLinksWithoutManifest: boolean = false
   ): Promise<void> {
-    const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace);
+    const layout: IInstalledLayout | undefined = this.#projectLinksOnly
+      ? undefined
+      : await readIsolatedPnpmLayoutAsync(this.#workspace);
     if (
       !layout &&
+      !this.#projectLinksOnly &&
       (await FileSystem.existsAsync(
         path.join(this.#workspace, 'node_modules', RushConstants.pnpmModulesFilename)
       ))
@@ -199,6 +208,7 @@ export class PnpmDirectLinks {
       // Never interpret a hoisted or global store as a link-only installation.
       return;
     }
+    recordLinksWithoutManifest ||= this.#projectLinksOnly;
     const importers: Record<string, IImporterLinks> = await this.#loadAsync();
     if (!layout && !recordLinksWithoutManifest && !Object.values(importers).some(({ store }) => !store)) {
       return;

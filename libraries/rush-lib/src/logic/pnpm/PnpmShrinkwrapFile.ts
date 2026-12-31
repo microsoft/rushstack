@@ -38,7 +38,7 @@ import { InstallHelpers } from '../installManager/InstallHelpers';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
 import { DependencyType, type PackageJsonDependency, PackageJsonEditor } from '../../api/PackageJsonEditor';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
-import { PnpmfileConfiguration } from './PnpmfileConfiguration';
+import { type IPnpmHookProcessOptions, PnpmfileConfiguration } from './PnpmfileConfiguration';
 import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
@@ -529,13 +529,17 @@ export function getPnpmLinkTarget(
 
 export type TransformPnpmProject = (project: RushConfigurationProject) => Promise<PackageJsonEditor>;
 
-/** Apply the workspace's pnpmfiles once per project, before selecting overrides or comparing importers. */
+/**
+ * Apply the workspace's pnpmfiles once per project, before selecting overrides or comparing importers.
+ * @param hookProcess - The environment and working directory that PNPM runs the hooks with. If specified, the
+ * pnpmfiles run in a new process, which can also load replaced configuration dependencies.
+ */
 export async function createPnpmProjectTransformerAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   variant: string | undefined,
   ignorePnpmfile: boolean,
-  isolateConfigDependencies: boolean = false
+  hookProcess?: IPnpmHookProcessOptions
 ): Promise<TransformPnpmProject> {
   if (ignorePnpmfile) {
     // PNPM loads neither Rush's shims nor the pnpmfiles that they call.
@@ -557,11 +561,16 @@ export async function createPnpmProjectTransformerAsync(
     }
   }
 
-  if (isolateConfigDependencies) {
+  // Rush's own shim needs no environment, but a user's pnpmfile can read it.
+  if (
+    hookProcess &&
+    (globalPnpmfilePath || (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))))
+  ) {
     const projects: readonly RushConfigurationProject[] = subspace.getProjects();
     const transformed: IPackageJson[] = await pnpmfile.transformInWorkerAsync(
       projects.map((project) => project.packageJsonEditor.saveToObject()),
-      globalPnpmfilePath
+      globalPnpmfilePath,
+      hookProcess
     );
     const byProject: Map<RushConfigurationProject, IPackageJson> = new Map(
       projects.map((project, index) => [project, transformed[index]])
@@ -797,8 +806,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
    * Compares the requested configuration dependencies with the lockfile's configuration document.
    * A lockfile without that document isn't compared: PNPM 10 never writes one, and PNPM 11 adds it only
    * when it installs new configuration dependencies.
-   * @returns `'retargeted'` if a tarball entry pins a different version than the lockfile records, which
-   * PNPM rejects until a full update; `'modified'` for other changes; otherwise `undefined`.
+   * @returns `'retargeted'` if an entry pins a "1.0.0+sha512-..." integrity, including a tarball entry's
+   * integrity, that the lockfile doesn't record for its locked version. PNPM rejects it until a full update,
+   * even after a version change. Returns `'modified'` for other changes; otherwise `undefined`.
    */
   public getConfigDependencyGraphChange(
     requested: Record<string, unknown> | undefined
@@ -808,6 +818,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       return undefined;
     }
     const locked: Record<string, unknown> = root.configDependencies;
+    const packages: unknown = this.#environmentLockfile?.packages;
     const entries: [string, unknown][] = Object.entries(requested ?? {});
     let change: 'modified' | undefined =
       entries.length !== Object.keys(locked).length ? 'modified' : undefined;
@@ -819,16 +830,29 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       }
       // PNPM records only the version of a "1.0.0+sha512-..." pin, including a tarball entry's integrity.
       const pin: unknown = Objects.isRecord(specifier) ? specifier.integrity : specifier;
-      const version: string | undefined =
-        typeof pin !== 'string'
-          ? undefined
-          : Objects.isRecord(specifier)
-            ? /^(.+?)\+sha\d+-/.exec(pin)?.[1]
-            : pin.replace(/\+sha\d+-.*$/, '');
-      if (version !== undefined && typeof entry.specifier === 'string' && version !== entry.specifier) {
-        if (Objects.isRecord(specifier)) {
+      if (typeof pin !== 'string') {
+        continue;
+      }
+      const [, version, integrity] = /^(.+?)\+(sha\d+-.*)$/.exec(pin) ?? [];
+      if (integrity !== undefined) {
+        // PNPM checks the pinned version and integrity against the locked resolution.
+        const metadata: unknown =
+          Objects.isRecord(packages) && typeof entry.version === 'string'
+            ? packages[`${name}@${entry.version}`]
+            : undefined;
+        const resolution: unknown = Objects.isRecord(metadata) ? metadata.resolution : undefined;
+        if (
+          version !== entry.specifier ||
+          !Objects.isRecord(resolution) ||
+          resolution.integrity !== integrity
+        ) {
           return 'retargeted';
         }
+      } else if (
+        !Objects.isRecord(specifier) &&
+        typeof entry.specifier === 'string' &&
+        pin !== entry.specifier
+      ) {
         change = 'modified';
       }
     }

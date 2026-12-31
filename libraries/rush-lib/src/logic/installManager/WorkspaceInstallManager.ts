@@ -55,6 +55,7 @@ import {
 } from '../pnpm/PnpmShrinkwrapFile';
 import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
 import {
+  getPnpmConfigEnvironment,
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
   type IPnpmInstallSettings,
@@ -644,12 +645,23 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       links?: PnpmDirectLinks
     ): Promise<ITransformedProjectsCheck> => {
       const result: ITransformedProjectsCheck = { warnings: [], recommendFullUpdate: false };
+      const workspaceFolder: string = subspace.getSubspaceTempFolderPath();
       const transformProject: TransformPnpmProject = await createPnpmProjectTransformerAsync(
         this.rushConfiguration,
         subspace,
         variant,
         installSettings.ignorePnpmfile,
-        !!configDependencies
+        // Like PNPM, run the hooks from the workspace with its configuration environment.
+        {
+          cwd: workspaceFolder,
+          env: getPnpmConfigEnvironment(
+            InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, {
+              suppressOutput: true,
+              npmrcFolder: workspaceFolder
+            }),
+            InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
+          )
+        }
       );
       let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
       let invalidProjectLink: boolean = false;
@@ -819,7 +831,14 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
     }
     // Even when the hook doesn't need it, an installation must restore a missing configuration package.
-    this.#needsConfigDependencyInstall = !projects || configDependencyState === 'missing';
+    // PNPM installs configuration dependencies even without a pnpmfile.
+    this.#needsConfigDependencyInstall =
+      !projects ||
+      configDependencyState === 'missing' ||
+      (!configDependencies &&
+        pnpmMajor >= 10 &&
+        !!installSettings.configDependencies &&
+        (await this.#isConfigDependencyMissingAsync(subspace, installSettings.configDependencies)));
     // PNPM may replace the configuration graph even if an earlier hook was loadable.
     this.#checkProjectsAfterInstallAsync = configDependencies ? checkTransformedProjectsAsync : undefined;
     if (!projects) {
@@ -844,39 +863,44 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
     }
     if (configDependencyGraphChange === 'retargeted') {
-      // PNPM checks a tarball entry's new integrity against the resolution that the lockfile records.
+      // PNPM checks a pinned integrity against the resolution that the lockfile records.
       recommendFullUpdate = true;
       if (allowShrinkwrapUpdates) {
         shrinkwrapWarnings.push(
-          'A tarball in configDependencies pins a different version. If PNPM rejects its integrity, ' +
-            'run "rush update --full".'
+          'A configDependencies entry pins an integrity that the shrinkwrap does not record. ' +
+            'If PNPM rejects it, run "rush update --full".'
         );
       }
     }
 
     let previousLayout: IInstalledLayout | undefined;
+    // The global virtual store is shared with other checkouts and isn't laid out like a local one.
+    const globalVirtualStore: boolean = EnvironmentConfiguration.enablePnpmGlobalVirtualStore;
     if (
       this.rushConfiguration.isPnpm &&
       pnpmMajor >= 8 &&
       pnpmMajor <= 12 &&
-      // The global virtual store is shared with other checkouts and isn't laid out like a local one.
-      !EnvironmentConfiguration.enablePnpmGlobalVirtualStore &&
       !this.options.checkOnly &&
       !this.options.onlyShrinkwrap &&
       !this.options.resolutionOnly
     ) {
-      const links: PnpmDirectLinks = new PnpmDirectLinks(subspace.getSubspaceTempFolderPath());
+      // With the global virtual store, only remember project links, which PNPM doesn't remove.
+      const links: PnpmDirectLinks = new PnpmDirectLinks(
+        subspace.getSubspaceTempFolderPath(),
+        globalVirtualStore
+      );
       // A filtered install can replace lock.yaml without touching unselected projects. A rejected
       // deferred check can also leave links that the next install needs to remove.
       if (
-        pnpmMajor === 12 ||
+        (!globalVirtualStore && (pnpmMajor === 12 || this.options.pnpmFilterArgumentValues.length)) ||
         this.#checkProjectsAfterInstallAsync ||
-        this.options.pnpmFilterArgumentValues.length ||
         (await links.hasReceiptAsync())
       ) {
         this.#directLinks = links;
-        // BaseInstallManager removes the installed lockfile after preparation for `rush update --full`.
-        previousLayout = await links.capturePreviousInstallAsync(subspace.getProjects());
+        if (!globalVirtualStore) {
+          // BaseInstallManager removes the installed lockfile after preparation for `rush update --full`.
+          previousLayout = await links.capturePreviousInstallAsync(subspace.getProjects());
+        }
       }
     }
 
@@ -910,6 +934,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     const checkExternalStore: boolean =
       pnpmMajor === 12 &&
+      !globalVirtualStore &&
       !!this.#directLinks &&
       (!!previousLayout?.isExternal || !!this.options.beforeInstallAsync);
     // PNPM 10+ build policy can reject even a non-frozen install. Check it before publishing the variant.
@@ -1360,6 +1385,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // eslint-disable-next-line no-console
     console.log('');
+  }
+
+  async #isConfigDependencyMissingAsync(
+    subspace: Subspace,
+    configDependencies: Record<string, unknown>
+  ): Promise<boolean> {
+    const folder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm-config`;
+    for (const name of Object.keys(configDependencies)) {
+      if (!(await FileSystem.existsAsync(`${folder}/${name}/${FileConstants.PackageJson}`))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

@@ -22,6 +22,11 @@ import type { IPnpmfileTransformInput, PnpmfileTransformOutput } from './Pnpmfil
 import type { IPnpmfileContext, IPnpmfileShimSettings } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 
+export interface IPnpmHookProcessOptions {
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+}
+
 /**
  * Loads PNPM's pnpmfile.js configuration, and invokes it to preprocess package.json files,
  * optionally utilizing a pnpmfile shim to inject preferred versions.
@@ -105,10 +110,12 @@ export class PnpmfileConfiguration {
    * PNPM can retarget .pnpm-config symlinks. Even deleting require.cache leaves Node's old resolutions.
    * Unlike a Worker's copy of process.env, a child process keeps the platform's environment semantics
    * (such as case-insensitive names on Windows), as when PNPM runs the hook.
+   * @param hookProcess - The environment and working directory that PNPM runs the hook with.
    */
   public async transformInWorkerAsync(
     packages: IPackageJson[],
-    globalPnpmfilePath: string | undefined
+    globalPnpmfilePath: string | undefined,
+    hookProcess?: IPnpmHookProcessOptions
   ): Promise<IPackageJson[]> {
     const input: IPnpmfileTransformInput = {
       packages,
@@ -116,7 +123,8 @@ export class PnpmfileConfiguration {
       pnpmfileShimSettings: this.#context?.pnpmfileShimSettings
     };
     const child: ChildProcess = fork(path.join(scriptsFolderPath, pnpmfileTransformWorkerFilename), [], {
-      env: process.env,
+      cwd: hookProcess?.cwd,
+      env: hookProcess?.env ?? process.env,
       execArgv: [],
       serialization: 'advanced',
       stdio: ['ignore', 'inherit', 'inherit', 'ipc']

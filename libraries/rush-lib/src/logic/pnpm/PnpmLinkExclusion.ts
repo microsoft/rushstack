@@ -121,7 +121,7 @@ export interface IPnpmInstallSettings {
   autoInstallPeers: boolean | undefined;
   ignorePnpmfile: boolean;
   configDependencies: Settings | undefined;
-  /** False if a PNPM include can provide "configDependencies", which Rush does not read. */
+  /** False if a PNPM include from a configuration dependency can provide "configDependencies". */
   configDependenciesKnown: boolean;
 }
 
@@ -161,6 +161,14 @@ export async function getPnpmInstallSettingsAsync(
     'ignorePnpmfile'
   );
   const ignorePnpmfile: boolean = isPnpmfileIgnored(version, env, workspace, npmrc, included);
+  // PNPM 12.15 and later can read the configuration dependencies from a local file.
+  const includedConfigDependencies: IIncludedSetting = await readIncludedSettingAsync(
+    workspace,
+    workingDirectory,
+    version,
+    env,
+    'configDependencies'
+  );
 
   let autoInstallPeers: boolean | undefined = rushConfiguration.pnpmOptions.autoInstallPeers;
   if (autoInstallPeers === undefined) {
@@ -185,13 +193,8 @@ export async function getPnpmInstallSettingsAsync(
   return {
     autoInstallPeers,
     ignorePnpmfile,
-    configDependencies: getConfigDependencies(workspace, version, env),
-    configDependenciesKnown:
-      semver.lt(version, '12.15.0') ||
-      !isMapping(workspace.include) ||
-      !Object.values(workspace.include).some(
-        (keys) => keys === '*' || (Array.isArray(keys) && keys.includes('configDependencies'))
-      )
+    configDependencies: getConfigDependencies(workspace, version, env, includedConfigDependencies.value),
+    configDependenciesKnown: !includedConfigDependencies.unknown
   };
 }
 
@@ -355,12 +358,15 @@ export function hasConfigHooks(
 function getConfigDependencies(
   workspace: Settings,
   version: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  included?: unknown
 ): Settings | undefined {
   const value: unknown =
-    semver.major(version) >= 12
-      ? workspace.configDependencies
-      : getYamlSetting(workspace, version, env, 'configDependencies', true);
+    included !== undefined
+      ? included
+      : semver.major(version) >= 12
+        ? workspace.configDependencies
+        : getYamlSetting(workspace, version, env, 'configDependencies', true);
   return isMapping(value) && Object.keys(value).length ? value : undefined;
 }
 
@@ -543,7 +549,7 @@ export async function readIncludedSettingAsync(
   cwd: string,
   version: string,
   env: NodeJS.ProcessEnv,
-  name: typeof settingName | 'ignorePnpmfile' | 'ignoreScripts'
+  name: typeof settingName | 'ignorePnpmfile' | 'ignoreScripts' | 'configDependencies'
 ): Promise<IIncludedSetting> {
   const result: IIncludedSetting = { unknown: false, hooks: false };
   if (!workspace.include || semver.lt(version, '12.15.0')) {
@@ -579,7 +585,9 @@ export async function readIncludedSettingAsync(
       }
       if (owns && (!all || Object.hasOwn(settings, name))) {
         claim();
-        result.value = getYamlSetting(settings, version, env, name);
+        // PNPM reads a mapping as is, not as a scalar setting.
+        result.value =
+          name === 'configDependencies' ? settings[name] : getYamlSetting(settings, version, env, name);
       }
     } else if (
       PackageName.isValidName(source) &&
