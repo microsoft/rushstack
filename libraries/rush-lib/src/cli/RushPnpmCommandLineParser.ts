@@ -60,6 +60,8 @@ import { getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import {
   excludeRushWorkspaceFromPack,
+  getPnpmDirectoryOption,
+  type IPnpmDirectoryOption,
   PNPM_OPTIONS_WITH_VALUE,
   PNPM_SEPARATOR
 } from './RushPnpmWorkspaceArguments';
@@ -156,29 +158,35 @@ const PATCH_WRITE_SENTINEL_TIME: number = Date.UTC(2000, 0, 1);
 
 // Resolve dispatch prefixes without changing the arguments passed to PNPM.
 function _getCommandIndex(args: readonly string[], pnpmVersion: string): number {
+  const major: number = parseInt(pnpmVersion, 10);
   let index: number = 0;
   let separated: boolean = false;
   let expectVersion: boolean = false;
   let otherVersion: string | undefined;
   while (index < args.length) {
     const arg: string = args[index];
-    if ((arg === 'pm' || arg === 'with') && parseInt(pnpmVersion, 10) < 11) {
+    if ((arg === 'pm' || arg === 'with') && major < 11) {
       // Older PNPM versions can resolve these as project scripts.
       return index;
     }
     // PNPM can reinterpret a value such as "-C" as another option, or "=--" as a separator.
     // Leave ambiguous operands to the unresolved-command check below.
     const operand: string | undefined = args[index + 1];
-    if (PNPM_OPTIONS_WITH_VALUE.has(arg) && (PNPM_SEPARATOR.test(operand) || !operand?.startsWith('-'))) {
+    const directory: IPnpmDirectoryOption | undefined = getPnpmDirectoryOption(arg, major);
+    if (
+      (PNPM_OPTIONS_WITH_VALUE.has(arg) || (directory && directory.value === undefined)) &&
+      (PNPM_SEPARATOR.test(operand) || !operand?.startsWith('-'))
+    ) {
       index += PNPM_SEPARATOR.test(operand) ? 1 : 2;
     } else if (PNPM_PREFIX_FLAGS.has(arg)) {
       // PNPM accepts an explicit boolean, including after a shorthand such as "-w true".
       index += operand === 'true' || operand === 'false' ? 2 : 1;
     } else if (
       RUSH_PNPM_DISPATCH_COMMANDS.has(arg) ||
+      (directory && directory.value !== undefined && !directory.value.startsWith('-')) ||
       // PNPM prints help or its version for these, even before a nested command.
       (!separated && INFORMATIONAL_FLAG.test(arg)) ||
-      /^--(?:filter|filter-prod|dir|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/.test(arg)
+      /^--(?:filter|filter-prod|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/.test(arg)
     ) {
       expectVersion ||= arg === 'with';
       index++;
@@ -1180,7 +1188,8 @@ export class RushPnpmCommandLineParser {
     const rushConfiguration: RushConfiguration = this.#rushConfiguration;
     const workspaceFolder: string = this.#subspace.getSubspaceTempFolderPath();
     const version: string = rushConfiguration.packageManagerToolVersion;
-    const isPnpm11OrNewer: boolean = parseInt(version, 10) >= 11;
+    const major: number = parseInt(version, 10);
+    const isPnpm11OrNewer: boolean = major >= 11;
     const npmConfigAliases: Map<string, string> = new Map();
     const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(
       isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env, npmConfigAliases) : process.env
@@ -1282,7 +1291,7 @@ export class RushPnpmCommandLineParser {
     clearPhasedCommandEnvironment(environment);
     const workingDirectory: string = process.cwd();
     if (this.#commandName === 'pack') {
-      excludeRushWorkspaceFromPack(this.#pnpmArgs, this.#commandIndex, workspaceFolder);
+      excludeRushWorkspaceFromPack(this.#pnpmArgs, this.#commandIndex, workspaceFolder, major);
     }
     if (this.#commandName === 'approve-builds') {
       if (this.#approveBuildsBaseline) {

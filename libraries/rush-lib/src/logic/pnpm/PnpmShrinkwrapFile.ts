@@ -55,7 +55,7 @@ import {
 import { tryGetPnpmCatalogVersion, tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
 import {
   getPnpmInstallSettingsAsync,
-  getPnpmLinkExclusionAsync,
+  getPnpmLinkSettingsAsync,
   type IPnpmInstallSettings,
   type PnpmLinkExclusion
 } from './PnpmLinkExclusion';
@@ -949,7 +949,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     tempFolder: string,
     pnpmMajor: number,
     pnpmOptions: PnpmOptionsConfiguration,
-    patchSettings?: IPnpmPatchSettings
+    patchSettings?: IPnpmPatchSettings,
+    deferredFiles?: ReadonlySet<string>
   ): boolean | undefined {
     if (patchSettings?.unknown ?? mayIncludePatchedDependencies(pnpmOptions, pnpmMajor)) {
       return undefined;
@@ -971,13 +972,14 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       ) {
         return true;
       }
+      if (deferredFiles?.has(absolute)) continue;
       // BaseInstallManager copies the committed patches here before workspace preparation. PNPM
       // normalizes CRLF, but not other whitespace, before computing its lockfile checksum.
       const contents: string = FileSystem.readFile(absolute).replace(/\r\n/g, '\n');
       const hash: string = pnpmMajor === 9 ? getPnpm9PatchHash(contents) : getPatchFileHash(contents);
       if (hash !== (typeof patch === 'string' ? patch : patch.hash)) return true;
     }
-    return false;
+    return deferredFiles?.size ? undefined : false;
   }
 
   public override validateShrinkwrapAfterUpdate(
@@ -1632,7 +1634,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       // Standalone comparisons lack the merged project .npmrc. Use the recorded value if necessary.
       let excludeLinksFromLockfile: boolean | undefined = prepared?.excludeLinksFromLockfile;
       if (excludeLinksFromLockfile === undefined) {
-        const configured: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+        const { linkExclusion: configured } = await getPnpmLinkSettingsAsync(
           project.rushConfiguration,
           subspace
         );

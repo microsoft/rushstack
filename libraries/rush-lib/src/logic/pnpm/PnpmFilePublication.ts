@@ -94,8 +94,14 @@ export function tryPublishPnpmFile(target: string, expected: string, staged?: st
     let matches: boolean = false;
     let publicationError: Error | undefined;
     try {
-      matches = fs.lstatSync(original).isFile() && FileSystem.readFile(original) === expected;
-      if (matches && staged) fs.linkSync(staged, target);
+      const matchesOriginal = (): boolean =>
+        fs.lstatSync(original).isFile() && FileSystem.readFile(original) === expected;
+      if (matchesOriginal()) {
+        if (staged) fs.linkSync(staged, target);
+        // An editor can still flush through a handle opened before the rename. On conflict restore the
+        // retired file, or keep it in the backup if the new version already occupies the target.
+        matches = matchesOriginal();
+      }
     } catch (error) {
       publicationError = error as Error;
     }

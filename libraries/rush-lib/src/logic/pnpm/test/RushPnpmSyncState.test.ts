@@ -407,6 +407,31 @@ describe(writePatchFilesAsync.name, () => {
     }
   );
 
+  it('restores a retired patch edited through an already open handle during the first comparison', async () => {
+    const name = 'changed.patch';
+    const file = `${TEMP_FOLDER}/${name}`;
+    const before = { [name]: 'old' };
+    FileSystem.writeFile(file, 'old');
+    const fd = fs.openSync(file, 'r+');
+    const read = FileSystem.readFile.bind(FileSystem);
+    let edited = false;
+    const spy = jest.spyOn(FileSystem, 'readFile').mockImplementation((filename, options) => {
+      const contents = read(filename, options);
+      if (!edited && path.basename(filename) === 'original') {
+        edited = true;
+        fs.writeSync(fd, 'USER', 0);
+      }
+      return contents;
+    });
+    try {
+      expect(await deletePatchFilesAsync(TEMP_FOLDER, before, {}, undefined, before)).toEqual([name]);
+      expect(FileSystem.readFile(file)).toBe('USER');
+    } finally {
+      spy.mockRestore();
+      fs.closeSync(fd);
+    }
+  });
+
   it('retains both editor saves if the target is recreated before a displaced edit can be restored', async () => {
     const file = `${TEMP_FOLDER}/a.patch`;
     FileSystem.writeFile(file, 'old');

@@ -523,6 +523,136 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     expect(await FileSystem.readFileAsync(committed)).toBe(stale);
   });
 
+  it.each([
+    ['9.15.9', 'global'],
+    ['10.34.10', 'global'],
+    ['11.29.1', 'global'],
+    ['12.30.1', 'global'],
+    ['12.30.1', 'included global'],
+    ['12.30.1', 'local'],
+    ['12.30.1', 'link-only include']
+  ])('compares PNPM %s patch contents with a %s setting', async (pnpmVersion, source) => {
+    const legacy = parseInt(pnpmVersion, 10) <= 10;
+    const file = 'foo.patch';
+    const mapping = { 'foo@1.0.0': file };
+    const config = await prepareFixtureRepoAsync({
+      pnpmVersion,
+      buildSettings: legacy
+        ? { unsupportedPackageJsonSettings: { pnpm: { patchedDependencies: mapping } } }
+        : {},
+      workspaceSettings:
+        source === 'link-only include'
+          ? { configDependencies: { cfg: '1.0.0' }, include: { cfg: ['excludeLinksFromLockfile'] } }
+          : source === 'included global'
+            ? { include: { './hooks.yaml': ['globalPnpmfile'] } }
+            : {}
+    });
+    const subspace = config.defaultSubspace;
+    const folder = subspace.getSubspaceTempFolderPath();
+    if (!legacy) subspace.getPnpmOptions()!.updateGlobalPatchedDependencies(mapping);
+    let npmrc = '';
+    if (source !== 'link-only include') {
+      const hook = source === 'local' ? subspace.getPnpmfilePath() : `${tempFolderPath}/global.cjs`;
+      await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
+      if (source === 'included global') {
+        Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
+        await FileSystem.writeFileAsync(`${folder}/hooks.yaml`, `globalPnpmfile: '${hook}'`);
+      } else if (source === 'global') {
+        if (legacy) npmrc = `global-pnpmfile=${hook}`;
+        else process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      }
+    }
+    await subspace.getRepoState().refreshStateAsync(config, subspace);
+    const hash = pnpmVersion.startsWith('9.') ? '46lhja5dudj25ymuv7xmv4h4by' : patchHash;
+    const record = legacy ? `{ hash: ${hash}, path: ${file} }` : hash;
+    const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
+      `${getShrinkwrapText('catalog:')}\npatchedDependencies:\n  foo@1.0.0: ${record}\n`,
+      { subspaceHasNoProjects: false }
+    );
+    for (const [contents, checkOnly, allowShrinkwrapUpdates] of [
+      ['V1\n', true, false],
+      ['V2\n', true, false],
+      ['V2\n', false, false],
+      ['V2\n', false, true]
+    ] as const) {
+      await FileSystem.writeFileAsync(`${folder}/${file}`, contents);
+      const manager = createInstallManager(config, subspace, undefined, {
+        checkOnly,
+        allowShrinkwrapUpdates
+      });
+      const result = await manager.prepareCommonTempForTestAsync(subspace, lockfile, npmrc);
+      expect(result.shrinkwrapIsUpToDate).toBe(contents === 'V1\n');
+      if (contents === 'V2\n') {
+        expect(result.shrinkwrapWarnings).toContainEqual(expect.stringContaining('patch change'));
+      }
+    }
+  });
+
+  it('still checks local patches when a declared configuration package needs to be restored', async () => {
+    const config = await prepareFixtureRepoAsync({
+      pnpmVersion: '12.30.1',
+      workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
+    });
+    const subspace = config.defaultSubspace;
+    const folder = subspace.getSubspaceTempFolderPath();
+    const local = 'node_modules/.pnpm-config/cfg-other/bar.patch';
+    subspace.getPnpmOptions()!.updateGlobalPatchedDependencies({
+      foo: 'node_modules/.pnpm-config/cfg/foo.patch',
+      bar: local
+    });
+    await subspace.getRepoState().refreshStateAsync(config, subspace);
+    const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
+      `${getShrinkwrapText('catalog:')}\npatchedDependencies: { foo: ${patchHash}, bar: ${patchHash} }\n`,
+      { subspaceHasNoProjects: false }
+    );
+    const prepare = (): ReturnType<TestWorkspaceInstallManager['prepareCommonTempForTestAsync']> =>
+      createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      }).prepareCommonTempForTestAsync(subspace, lockfile, '');
+    await expect(prepare()).rejects.toThrow('bar.patch');
+    await FileSystem.writeFileAsync(`${folder}/${local}`, 'V2\n', { ensureFolderExists: true });
+    expect((await prepare()).shrinkwrapWarnings).toContainEqual(expect.stringContaining('patch change'));
+  });
+
+  it.each(['install', 'update', 'stale install', 'stale update'])(
+    'defers a missing configuration package patch until after %s',
+    async (command) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.30.1',
+        workspaceSettings: { configDependencies: { '@scope/cfg': '1.0.0' } }
+      });
+      const subspace = config.defaultSubspace;
+      const folder = subspace.getSubspaceTempFolderPath();
+      const file = 'node_modules/.pnpm-config/@scope/cfg/patches/foo.patch';
+      subspace.getPnpmOptions()!.updateGlobalPatchedDependencies({ 'foo@1.0.0': file });
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const committed = subspace.getCommittedShrinkwrapFilePath();
+      const lockfile = `${getShrinkwrapText('catalog:')}\npatchedDependencies:\n  foo@1.0.0: ${patchHash}\n`;
+      await FileSystem.writeFileAsync(committed, lockfile);
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        await FileSystem.writeFileAsync(`${folder}/${file}`, command.startsWith('stale') ? 'V2\n' : 'V1\n', {
+          ensureFolderExists: true
+        });
+        await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), lockfile);
+      });
+      const run = (checkOnly: boolean): Promise<void> =>
+        createInstallManager(config, subspace, undefined, {
+          checkOnly,
+          allowShrinkwrapUpdates: !checkOnly && command.endsWith('update')
+        }).doInstallAsync();
+      await expect(run(true)).rejects.toThrow(/patch.*rush install/);
+      expect(install).not.toHaveBeenCalled();
+      if (command.startsWith('stale')) {
+        await expect(run(false)).rejects.toThrow('outdated patches');
+      } else {
+        await run(false);
+      }
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.readFileAsync(committed)).toBe(lockfile);
+    }
+  );
+
   it('requires PNPM validation of patches from a configuration dependency even on a warm install', async () => {
     const config = await prepareFixtureRepoAsync({
       pnpmVersion: '12.30.1',

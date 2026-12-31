@@ -18,6 +18,28 @@ import {
 import type { Subspace } from '../../api/Subspace';
 import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
 
+/** Identify only patches that PNPM installs itself, including through an alias of the workspace. */
+export function getConfigDependencyPatches(
+  folder: string,
+  dependencies: Record<string, unknown> | undefined,
+  patches: Record<string, string> | undefined
+): Set<string> {
+  const files: Set<string> = new Set();
+  if (dependencies && patches) {
+    const packages: string[] = Object.keys(dependencies).map((name) =>
+      tryGetRealPathOfAncestor(path.join(folder, 'node_modules', '.pnpm-config', name))
+    );
+    for (const file of Object.values(patches)) {
+      const absolute: string = path.resolve(folder, file);
+      const real: string = tryGetRealPathOfAncestor(absolute);
+      if (packages.some((dependency) => Path.isUnder(real, dependency))) {
+        files.add(absolute);
+      }
+    }
+  }
+  return files;
+}
+
 export function isMissingConfigImport(
   error: unknown,
   subspace: Subspace,
@@ -65,7 +87,7 @@ export function isMissingConfigImport(
 }
 
 /** Resolves the nearest existing ancestor, so that a missing path uses the same spelling as real paths. */
-function tryGetRealPathOfAncestor(target: string): string {
+export function tryGetRealPathOfAncestor(target: string): string {
   try {
     return realpathSync.native(target);
   } catch (error) {

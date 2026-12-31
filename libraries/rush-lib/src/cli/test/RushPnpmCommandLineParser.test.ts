@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { symlink } from 'node:fs/promises';
 
 import { Async, FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
@@ -699,6 +700,10 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     ['pack --recursive=false', 'pack --recursive=false'],
     ['pack -r --no-recursive', 'pack -r --no-recursive'],
     ['pm -C recursive pack', 'pm -C recursive pack'],
+    ['pm --prefix=recursive pack', 'pm --prefix=recursive pack'],
+    ['recursive --prefix . pack', 'recursive --prefix . pack --filter=!generated'],
+    ['recursive -C=. pack', 'recursive -C=. pack --filter=!generated'],
+    ['pack -rC.', 'pack -rC. --filter=!generated'],
     ['pack -r', 'pack -r --filter=!generated'],
     ['recursive pack --recursive=false', 'recursive pack --recursive=false --filter=!generated'],
     ['recursive pack -- --arg', 'recursive pack --filter=!generated -- --arg'],
@@ -728,28 +733,83 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   });
 
-  it('does not broaden a pack that explicitly selects the generated workspace root', async () => {
-    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'pack');
-    const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
-    const execute = jest.spyOn(Utilities, 'executeCommandAsync').mockResolvedValue(undefined);
-    const originalExitCode = process.exitCode;
-    try {
-      for (const args of [
-        ['-r', '-w'],
-        ['--dir', parserOptions.rushConfiguration.commonTempFolder]
-      ]) {
-        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, args);
-        expect(process.exitCode).toBe(1);
-        expect(error).toHaveBeenLastCalledWith(
-          expect.stringContaining('Cannot pack the generated Rush workspace')
-        );
+  it.each(['9.15.9', '10.34.10', '11.29.1', '12.30.1'])(
+    'does not pack the generated workspace through PNPM %s directory aliases',
+    async (version) => {
+      await setPnpmVersionAsync(version);
+      const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'pack');
+      const root = parserOptions.rushConfiguration.commonTempFolder;
+      const alias = `${TEST_TEMP_FOLDER}/alias`;
+      const relative = path.relative(process.cwd(), alias);
+      await FileSystem.ensureFolderAsync(root);
+      await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+      const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const originalExitCode = process.exitCode;
+      try {
+        const argsList = [
+          ['-r', '-w'],
+          ['-rw'],
+          ['-wC', '.'],
+          ['--dir', root],
+          ['--dir', alias],
+          [`--dir=${alias}`],
+          ['-C', alias],
+          [`-C=${relative}`],
+          ['--prefix', relative],
+          [`--prefix=${alias}`],
+          ['--dir', relative, '--prefix', '.']
+        ];
+        if (version.startsWith('12.')) {
+          argsList.push(
+            [`-C${relative}`],
+            [alias],
+            ['--', alias],
+            [`file:${alias}`],
+            ['.', `link:${relative}`],
+            ['--dir', TEST_TEMP_FOLDER, './alias']
+          );
+        } else {
+          argsList.push(
+            ['--pre', alias],
+            ['-sC', alias],
+            [`--sC=${relative}`],
+            [`--config.dir=${alias}`],
+            [version.startsWith('11.') ? `--config.di=${relative}` : `--config.prefix=${relative}`]
+          );
+          if (version.startsWith('10.')) argsList.push(['--prefix', alias, '--config.prefix=.']);
+        }
+        for (const args of argsList) {
+          error.mockClear();
+          await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, args);
+          expect(process.exitCode).toBe(1);
+          expect(error).toHaveBeenLastCalledWith(
+            expect.stringContaining('Cannot pack the generated Rush workspace')
+          );
+        }
+        expect(execute).not.toHaveBeenCalled();
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, [
+          '--dir',
+          '.',
+          '--prefix',
+          alias,
+          '--pack-destination',
+          alias
+        ]);
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(process.exitCode).toBe(0);
+        if (version.startsWith('12.')) {
+          await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['--dir', root, '../..']);
+          expect(execute).toHaveBeenCalledTimes(2);
+          expect(process.exitCode).toBe(0);
+        }
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
       }
-      expect(execute).not.toHaveBeenCalled();
-    } finally {
-      jest.restoreAllMocks();
-      process.exitCode = originalExitCode;
     }
-  });
+  );
 
   it.each(['pack', 'pm pack', 'with current pack', 'recursive pack'])(
     'makes %s wait for sibling packs in a command that runs alongside others',

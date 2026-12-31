@@ -56,9 +56,8 @@ import {
   getExternalPnpmPatchSettingsAsync,
   getPnpmConfigEnvironment,
   getPnpmInstallSettingsAsync,
-  getPnpmLinkExclusionAsync,
-  type IPnpmInstallSettings,
-  type PnpmLinkExclusion
+  getPnpmLinkSettingsAsync,
+  type IPnpmInstallSettings
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import { PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
@@ -78,6 +77,7 @@ import {
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import {
+  getConfigDependencyPatches,
   getUpdateConfigHookSourcesAsync,
   hasPackageJsonConfigDependenciesAsync,
   isMissingConfigImport,
@@ -190,6 +190,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   // that a skip checks.
   readonly #recoveredSubspaces: Set<Subspace> = new Set();
   #needsPatchValidation: boolean = false;
+  #checkInstalledPatches: (() => void) | undefined;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -325,34 +326,64 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // Check inputs that can change without changing the dependency specifiers in package.json.
     const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
-    // Rush can't determine the setting when hooks or configuration dependencies may change PNPM's settings,
-    // which then also can supply patches.
-    const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+    const installSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
       this.rushConfiguration,
       subspace,
       npmrcText ?? '',
       this._terminal
+    );
+    const { linkExclusion, unverifiedHooks } = await getPnpmLinkSettingsAsync(
+      this.rushConfiguration,
+      subspace,
+      npmrcText ?? '',
+      this._terminal,
+      installSettings
     );
     const { overrides: patchOverrides, unknown: unknownPatches } = await getExternalPnpmPatchSettingsAsync(
       this.rushConfiguration,
       subspace,
       npmrcText ?? ''
     );
-    this.pnpmPatchSettings = {
-      overrides: patchOverrides,
-      unknown: unknownPatches || linkExclusion === undefined
-    };
+    this.pnpmPatchSettings = { overrides: patchOverrides, unknown: unknownPatches || unverifiedHooks };
+    const folder: string = subspace.getSubspaceTempFolderPath();
+    const patches: Record<string, string> | undefined =
+      patchOverrides ?? getEffectivePatchedDependencies(pnpmOptions, pnpmMajor);
+    const configPatches: Set<string> = getConfigDependencyPatches(
+      folder,
+      pnpmMajor >= 10 && !this.pnpmPatchSettings.unknown ? installSettings.configDependencies : undefined,
+      patches
+    );
+    const configPatchState: ConfigDependencyState =
+      configPatches.size && installSettings.configDependencies
+        ? await this.#getConfigDependencyStateAsync(
+            subspace,
+            installSettings.configDependencies,
+            shrinkwrapFile
+          )
+        : 'current';
+    const deferredFiles: Set<string> = new Set(
+      [...configPatches].filter((file) => configPatchState === 'outdated' || !FileSystem.exists(file))
+    );
+    // Updates validate the generated lockfile before saving. A frozen install must instead verify
+    // the selected lockfile against the files PNPM actually restored.
+    this.#checkInstalledPatches = configPatches.size
+      ? () => {
+          if (
+            !allowShrinkwrapUpdates &&
+            shrinkwrapFile?.hasOutdatedPatches(folder, pnpmMajor, pnpmOptions, this.pnpmPatchSettings)
+          ) {
+            throw new Error(
+              'PNPM installed configuration dependencies with outdated patches. Run "rush update".'
+            );
+          }
+        }
+      : undefined;
     // An override can also disappear between runs. A hook alone, without any patch inputs or
     // locked patches, should not prevent an otherwise valid skip.
     this.#needsPatchValidation =
       unknownPatches ||
-      (pnpmMajor >= 12 &&
-        linkExclusion === undefined &&
-        !!(
-          patchOverrides ||
-          pnpmOptions.globalPatchedDependencies ||
-          shrinkwrapFile?.hasPatchedDependencies()
-        ));
+      deferredFiles.size > 0 ||
+      (unverifiedHooks && !!(patches || shrinkwrapFile?.hasPatchedDependencies()));
     if (this.#needsPatchValidation && this.options.checkOnly) {
       throw new Error(
         'Rush cannot check the patches supplied by the PNPM configuration. Run "rush install" instead.'
@@ -369,7 +400,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             subspace.getSubspaceTempFolderPath(),
             pnpmMajor,
             pnpmOptions,
-            this.pnpmPatchSettings
+            this.pnpmPatchSettings,
+            deferredFiles
           )
         : undefined) ??
       (!!this.#pendingPatchRefresh || (this.#needsPatchValidation && allowShrinkwrapUpdates));
@@ -728,12 +760,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
     const excludeLinksFromLockfile: boolean =
       shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
-    const installSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
-      this.rushConfiguration,
-      subspace,
-      npmrcText ?? '',
-      this._terminal
-    );
     const configDependencyGraphChange: 'modified' | 'retargeted' | undefined =
       installSettings.configDependenciesKnown
         ? shrinkwrapFile?.getConfigDependencyGraphChange(installSettings.configDependencies)
@@ -949,12 +975,14 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     };
     // A pnpmfile need not import every configuration dependency. Try it even on a clean checkout,
     // but never validate against a known stale implementation.
-    this.pnpmConfigDependenciesHash = configDependencies ? shrinkwrapFile?.environmentIntegrity : undefined;
-    const configDependencyState: ConfigDependencyState = configDependencies
-      ? await this.#getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile)
-      : 'current';
+    this.pnpmConfigDependenciesHash =
+      configDependencies || configPatches.size ? shrinkwrapFile?.environmentIntegrity : undefined;
+    const configDependencyState: ConfigDependencyState =
+      configDependencies && !configPatches.size
+        ? await this.#getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile)
+        : configPatchState;
     let projects: ITransformedProjectsCheck | undefined;
-    if (configDependencyState !== 'outdated') {
+    if (!configDependencies || configDependencyState !== 'outdated') {
       try {
         projects = await checkTransformedProjectsAsync();
       } catch (error) {
@@ -1624,6 +1652,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     try {
+      this.#checkInstalledPatches?.();
       const check: ITransformedProjectsCheck | undefined = await this.#checkProjectsAfterInstallAsync?.(
         this.#directLinks
       );
@@ -1634,13 +1663,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
     } finally {
       // Even when the hook is rejected, remember the links PNPM created for the repair install.
-      if (this.#directLinks || this.#checkProjectsAfterInstallAsync) {
+      if (this.#directLinks || this.#checkProjectsAfterInstallAsync || this.#checkInstalledPatches) {
         const projects: readonly RushConfigurationProject[] = subspace.getProjects();
         const wanted: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
           subspace.getTempShrinkwrapFilename(),
           { subspaceHasNoProjects: projects.length === 0 }
         );
-        if (this.#checkProjectsAfterInstallAsync) {
+        if (this.#checkProjectsAfterInstallAsync || this.#checkInstalledPatches) {
           this.pnpmConfigDependenciesHash = wanted?.environmentIntegrity;
         }
         if (wanted && this.#directLinks) {

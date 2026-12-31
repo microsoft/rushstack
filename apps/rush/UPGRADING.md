@@ -240,6 +240,8 @@ These rules also apply when PNPM resolves a prefix such as `pm`, `with current` 
 For recursive and filtered packs, Rush excludes the generated workspace package (`rush-common` by
 default) so PNPM archives the selected projects without including private temp files or active locks.
 Run `rush-pnpm pack` from a project, not with `--workspace-root` or from the generated workspace itself.
+Rush also checks directory arguments (`--dir`, `-C`, `--prefix` and local package paths on PNPM 12),
+including symbolic links and junctions to the generated workspace.
 Automatic installs wait until the last parallel pack and its lifecycle scripts finish. A pack that
 starts during an automatic install stops instead of reading packages that can change underneath it.
 Rush keeps the lock through any follow-up update and reports a failure
@@ -308,6 +310,7 @@ PNPM deletes such a file while Rush then refuses the change or the command fails
 Rush only restores missing files, and keeps patch files edited in the meantime. Restoring and replacing
 committed patches and saving `pnpm-config.json` require hard links. Rush moves the original into a
 temporary `.<filename>.rush-pnpm-backup` folder beside the file and checks the version it actually moved.
+Rush checks again before removing the backup in case an editor wrote through an open file handle.
 If the process stops during publication or another save prevents restoration, wait for any active command
 to finish, compare `original` in that folder with the current file, restore any missing edits and remove
 the backup folder before retrying.
@@ -346,7 +349,10 @@ the configured patches, including in a fresh checkout. For PNPM 9 and 10 this in
 from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. On PNPM 12, Rush checks a valid
 `PNPM_CONFIG_PATCHED_DEPENDENCIES` JSON map instead of the configured patches, including an empty map
 that clears them. Invalid overrides are ignored. On PNPM 12.15 and newer, Rush also checks
-`patchedDependencies` from local YAML includes relative to the included file. If a configuration
+`patchedDependencies` from local YAML includes relative to the included file. A `readPackage` hook or
+an include that supplies only `excludeLinksFromLockfile` does not prevent checking patch contents.
+If a patch belongs to a missing configuration dependency, run `rush install` to restore it and
+check its contents against the lockfile before using `--check-only`. If a configuration
 dependency or hook prevents Rush from verifying configured or recorded patches, `--check-only` reports that
 it cannot verify them and a regular install or update runs PNPM instead of skipping it.
 Run `rush update` for each affected variant.

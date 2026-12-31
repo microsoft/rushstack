@@ -51,7 +51,7 @@ interface IIncludedSetting {
   source?: string;
   // The setting comes from a config dependency, which may not be installed yet.
   unknown: boolean;
-  hooks: boolean;
+  hooks?: 'global' | 'other';
 }
 
 function isPatchMap(value: unknown): value is Record<string, string> {
@@ -110,17 +110,18 @@ export async function getExternalPnpmPatchSettingsAsync(
 
 /**
  * Resolve the install setting once per workspace, without running PNPM. Even `pnpm config list`
- * can install config dependencies and Node. Returns undefined if Rush cannot determine the
+ * can install config dependencies and Node. Link exclusion is undefined if Rush cannot determine the
  * setting, for example because an updateConfig hook or a config dependency may change it.
  * PNPM itself then verifies the recorded setting during installation.
  * Standalone importer checks have no prepared .npmrc and can fall back to the recorded setting.
  */
-export async function getPnpmLinkExclusionAsync(
+export async function getPnpmLinkSettingsAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   npmrcText?: string,
-  terminal?: ITerminal
-): Promise<PnpmLinkExclusion | undefined> {
+  terminal?: ITerminal,
+  installSettings?: IPnpmInstallSettings
+): Promise<{ linkExclusion: PnpmLinkExclusion | undefined; unverifiedHooks: boolean }> {
   const version: string = rushConfiguration.packageManagerToolVersion;
   const major: number = semver.major(version);
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
@@ -172,17 +173,35 @@ export async function getPnpmLinkExclusionAsync(
   if (value === undefined && npmrcText !== undefined) {
     value = false;
   }
-  // Read everything first, so that invalid configuration is still reported.
-  if (
-    (included.unknown && override === undefined) ||
-    (semver.gte(version, '10.8.0') &&
-      (included.hooks ||
-        hasConfigHooks(rushConfiguration, workspace, npmrc, globalSettings, workingDirectory, env)))
-  ) {
-    return undefined;
+  // Keep link and patch uncertainty separate. The project transformer checks the effective global
+  // pnpmfile for updateConfig, but cannot rule out other pnpmfiles or configuration plugins.
+  const hookSettings: Settings = installSettings?.configDependencies
+    ? { ...workspace, configDependencies: installSettings.configDependencies }
+    : workspace;
+  const hasHooks = (skipGlobal: boolean): boolean =>
+    included.hooks === 'other' ||
+    (!skipGlobal && included.hooks === 'global') ||
+    hasConfigHooks(
+      rushConfiguration,
+      hookSettings,
+      npmrc,
+      globalSettings,
+      workingDirectory,
+      env,
+      workingDirectory,
+      skipGlobal
+    );
+  const hooks: boolean = semver.gte(version, '10.8.0') && hasHooks(false);
+  const checkedGlobal: string | undefined = installSettings?.globalPnpmfile;
+  const unverifiedHooks: boolean =
+    hooks &&
+    !installSettings?.ignorePnpmfile &&
+    (!checkedGlobal || !(await FileSystem.existsAsync(checkedGlobal)) || hasHooks(true));
+  if (hooks || (included.unknown && override === undefined)) {
+    return { linkExclusion: undefined, unverifiedHooks };
   }
   if (value == null || typeof value === 'boolean' || typeof value === 'string' || typeof value === 'number') {
-    return value;
+    return { linkExclusion: value, unverifiedHooks };
   }
   throw new Error(`Invalid PNPM "${settingName}" setting.`);
 }
@@ -446,8 +465,9 @@ function getRealFolder(folder: string): string {
   }
 }
 
-function isPnpmfileSetting(key: string): boolean {
-  return pnpmfileSettings.has(key.replace(/[-_]/g, '').toLowerCase());
+function isPnpmfileSetting(key: string, skipGlobal: boolean = false): boolean {
+  const normalized: string = key.replace(/[-_]/g, '').toLowerCase();
+  return skipGlobal ? normalized === 'pnpmfile' : pnpmfileSettings.has(normalized);
 }
 
 /**
@@ -461,7 +481,8 @@ export function hasConfigHooks(
   globalSettings: Settings,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  commandCwd: string = cwd
+  commandCwd: string = cwd,
+  skipGlobal: boolean = false
 ): boolean {
   const version: string = rushConfiguration.packageManagerToolVersion;
   // Rust PNPM resolves relative environment and global pnpmfile paths from the command directory.
@@ -478,7 +499,8 @@ export function hasConfigHooks(
   const hasUserPnpmfile = (settings: Settings, base: string, expandKeys: boolean = false): boolean =>
     Object.keys(settings).some(
       (key) =>
-        isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key], base)
+        isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key, skipGlobal) &&
+        isUserPnpmfile(settings[key], base)
     );
 
   const configDependencies: Settings | undefined = getConfigDependencies(workspace, version, env);
@@ -488,7 +510,10 @@ export function hasConfigHooks(
     hasUserPnpmfile(globalSettings, externalBase) ||
     hasUserPnpmfile(workspace, cwd, semver.satisfies(version, '>=10.7.0 <12')) ||
     Object.keys(env).some(
-      (name) => /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) && isUserPnpmfile(env[name], externalBase)
+      (name) =>
+        /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) &&
+        !(skipGlobal && /_global_/i.test(name)) &&
+        isUserPnpmfile(env[name], externalBase)
     ) ||
     (semver.gte(version, '10.13.0') &&
       !!configDependencies &&
@@ -697,7 +722,7 @@ export async function readIncludedSettingAsync(
   env: NodeJS.ProcessEnv,
   name: IncludedSettingName
 ): Promise<IIncludedSetting> {
-  const result: IIncludedSetting = { unknown: false, hooks: false };
+  const result: IIncludedSetting = { unknown: false };
   if (!workspace.include || semver.lt(version, '12.15.0')) {
     return result;
   }
@@ -722,12 +747,11 @@ export async function readIncludedSettingAsync(
     }
     const settings: Settings | undefined = await readLocalPnpmIncludeAsync(cwd, source);
     if (settings) {
-      if (
-        Object.keys(settings).some(
-          (key) => isPnpmfileSetting(key) && (all || names.includes(key)) && settings[key] != null
-        )
-      ) {
-        result.hooks = true;
+      for (const key of Object.keys(settings)) {
+        if (isPnpmfileSetting(key) && (all || names.includes(key)) && settings[key] != null) {
+          if (key === 'globalPnpmfile') result.hooks ??= 'global';
+          else result.hooks = 'other';
+        }
       }
       if (owns && (!all || Object.hasOwn(settings, name))) {
         claim();
@@ -744,7 +768,7 @@ export async function readIncludedSettingAsync(
       Object.hasOwn(workspace.configDependencies, source)
     ) {
       // Never install config dependencies while validating. PNPM checks their settings itself.
-      result.hooks ||= pnpmfiles;
+      if (pnpmfiles) result.hooks = 'other';
       if (owns) {
         if (!all) {
           claim();

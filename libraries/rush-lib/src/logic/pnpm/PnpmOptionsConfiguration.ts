@@ -572,7 +572,7 @@ function copySyncedSetting(value: PnpmSyncedSettingValue): PnpmSyncedSettingValu
 // its own starts to merge one with the inherited map. An entry that only an extended file defines cannot be removed,
 // which the verification of the merged setting reports.
 function getFileSyncedSetting(
-  filename: string,
+  current: PnpmSyncedSettingValue,
   fileJson: JsonObject,
   settingName: PnpmSyncedSetting,
   newValue: PnpmSyncedSettingValue,
@@ -586,28 +586,13 @@ function getFileSyncedSetting(
 
   const inheritanceType: string | undefined = getInheritanceType(fileJson, settingName);
   const inheritsMap: boolean = fileValue === undefined && inheritanceType === undefined;
-  if (
-    fileValue === null ||
-    (inheritanceType !== 'merge' && !inheritsMap) ||
-    typeof fileJson.extends !== 'string' ||
-    fileJson.extends === ''
-  ) {
+  if (fileValue === null || (inheritanceType !== 'merge' && !inheritsMap) || !fileJson.extends || !current) {
     return { value: newValue };
   }
 
-  const parentConfigFile: NonProjectConfigurationFile<Record<string, unknown>> =
-    new NonProjectConfigurationFile({
-      jsonSchemaObject: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'object' }
-    });
-  const inherited: unknown = parentConfigFile.loadConfigurationFile(
-    new Terminal(new ConsoleTerminalProvider()),
-    resolveParentFilename(filename, fileJson.extends)
-  )[settingName];
-  if (!isRecord(inherited)) {
-    return { value: newValue };
-  }
-
-  const normalizedInherited: Record<string, unknown> = normalize(inherited) ?? {};
+  // Every entry that the file doesn't own is inherited. Use the same merged snapshot we verified;
+  // reading the parent again here could turn a concurrent edit into an unintended local override.
+  const normalizedInherited: Record<string, unknown> = normalize(current) ?? {};
   const normalizedNew: Record<string, unknown> = normalize(newValue) ?? {};
   const value: Record<string, unknown> = Object.fromEntries(
     Object.entries(newValue).filter(
@@ -1428,7 +1413,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       }
 
       const fileSetting: IFileSyncedSetting = getFileSyncedSetting(
-        filename,
+        current[settingName],
         fileJson,
         settingName,
         value,
@@ -1452,6 +1437,18 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
           `Cannot save ${filename} because it would not load afterwards: ${(e as Error).message}`
         );
       }
+      FileSystem.writeFile(temporary, updateJsonText(previousJson, content));
+      if (fileJson.extends) {
+        const latest: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+          filename,
+          this.#commonTempFolder
+        );
+        if (!Objects.areDeepEqual(normalize(latest[settingName]), normalize(current[settingName]))) {
+          throw new Error(
+            `Cannot save ${filename} because its "${settingName}" setting changed during the save.`
+          );
+        }
+      }
       if (!Objects.areDeepEqual(normalize(saved[settingName]), normalize(value))) {
         throw new Error(
           `Cannot save ${filename} because, after it is merged with the files that it extends, the ` +
@@ -1460,7 +1457,6 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
         );
       }
 
-      FileSystem.writeFile(temporary, updateJsonText(previousJson, content));
       if (!trySavePnpmConfigFile(filename, target, previousJson, temporary)) {
         throw new Error(
           `Cannot save ${filename} because it changed while it was being saved. Run the command again.`
