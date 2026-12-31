@@ -189,6 +189,386 @@
       "preserveMemberOrder": false,
       "members": [
         {
+          "kind": "Namespace",
+          "canonicalReference": "api-extractor-scenarios!\"barrel.namespace\":namespace",
+          "docComment": "",
+          "excerptTokens": [],
+          "fileUrlPath": "src/exportDuplicate/namespaceLiteralBarrel.ts",
+          "releaseTag": "None",
+          "name": "barrel.namespace",
+          "preserveMemberOrder": false,
+          "members": [
+            {
+              "kind": "Interface",
+              "canonicalReference": "api-extractor-scenarios!\"barrel.namespace\".NamespaceLiteralIndirectType:interface",
+              "docComment": "/**\n * @public\n */\n",
+              "excerptTokens": [
+                {
+                  "kind": "Content",
+                  "text": "export interface NamespaceLiteralIndirectType "
+                }
+              ],
+              "fileUrlPath": "src/exportDuplicate/namespaceLiteralIndirect.ts",
+              "releaseTag": "Public",
+              "name": "NamespaceLiteralIndirectType",
+              "preserveMemberOrder": false,
+              "members": [
+                {
+                  "kind": "PropertySignature",
+                  "canonicalReference": "api-extractor-scenarios!\"barrel.namespace\".NamespaceLiteralIndirectType#marker:member",
+                  "docComment": "/**\n * @public\n */\n",
+                  "excerptTokens": [
+                    {
+                      "kind": "Content",
+                      "text": "readonly marker: "
+                    },
+                    {
+                      "kind": "Content",
+                      "text": "typeof "
+                    },
+                    {
+                      "kind": "Reference",
+                      "text": "namespaceLiteralIndirectValue",
+                      "canonicalReference": "api-extractor-scenarios!\"barrel.namespace\".namespaceLiteralIndirectValue:var"
+                    },
+                    {
+                      "kind": "Content",
+                      "text": ";"
+                    }
+                  ],
+                  "isReadonly": true,
+                  "isOptional": false,
+                  "releaseTag": "Public",
+                  "name": "marker",
+                  "propertyTypeTokenRange": {
+                    "startIndex": 1,
+                    "endIndex": 3
+                  }
+                }
+              ],
+              "extendsTokenRanges": []
+            },
+            {
+              "kind": "Variable",
+              "canonicalReference": "api-extractor-scenarios!\"barrel.namespace\".namespaceLiteralIndirectValue:var",
+              "docComment": "/**\n * @public\n */\n",
+              "excerptTokens": [
+                {
+                  "kind": "Content",
+                  "text": "namespaceLiteralIndirectValue = "
+                },
+                {
+                  "kind": "Content",
+                  "text": "32"
+                }
+              ],
+              "fileUrlPath": "src/exportDuplicate/namespaceLiteralIndirect.ts",
+              "initializerTokenRange": {
+                "startIndex": 1,
+                "endIndex": 2
+              },
+              "isReadonly": true,
+              "releaseTag": "Public",
+              "name": "namespaceLiteralIndirectValue",
+              "variableTypeTokenRange": {
+                "startIndex": 0,
+                "endIndex": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "Variable",
+          "canonicalReference": "api-extractor-scenarios!\"direct.name\":var",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "directValue = "
+            },
+            {
+              "kind": "Content",
+              "text": "17"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/literalNames.ts",
+          "initializerTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          },
+          "isReadonly": true,
+          "releaseTag": "Public",
+          "name": "direct.name",
+          "variableTypeTokenRange": {
+            "startIndex": 0,
+            "endIndex": 0
+          }
+        },
+        {
+          "kind": "TypeAlias",
+          "canonicalReference": "api-extractor-scenarios!FooValue:type",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "export type FooValue = "
+            },
+            {
+              "kind": "Content",
+              "text": "typeof "
+            },
+            {
+              "kind": "Reference",
+              "text": "foo",
+              "canonicalReference": "api-extractor-scenarios!\"module.exports\":var"
+            },
+            {
+              "kind": "Content",
+              "text": ";"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "Public",
+          "name": "FooValue",
+          "typeTokenRange": {
+            "startIndex": 1,
+            "endIndex": 3
+          }
+        },
+        {
+          "kind": "Variable",
+          "canonicalReference": "api-extractor-scenarios!\"imported.name\":var",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "importedValue = "
+            },
+            {
+              "kind": "Content",
+              "text": "19"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/literalNames.ts",
+          "initializerTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          },
+          "isReadonly": true,
+          "releaseTag": "Public",
+          "name": "imported.name",
+          "variableTypeTokenRange": {
+            "startIndex": 0,
+            "endIndex": 0
+          }
+        },
+        {
+          "kind": "Variable",
+          "canonicalReference": "api-extractor-scenarios!\"module.exports\":var",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "foo = "
+            },
+            {
+              "kind": "Content",
+              "text": "\"bar\""
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "initializerTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          },
+          "isReadonly": true,
+          "releaseTag": "Public",
+          "name": "module.exports",
+          "variableTypeTokenRange": {
+            "startIndex": 0,
+            "endIndex": 0
+          }
+        },
+        {
+          "kind": "Namespace",
+          "canonicalReference": "api-extractor-scenarios!\"namespace.name\":namespace",
+          "docComment": "",
+          "excerptTokens": [],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "None",
+          "name": "namespace.name",
+          "preserveMemberOrder": false,
+          "members": [
+            {
+              "kind": "Interface",
+              "canonicalReference": "api-extractor-scenarios!\"namespace.name\".NamespaceLiteralDirectType:interface",
+              "docComment": "/**\n * @public\n */\n",
+              "excerptTokens": [
+                {
+                  "kind": "Content",
+                  "text": "export interface NamespaceLiteralDirectType "
+                }
+              ],
+              "fileUrlPath": "src/exportDuplicate/namespaceLiteralDirect.ts",
+              "releaseTag": "Public",
+              "name": "NamespaceLiteralDirectType",
+              "preserveMemberOrder": false,
+              "members": [
+                {
+                  "kind": "PropertySignature",
+                  "canonicalReference": "api-extractor-scenarios!\"namespace.name\".NamespaceLiteralDirectType#marker:member",
+                  "docComment": "/**\n * @public\n */\n",
+                  "excerptTokens": [
+                    {
+                      "kind": "Content",
+                      "text": "readonly marker: "
+                    },
+                    {
+                      "kind": "Content",
+                      "text": "typeof "
+                    },
+                    {
+                      "kind": "Reference",
+                      "text": "namespaceLiteralDirectValue",
+                      "canonicalReference": "api-extractor-scenarios!\"namespace.name\".namespaceLiteralDirectValue:var"
+                    },
+                    {
+                      "kind": "Content",
+                      "text": ";"
+                    }
+                  ],
+                  "isReadonly": true,
+                  "isOptional": false,
+                  "releaseTag": "Public",
+                  "name": "marker",
+                  "propertyTypeTokenRange": {
+                    "startIndex": 1,
+                    "endIndex": 3
+                  }
+                }
+              ],
+              "extendsTokenRanges": []
+            },
+            {
+              "kind": "Variable",
+              "canonicalReference": "api-extractor-scenarios!\"namespace.name\".namespaceLiteralDirectValue:var",
+              "docComment": "/**\n * @public\n */\n",
+              "excerptTokens": [
+                {
+                  "kind": "Content",
+                  "text": "namespaceLiteralDirectValue = "
+                },
+                {
+                  "kind": "Content",
+                  "text": "31"
+                }
+              ],
+              "fileUrlPath": "src/exportDuplicate/namespaceLiteralDirect.ts",
+              "initializerTokenRange": {
+                "startIndex": 1,
+                "endIndex": 2
+              },
+              "isReadonly": true,
+              "releaseTag": "Public",
+              "name": "namespaceLiteralDirectValue",
+              "variableTypeTokenRange": {
+                "startIndex": 0,
+                "endIndex": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "Variable",
+          "canonicalReference": "api-extractor-scenarios!ordinaryBarrel:var",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "ordinaryBarrel = "
+            },
+            {
+              "kind": "Content",
+              "text": "23"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/literalNames.ts",
+          "initializerTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          },
+          "isReadonly": true,
+          "releaseTag": "Public",
+          "name": "ordinaryBarrel",
+          "variableTypeTokenRange": {
+            "startIndex": 0,
+            "endIndex": 0
+          }
+        },
+        {
+          "kind": "Class",
+          "canonicalReference": "api-extractor-scenarios!Public:class",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "declare class Internal "
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "Public",
+          "isAbstract": false,
+          "name": "Public",
+          "preserveMemberOrder": false,
+          "members": [],
+          "implementsTokenRanges": []
+        },
+        {
+          "kind": "TypeAlias",
+          "canonicalReference": "api-extractor-scenarios!PublicType:type",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "export type PublicType = "
+            },
+            {
+              "kind": "Reference",
+              "text": "Thing",
+              "canonicalReference": "api-extractor-lib2-test!ExternalClass:class"
+            },
+            {
+              "kind": "Content",
+              "text": ";"
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "Public",
+          "name": "PublicType",
+          "typeTokenRange": {
+            "startIndex": 1,
+            "endIndex": 2
+          }
+        },
+        {
+          "kind": "Class",
+          "canonicalReference": "api-extractor-scenarios!string:class",
+          "docComment": "/**\n * @public\n */\n",
+          "excerptTokens": [
+            {
+              "kind": "Content",
+              "text": "declare class Local "
+            }
+          ],
+          "fileUrlPath": "src/exportDuplicate/index.ts",
+          "releaseTag": "Public",
+          "isAbstract": false,
+          "name": "string",
+          "preserveMemberOrder": false,
+          "members": [],
+          "implementsTokenRanges": []
+        },
+        {
           "kind": "Class",
           "canonicalReference": "api-extractor-scenarios!X:class",
           "docComment": "/**\n * @public\n */\n",

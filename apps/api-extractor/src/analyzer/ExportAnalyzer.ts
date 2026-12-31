@@ -536,7 +536,7 @@ export class ExportAnalyzer {
       TypeScriptHelpers.findFirstParent<ts.ExportDeclaration>(declaration, ts.SyntaxKind.ExportDeclaration);
 
     if (exportDeclaration) {
-      let exportName: string | undefined = undefined;
+      let exportName: ts.ModuleExportName;
 
       if (declaration.kind === ts.SyntaxKind.ExportSpecifier) {
         // EXAMPLE:
@@ -556,7 +556,7 @@ export class ExportAnalyzer {
 
         // Example: " ExportName as RenamedName"
         const exportSpecifier: ts.ExportSpecifier = declaration as ts.ExportSpecifier;
-        exportName = (exportSpecifier.propertyName || exportSpecifier.name).getText().trim();
+        exportName = exportSpecifier.propertyName || exportSpecifier.name;
       } else if (declaration.kind === ts.SyntaxKind.NamespaceExport) {
         // EXAMPLE:
         // "export * as theLib from 'the-lib';"
@@ -590,12 +590,13 @@ export class ExportAnalyzer {
           return this.#fetchAstImport(declarationSymbol, {
             importKind: AstImportKind.NamedImport,
             modulePath: externalModulePath,
-            exportName: exportName,
+            exportName: exportName.getText().trim(),
             isTypeOnly: false
           });
         }
 
-        return this.#getExportOfSpecifierAstModule(exportName, exportDeclaration, declarationSymbol);
+        // The module symbol table uses decoded names, not their quoted or escaped source spelling.
+        return this.#getExportOfSpecifierAstModule(exportName.text, exportDeclaration, declarationSymbol);
       }
     }
 
@@ -683,18 +684,18 @@ export class ExportAnalyzer {
 
         // Example: " ExportName as RenamedName"
         const importSpecifier: ts.ImportSpecifier = declaration as ts.ImportSpecifier;
-        const exportName: string = (importSpecifier.propertyName || importSpecifier.name).getText().trim();
+        const exportName: ts.ModuleExportName = importSpecifier.propertyName || importSpecifier.name;
 
         if (externalModulePath !== undefined) {
           return this.#fetchAstImport(declarationSymbol, {
             importKind: AstImportKind.NamedImport,
             modulePath: externalModulePath,
-            exportName: exportName,
+            exportName: exportName.getText().trim(),
             isTypeOnly: _getIsTypeOnly(importDeclaration)
           });
         }
 
-        return this.#getExportOfSpecifierAstModule(exportName, importDeclaration, declarationSymbol);
+        return this.#getExportOfSpecifierAstModule(exportName.text, importDeclaration, declarationSymbol);
       } else if (declaration.kind === ts.SyntaxKind.ImportClause) {
         // EXAMPLE:
         // "import A, { B } from './A';"

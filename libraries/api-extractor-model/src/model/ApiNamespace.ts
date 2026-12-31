@@ -4,8 +4,7 @@
 import {
   DeclarationReference,
   Meaning,
-  Navigation,
-  type Component
+  Navigation
 } from '@microsoft/tsdoc/lib-commonjs/beta/DeclarationReference';
 
 import { ApiItemKind } from '../items/ApiItem';
@@ -69,10 +68,9 @@ export class ApiNamespace extends ApiItemContainerMixin(
 
   /** @beta */
   public override buildCanonicalReference(): DeclarationReference {
-    const nameComponent: Component = DeclarationReference.parseComponent(this.name);
     const navigation: Navigation = this.isExported ? Navigation.Exports : Navigation.Locals;
     return (this.parent ? this.parent.canonicalReference : DeclarationReference.empty())
-      .addNavigationStep(navigation, nameComponent)
+      .addNavigationStep(navigation, this.name)
       .withMeaning(Meaning.Namespace);
   }
 }

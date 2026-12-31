@@ -143,11 +143,8 @@ export class DeclarationReferenceGenerator {
       return undefined;
     }
 
-    let localName: string = followedSymbol.name;
     const entity: CollectorEntity | undefined = this.#collector.tryGetEntityForSymbol(followedSymbol);
-    if (entity?.nameForEmit) {
-      localName = entity.nameForEmit;
-    }
+    let localName: string = entity?.nameForApiModel ?? followedSymbol.name;
 
     if (followedSymbol.escapedName === ts.InternalSymbolName.Constructor) {
       localName = 'constructor';
