@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "added change",
+      "type": "patch",
+      "packageName": "a"
+    }
+  ],
+  "packageName": "a",
+  "email": "user@example.com"
+}

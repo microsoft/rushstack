@@ -1,0 +1,9 @@
+[
+  {
+    "definitionName": "lockStepVersion",
+    "policyName": "lockstep",
+    "version": "1.0.0",
+    "nextBump": "patch",
+    "mainProject": "a"
+  }
+]

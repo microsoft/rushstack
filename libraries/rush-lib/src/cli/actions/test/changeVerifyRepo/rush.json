@@ -1,0 +1,18 @@
+{
+  "npmVersion": "6.4.1",
+  "rushVersion": "5.5.2",
+  "projectFolderMinDepth": 1,
+  "projects": [
+    {
+      "packageName": "a",
+      "projectFolder": "a",
+      "shouldPublish": true,
+      "versionPolicyName": "lockstep"
+    },
+    {
+      "packageName": "b",
+      "projectFolder": "b",
+      "versionPolicyName": "lockstep"
+    }
+  ]
+}

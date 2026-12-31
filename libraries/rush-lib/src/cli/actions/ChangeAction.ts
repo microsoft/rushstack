@@ -4,7 +4,6 @@
 import * as path from 'node:path';
 import * as child_process from 'node:child_process';
 
-
 import type {
   CommandLineFlagParameter,
   CommandLineStringParameter,
@@ -319,10 +318,7 @@ export class ChangeAction extends BaseRushAction {
         this.terminal,
         await this.#getChangeFilesSinceBaseBranchAsync()
       );
-      changeFileData = await this.#promptForChangeFileDataAsync(
-        sortedProjectList,
-        existingChangeComments
-      );
+      changeFileData = await this.#promptForChangeFileDataAsync(sortedProjectList, existingChangeComments);
 
       if (this.#isEmailRequired(changeFileData)) {
         const email: string = this.#changeEmailParameter.value
@@ -381,26 +377,27 @@ export class ChangeAction extends BaseRushAction {
     const strictValidation: boolean | undefined =
       this.rushConfiguration.experimentsConfiguration.configuration.strictChangefileValidation;
 
-    // When strict validation is enabled, validate ALL change files to catch references to
-    // deleted or nonexistent projects. Otherwise, only validate change files added on this branch.
     const changeFilesInstance: ChangeFiles = new ChangeFiles(this.rushConfiguration);
-    let filesToValidate: string[];
+
+    // When strict validation is enabled, validate ALL change files to catch references to
+    // deleted or nonexistent projects.
     if (strictValidation) {
-      filesToValidate = await changeFilesInstance.getAllChangeFilesAsync();
-    } else {
-      filesToValidate = await this.#getChangeFilesSinceBaseBranchAsync();
-    }
-
-    if (changedProjectNames.length > 0 || filesToValidate.length > 0) {
-      const deletedProjectNames: Set<string> | undefined = strictValidation
-        ? await this.#getDeletedProjectNamesAsync()
-        : undefined;
-
       await changeFilesInstance.validateAsync({
         terminal: this.terminal,
-        filesToValidate,
-        changedProjectNames,
-        deletedProjectNames
+        filesToValidate: await changeFilesInstance.getAllChangeFilesAsync(),
+        changedProjectNames: [],
+        deletedProjectNames: await this.#getDeletedProjectNamesAsync()
+      });
+    }
+
+    // Only change files added on this branch can describe the changes made on this branch
+    const newChangeFiles: string[] = await this.#getChangeFilesSinceBaseBranchAsync();
+
+    if (changedProjectNames.length > 0 || newChangeFiles.length > 0) {
+      await changeFilesInstance.validateAsync({
+        terminal: this.terminal,
+        filesToValidate: newChangeFiles,
+        changedProjectNames
       });
     } else {
       this.#logNoChangeFileRequired();
@@ -592,9 +589,7 @@ export class ChangeAction extends BaseRushAction {
     }
   }
 
-  async #promptForCommentsAsync(
-    packageName: string
-  ): Promise<IChangeInfo | undefined> {
+  async #promptForCommentsAsync(packageName: string): Promise<IChangeInfo | undefined> {
     const bumpOptions: { [type: string]: string } = this.#getBumpOptions(packageName);
     const { default: input } = await import('@inquirer/input');
     const comment: string = await input({ message: `Describe changes, or ENTER if no changes:` });
@@ -680,10 +675,7 @@ export class ChangeAction extends BaseRushAction {
    * or will ask for it if it is not found or the Git config is wrong.
    */
   async #detectOrAskForEmailAsync(): Promise<string> {
-    return (
-      (await this.#detectAndConfirmEmailAsync()) ||
-      (await this.#promptForEmailAsync())
-    );
+    return (await this.#detectAndConfirmEmailAsync()) || (await this.#promptForEmailAsync());
   }
 
   #detectEmail(): string | undefined {
@@ -780,9 +772,7 @@ export class ChangeAction extends BaseRushAction {
 
     const fileExists: boolean = FileSystem.exists(filePath);
     const shouldWrite: boolean =
-      !fileExists ||
-      overwrite ||
-      (interactiveMode ? await this.#promptForOverwriteAsync(filePath) : false);
+      !fileExists || overwrite || (interactiveMode ? await this.#promptForOverwriteAsync(filePath) : false);
 
     if (!interactiveMode && fileExists && !overwrite) {
       throw new Error(`Changefile ${filePath} already exists`);
@@ -794,9 +784,7 @@ export class ChangeAction extends BaseRushAction {
     }
   }
 
-  async #promptForOverwriteAsync(
-    filePath: string
-  ): Promise<boolean> {
+  async #promptForOverwriteAsync(filePath: string): Promise<boolean> {
     const { default: confirm } = await import('@inquirer/confirm');
     const overwrite: boolean = await confirm({
       message: `Overwrite ${filePath}?`
