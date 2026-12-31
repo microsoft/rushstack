@@ -817,21 +817,32 @@ describe(WorkspaceInstallManager.name, () => {
       // An ES module reports a missing import without a require stack.
       ['update', '12.24.0', false, 'mjs'],
       ['update', '11.29.0', false, 'mjs'],
-      ['check-only', '12.24.0', true, 'mjs']
+      ['check-only', '12.24.0', true, 'mjs'],
+      // PNPM replaces an installed package that the request no longer matches, before it loads the hook.
+      ['update', '12.24.0', false, 'outdated'],
+      ['update', '11.29.0', false, 'outdated'],
+      ['check-only', '12.24.0', true, 'outdated']
     ])(
-      'checks a global pnpmfile that imports a missing configuration dependency after the installation: %s (PNPM %s, check-only=%s, %s)',
+      'checks a global pnpmfile that loads a missing or outdated configuration dependency after the installation: %s (PNPM %s, check-only=%s, %s)',
       async (command, pnpmVersion, checkOnly, format) => {
         const config = await prepareFixtureRepoAsync({
           pnpmVersion,
           workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
         });
         const configPackage = `${config.defaultSubspace.getSubspaceTempFolderPath()}/node_modules/.pnpm-config/cfg`;
-        const hook = `${tempFolderPath}/bootstrap.${format}`;
+        const hook = `${tempFolderPath}/bootstrap.${format === 'mjs' ? 'mjs' : 'cjs'}`;
+        if (format === 'outdated') {
+          await JsonFile.saveAsync({ name: 'cfg', version: '0.9.0' }, `${configPackage}/package.json`, {
+            ensureFolderExists: true
+          });
+        }
         await FileSystem.writeFileAsync(
           hook,
-          format === 'cjs'
-            ? `require(${JSON.stringify(configPackage)});\nexports.hooks = {};`
-            : `import ${JSON.stringify(pathToFileURL(`${configPackage}/index.js`).href)};\nexport const hooks = {};`
+          format === 'outdated'
+            ? `if (require(${JSON.stringify(`${configPackage}/package.json`)}).version !== '1.0.0') throw new Error('old cfg');\nexports.hooks = {};`
+            : format === 'cjs'
+              ? `require(${JSON.stringify(configPackage)});\nexports.hooks = {};`
+              : `import ${JSON.stringify(pathToFileURL(`${configPackage}/index.js`).href)};\nexport const hooks = {};`
         );
         process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
         mockPnpmConfig({ globalPnpmfile: hook });

@@ -166,6 +166,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #validatedInstallAsync: (() => Promise<void>) | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
   #configDependencyHooks: boolean = false;
+  #outdatedConfigDependencies: boolean = false;
   #checkProjectsAfterInstallAsync:
     | ((links?: PnpmDirectLinks) => Promise<ITransformedProjectsCheck>)
     | undefined;
@@ -828,6 +829,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const configDependencyState: ConfigDependencyState = configDependencies
       ? await this.#getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile)
       : 'current';
+    this.#outdatedConfigDependencies = configDependencyState === 'outdated';
     let projects: ITransformedProjectsCheck | undefined;
     if (configDependencyState !== 'outdated') {
       try {
@@ -1037,7 +1039,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    * @param loadsPnpmfiles - Whether PNPM loads pnpmfiles, so that Rush may load them to inspect their hooks
    * @param globalPnpmfile - The global pnpmfile that Rush resolved for PNPM
    * @param deferredConfigDependencies - If specified, a global pnpmfile that imports one of these configuration
-   * dependencies before PNPM installs it is checked again after the installation instead.
+   * dependencies before PNPM installs it is checked after the installation instead. While PNPM is about to
+   * replace one of them, the global pnpmfile is only checked after the installation.
    */
   async #validateEffectiveLockfileSettingsAsync(
     subspace: Subspace,
@@ -1071,6 +1074,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const checkedPnpmfiles: Map<string, Promise<string | undefined>> = new Map();
     let deferredPnpmfile: boolean = false;
     const loadGlobalPnpmfileAsync = async (filename: string): Promise<string | undefined> => {
+      if (deferredConfigDependencies && this.#outdatedConfigDependencies) {
+        // The pnpmfile could load a configuration package that PNPM is about to replace.
+        deferredPnpmfile = true;
+        return undefined;
+      }
       try {
         return (await PnpmfileConfiguration.definesUpdateConfigHookAsync(filename, pnpmVersion, {
           cwd: workingDirectory,
