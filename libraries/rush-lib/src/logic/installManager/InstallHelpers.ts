@@ -440,6 +440,20 @@ export class InstallHelpers {
 
     if (isPnpm11) {
       warnAboutIgnoredNpmrcSettings(rushConfiguration, subspace, pnpmOptions, terminal);
+
+      const ignoredPackageJsonSettings: string[] = Object.keys(
+        (unsupportedPackageJsonSettings as { pnpm?: Record<string, unknown> } | undefined)?.pnpm ?? {}
+      );
+      if (ignoredPackageJsonSettings.length > 0) {
+        terminal.writeWarningLine(
+          Colorize.yellow(
+            `Your version of pnpm (${pnpmVersion}) no longer reads the "pnpm" field of package.json, ` +
+              `so it ignores these "unsupportedPackageJsonSettings.pnpm" settings in ${pnpmConfigLocation}: ` +
+              `${ignoredPackageJsonSettings.join(', ')}. Move them to "pnpmWorkspaceSettings" or to the ` +
+              'corresponding Rush setting.'
+          )
+        );
+      }
       workspaceFile.overrides = globalOverrides;
       workspaceFile.packageExtensions = globalPackageExtensions;
       workspaceFile.peerDependencyRules = globalPeerDependencyRules;
