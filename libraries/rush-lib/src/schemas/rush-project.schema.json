@@ -98,7 +98,7 @@
           },
           "sharding": {
             "type": "object",
-            "description": "If specified, the operation will be a 'sharded' operation. This means that the operation will be run multiple times in parallel.",
+            "description": "If specified, the operation will be a 'sharded' operation, which runs multiple times in parallel using the script named {operationName}:shard. If neither the phase command nor the corresponding :shard script is nonempty (for example, when inheriting sharding settings from a rig), the phase is handled without sharding according to its missingScriptBehavior. An explicitly empty phase command is a no-op when no shards run. A nonempty phase command requires a :shard script. When running shards without a collator, the phase command may be omitted unless missingScriptBehavior is error, in which case it must be explicitly empty.",
             "additionalProperties": false,
             "required": ["count"],
             "properties": {

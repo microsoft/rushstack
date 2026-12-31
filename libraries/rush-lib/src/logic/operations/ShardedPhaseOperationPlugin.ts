@@ -57,6 +57,17 @@ function spliceShards(existingOperations: Set<Operation>, context: ICreateOperat
       logFilenameIdentifier: baseLogFilenameIdentifier
     } = operation;
     if (operationSettings?.sharding && !operation.runner) {
+      const { scripts } = project.packageJson;
+      const commandToRun: string | undefined = phase.shellCommand ?? scripts?.[phase.name];
+      const shardOperationName: string = `${phase.name}:shard`;
+      const baseCommand: string | undefined = scripts?.[shardOperationName];
+
+      // A shared rig may configure sharding for a phase that a project does not implement.
+      // Let ShellOperationRunnerPlugin handle missing or empty scripts according to the phase's settings.
+      if (!commandToRun && !baseCommand) {
+        continue;
+      }
+
       const { count: shards } = operationSettings.sharding;
 
       /**
@@ -128,9 +139,6 @@ function spliceShards(existingOperations: Set<Operation>, context: ICreateOperat
         `--shard-count="${shards}"`
       ];
 
-      const { scripts } = project.packageJson;
-      const commandToRun: string | undefined = phase.shellCommand ?? scripts?.[phase.name];
-
       operation.logFilenameIdentifier = `${baseLogFilenameIdentifier}_collate`;
       operation.runner = initializeShellOperationRunner({
         phase,
@@ -144,8 +152,6 @@ function spliceShards(existingOperations: Set<Operation>, context: ICreateOperat
         ignoredParameterValues
       });
 
-      const shardOperationName: string = `${phase.name}:shard`;
-      const baseCommand: string | undefined = scripts?.[shardOperationName];
       if (baseCommand === undefined) {
         throw new Error(
           `The project '${project.packageName}' does not define a '${phase.name}:shard' command in the 'scripts' section of its package.json`

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Respect a phase's missingScriptBehavior when sharding settings are inherited by projects without phase scripts.",
+      "type": "none",
+      "packageName": "@microsoft/rush"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "144600900+Jiayze@users.noreply.github.com"
+}
