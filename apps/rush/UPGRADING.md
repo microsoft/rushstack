@@ -212,11 +212,12 @@ dependencies, in the subspace's temporary folder with PNPM's environment, includ
 `pnpm-config.json` and the settings that Rush passes to PNPM, such as `ignoreScripts`. When a `beforeInstall` plugin or a
 configuration dependency can change the hooks, Rush checks the projects again after PNPM runs. If PNPM fails or is
 interrupted after it creates project links that a hook added, the next installation removes the links to Rush projects
-that no hook adds anymore. Rush does not check pnpmfiles that PNPM 10.13 or newer loads from plugin configuration
+that the installation no longer declares. Run `rush install` before `rush purge`, which removes the record of an
+interrupted installation but not the project links. Rush does not check pnpmfiles that PNPM 10.13 or newer loads from plugin configuration
 dependencies (`pnpm-plugin-*`, `@pnpm/plugin-*` or `@scope/pnpm-plugin-*`). With a pnpmfile, `rush install --check-only`
 reports the same build policy errors as `rush install`, since the hooks receive the same environment. If a required
 import (with `require` or `import`) is missing or the installed configuration doesn't match the requested resolution,
-including a range that `rush update --full` resolves again, Rush checks the hooks only after PNPM installs it, so run
+including a range or dist-tag that `rush update --full` resolves again, Rush checks the hooks only after PNPM installs it, so run
 `rush install` before `rush install --check-only`. A missing configuration package that the pnpmfile doesn't import does not prevent
 a lockfile check, and `rush install` still runs PNPM to restore it, even without a pnpmfile. With PNPM 10.8 or newer,
 Rush rejects a global pnpmfile with an `updateConfig` hook, which could change PNPM's settings after Rush checks them. If Rush can

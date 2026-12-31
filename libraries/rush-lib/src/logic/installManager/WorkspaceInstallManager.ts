@@ -3,6 +3,7 @@
 
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
 
 import * as semver from 'semver';
 
@@ -175,6 +176,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
   #configDependencyHooks: boolean = false;
   #pendingLinkCheck: boolean = false;
+  #loadsUserPnpmfilesAsync: (() => Promise<boolean>) | undefined;
   #configDependencyShrinkwrap: PnpmShrinkwrapFile | undefined;
   #checkProjectsAfterInstallAsync:
     | ((links?: PnpmDirectLinks) => Promise<ITransformedProjectsCheck>)
@@ -656,6 +658,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       (!!(installSettings.globalPnpmfile && (await FileSystem.existsAsync(installSettings.globalPnpmfile))) ||
         (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))));
     const loadsPnpmfiles: boolean = await loadsPnpmfilesAsync();
+    // Rush's own global pnpmfile only loads the subspace pnpmfile and links projects in other subspaces.
+    const rushGlobalPnpmfile: string = path.join(
+      subspace.getSubspaceTempFolderPath(),
+      RushConstants.pnpmfileGlobalFilename
+    );
+    this.#loadsUserPnpmfilesAsync = async () =>
+      !installSettings.ignorePnpmfile &&
+      ((!!installSettings.globalPnpmfile &&
+        !Path.isEqual(installSettings.globalPnpmfile, rushGlobalPnpmfile) &&
+        (await FileSystem.existsAsync(installSettings.globalPnpmfile))) ||
+        (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))));
     // A local or global pnpmfile can load its hooks from a configuration dependency.
     const configDependencies: Record<string, unknown> | undefined = loadsPnpmfiles
       ? installSettings.configDependencies
@@ -1495,6 +1508,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     const pendingLinkCheck: string = this.#getPendingLinkCheckPath(subspace);
+    if (
+      this.#checkProjectsAfterInstallAsync &&
+      !this.#configDependencyHooks &&
+      !this.#pendingLinkCheck &&
+      !(await this.#loadsUserPnpmfilesAsync?.())
+    ) {
+      // The beforeInstall plugin left no pnpmfile that could change the projects.
+      this.#checkProjectsAfterInstallAsync = undefined;
+    }
     if (this.#directLinks && this.#checkProjectsAfterInstallAsync) {
       // If PNPM fails or is interrupted after it creates links that a hook adds, the next installation
       // must find them even if the hook no longer adds them.
@@ -1536,10 +1558,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       await this.#reconcileDirectLinksAsync(subspace);
     }
     if (this.#directLinks) {
-      if (this.#pendingLinkCheck && check) {
-        await this.#removeUndeclaredProjectLinksAsync(subspace, check.dependencyNames);
+      if (
+        !this.#pendingLinkCheck ||
+        (check && (await this.#removeUndeclaredProjectLinksAsync(subspace, check.dependencyNames)))
+      ) {
+        await FileSystem.deleteFileAsync(pendingLinkCheck);
       }
-      await FileSystem.deleteFileAsync(pendingLinkCheck);
     }
 
     // eslint-disable-next-line no-console
@@ -1553,11 +1577,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   /**
    * After an installation that didn't finish, removes each project's links to Rush projects that neither its
    * transformed manifest nor the wanted lockfile declares. Only a hook that no longer runs can have added them.
+   * @returns false if Rush could not check every link, so that the next installation tries again
    */
   async #removeUndeclaredProjectLinksAsync(
     subspace: Subspace,
     dependencyNames: Map<string, Set<string>>
-  ): Promise<void> {
+  ): Promise<boolean> {
     const projects: readonly RushConfigurationProject[] = subspace.getProjects();
     const wanted: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
       subspace.getTempShrinkwrapFilename(),
@@ -1567,15 +1592,22 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       this.rushConfiguration.projects.map((project) => tryGetRealPath(project.projectFolder))
     );
     const workspace: string = subspace.getSubspaceTempFolderPath();
+    // Like PnpmDirectLinks, inspect the real project folders, even if the repository is opened through a
+    // substituted drive, junction or symbolic link.
+    const repoRoot: string = this.rushConfiguration.rushJsonFolder;
+    const realRoot: string = await realpath(repoRoot);
+    let complete: boolean = true;
     for (const project of projects) {
       const declared: Set<string> | undefined = dependencyNames.get(project.projectFolder);
-      if (!declared) {
+      if (!declared || !Path.isUnder(project.projectFolder, repoRoot)) {
+        complete = false;
         continue;
       }
+      const projectFolder: string = path.resolve(realRoot, path.relative(repoRoot, project.projectFolder));
       const importer: IPnpmShrinkwrapImporterYaml | undefined = wanted?.getImporter(
         wanted.getImporterKeyByPath(workspace, project.projectFolder)
       );
-      const modules: string = path.join(project.projectFolder, RushConstants.nodeModulesFolderName);
+      const modules: string = path.join(projectFolder, RushConstants.nodeModulesFolderName);
       for (const name of await listDirectDependencyNamesAsync(modules)) {
         if (
           declared.has(name) ||
@@ -1587,12 +1619,26 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         }
         const link: string = path.join(modules, name);
         const target: string | undefined = await getDirectLinkTargetAsync(link);
-        if (target && projectFolders.has(tryGetRealPath(target))) {
-          this._terminal.writeLine(`Removing "${link}", a link to a Rush project that no pnpmfile adds now.`);
-          await removeDirectLinkAsync(modules, link);
+        if (target) {
+          if (projectFolders.has(tryGetRealPath(target))) {
+            this._terminal.writeLine(
+              `Removing "${link}", a link to a Rush project that the installation does not declare.`
+            );
+            await removeDirectLinkAsync(modules, link);
+          }
+        } else if ((await FileSystem.getLinkStatisticsAsync(link)).isSymbolicLink()) {
+          // A redirected node_modules or @scope folder.
+          complete = false;
         }
       }
     }
+    if (!complete) {
+      this._terminal.writeWarningLine(
+        'Rush could not check every project link left by an earlier installation. It will check them again ' +
+          'during the next installation.'
+      );
+    }
+    return complete;
   }
 
   async #reconcileDirectLinksAsync(subspace: Subspace): Promise<void> {
@@ -1675,8 +1721,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       const pin: unknown = Objects.isRecord(specifier) ? specifier.integrity : specifier;
       const range: string | undefined =
         (typeof pin === 'string' && semver.validRange(pin.split('+')[0])) || undefined;
-      if (this.options.fullUpgrade && range !== undefined && !semver.valid((pin as string).split('+')[0])) {
-        // Without a lockfile, PNPM resolves a range again and may replace the installed package.
+      if (this.options.fullUpgrade && typeof pin === 'string' && !pin.includes('+') && !semver.valid(pin)) {
+        // Without a lockfile, PNPM resolves a range or dist-tag again and may replace the installed package.
         return 'outdated';
       }
       const locked: string | undefined = shrinkwrapFile?.getConfigDependencyVersion(name);
