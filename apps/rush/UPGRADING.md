@@ -206,7 +206,8 @@ still runs PNPM to restore it.
 
 PNPM 11 and later can record the configuration dependencies in a separate document at the start of the lockfile.
 PNPM 11 adds this document to an existing lockfile when it installs new configuration dependencies, and
-`rush update` saves it. When the committed lockfile has this document, Rush compares it with `configDependencies`.
+`rush update` saves it, even if `rush install` installed them first. When the committed lockfile has this
+document, Rush compares it with `configDependencies`.
 After adding, changing or removing a configuration dependency, run `rush update` to save the new graph. Until then,
 `rush install` reports that the lockfile is out of date. If an entry with a `tarball` pins another version in its
 `integrity`, PNPM rejects the integrity recorded in the lockfile, so run `rush update --full` instead.

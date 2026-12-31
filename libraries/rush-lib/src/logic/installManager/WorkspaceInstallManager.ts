@@ -1190,8 +1190,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     subspace: Subspace,
     variant: string | undefined
   ): Promise<boolean> {
-    // A missing package under .pnpm-config need not change the node_modules timestamp.
-    if (this.#needsConfigDependencyInstall) {
+    // A missing package under .pnpm-config need not change the node_modules timestamp. An earlier
+    // "rush install" can't save the configuration document that PNPM 11 added, so "rush update" must run.
+    if (this.#needsConfigDependencyInstall || this.#mayAddConfigDependencyDocument) {
       return false;
     }
     if (

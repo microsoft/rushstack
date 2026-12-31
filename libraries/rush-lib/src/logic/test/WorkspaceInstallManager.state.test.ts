@@ -1462,6 +1462,44 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
+  it('saves the configuration document after a warm install, then skips the next update', async () => {
+    const config: RushConfiguration = await prepareFixtureRepoAsync({
+      pnpmVersion: '11.29.0',
+      workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
+    });
+    const subspace: Subspace = config.defaultSubspace;
+    const { packageJsonEditor } = config.getProjectByName('a')!;
+    packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
+    await packageJsonEditor.saveIfModifiedAsync();
+    await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync(undefined);
+    await subspace.getRepoState().refreshStateAsync(config, subspace);
+    const committed: string = getShrinkwrapText('18.3.1');
+    await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), committed);
+    const installed: string = `---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: ${lockedGraph}\n---\n${committed}`;
+    jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+    const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+      await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), installed);
+    });
+    const runAsync = (allowShrinkwrapUpdates: boolean): Promise<void> =>
+      createInstallManager(config, subspace, undefined, { allowShrinkwrapUpdates }).doInstallAsync();
+    const readCommittedAsync = (): Promise<string> =>
+      FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath());
+
+    await runAsync(false);
+    await runAsync(false);
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(await readCommittedAsync()).toBe(committed);
+
+    // The warm installation is current, but only PNPM can add the document to the lockfile again.
+    await runAsync(true);
+    expect(install).toHaveBeenCalledTimes(2);
+    expect(await readCommittedAsync()).toBe(installed);
+
+    await runAsync(true);
+    expect(install).toHaveBeenCalledTimes(2);
+    expect(await readCommittedAsync()).toBe(installed);
+  });
+
   describe('with a pnpmfile that loads a configuration dependency', () => {
     const hookSource: string = `exports.readPackage = async (pkg) => {
   if (pkg.name === 'a' && process.env.CONFIG_HOOK === 'link') pkg.dependencies.b = 'link:../b';
