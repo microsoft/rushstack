@@ -53,7 +53,10 @@ import { FlagFile } from '../../api/FlagFile';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import { checkExternalVirtualStoreLayoutAsync } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
-import { getEffectivePnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
+import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
+import { tryGetPnpmCatalogVersion, tryParsePnpmCatalogName } from '../pnpm/PnpmCatalogReference';
+import { tryGetProjectDependency } from '../pnpm/ProjectDependencySpecifier';
+import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfiguration';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -238,10 +241,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Check inputs that can change without changing the dependency specifiers in package.json.
     const repoState: RepoStateFile = subspace.getRepoState();
     const catalogsHash: string | undefined = subspace.getPnpmCatalogsHash();
+    const catalogs: PnpmCatalogs | undefined = getEffectivePnpmCatalogs(subspace, this.rushConfiguration);
     // Variants share repo-state.json, but each has its own lockfile.
     const catalogsChanged: boolean =
-      repoState.pnpmCatalogsHash !== catalogsHash ||
-      !!shrinkwrapFile?.hasOutdatedCatalogs(getEffectivePnpmCatalogs(subspace, this.rushConfiguration));
+      repoState.pnpmCatalogsHash !== catalogsHash || !!shrinkwrapFile?.hasOutdatedCatalogs(catalogs);
     if (!repoState.isValid) {
       shrinkwrapWarnings.push(
         `The ${RushConstants.repoStateFilename} file is invalid. There may be a merge conflict marker in the file.`
@@ -576,6 +579,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     this.#validatedEnvironment = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
+    if (allowShrinkwrapUpdates && needsUpdate) {
+      // Rush saves the lockfile from this update, so refuse before PNPM changes the installation.
+      this.#validateFilteredUpdate(
+        subspace,
+        shrinkwrapFile,
+        catalogs,
+        !!injectedHash && injectedInputsChanged
+      );
+    }
     if (
       allowShrinkwrapUpdates &&
       pnpmMajor >= 9 &&
@@ -607,6 +619,107 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       ...this.options,
       npmrcFolder: subspace.getSubspaceTempFolderPath()
     });
+  }
+
+  /**
+   * Rush projects are outside the PNPM workspace root, so before PNPM 12, a filtered PNPM install only
+   * resolves the selected projects. It doesn't update the other projects that use a changed catalog entry
+   * or the injected dependencies of the other projects, and PNPM before 11.28.6 also removes the lockfile
+   * catalog entries that only the other projects use. PNPM 12 updates them.
+   */
+  #validateFilteredUpdate(
+    subspace: Subspace,
+    shrinkwrapFile: PnpmShrinkwrapFile | undefined,
+    catalogs: PnpmCatalogs | undefined,
+    injectedInputsChanged: boolean
+  ): void {
+    const { pnpmFilterArgumentValues, selectedProjects, variant } = this.options;
+    const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
+    if (
+      !this.rushConfiguration.isPnpm ||
+      !shrinkwrapFile ||
+      !pnpmFilterArgumentValues.length ||
+      semver.gte(pnpmVersion, '12.0.0')
+    ) {
+      return;
+    }
+
+    const advice: string =
+      `Run "rush update --subspace ${subspace.subspaceName}", or run "rush update" without ` +
+      'selecting projects.';
+    const selectedEntries: Set<string> = new Set();
+    const unselectedReferences: { project: RushConfigurationProject; catalogName: string; name: string }[] =
+      [];
+    for (const project of subspace.getProjects()) {
+      const isSelected: boolean = selectedProjects.has(project);
+      const { dependencyList, devDependencyList } = project.packageJsonEditor;
+      for (const { name, version, dependencyType } of [...dependencyList, ...devDependencyList]) {
+        const catalogName: string | undefined =
+          dependencyType === DependencyType.Peer ? undefined : tryParsePnpmCatalogName(version);
+        if (catalogName === undefined) {
+          continue;
+        } else if (isSelected) {
+          selectedEntries.add(`${catalogName}\0${name}`);
+        } else {
+          unselectedReferences.push({ project, catalogName, name });
+        }
+      }
+    }
+
+    const dropsEntries: boolean = semver.lt(pnpmVersion, '11.28.6');
+    for (const { project, catalogName, name } of unselectedReferences) {
+      // Like hasOutdatedCatalogs(), ignore the entries that PNPM didn't record, such as overridden ones.
+      const recordedSpecifier: string | undefined = shrinkwrapFile.tryGetCatalogSpecifier(catalogName, name);
+      if (recordedSpecifier === undefined) {
+        continue;
+      }
+
+      if (recordedSpecifier !== tryGetPnpmCatalogVersion(catalogs, catalogName, name)) {
+        throw new Error(
+          `The "${name}" entry of the "${catalogName}" PNPM catalog changed, but project ` +
+            `"${project.packageName}", which uses it, is not selected. With PNPM ${pnpmVersion}, a filtered ` +
+            `"rush update" would leave that project out of date. ${advice}`
+        );
+      }
+      if (dropsEntries && !selectedEntries.has(`${catalogName}\0${name}`)) {
+        throw new Error(
+          `Project "${project.packageName}" uses the "${name}" entry of the "${catalogName}" PNPM catalog ` +
+            `but is not selected. With PNPM ${pnpmVersion}, a filtered "rush update" would remove that entry ` +
+            `from the lockfile. ${advice}`
+        );
+      }
+    }
+
+    if (!injectedInputsChanged) {
+      return;
+    }
+
+    // Repo state records one hash for all injected dependencies of the subspace, so it doesn't show which
+    // projects they affect. Like getPackageJsonInjectedDependenciesHash(), only count workspace projects.
+    const { subspaceProjects } = SubspacePnpmfileConfiguration.getSubspacePnpmfileShimSettings(
+      this.rushConfiguration,
+      subspace,
+      variant
+    );
+    for (const project of subspace.getProjects()) {
+      if (selectedProjects.has(project)) {
+        continue;
+      }
+      for (const dependencyName of subspaceProjects[project.packageName]?.injectedDependencies ?? []) {
+        const dependencyProject: RushConfigurationProject | undefined = tryGetProjectDependency(
+          project,
+          dependencyName
+        );
+        if (dependencyProject && project.dependencyProjects.has(dependencyProject)) {
+          throw new Error(
+            `The package manifests or catalogs of injected dependencies changed, but project ` +
+              `"${project.packageName}", which has injected dependencies, is not selected. With PNPM ` +
+              `${pnpmVersion}, a filtered "rush update" would leave its injected dependencies out of date. ` +
+              advice
+          );
+        }
+      }
+    }
   }
 
   /**

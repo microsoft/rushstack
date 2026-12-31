@@ -729,7 +729,9 @@ importers:
       tempShrinkwrap,
       globalCatalogs: { tools: { typescript: '~5.9.0', unused: '1.0.0' } }
     };
-    await expect(saveShrinkwrapAsync(scenario)).rejects.toThrow('PNPM left outdated catalog specifiers');
+    await expect(saveShrinkwrapAsync(scenario)).rejects.toThrow(
+      /^PNPM left outdated catalog specifiers in ".+", so Rush did not save it\. Update every project that uses the catalogs by running "rush update"\.$/
+    );
     expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
 
     const { committedShrinkwrap } = await saveShrinkwrapAsync({
