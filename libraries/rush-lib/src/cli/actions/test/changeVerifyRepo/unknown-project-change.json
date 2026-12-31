@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "unknown project change",
+      "type": "patch",
+      "packageName": "nonexistent"
+    }
+  ],
+  "packageName": "nonexistent",
+  "email": "user@example.com"
+}

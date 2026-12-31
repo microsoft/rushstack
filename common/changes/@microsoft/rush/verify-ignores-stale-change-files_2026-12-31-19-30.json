@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix an issue where `rush change --verify` passed despite a missing change file when the `strictChangefileValidation` experiment is enabled and a change file that predates the branch referenced the same project.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
