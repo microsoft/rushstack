@@ -121,6 +121,14 @@ describe(WorkspaceInstallManager.name, () => {
       exitCode: 0,
       signal: null
     });
+    // PNPM 10 and 11 would otherwise install config dependencies while Rush reads the settings.
+    const getConfigListArgs = (pnpmVersion: string, ...args: string[]): string[] => [
+      'config',
+      'list',
+      '--json',
+      ...args,
+      ...(/^1[01]\./.test(pnpmVersion) ? ['--config.config-dependencies='] : [])
+    ];
 
     beforeEach(async () => {
       jest.replaceProperty(process, 'env', { ...process.env });
@@ -350,7 +358,7 @@ importers:
         });
         expect(configQuery).toHaveBeenCalledWith(
           expect.objectContaining({
-            args: ['config', 'list', '--json'],
+            args: getConfigListArgs(pnpmVersion),
             workingDirectory: subspace.getSubspaceTempFolderPath()
           })
         );
@@ -568,8 +576,13 @@ importers:
           )
         ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
         expect(configQuery).toHaveBeenCalledWith(
-          expect.objectContaining({ args: ['config', 'list', '--json'] })
+          expect.objectContaining({ args: getConfigListArgs(pnpmVersion) })
         );
+        if (/^(9|10)\./.test(pnpmVersion)) {
+          expect(configQuery).toHaveBeenCalledWith(
+            expect.objectContaining({ args: getConfigListArgs(pnpmVersion, '--ignore-workspace') })
+          );
+        }
 
         configQuery.mockResolvedValue(configResult({ [packageLock]: false }));
         await expect(
@@ -629,6 +642,87 @@ importers:
         );
         if (error) {
           await expect(result).rejects.toThrow(error);
+        } else {
+          await expect(result).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        }
+      }
+    );
+
+    it.each([
+      { pnpmVersion: '10.13.0', configDependencies: { 'pnpm-plugin-a': '1.0.0' }, reported: {} },
+      { pnpmVersion: '11.29.0', configDependencies: { '@pnpm/plugin-a': '1.0.0' }, reported: {} },
+      { pnpmVersion: '12.24.0', configDependencies: { '@scope/pnpm-plugin-a': '1.0.0' }, reported: {} },
+      { pnpmVersion: '10.27.0', configDependencies: {}, reported: { pnpmfile: 'hooks.cjs' } },
+      { pnpmVersion: '12.24.0', configDependencies: {}, reported: { globalPnpmfile: ['/hooks.cjs'] } }
+    ])(
+      'rejects updateConfig hooks from $configDependencies $reported on PNPM $pnpmVersion',
+      async ({ pnpmVersion, configDependencies, reported }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace: Subspace = config.defaultSubspace;
+        Object.defineProperty(subspace.getPnpmOptions(), 'pnpmWorkspaceSettings', {
+          value: { configDependencies }
+        });
+        mockPnpmConfig(reported, {});
+        const hookSource: string = Object.keys(reported).length
+          ? `the "${Object.keys(reported)[0]}" setting`
+          : `the "${Object.keys(configDependencies)[0]}" config dependency`;
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(
+            subspace,
+            await getShrinkwrapFileAsync('18.2.0')
+          )
+        ).rejects.toThrow(`"updateConfig" hooks from ${hookSource} can change the lockfile settings`);
+      }
+    );
+
+    it.each([
+      // PNPM applies config dependency plugins since 10.13, and runs "updateConfig" hooks since 10.8.
+      { pnpmVersion: '10.12.4', configDependencies: { 'pnpm-plugin-a': '1.0.0' }, reported: {} },
+      { pnpmVersion: '10.7.1', configDependencies: {}, reported: { pnpmfile: 'hooks.cjs' } },
+      { pnpmVersion: '12.24.0', configDependencies: { 'config-files': '1.0.0' }, reported: {} },
+      // Rush's generated pnpmfiles
+      {
+        pnpmVersion: '10.27.0',
+        configDependencies: {},
+        reported: { pnpmfile: '.pnpmfile.cjs', 'global-pnpmfile': 'global-pnpmfile.cjs' }
+      }
+    ])(
+      'allows $configDependencies $reported without updateConfig hooks on PNPM $pnpmVersion',
+      async ({ pnpmVersion, configDependencies, reported }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace: Subspace = config.defaultSubspace;
+        Object.defineProperty(subspace.getPnpmOptions(), 'pnpmWorkspaceSettings', {
+          value: { configDependencies }
+        });
+        mockPnpmConfig(reported, {});
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(
+            subspace,
+            await getShrinkwrapFileAsync('18.2.0')
+          )
+        ).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+      }
+    );
+
+    it.each([
+      { pnpmVersion: '10.27.0', rejected: true },
+      // PNPM 11 ignores the "pnpm" field of package.json.
+      { pnpmVersion: '11.29.0', rejected: false }
+    ])(
+      'checks config dependencies in package.json before querying PNPM $pnpmVersion',
+      async ({ pnpmVersion, rejected }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+        const subspace: Subspace = config.defaultSubspace;
+        Object.defineProperty(subspace.getPnpmOptions(), 'unsupportedPackageJsonSettings', {
+          value: { pnpm: { configDependencies: { 'config-files': '1.0.0' } } }
+        });
+        const result: Promise<unknown> = createInstallManager(config).prepareCommonTempForTestAsync(
+          subspace,
+          await getShrinkwrapFileAsync('18.2.0')
+        );
+        if (rejected) {
+          await expect(result).rejects.toThrow('Specify them in "pnpmWorkspaceSettings"');
+          expect(configQuery).not.toHaveBeenCalled();
         } else {
           await expect(result).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
         }

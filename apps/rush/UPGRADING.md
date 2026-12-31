@@ -102,6 +102,12 @@ plugin changes PNPM settings, Rush rechecks them before replacing lockfiles on a
 The hook receives the requested variant as its third argument; the installed variant still reflects the
 previous installation until this check passes.
 
+PNPM `updateConfig` hooks can change these settings after Rush checks them. On PNPM 10.8 and newer, an update
+that needs to refresh the lockfile stops if PNPM would load a pnpmfile other than Rush's, for example from
+`global-pnpmfile` in `.npmrc` or a `PNPM_CONFIG_GLOBAL_PNPMFILE` environment variable. On PNPM 10.13 and newer, it
+also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
+`configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
+
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
 PNPM 11.5.3 stopped expanding environment variables in registry credentials and request destinations

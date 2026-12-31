@@ -13,6 +13,7 @@ import {
   Async,
   type IDependenciesMetaTable,
   InternalError,
+  JsonFile,
   Objects,
   Path,
   Sort
@@ -29,6 +30,7 @@ import {
   type PackageJsonDependencyMeta
 } from '../../api/PackageJsonEditor';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
+import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -610,21 +612,46 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   /**
    * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
    * installation will use. The effective configuration is not printed, since it can contain credentials.
+   * This check must not change the installation, since Rush keeps the previous installation flag if it fails.
    */
   async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
     const environment: NodeJS.ProcessEnv = this.#getPackageManagerEnvironment(subspace);
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
-    const settings: Record<string, unknown> = await this.#getPnpmConfigAsync(workingDirectory, environment);
+    const pnpmMajor: number = semver.major(pnpmVersion);
+    const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
+      `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
+    );
+    if (
+      pnpmMajor === 10 &&
+      semver.gte(pnpmVersion, '10.8.0') &&
+      (await hasPackageJsonConfigDependenciesAsync(`${workingDirectory}/${FileConstants.PackageJson}`))
+    ) {
+      throw new Error(
+        `PNPM ${pnpmVersion} installs the "configDependencies" in the "pnpm" field of package.json when Rush ` +
+          `reads its .npmrc settings. Specify them in "pnpmWorkspaceSettings" instead of ` +
+          `"unsupportedPackageJsonSettings" in pnpm-config.json.`
+      );
+    }
+    // PNPM 10 and 11 install the config dependencies from pnpm-workspace.yaml even for "pnpm config list".
+    // Clearing them doesn't change the other reported settings.
+    const configArgs: string[] =
+      pnpmMajor === 10 || pnpmMajor === 11 ? ['--config.config-dependencies='] : [];
+    const settings: Record<string, unknown> = await this.#getPnpmConfigAsync(
+      workingDirectory,
+      environment,
+      configArgs
+    );
     let sources: IPnpmLockfileSettingSources | undefined;
-    if (semver.major(pnpmVersion) <= 10) {
+    if (pnpmMajor <= 10) {
       // PNPM 9 and 10 read some lockfile settings only from .npmrc files and environment variables, and
       // others only from pnpm-workspace.yaml. Read the hook's edits to either source.
       sources = {
-        npmrcSettings: await this.#getPnpmConfigAsync(workingDirectory, environment, ['--ignore-workspace']),
-        workspaceSettings: await readWorkspaceSettingsAsync(
-          `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
-        )
+        npmrcSettings: await this.#getPnpmConfigAsync(workingDirectory, environment, [
+          '--ignore-workspace',
+          ...configArgs
+        ]),
+        workspaceSettings
       };
     }
     InstallHelpers.validatePnpmLockfileSettings(
@@ -634,6 +661,21 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       'the effective PNPM configuration (including environment variables)',
       sources
     );
+    const { pnpmfileFilename } = this.rushConfiguration.packageManagerWrapper as PnpmPackageManager;
+    const hookSources: string[] = getUpdateConfigHookSources(
+      pnpmVersion,
+      settings,
+      workspaceSettings,
+      workingDirectory,
+      [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename]
+    );
+    if (hookSources.length > 0) {
+      throw new Error(
+        `Rush cannot verify that PNPM ${pnpmVersion} will update the shared lockfile, because "updateConfig" ` +
+          `hooks from ${hookSources.join(', ')} can change the lockfile settings after this check. ` +
+          `Remove them before running "rush update".`
+      );
+    }
     return environment;
   }
 
@@ -1189,4 +1231,74 @@ async function readWorkspaceSettingsAsync(workspaceFilename: string): Promise<Re
   return workspaceYaml && typeof workspaceYaml === 'object' && !Array.isArray(workspaceYaml)
     ? (workspaceYaml as Record<string, unknown>)
     : {};
+}
+
+async function hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string): Promise<boolean> {
+  let packageJson: Record<string, unknown>;
+  try {
+    packageJson = await JsonFile.loadAsync(packageJsonFilename);
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) {
+      return false;
+    }
+    // Do not include excerpts of the PNPM configuration in the error.
+    throw new Error(`Unable to read the PNPM settings from ${packageJsonFilename}.`);
+  }
+  const { pnpm } = packageJson;
+  const configDependencies: unknown =
+    pnpm && typeof pnpm === 'object' ? (pnpm as Record<string, unknown>).configDependencies : undefined;
+  return (
+    !!configDependencies &&
+    (typeof configDependencies !== 'object' || Object.keys(configDependencies).length > 0)
+  );
+}
+
+const PNPMFILE_SETTING_NAMES: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
+
+/**
+ * Since PNPM 10.8, "updateConfig" hooks can change any setting after "pnpm config list" reports it.
+ * Rush's generated pnpmfiles don't have this hook, so only other pnpmfiles and config dependency plugins matter.
+ */
+function getUpdateConfigHookSources(
+  pnpmVersion: string,
+  settings: Record<string, unknown>,
+  workspaceSettings: Record<string, unknown>,
+  workingDirectory: string,
+  rushPnpmfiles: string[]
+): string[] {
+  if (semver.lt(pnpmVersion, '10.8.0')) {
+    return [];
+  }
+  // PNPM resolves relative paths from the folder where Rush runs it, which contains Rush's pnpmfiles.
+  const rushPnpmfilePaths: string[] = rushPnpmfiles.map((filename) =>
+    path.resolve(workingDirectory, filename)
+  );
+  const isOtherPnpmfile = (value: unknown): boolean =>
+    Array.isArray(value)
+      ? value.some(isOtherPnpmfile)
+      : !!value &&
+        (typeof value !== 'string' ||
+          !rushPnpmfilePaths.some((filename) =>
+            Path.isEqual(path.resolve(workingDirectory, value), filename)
+          ));
+  const sources: string[] = Object.keys(settings)
+    .filter(
+      (key) =>
+        PNPMFILE_SETTING_NAMES.has(key.replace(/[-_]/g, '').toLowerCase()) && isOtherPnpmfile(settings[key])
+    )
+    .map((key) => `the "${key}" setting`);
+  // PNPM 10.13 added config dependency plugins.
+  const { configDependencies } = workspaceSettings;
+  if (semver.gte(pnpmVersion, '10.13.0') && configDependencies && typeof configDependencies === 'object') {
+    for (const name of Object.keys(configDependencies)) {
+      if (
+        name.startsWith('pnpm-plugin-') ||
+        name.startsWith('@pnpm/plugin-') ||
+        name.includes('/pnpm-plugin-')
+      ) {
+        sources.push(`the "${name}" config dependency`);
+      }
+    }
+  }
+  return sources;
 }
