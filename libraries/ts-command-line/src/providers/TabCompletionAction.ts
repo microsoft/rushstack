@@ -8,10 +8,8 @@ import type { IRequiredCommandLineStringParameter } from '../parameters/CommandL
 import {
   CommandLineParameterKind,
   type CommandLineParameterBase,
-  CommandLineParameterWithArgument,
   type CommandLineParameter
 } from '../parameters/BaseClasses';
-import { CommandLineChoiceParameter } from '../parameters/CommandLineChoiceParameter';
 import { CommandLineAction } from './CommandLineAction';
 import { CommandLineConstants } from '../Constants';
 
@@ -176,22 +174,14 @@ export class TabCompleteAction extends CommandLineAction {
     parameter: CommandLineParameter
   ): Promise<ReadonlySet<string>> {
     let choiceParameterValues: ReadonlySet<string> | undefined;
-    if (parameter.kind === CommandLineParameterKind.Choice) {
+    if (
+      parameter.kind === CommandLineParameterKind.Choice ||
+      parameter.kind === CommandLineParameterKind.ChoiceList
+    ) {
       choiceParameterValues = parameter.alternatives;
     } else if (parameter.kind !== CommandLineParameterKind.Flag) {
-      let parameterWithArgumentOrChoices:
-        | CommandLineParameterWithArgument
-        | CommandLineChoiceParameter
-        | undefined = undefined;
-      if (
-        parameter instanceof CommandLineParameterWithArgument ||
-        parameter instanceof CommandLineChoiceParameter
-      ) {
-        parameterWithArgumentOrChoices = parameter;
-      }
-
       const completionValues: ReadonlyArray<string> | ReadonlySet<string> | undefined =
-        await parameterWithArgumentOrChoices?.getCompletionsAsync?.();
+        await parameter.getCompletionsAsync?.();
       choiceParameterValues = completionValues instanceof Set ? completionValues : new Set(completionValues);
     }
 
@@ -202,13 +192,18 @@ export class TabCompleteAction extends CommandLineAction {
     const globalParameters: Map<string, CommandLineParameter> = this.#globalParameters;
     let count: number = 0;
 
-    outer: for (let i: number = 1; i < tokens.length; i++) {
-      for (const globalParameter of globalParameters.values()) {
-        if (tokens[i] !== globalParameter.longName && tokens[i] !== globalParameter.shortName) {
-          break outer;
-        }
+    for (let i: number = 1; i < tokens.length; i++) {
+      const globalParameter: CommandLineParameter | undefined = globalParameters.get(tokens[i]);
+      if (!globalParameter) {
+        break;
       }
       count++;
+
+      if (globalParameter.kind !== CommandLineParameterKind.Flag && i + 1 < tokens.length) {
+        // Skip the value of the parameter
+        i++;
+        count++;
+      }
     }
 
     return count;

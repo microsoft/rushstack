@@ -422,6 +422,70 @@ Array [
   });
 });
 
+describe('global parameters', () => {
+  async function getCompletionsAsync(
+    commandLine: string,
+    defineGlobalParameters?: (parser: DynamicCommandLineParser) => void
+  ): Promise<string[]> {
+    const parser: DynamicCommandLineParser = new DynamicCommandLineParser({
+      toolFilename: 'tool',
+      toolDescription: 'An example tool'
+    });
+    const action: DynamicCommandLineAction = new DynamicCommandLineAction({
+      actionName: 'build',
+      summary: 'Builds',
+      documentation: 'Builds'
+    });
+    action.defineFlagParameter({ parameterLongName: '--verbose', description: 'A flag' });
+    action.defineChoiceListParameter({
+      parameterLongName: '--target',
+      description: 'A choice list',
+      alternatives: ['node', 'web']
+    });
+    parser.addAction(action);
+    defineGlobalParameters?.(parser);
+
+    const tabCompleteAction: TabCompleteAction = new TabCompleteAction(parser.actions, parser.parameters);
+    return await arrayFromAsyncIteratorAsync(tabCompleteAction.getCompletionsAsync(commandLine));
+  }
+
+  function defineSeveral(parser: DynamicCommandLineParser): void {
+    parser.defineFlagParameter({
+      parameterLongName: '--debug',
+      parameterShortName: '-d',
+      description: 'A flag'
+    });
+    parser.defineFlagParameter({
+      parameterLongName: '--quiet',
+      parameterShortName: '-q',
+      description: 'A flag'
+    });
+    parser.defineStringParameter({
+      parameterLongName: '--config',
+      argumentName: 'PATH',
+      description: 'A parameter with a value'
+    });
+  }
+
+  it('completes action parameters if there are no global parameters', async () => {
+    expect(await getCompletionsAsync('tool build --v')).toEqual(['--verbose']);
+    expect(await getCompletionsAsync('tool b')).toEqual(['build']);
+  });
+
+  it.each(['--debug', '-q', '--debug --quiet', '--config file.json', '-d --config file.json -q'])(
+    'completes after "%s" if there are several global parameters',
+    async (globalArgs: string) => {
+      expect(await getCompletionsAsync(`tool ${globalArgs} b`, defineSeveral)).toEqual(['build']);
+      expect(await getCompletionsAsync(`tool ${globalArgs} build --v`, defineSeveral)).toEqual(['--verbose']);
+    }
+  );
+
+  it('completes the values of a choice list parameter', async () => {
+    expect(await getCompletionsAsync('tool build --target ', defineSeveral)).toEqual(['node', 'web']);
+    expect(await getCompletionsAsync('tool build --target w', defineSeveral)).toEqual(['web']);
+  });
+});
+
 describe(TabCompleteAction.prototype.tokenizeCommandLine.name, () => {
   it(`tokenizes "rush change -"`, () => {
     const commandLine: string = 'rush change -';

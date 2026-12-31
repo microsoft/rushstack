@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/ts-command-line",
+      "comment": "Fix tab completion for tools that define zero or several global parameters, such as after `rush --debug`, and complete the values of choice list parameters.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/ts-command-line",
+  "email": "84283700+Chetansahney@users.noreply.github.com"
+}
