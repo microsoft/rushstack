@@ -2,6 +2,21 @@
   "name": "@rushstack/operation-graph",
   "entries": [
     {
+      "version": "0.7.12",
+      "tag": "@rushstack/operation-graph_v0.7.12",
+      "date": "Thu, 31 Dec 2026 01:20:09 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.14`"
+          }
+        ]
+      }
+    },
+    {
       "version": "0.7.11",
       "tag": "@rushstack/operation-graph_v0.7.11",
       "date": "Wed, 30 Dec 2026 00:16:38 GMT",

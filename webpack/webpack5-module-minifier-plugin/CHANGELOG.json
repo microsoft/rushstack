@@ -2,6 +2,27 @@
   "name": "@rushstack/webpack5-module-minifier-plugin",
   "entries": [
     {
+      "version": "5.9.9",
+      "tag": "@rushstack/webpack5-module-minifier-plugin_v5.9.9",
+      "date": "Thu, 31 Dec 2026 01:20:09 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@rushstack/worker-pool\" to `0.7.38`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.5`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/module-minifier\" to `0.9.41`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/module-minifier\" from `*` to `0.9.41`"
+          }
+        ]
+      }
+    },
+    {
       "version": "5.9.8",
       "tag": "@rushstack/webpack5-module-minifier-plugin_v5.9.8",
       "date": "Wed, 30 Dec 2026 00:16:39 GMT",

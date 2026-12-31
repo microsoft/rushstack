@@ -1,6 +1,11 @@
 # Change Log - @rushstack/heft
 
-This log was last generated on Wed, 30 Dec 2026 00:16:38 GMT and should not be manually modified.
+This log was last generated on Thu, 31 Dec 2026 01:20:08 GMT and should not be manually modified.
+
+## 1.4.5
+Thu, 31 Dec 2026 01:20:08 GMT
+
+_Version update only_
 
 ## 1.4.4
 Wed, 30 Dec 2026 00:16:38 GMT

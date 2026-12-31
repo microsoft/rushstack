@@ -1,6 +1,11 @@
 # Change Log - @rushstack/playwright-browser-tunnel
 
-This log was last generated on Wed, 30 Dec 2026 00:16:39 GMT and should not be manually modified.
+This log was last generated on Thu, 31 Dec 2026 01:20:09 GMT and should not be manually modified.
+
+## 0.3.42
+Thu, 31 Dec 2026 01:20:09 GMT
+
+_Version update only_
 
 ## 0.3.41
 Wed, 30 Dec 2026 00:16:39 GMT

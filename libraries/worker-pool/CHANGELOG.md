@@ -1,6 +1,11 @@
 # Change Log - @rushstack/worker-pool
 
-This log was last generated on Wed, 30 Dec 2026 00:16:39 GMT and should not be manually modified.
+This log was last generated on Thu, 31 Dec 2026 01:20:09 GMT and should not be manually modified.
+
+## 0.7.38
+Thu, 31 Dec 2026 01:20:09 GMT
+
+_Version update only_
 
 ## 0.7.37
 Wed, 30 Dec 2026 00:16:39 GMT

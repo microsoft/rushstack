@@ -1,6 +1,15 @@
 # Change Log - @rushstack/node-core-library
 
-This log was last generated on Wed, 30 Dec 2026 00:16:38 GMT and should not be manually modified.
+This log was last generated on Thu, 31 Dec 2026 01:20:08 GMT and should not be manually modified.
+
+## 5.26.2
+Thu, 31 Dec 2026 01:20:08 GMT
+
+### Patches
+
+- Fix `Objects.areDeepEqual` returning different results for an array and an array-like object when the arguments are reversed.
+- Fix an issue where `Text.readLinesFromIterable()` and `Text.readLinesFromIterableAsync()` replaced a multi-byte character with "\uFFFD" when its bytes were split between two `Buffer` chunks.
+- Fix an issue where `Async.forEachAsync` and `Async.mapAsync` could return before operations with a weight of 0 had finished, and ignored their errors.
 
 ## 5.26.1
 Wed, 30 Dec 2026 00:16:38 GMT

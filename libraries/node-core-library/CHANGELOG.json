@@ -2,6 +2,24 @@
   "name": "@rushstack/node-core-library",
   "entries": [
     {
+      "version": "5.26.2",
+      "tag": "@rushstack/node-core-library_v5.26.2",
+      "date": "Thu, 31 Dec 2026 01:20:08 GMT",
+      "comments": {
+        "patch": [
+          {
+            "comment": "Fix `Objects.areDeepEqual` returning different results for an array and an array-like object when the arguments are reversed."
+          },
+          {
+            "comment": "Fix an issue where `Text.readLinesFromIterable()` and `Text.readLinesFromIterableAsync()` replaced a multi-byte character with \"\\uFFFD\" when its bytes were split between two `Buffer` chunks."
+          },
+          {
+            "comment": "Fix an issue where `Async.forEachAsync` and `Async.mapAsync` could return before operations with a weight of 0 had finished, and ignored their errors."
+          }
+        ]
+      }
+    },
+    {
       "version": "5.26.1",
       "tag": "@rushstack/node-core-library_v5.26.1",
       "date": "Wed, 30 Dec 2026 00:16:38 GMT",

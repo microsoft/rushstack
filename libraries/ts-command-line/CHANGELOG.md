@@ -1,6 +1,11 @@
 # Change Log - @rushstack/ts-command-line
 
-This log was last generated on Wed, 30 Dec 2026 00:16:38 GMT and should not be manually modified.
+This log was last generated on Thu, 31 Dec 2026 01:20:09 GMT and should not be manually modified.
+
+## 5.3.24
+Thu, 31 Dec 2026 01:20:09 GMT
+
+_Version update only_
 
 ## 5.3.23
 Wed, 30 Dec 2026 00:16:38 GMT

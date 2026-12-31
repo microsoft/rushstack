@@ -2,6 +2,30 @@
   "name": "@microsoft/api-documenter",
   "entries": [
     {
+      "version": "7.30.26",
+      "tag": "@microsoft/api-documenter_v7.30.26",
+      "date": "Thu, 31 Dec 2026 01:20:08 GMT",
+      "comments": {
+        "dependency": [
+          {
+            "comment": "Updating dependency \"@microsoft/api-extractor-model\" to `7.33.22`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/node-core-library\" to `5.26.2`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/terminal\" to `0.24.14`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/ts-command-line\" to `5.3.24`"
+          },
+          {
+            "comment": "Updating dependency \"@rushstack/heft\" to `1.4.5`"
+          }
+        ]
+      }
+    },
+    {
       "version": "7.30.25",
       "tag": "@microsoft/api-documenter_v7.30.25",
       "date": "Wed, 30 Dec 2026 00:16:39 GMT",
