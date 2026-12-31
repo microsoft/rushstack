@@ -112,6 +112,7 @@ export abstract class BaseInstallManager {
   protected readonly rushGlobalFolder: RushGlobalFolder;
   protected readonly installRecycler: AsyncRecycler;
   protected readonly options: IInstallManagerOptions;
+  protected pnpmConfigDependenciesHash: string | undefined;
   // Mapping of subspaceName -> LastInstallFlag
   protected readonly subspaceInstallFlags: Map<string, LastInstallFlag>;
 
@@ -238,10 +239,11 @@ export abstract class BaseInstallManager {
         selectedProjectNames
       });
     }
-    const optionsToIgnore: (keyof ILastInstallFlagJson)[] | undefined = !this.rushConfiguration
-      .experimentsConfiguration.configuration.cleanInstallAfterNpmrcChanges
-      ? ['npmrcHash'] // If the "cleanInstallAfterNpmrcChanges" experiment is disabled, ignore the npmrcHash
-      : undefined;
+    // A changed hook graph requires PNPM to run, not a clean install. WorkspaceInstallManager checks it.
+    const optionsToIgnore: (keyof ILastInstallFlagJson)[] = ['pnpmConfigDependenciesHash'];
+    if (!this.rushConfiguration.experimentsConfiguration.configuration.cleanInstallAfterNpmrcChanges) {
+      optionsToIgnore.push('npmrcHash');
+    }
     const cleanInstall: boolean = !(await commonTempInstallFlag.checkValidAndReportStoreIssuesAsync({
       rushVerb: allowShrinkwrapUpdates ? 'update' : 'install',
       statePropertiesToIgnore: optionsToIgnore
@@ -357,7 +359,7 @@ export abstract class BaseInstallManager {
 
       // Always update the state file if running "rush update"
       if (this.options.allowShrinkwrapUpdates) {
-        if (subspace.getRepoState().refreshState(this.rushConfiguration, subspace, variant)) {
+        if (await subspace.getRepoState().refreshStateAsync(this.rushConfiguration, subspace, variant)) {
           // eslint-disable-next-line no-console
           console.log(
             Colorize.yellow(
@@ -379,6 +381,11 @@ export abstract class BaseInstallManager {
     await this.postInstallAsync(subspace);
 
     if (shouldCreateInstallFlag) {
+      if (this.pnpmConfigDependenciesHash) {
+        commonTempInstallFlag.mergeFromObject({
+          pnpmConfigDependenciesHash: this.pnpmConfigDependenciesHash
+        });
+      }
       await commonTempInstallFlag.createAsync();
     }
 
@@ -636,7 +643,7 @@ export abstract class BaseInstallManager {
     if (!this.options.fullUpgrade) {
       const shrinkwrapFilePath: string = subspace.getCommittedShrinkwrapFilePath(variant);
       try {
-        shrinkwrapFile = ShrinkwrapFileFactory.getShrinkwrapFile({
+        shrinkwrapFile = await ShrinkwrapFileFactory.getShrinkwrapFileAsync({
           packageManager: this.rushConfiguration.packageManager,
           shrinkwrapFilePath,
           subspaceHasNoProjects: subspace.getProjects().length === 0
@@ -1400,7 +1407,7 @@ ${gitLfsHookHandling}
   ): Promise<boolean> {
     const { allowShrinkwrapUpdates } = this.options;
     if (allowShrinkwrapUpdates && !shrinkwrapIsUpToDate) {
-      this.#saveTempShrinkwrap(subspace, variant);
+      await this.#saveTempShrinkwrapAsync(subspace, variant);
     } else if (
       isPnpmLockfileDeterministic(this.rushConfiguration) &&
       (await this.#isTempShrinkwrapModifiedAsync(subspace, variant))
@@ -1417,7 +1424,7 @@ ${gitLfsHookHandling}
               'package.json file changed. The changes will be saved and must be committed to source control.'
           )
         );
-        this.#saveTempShrinkwrap(subspace, variant);
+        await this.#saveTempShrinkwrapAsync(subspace, variant);
       } else {
         this._terminal.writeWarningLine(
           `PNPM ${packageManagerToolVersion} changed the ${shrinkwrapFilePhrase} during installation, ` +
@@ -1433,15 +1440,17 @@ ${gitLfsHookHandling}
   /**
    * Copies (or deletes) common/temp/pnpm-lock.yaml --> common/config/rush/pnpm-lock.yaml
    */
-  #saveTempShrinkwrap(subspace: Subspace, variant: string | undefined): void {
+  async #saveTempShrinkwrapAsync(subspace: Subspace, variant: string | undefined): Promise<void> {
     const shrinkwrapFilePath: string = subspace.getCommittedShrinkwrapFilePath(variant);
     const tempShrinkwrapFilePath: string = subspace.getTempShrinkwrapFilename();
     const subspaceHasNoProjects: boolean = subspace.getProjects().length === 0;
-    const shrinkwrapFile: BaseShrinkwrapFile | undefined = ShrinkwrapFileFactory.getShrinkwrapFile({
-      packageManager: this.rushConfiguration.packageManager,
-      shrinkwrapFilePath: tempShrinkwrapFilePath,
-      subspaceHasNoProjects
-    });
+    const shrinkwrapFile: BaseShrinkwrapFile | undefined = await ShrinkwrapFileFactory.getShrinkwrapFileAsync(
+      {
+        packageManager: this.rushConfiguration.packageManager,
+        shrinkwrapFilePath: tempShrinkwrapFilePath,
+        subspaceHasNoProjects
+      }
+    );
     if (
       !shrinkwrapFile &&
       !subspaceHasNoProjects &&
@@ -1492,11 +1501,10 @@ ${gitLfsHookHandling}
 
     // A filter can prune unrelated projects, but configuration dependencies apply to every project.
     const options: ILoadFromStringOptions = { subspaceHasNoProjects: subspace.getProjects().length === 0 };
-    const installed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(tempShrinkwrapContent, options);
-    const committed: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
-      committedShrinkwrapContent,
-      options
-    );
+    const [installed, committed] = await Promise.all([
+      PnpmShrinkwrapFile.loadFromStringAsync(tempShrinkwrapContent, options),
+      PnpmShrinkwrapFile.loadFromStringAsync(committedShrinkwrapContent, options)
+    ]);
     if (
       !installed.isWorkspaceCompatible ||
       !committed.isWorkspaceCompatible ||

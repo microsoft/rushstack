@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Make `RepoStateFile.refreshState()` asynchronous and rename it to `RepoStateFile.refreshStateAsync()`. Callers must now await its result.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

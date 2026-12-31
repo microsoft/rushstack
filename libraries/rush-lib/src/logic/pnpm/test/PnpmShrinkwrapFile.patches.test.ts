@@ -8,8 +8,8 @@ import { PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 
 describe(PnpmShrinkwrapFile.name, () => {
   describe('hasOutdatedPatches', () => {
-    it('cannot check patches that PNPM may take from included settings or hooks', () => {
-      const lockfile: PnpmShrinkwrapFile = PnpmShrinkwrapFile.loadFromString(
+    it('cannot check patches that PNPM may take from included settings or hooks', async () => {
+      const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
         "lockfileVersion: '9.0'\nimporters:\n  .: {}\npatchedDependencies:\n  a@1.0.0: abc\n",
         { subspaceHasNoProjects: true }
       );

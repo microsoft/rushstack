@@ -102,7 +102,7 @@ import {
   type IUnsavedDecisions,
   getStringArray,
   getNeverBuiltDependenciesConflictMessage,
-  getUnsavedDecisionsError,
+  getUnsavedDecisionsErrorAsync,
   getRestoredDecisionsWarning,
   getUnrestoredDecisionsWarning,
   getNewBuildDecisions,
@@ -118,7 +118,7 @@ import {
   checkSavedApprovalEnvironmentAsync,
   checkCanApproveBuildsAsync,
   EMPTY_BUILD_POLICY_SNAPSHOT,
-  getRuntimeSettingsAdvice,
+  getRuntimeSettingsAdviceAsync,
   readUnsavedDecisionsAsync
 } from './RushPnpmApproveBuildsUtilities';
 
@@ -862,7 +862,8 @@ export class RushPnpmCommandLineParser {
           this.#approveBuildsBaseline,
           this.#subspace,
           this.#rushConfiguration,
-          this.#terminal
+          this.#terminal,
+          this.#approvalIgnoreScripts
         );
       }
     } finally {
@@ -1100,11 +1101,6 @@ export class RushPnpmCommandLineParser {
             'before PNPM could start'
           );
           const semver: typeof import('semver') = await import('semver');
-          /**
-           * The "approve-builds" command was introduced in PNPM version 10.1.0
-           * to approve packages for running build scripts when onlyBuiltDependencies is used.
-           * In PNPM 11.0.0, it was updated to use allowBuilds in pnpm-workspace.yaml.
-           */
           if (semver.lt(this.#rushConfiguration.packageManagerToolVersion, '10.1.0')) {
             this.#terminal.writeErrorLine(
               PrintUtilities.wrapWords(
@@ -1247,9 +1243,9 @@ export class RushPnpmCommandLineParser {
         pnpmEnvironmentMap.set(npmName, value);
       }
     }
-    // PNPM 11.0.0-5 enumerates only lowercase names. Its frozen rebuild needs the same store and peer settings.
+    // PNPM 11.0.0-5 enumerates only lowercase names.
     if (isPnpm11OrNewer && (await import('semver')).lt(version, '11.0.6')) {
-      for (const setting of ['AUTO_INSTALL_PEERS', 'STORE_DIR', 'CACHE_DIR', 'STATE_DIR']) {
+      for (const setting of ['AUTO_INSTALL_PEERS', 'STORE_DIR', 'CACHE_DIR', 'STATE_DIR', 'IGNORE_SCRIPTS']) {
         const key: string = `PNPM_CONFIG_${setting}`;
         const value: string | undefined = pnpmEnvironmentMap.get(key);
         if (value !== undefined) {
@@ -1744,13 +1740,23 @@ export class RushPnpmCommandLineParser {
       changed = await this.#persistBuildDecisionsAsync(pnpmOptions, settings, decisions, context);
     } catch (e) {
       const error: Error = e as Error;
-      throw getUnsavedDecisionsError(error, decisions, snapshot, settings, context, this.#terminal, semver);
+      throw await getUnsavedDecisionsErrorAsync(
+        error,
+        decisions,
+        snapshot,
+        settings,
+        context,
+        this.#terminal,
+        semver,
+        this.#approvalIgnoreScripts
+      );
     }
 
-    const extensionAdvice: string | undefined = getRuntimeSettingsAdvice(
+    const extensionAdvice: string | undefined = await getRuntimeSettingsAdviceAsync(
       snapshot,
-      this.#subspace,
-      this.#terminal
+      context,
+      this.#terminal,
+      this.#approvalIgnoreScripts
     );
     if (extensionAdvice) {
       // The saved decisions retire the rollback, which keeps PNPM's files for the user to compare.

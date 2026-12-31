@@ -35,8 +35,8 @@ describe(PnpmDirectLinks.name, () => {
     });
   }
 
-  function wanted(importer: object): PnpmShrinkwrapFile {
-    return PnpmShrinkwrapFile.loadFromString(lock(importer), { subspaceHasNoProjects: false });
+  async function wanted(importer: object): Promise<PnpmShrinkwrapFile> {
+    return await PnpmShrinkwrapFile.loadFromStringAsync(lock(importer), { subspaceHasNoProjects: false });
   }
 
   function link(name: string, target: string = library): void {
@@ -89,7 +89,7 @@ describe(PnpmDirectLinks.name, () => {
     await FileSystem.deleteFolderAsync(store);
     const retry: PnpmDirectLinks = new PnpmDirectLinks(workspace);
     await retry.capturePreviousInstallAsync(projects);
-    await retry.reconcileAsync(root, [app], wanted({ devDependencies: { keep: workspaceRef } }));
+    await retry.reconcileAsync(root, [app], await wanted({ devDependencies: { keep: workspaceRef } }));
     expect(isLinked('@scope/dev')).toBe(false);
     expect(isLinked('alias')).toBe(false);
     expect(isLinked('keep')).toBe(true);
@@ -146,11 +146,11 @@ describe(PnpmDirectLinks.name, () => {
       },
       manifest
     );
-    await links.reconcileAsync(root, [library], wanted({}));
+    await links.reconcileAsync(root, [library], await wanted({}));
     expect(isLinked('@scope/dev')).toBe(true);
     const retry: PnpmDirectLinks = new PnpmDirectLinks(workspace);
     await retry.capturePreviousInstallAsync(projects);
-    await retry.reconcileAsync(root, [app], wanted({}));
+    await retry.reconcileAsync(root, [app], await wanted({}));
     for (const name of ['@scope/dev', 'alias', 'file', 'fresh', 'frozen']) {
       expect(isLinked(name)).toBe(false);
     }
@@ -159,7 +159,7 @@ describe(PnpmDirectLinks.name, () => {
 
   it('uses the previous PNPM 9 length and base32 hash, not a stale PNPM 12 receipt', async () => {
     const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
-    await links.reconcileAsync(root, [app], wanted({}));
+    await links.reconcileAsync(root, [app], await wanted({}));
     JsonFile.save(
       {
         packageManager: 'pnpm@9.15.9',
@@ -179,7 +179,7 @@ describe(PnpmDirectLinks.name, () => {
       packageManagerVersion: '9.15.9'
     }).createAsync();
     await links.capturePreviousInstallAsync(projects);
-    await links.reconcileAsync(root, [app], wanted({}));
+    await links.reconcileAsync(root, [app], await wanted({}));
     expect(isLinked('SomePackage')).toBe(false);
   });
 
@@ -190,7 +190,7 @@ describe(PnpmDirectLinks.name, () => {
     await links.reconcileAsync(
       root,
       [app],
-      wanted({
+      await wanted({
         devDependencies: { dev: workspaceRef },
         dependencies: { foo: { specifier: '1', version: '1.0.0' } }
       })
@@ -215,7 +215,7 @@ describe(PnpmDirectLinks.name, () => {
     // A failed attempt clears last-install.flag before the package manager runs.
     await flag.clearAsync();
     await links.capturePreviousInstallAsync(projects);
-    await links.reconcileAsync(root, [app], wanted({}));
+    await links.reconcileAsync(root, [app], await wanted({}));
     expect(isLinked('foo')).toBe(false);
     expect(isLinked('dev')).toBe(false);
   });
@@ -243,11 +243,11 @@ describe(PnpmDirectLinks.name, () => {
     await links.reconcileAsync(
       root,
       [app],
-      wanted({ dependencies: { foo: { specifier: '2', version: '2.0.0' } } })
+      await wanted({ dependencies: { foo: { specifier: '2', version: '2.0.0' } } })
     );
-    await links.reconcileAsync(root, [library], wanted({}));
+    await links.reconcileAsync(root, [library], await wanted({}));
     await links.capturePreviousInstallAsync(projects);
-    await links.reconcileAsync(root, [app], wanted({}));
+    await links.reconcileAsync(root, [app], await wanted({}));
     expect(isLinked('foo')).toBe(false);
     expect(isLinked('manual')).toBe(true);
   });
@@ -276,12 +276,12 @@ describe(PnpmDirectLinks.name, () => {
     FileSystem.writeFile(path.join(bin, 'manual'), 'node ../lib/index.js');
 
     const first: PnpmDirectLinks = new PnpmDirectLinks(workspace);
-    await first.reconcileAsync(root, [app], wanted({ dependencies: { lib: workspaceRef } }));
+    await first.reconcileAsync(root, [app], await wanted({ dependencies: { lib: workspaceRef } }));
     const filtered: PnpmDirectLinks = new PnpmDirectLinks(workspace);
-    await filtered.reconcileAsync(root, [library], wanted({}));
+    await filtered.reconcileAsync(root, [library], await wanted({}));
     expect(isLinked('lib')).toBe(true);
     const full: PnpmDirectLinks = new PnpmDirectLinks(workspace);
-    await full.reconcileAsync(root, [app, library], wanted({}));
+    await full.reconcileAsync(root, [app, library], await wanted({}));
     expect(isLinked('lib')).toBe(false);
     expect(FileSystem.readFolderItemNames(bin).sort()).toEqual(['custom', 'manual', 'other']);
   });
@@ -289,13 +289,13 @@ describe(PnpmDirectLinks.name, () => {
   it('removes a differently cased obsolete link only if it is a separate file system entry', async () => {
     link('OldTool');
     const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
-    await links.reconcileAsync(root, [app], wanted({ dependencies: { OldTool: workspaceRef } }));
+    await links.reconcileAsync(root, [app], await wanted({ dependencies: { OldTool: workspaceRef } }));
     // PNPM creates a second link on a case-sensitive file system and reuses the first one otherwise.
     const caseSensitive: boolean = !FileSystem.exists(path.join(modules, 'oldtool'));
     if (caseSensitive) {
       link('oldtool');
     }
-    await links.reconcileAsync(root, [app], wanted({ dependencies: { oldtool: workspaceRef } }));
+    await links.reconcileAsync(root, [app], await wanted({ dependencies: { oldtool: workspaceRef } }));
     expect(fs.readdirSync(modules)).toEqual([caseSensitive ? 'oldtool' : 'OldTool']);
     expect(isLinked('oldtool')).toBe(true);
   });
@@ -306,8 +306,37 @@ describe(PnpmDirectLinks.name, () => {
     await new LastInstallFlag(workspace).clearAsync();
     const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
     await links.capturePreviousInstallAsync(projects);
-    await links.reconcileAsync(root, [app], wanted({}));
+    await links.reconcileAsync(root, [app], await wanted({}));
     expect(isLinked('unknown')).toBe(true);
+  });
+
+  it('remembers only materialized, selected hook links and leaves later replacements alone', async () => {
+    const manual: string = path.join(root, 'manual');
+    link('@scope/one');
+    link('two');
+    link('replaced');
+    link('wrong', manual);
+    link('unselected');
+    const first: PnpmDirectLinks = new PnpmDirectLinks(workspace);
+    for (const name of ['@scope/one', 'two', 'replaced', 'wrong', 'missing']) {
+      first.recordRejectedLink(app, name, library);
+    }
+    first.recordRejectedLink(app, 'two', manual);
+    await first.reconcileAsync(root, [app], await wanted({}));
+    const filtered: PnpmDirectLinks = new PnpmDirectLinks(workspace);
+    filtered.recordRejectedLink(app, 'unselected', library);
+    await filtered.reconcileAsync(root, [library], await wanted({}));
+    FileSystem.deleteFile(path.join(modules, 'replaced'));
+    link('replaced', manual);
+    link('missing');
+
+    await new PnpmDirectLinks(workspace).reconcileAsync(root, [app], await wanted({}));
+    expect(isLinked('@scope/one')).toBe(false);
+    expect(isLinked('two')).toBe(false);
+    expect(isLinked('replaced')).toBe(true);
+    expect(isLinked('wrong')).toBe(true);
+    expect(isLinked('missing')).toBe(true);
+    expect(isLinked('unselected')).toBe(true);
   });
 
   it('recognizes native PNPM 12 file links with non-ASCII capitals or hashed literal parentheses', async () => {
@@ -320,7 +349,7 @@ describe(PnpmDirectLinks.name, () => {
     await first.reconcileAsync(
       root,
       [app],
-      wanted({
+      await wanted({
         dependencies: {
           unicode: {
             specifier: 'file:../\u00c9t\u00e9.tgz',
@@ -330,7 +359,7 @@ describe(PnpmDirectLinks.name, () => {
         }
       })
     );
-    await first.reconcileAsync(root, [app], wanted({}));
+    await first.reconcileAsync(root, [app], await wanted({}));
     expect(isLinked('unicode')).toBe(false);
     expect(isLinked('literal')).toBe(false);
   });
@@ -355,7 +384,7 @@ describe(PnpmDirectLinks.name, () => {
     link('other');
     const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
     await links.capturePreviousInstallAsync(projects);
-    await links.reconcileAsync(root, [app], wanted({}));
+    await links.reconcileAsync(root, [app], await wanted({}));
     expect(await links.hasReceiptAsync()).toBe(false);
 
     // Rush's marker identifies a global virtual store that PNPM 12 moved with virtualStoreDir.
@@ -375,7 +404,7 @@ describe(PnpmDirectLinks.name, () => {
       pnpmGlobalVirtualStore: true
     }).createAsync();
     await links.capturePreviousInstallAsync(projects);
-    await links.reconcileAsync(root, [app], wanted({}));
+    await links.reconcileAsync(root, [app], await wanted({}));
     expect(isLinked('other')).toBe(true);
   });
 
@@ -407,7 +436,7 @@ describe(PnpmDirectLinks.name, () => {
   it('does not prune links while the installation uses the global virtual store', async () => {
     link('lib');
     const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
-    await links.reconcileAsync(root, [app], wanted({ dependencies: { lib: workspaceRef } }));
+    await links.reconcileAsync(root, [app], await wanted({ dependencies: { lib: workspaceRef } }));
     const cas: string = path.join(root, 'cas');
     JsonFile.save(
       {
@@ -419,7 +448,7 @@ describe(PnpmDirectLinks.name, () => {
       },
       manifest
     );
-    await links.reconcileAsync(root, [app], wanted({}));
+    await links.reconcileAsync(root, [app], await wanted({}));
     expect(isLinked('lib')).toBe(true);
   });
 
@@ -451,7 +480,7 @@ describe(PnpmDirectLinks.name, () => {
     );
     const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
     await links.capturePreviousInstallAsync(projects);
-    await links.reconcileAsync(root, [app], wanted({}));
+    await links.reconcileAsync(root, [app], await wanted({}));
     expect(isLinked('removed')).toBe(false);
     expect(isLinked('manual')).toBe(true);
     expect(isLinked('replaced')).toBe(true);

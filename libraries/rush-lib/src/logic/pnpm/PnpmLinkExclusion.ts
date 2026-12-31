@@ -120,6 +120,9 @@ export interface IPnpmInstallSettings {
   /** Undefined if Rush cannot determine the setting. PNPM then verifies the recorded setting. */
   autoInstallPeers: boolean | undefined;
   ignorePnpmfile: boolean;
+  configDependencies: Settings | undefined;
+  /** False if a PNPM include can provide "configDependencies", which Rush does not read. */
+  configDependenciesKnown: boolean;
 }
 
 /**
@@ -169,16 +172,27 @@ export async function getPnpmInstallSettingsAsync(
       // BaseInstallManager passes "--config.auto-install-peers=false".
       autoInstallPeers = false;
     } else if (
-      typeof fromNpmrc === 'boolean' &&
+      (typeof fromNpmrc === 'boolean' || typeof fromNpmrc === 'string') &&
       !(
         semver.gte(version, '10.8.0') &&
         hasConfigHooks(rushConfiguration, workspace, npmrc, {}, workingDirectory, env)
       )
     ) {
-      autoInstallPeers = fromNpmrc;
+      // npm-conf parses boolean literals before interpolation, so even an interpolated "false" is truthy.
+      autoInstallPeers = !!fromNpmrc;
     }
   }
-  return { autoInstallPeers, ignorePnpmfile };
+  return {
+    autoInstallPeers,
+    ignorePnpmfile,
+    configDependencies: getConfigDependencies(workspace, version, env),
+    configDependenciesKnown:
+      semver.lt(version, '12.15.0') ||
+      !isMapping(workspace.include) ||
+      !Object.values(workspace.include).some(
+        (keys) => keys === '*' || (Array.isArray(keys) && keys.includes('configDependencies'))
+      )
+  };
 }
 
 function getPnpmEnvironment(
@@ -231,9 +245,13 @@ const booleanNpmrcSettings: ReadonlySet<string> = new Set([
   'dangerously-allow-all-builds'
 ]);
 
-export function getPnpmBooleanOverride(version: string, value: string | undefined): boolean | undefined {
-  // Rush normalizes both prefixes to uppercase. Earlier PNPM 11 enumerates only lowercase keys.
-  if (semver.lt(version, '11.0.6')) return undefined;
+export function getPnpmBooleanOverride(
+  version: string,
+  value: string | undefined,
+  lowercaseValue?: string
+): boolean | undefined {
+  // Earlier PNPM 11 enumerates only the settings that Rush explicitly forwards in lowercase.
+  if (semver.lt(version, '11.0.6')) value = semver.major(version) === 11 ? lowercaseValue : undefined;
   if (semver.major(version) >= 12) value = value?.trim();
   return value === 'true' ? true : value === 'false' ? false : undefined;
 }
@@ -257,7 +275,8 @@ export function getPnpmConfigEnvironment(
   }
   const normalized: NodeJS.ProcessEnv = {};
   for (const name of Object.keys(env).sort()) {
-    const key: string = /^p?npm_config_\/\//i.test(name) ? name : name.toUpperCase();
+    const key: string =
+      /^p?npm_config_\/\//i.test(name) || name === 'pnpm_config_ignore_scripts' ? name : name.toUpperCase();
     if (!Object.prototype.hasOwnProperty.call(normalized, key)) {
       normalized[key] = env[name];
     }
@@ -313,10 +332,7 @@ export function hasConfigHooks(
         isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key], base)
     );
 
-  const configDependencies: unknown =
-    semver.major(version) >= 12
-      ? workspace.configDependencies
-      : getYamlSetting(workspace, version, env, 'configDependencies', true);
+  const configDependencies: Settings | undefined = getConfigDependencies(workspace, version, env);
   return (
     // The legacy .npmrc view already includes the npm_config_* environment overrides.
     hasUserPnpmfile(npmrc, cwd) ||
@@ -326,7 +342,7 @@ export function hasConfigHooks(
       (name) => /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) && isUserPnpmfile(env[name], externalBase)
     ) ||
     (semver.gte(version, '10.13.0') &&
-      isMapping(configDependencies) &&
+      !!configDependencies &&
       Object.keys(configDependencies).some(
         (name) =>
           name.startsWith('pnpm-plugin-') ||
@@ -334,6 +350,18 @@ export function hasConfigHooks(
           name.includes('/pnpm-plugin-')
       ))
   );
+}
+
+function getConfigDependencies(
+  workspace: Settings,
+  version: string,
+  env: NodeJS.ProcessEnv
+): Settings | undefined {
+  const value: unknown =
+    semver.major(version) >= 12
+      ? workspace.configDependencies
+      : getYamlSetting(workspace, version, env, 'configDependencies', true);
+  return isMapping(value) && Object.keys(value).length ? value : undefined;
 }
 
 function getConfigDir(version: string, env: NodeJS.ProcessEnv, home: string): string {
@@ -498,7 +526,7 @@ export function getYamlSetting(
   if (typeof value === 'string' && semver.satisfies(version, '>=10.7.0 <12 || >=12.7.0')) {
     value = expandSetting(value, env, rust);
   }
-  if (!rust) {
+  if (!rust || name === 'lockfileDir' || name === 'modulesDir') {
     return value;
   }
   if (value == null || typeof value === 'boolean') {
@@ -510,12 +538,12 @@ export function getYamlSetting(
   return value === 'true';
 }
 
-async function readIncludedSettingAsync(
+export async function readIncludedSettingAsync(
   workspace: Settings,
   cwd: string,
   version: string,
   env: NodeJS.ProcessEnv,
-  name: typeof settingName | 'ignorePnpmfile'
+  name: typeof settingName | 'ignorePnpmfile' | 'ignoreScripts'
 ): Promise<IIncludedSetting> {
   const result: IIncludedSetting = { unknown: false, hooks: false };
   if (!workspace.include || semver.lt(version, '12.15.0')) {
