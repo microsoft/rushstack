@@ -28,6 +28,15 @@ export interface IIPCOperationRunnerOptions {
   name: string;
   initialCommand: string;
   incrementalCommand: string | undefined;
+  /**
+   * The package.json script that the initial command comes from, which is reported to the command as the
+   * `npm_lifecycle_event` environment variable. Leave it undefined if the command is not a package.json script.
+   */
+  initialLifecycleEvent?: string;
+  /**
+   * Like `initialLifecycleEvent`, for the incremental command.
+   */
+  incrementalLifecycleEvent?: string;
   commandForHash: string;
   ignoredParameterValues: ReadonlyArray<string>;
   /** Explicit daemon Node descriptors must negotiate IPC instead of succeeding as one-shot shell commands. */
@@ -70,6 +79,8 @@ export class IPCOperationRunner implements IOperationRunner {
   readonly #rushProject: RushConfigurationProject;
   readonly #initialCommand: string;
   readonly #incrementalCommand: string | undefined;
+  readonly #initialLifecycleEvent: string | undefined;
+  readonly #incrementalLifecycleEvent: string | undefined;
   readonly #commandForHash: string;
   readonly #ignoredParameterValues: ReadonlyArray<string>;
   readonly #spawn: IIPCOperationRunnerOptions['spawn'];
@@ -88,6 +99,8 @@ export class IPCOperationRunner implements IOperationRunner {
       project,
       initialCommand,
       incrementalCommand,
+      initialLifecycleEvent,
+      incrementalLifecycleEvent,
       commandForHash,
       ignoredParameterValues
     } = options;
@@ -97,6 +110,8 @@ export class IPCOperationRunner implements IOperationRunner {
     this.#rushProject = project;
     this.#initialCommand = initialCommand;
     this.#incrementalCommand = incrementalCommand;
+    this.#initialLifecycleEvent = initialLifecycleEvent;
+    this.#incrementalLifecycleEvent = incrementalLifecycleEvent;
     this.#commandForHash = commandForHash;
 
     this.#ignoredParameterValues = ignoredParameterValues;
@@ -120,8 +135,11 @@ export class IPCOperationRunner implements IOperationRunner {
       // A failed close may already have sent "exit". Never send new work to that retiring child.
       await this.closeAsync();
     }
-    const commandToRun: string =
-      lastState && this.#incrementalCommand ? this.#incrementalCommand : this.#initialCommand;
+    const useIncremental: boolean = !!(lastState && this.#incrementalCommand);
+    const commandToRun: string = useIncremental ? this.#incrementalCommand! : this.#initialCommand;
+    const lifecycleEvent: string | undefined = useIncremental
+      ? this.#incrementalLifecycleEvent
+      : this.#initialLifecycleEvent;
     const invalidate: (reason: string) => void = context.getInvalidateCallback();
     return await context.runWithTerminalAsync(
       async (terminal: ITerminal, terminalProvider: ITerminalProvider): Promise<OperationStatus> => {
@@ -148,6 +166,7 @@ export class IPCOperationRunner implements IOperationRunner {
             workingDirectory: projectFolder,
             initCwd: rushConfiguration.commonTempFolder,
             handleOutput: true,
+            lifecycleEvent,
             environmentPathOptions: {
               includeProjectBin: true
             },

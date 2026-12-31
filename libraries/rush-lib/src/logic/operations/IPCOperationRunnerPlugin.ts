@@ -61,6 +61,11 @@ export class IPCOperationRunnerPlugin implements IPhasedCommandPlugin {
           }
 
           initialScript ??= scripts[phaseName];
+          const initialLifecycleEvent: string | undefined = scripts[`${phaseName}:ipc`]
+            ? `${phaseName}:ipc`
+            : scripts[phaseName]
+              ? phaseName
+              : undefined;
 
           // This is the command that will be used to identify the cache entry for this operation, to allow
           // for this operation (or downstream operations) to be restored from the build cache.
@@ -80,6 +85,8 @@ export class IPCOperationRunnerPlugin implements IPhasedCommandPlugin {
             name: operationName,
             initialCommand,
             incrementalCommand,
+            initialLifecycleEvent,
+            incrementalLifecycleEvent: incrementalScript ? `${phaseName}:incremental:ipc` : undefined,
             commandForHash,
             ignoredParameterValues
           });

@@ -139,6 +139,7 @@ function spliceShards(existingOperations: Set<Operation>, context: ICreateOperat
         rushConfiguration,
         initialCommand: commandToRun,
         incrementalCommand: undefined,
+        initialLifecycleEvent: phase.shellCommand === undefined ? phase.name : undefined,
         customParameterValues,
         preformattedArguments: collatorArguments,
         ignoredParameterValues
@@ -206,6 +207,7 @@ function spliceShards(existingOperations: Set<Operation>, context: ICreateOperat
           project,
           initialCommand: baseCommand,
           incrementalCommand: undefined,
+          initialLifecycleEvent: shardOperationName,
           customParameterValues,
           preformattedArguments: shardArguments,
           displayName: shardDisplayName,

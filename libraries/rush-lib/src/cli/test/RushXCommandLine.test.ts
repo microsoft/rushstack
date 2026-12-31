@@ -5,6 +5,13 @@ jest.mock('../../logic/dotenv', () => ({
   initializeDotEnv: () => {}
 }));
 
+jest.mock('node:child_process', () => {
+  const actual: typeof import('node:child_process') = jest.requireActual('node:child_process');
+  return { ...actual, spawnSync: jest.fn(actual.spawnSync) };
+});
+
+import * as child_process from 'node:child_process';
+
 import { PackageJsonLookup } from '@rushstack/node-core-library';
 
 import { Utilities } from '../../utilities/Utilities';
@@ -110,6 +117,7 @@ describe(RushXCommandLine.name, () => {
         workingDirectory: 'apps/acme',
         initCwd: 'common/temp',
         handleOutput: false,
+        lifecycleEvent: 'build',
         environmentPathOptions: {
           includeProjectBin: true
         }
@@ -128,11 +136,26 @@ describe(RushXCommandLine.name, () => {
         workingDirectory: 'apps/acme',
         initCwd: 'common/temp',
         handleOutput: false,
+        lifecycleEvent: 'build',
         environmentPathOptions: {
           includeProjectBin: true
         }
       });
       expect(logMock!.mock.calls).toMatchSnapshot();
+    });
+
+    it('sets npm_lifecycle_event to the script name in the script environment', () => {
+      process.argv = ['node', 'startx.js', '--quiet', 'build'];
+      executeLifecycleCommandMock!.mockRestore();
+      const spawnSyncMock: jest.Mock = child_process.spawnSync as unknown as jest.Mock;
+      spawnSyncMock.mockReset().mockReturnValue({ status: 0 });
+      jest.replaceProperty(process, 'env', { ...process.env, ['npm_lifecycle_event']: 'parent-script' });
+
+      Rush.launchRushX('0.0.0', { isManaged: true });
+
+      expect(spawnSyncMock).toHaveBeenCalledTimes(1);
+      const spawnOptions: child_process.SpawnSyncOptions = spawnSyncMock.mock.calls[0].at(-1);
+      expect(spawnOptions.env!.npm_lifecycle_event ?? spawnOptions.env!.NPM_LIFECYCLE_EVENT).toBe('build');
     });
 
     it('fails if the package does not contain a matching script', () => {

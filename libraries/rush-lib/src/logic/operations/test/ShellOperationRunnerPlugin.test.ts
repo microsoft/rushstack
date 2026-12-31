@@ -365,13 +365,26 @@ describe(ShellOperationRunnerPlugin.name, () => {
   });
 
   it.each([
-    [false, ['node build.js', 'node build.js']],
-    [true, ['node build.js', 'node build.js --incremental']]
+    [false, undefined, ['node build.js', 'node build.js'], ['_phase:build', '_phase:build']],
+    [
+      true,
+      undefined,
+      ['node build.js', 'node build.js --incremental'],
+      ['_phase:build', '_phase:build:incremental']
+    ],
+    // A shellCommand is not a package.json script, so there is no event to report
+    [true, 'node custom.js', ['node custom.js', 'node custom.js'], [undefined, undefined]]
   ])(
-    'runs the :incremental script for a repeated operation only in watch mode (isWatch: %s)',
-    async (isWatch: boolean, expectedCommands: string[]) => {
+    'runs the :incremental script for a repeated operation only in watch mode (isWatch: %s, shellCommand: %s)',
+    async (
+      isWatch: boolean,
+      shellCommand: string | undefined,
+      expectedCommands: string[],
+      expectedLifecycleEvents: (string | undefined)[]
+    ) => {
       const phase: IPhase = {
         name: '_phase:build',
+        shellCommand,
         isSynthetic: false,
         missingScriptBehavior: 'error',
         allowWarningsOnSuccess: false,
@@ -397,10 +410,12 @@ describe(ShellOperationRunnerPlugin.name, () => {
       } as unknown as ICreateOperationsContext);
 
       const commands: string[] = [];
+      const lifecycleEvents: (string | undefined)[] = [];
       const executeSpy = jest
         .spyOn(Utilities, 'executeLifecycleCommandAsync')
-        .mockImplementation((command) => {
+        .mockImplementation((command, options) => {
           commands.push(command.trim());
+          lifecycleEvents.push(options.lifecycleEvent);
           const stdout: PassThrough = new PassThrough();
           const stderr: PassThrough = new PassThrough();
           const child: childProcess.ChildProcess = Object.assign(new EventEmitter(), {
@@ -437,6 +452,7 @@ describe(ShellOperationRunnerPlugin.name, () => {
         executeSpy.mockRestore();
       }
       expect(commands).toEqual(expectedCommands);
+      expect(lifecycleEvents).toEqual(expectedLifecycleEvents);
     }
   );
 

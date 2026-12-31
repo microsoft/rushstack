@@ -74,6 +74,11 @@ export class ShellOperationRunnerPlugin implements IPhasedCommandPlugin {
               commandForHash,
               initialCommand,
               incrementalCommand,
+              initialLifecycleEvent: shellCommand === undefined ? phaseName : undefined,
+              incrementalLifecycleEvent:
+                shellCommand === undefined && incrementalCommand !== undefined
+                  ? `${phaseName}:incremental`
+                  : undefined,
               incrementalCommandRequiresGuard: !isWatch,
               customParameterValues,
               ignoredParameterValues,
@@ -96,6 +101,14 @@ export function initializeShellOperationRunner(options: {
   initialCommand: string | undefined;
   incrementalCommand: string | undefined;
   /**
+   * See `IShellOperationRunnerOptions.initialLifecycleEvent`.
+   */
+  initialLifecycleEvent?: string;
+  /**
+   * See `IShellOperationRunnerOptions.incrementalLifecycleEvent`.
+   */
+  incrementalLifecycleEvent?: string;
+  /**
    * See `IShellOperationRunnerOptions.incrementalCommandRequiresGuard`. Defaults to false.
    */
   incrementalCommandRequiresGuard?: boolean;
@@ -117,6 +130,8 @@ export function initializeShellOperationRunner(options: {
     initialCommand: rawInitialCommand,
     incrementalCommand: rawIncrementalCommand,
     incrementalCommandRequiresGuard = false,
+    initialLifecycleEvent,
+    incrementalLifecycleEvent,
     displayName,
     ignoredParameterValues
   } = options;
@@ -149,6 +164,8 @@ export function initializeShellOperationRunner(options: {
     return new ShellOperationRunner({
       initialCommand,
       incrementalCommand,
+      initialLifecycleEvent,
+      incrementalLifecycleEvent,
       incrementalCommandRequiresGuard,
       commandForHash,
       displayName,
