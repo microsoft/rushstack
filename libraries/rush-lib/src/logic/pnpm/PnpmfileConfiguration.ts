@@ -18,7 +18,11 @@ import {
   pnpmfileTransformWorkerFilename,
   scriptsFolderPath
 } from '../../utilities/PathConstants';
-import type { IPnpmfileTransformInput, PnpmfileTransformOutput } from './PnpmfileTransformWorker';
+import type {
+  IPnpmfileTransformInput,
+  IPnpmfileTransformResult,
+  PnpmfileTransformOutput
+} from './PnpmfileTransformWorker';
 import type { IPnpmfileContext, IPnpmfileShimSettings } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 
@@ -116,7 +120,7 @@ export class PnpmfileConfiguration {
     packages: IPackageJson[],
     globalPnpmfilePath: string | undefined,
     hookProcess?: IPnpmHookProcessOptions
-  ): Promise<IPackageJson[]> {
+  ): Promise<IPnpmfileTransformResult> {
     const input: IPnpmfileTransformInput = {
       packages,
       globalPnpmfilePath,
@@ -146,7 +150,7 @@ export class PnpmfileConfiguration {
         }
         throw error;
       }
-      return output.packages;
+      return output;
     } finally {
       child.kill();
     }

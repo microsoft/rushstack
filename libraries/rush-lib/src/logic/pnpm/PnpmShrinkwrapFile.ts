@@ -567,11 +567,17 @@ export async function createPnpmProjectTransformerAsync(
     (globalPnpmfilePath || (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))))
   ) {
     const projects: readonly RushConfigurationProject[] = subspace.getProjects();
-    const transformed: IPackageJson[] = await pnpmfile.transformInWorkerAsync(
+    const { packages: transformed, updateConfig } = await pnpmfile.transformInWorkerAsync(
       projects.map((project) => project.packageJsonEditor.saveToObject()),
       globalPnpmfilePath,
       hookProcess
     );
+    if (updateConfig) {
+      // PNPM runs this hook after Rush checks its settings, so it could change how PNPM writes the lockfile.
+      throw new Error(
+        `The global pnpmfile "${globalPnpmfilePath}" defines an "updateConfig" hook, which Rush does not support.`
+      );
+    }
     const byProject: Map<RushConfigurationProject, IPackageJson> = new Map(
       projects.map((project, index) => [project, transformed[index]])
     );

@@ -207,7 +207,10 @@ dependencies, in the subspace's temporary folder with PNPM's environment, includ
 `pnpm-config.json`. If a required import is
 missing or the installed configuration doesn't match the requested resolution, run `rush install` before
 `rush install --check-only`. A missing configuration package that the pnpmfile doesn't import does not prevent
-a lockfile check, and `rush install` still runs PNPM to restore it, even without a pnpmfile.
+a lockfile check, and `rush install` still runs PNPM to restore it, even without a pnpmfile. Rush rejects a
+global pnpmfile with an `updateConfig` hook, which could change PNPM's settings after Rush checks them. If Rush can
+only load it after PNPM installs its configuration dependencies, Rush rejects the installation before it marks the
+installation as successful or saves the lockfile.
 
 PNPM 11 and later can record the configuration dependencies in a separate document at the start of the lockfile.
 PNPM 11 adds this document to an existing lockfile when it installs new configuration dependencies, and

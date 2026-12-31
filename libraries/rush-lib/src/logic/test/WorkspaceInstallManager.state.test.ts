@@ -1319,6 +1319,40 @@ describe('WorkspaceInstallManager install state', () => {
       );
     });
 
+    it.each(['install', 'update'])(
+      'rejects an updateConfig hook found after PNPM installs the configuration dependencies: %s',
+      async (command) => {
+        const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
+        const update: boolean = command === 'update';
+        const committed: string = getShrinkwrapText('catalog:');
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          await installConfigDependencyAsync();
+          // PNPM may write the lockfile with settings that an "updateConfig" hook changed.
+          await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), `${committed}\n`);
+        });
+        const transform: typeof PnpmfileConfiguration.prototype.transformInWorkerAsync =
+          PnpmfileConfiguration.prototype.transformInWorkerAsync;
+        // Only the hooks that load after PNPM installs their dependency reveal the hook.
+        jest
+          .spyOn(PnpmfileConfiguration.prototype, 'transformInWorkerAsync')
+          .mockImplementation(async function (
+            this: PnpmfileConfiguration,
+            ...args: Parameters<typeof transform>
+          ) {
+            return { ...(await transform.apply(this, args)), updateConfig: true };
+          });
+        await expect(
+          createInstallManager(config, subspace, undefined, {
+            allowShrinkwrapUpdates: update,
+            fullUpgrade: update
+          }).doInstallAsync()
+        ).rejects.toThrow('defines an "updateConfig" hook');
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
+        expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(committed);
+      }
+    );
+
     it('rechecks project links if a configuration dependency disappears after a successful install', async () => {
       const { config, subspace, configDependencyFolder, installConfigDependencyAsync } =
         await prepareConfigHookAsync('12.24.0');

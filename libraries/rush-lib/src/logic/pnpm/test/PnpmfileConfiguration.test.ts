@@ -66,6 +66,25 @@ describe(PnpmfileConfiguration.name, () => {
     expect((await result).dependencies).toEqual({ ms: '2.1.2' });
   });
 
+  it.each([
+    ['hooks', 'module.exports = { hooks: { updateConfig: (c) => c } };', true],
+    ['default export hooks', 'module.exports = { default: { hooks: { updateConfig: (c) => c } } };', true],
+    ['readPackage only', 'module.exports = { hooks: { readPackage: (p) => p } };', false]
+  ])('reports whether the global pnpmfile defines updateConfig (%s)', async (kind, source, expected) => {
+    const globalPnpmfilePath: string = `${__dirname}/temp/PnpmfileWorker/${kind.replace(/ /g, '-')}.cjs`;
+    await FileSystem.writeFileAsync(globalPnpmfilePath, source, { ensureFolderExists: true });
+    const pnpmfileConfiguration: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
+      rushConfiguration,
+      rushConfiguration.defaultSubspace,
+      undefined
+    );
+    const result = await pnpmfileConfiguration.transformInWorkerAsync(
+      [{ name: 'app', version: '1.0.0' }],
+      globalPnpmfilePath
+    );
+    expect(result).toEqual({ packages: [{ name: 'app', version: '1.0.0' }], updateConfig: expected });
+  });
+
   describe('with PNPM catalogs', () => {
     const catalogRushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       `${__dirname}/repoWithCatalogs/rush.json`
