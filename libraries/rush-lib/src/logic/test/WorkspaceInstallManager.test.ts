@@ -1580,6 +1580,75 @@ importers:
       }
     );
 
+    const globalSettings: Record<string, Record<string, unknown>> = {
+      include: { include: { './global.yaml': ['globalPnpmfile'] } },
+      ignored: { ignorePnpmfile: true }
+    };
+    it.each([
+      ['9.15.9', 'npmrc', true],
+      ['10.27.0', 'npmrc', true],
+      ['11.29.0', 'npmrc', false],
+      ['11.29.0', 'env', true],
+      ['12.24.0', 'env', true],
+      ['12.24.0', 'ignored', false],
+      ['12.14.0', 'include', false],
+      ['12.24.0', 'include', true],
+      ['11.29.0', 'config', true],
+      ['12.30.1', 'config', true],
+      // With subspaces, Rush sets globalPnpmfile in pnpm-workspace.yaml.
+      ['12.24.0', 'rush-env', true],
+      ['12.30.1', 'rush-config', false],
+      ['12.24.0', 'rush-include', 'Multiple sources own "globalPnpmfile"']
+    ] as const)('applies the PNPM %s global pnpmfile from %s: %s', async (pnpmVersion, source, expected) => {
+      const kind = source.replace('rush-', '');
+      const hook = `${tempFolderPath}/hook-${pnpmVersion}-${source}.cjs`;
+      await FileSystem.writeFileAsync(
+        hook,
+        "exports.hooks = { readPackage: async (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p };"
+      );
+      if (kind === 'env' || kind === 'ignored') {
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      }
+      const config = await prepareFixtureRepoAsync({ pnpmVersion, workspaceSettings: globalSettings[kind] });
+      Object.defineProperty(config, 'subspacesFeatureEnabled', { value: kind !== source });
+      const file = kind === 'config' ? `${tempFolderPath}/config/pnpm/config.yaml` : 'global.yaml';
+      await FileSystem.writeFileAsync(
+        path.resolve(config.defaultSubspace.getSubspaceTempFolderPath(), file),
+        `globalPnpmfile: '${hook}'`,
+        { ensureFolderExists: true }
+      );
+      const npmrcText = kind === 'npmrc' ? `global-pnpmfile=${hook}` : '';
+      if (typeof expected === 'string') {
+        const manager = createInstallManager(config);
+        await expect(manager.prepareCommonTempForTestAsync(config.defaultSubspace)).rejects.toThrow(expected);
+      } else {
+        await expectProjectLinkGuardAsync(config, expected, npmrcText);
+      }
+    });
+
+    it('compares importers after the global pnpmfile', async () => {
+      const hook = `${tempFolderPath}/hook-foo.cjs`;
+      await FileSystem.writeFileAsync(
+        hook,
+        "exports.hooks = { readPackage: (p) => p.name === 'b' ? { ...p, dependencies: { foo: '2.0.0' } } : p };"
+      );
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
+      const project = config.getProjectByName('b')!;
+      for (const specifier of ['2.0.0', '~1.0.0']) {
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
+          JSON.stringify({
+            lockfileVersion: '9.0',
+            importers: { '../../../b': { dependencies: { foo: { specifier, version: '2.0.0' } } } }
+          }),
+          { subspaceHasNoProjects: false }
+        );
+        await expect(
+          lockfile.isWorkspaceProjectModifiedAsync(project, config.defaultSubspace, undefined)
+        ).resolves.toBe(specifier !== '2.0.0');
+      }
+    });
+
     it('does not cache ignorePnpmfile across standalone comparisons of the same lockfile', async () => {
       const config = await prepareFixtureRepoAsync({
         pnpmVersion: '12.24.0',

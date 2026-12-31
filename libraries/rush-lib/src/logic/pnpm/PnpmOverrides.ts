@@ -7,13 +7,16 @@ import type { IPackageJson } from '@rushstack/node-core-library';
 
 import { DependencyType, type PackageJsonDependency } from '../../api/PackageJsonEditor';
 import type { PnpmCatalogs } from './EffectivePnpmOptions';
-import { tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
+import { tryParsePnpmCatalogName, tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
 
 const GROUP_SUFFIXES: Map<string, DependencyType> = new Map([
   [':prod', DependencyType.Regular],
   [':optional', DependencyType.Optional],
   [':peer', DependencyType.Peer]
 ]);
+
+// PNPM's parent delimiter excludes comparators like "pkg@>=1" and "pkg@1 || >2".
+const PARENT_DELIMITER: RegExp = /(?<=[^ |@])>/;
 
 interface ISelector {
   name: string;
@@ -49,8 +52,7 @@ function parseSelector(selector: string, wildcards: boolean): ISelector {
 }
 
 function parseOverride(key: string, value: string, trim: boolean, groupsAndWildcards: boolean): IOverride {
-  // PNPM's parent delimiter excludes comparators like "pkg@>=1" and "pkg@1 || >2".
-  const delimiter: number = key.search(/(?<=[^ |@])>/);
+  const delimiter: number = key.search(PARENT_DELIMITER);
   const parent: string | undefined = delimiter < 0 ? undefined : key.slice(0, delimiter);
   let target: string = key.slice(delimiter + 1);
   if (trim) {
@@ -97,7 +99,8 @@ function matchesName({ name, pattern }: ISelector, input: string): boolean {
 
 /**
  * Resolves catalog values as PNPM does before matching overrides. Keeps every declared selector in order,
- * because selectors that differ only by surrounding whitespace remain separate rules.
+ * because selectors that differ only by surrounding whitespace remain separate rules. From PNPM 12.30,
+ * a wildcard target with a catalog value becomes one rule per matching catalog entry, in catalog order.
  */
 export function resolvePnpmOverrideEntries(
   overrides: Record<string, string>,
@@ -105,33 +108,128 @@ export function resolvePnpmOverrideEntries(
   pnpmVersion: string
 ): [string, string][] {
   const trimKeys: boolean = trimsSelectors(pnpmVersion);
-  return Object.entries(overrides).map(([key, value]) => {
-    if (value.startsWith('catalog:') && semver.gte(pnpmVersion, '9.6.0')) {
-      const { target } = parseOverride(key, value, trimKeys, supportsGroupsAndWildcards(pnpmVersion));
-      const resolved: string | undefined = tryResolvePnpmCatalogReference(
-        target.name,
-        value,
-        catalogs
-      )?.resolvedVersion;
-      // Never let a rejected catalog value compare equal to a previously valid literal override.
-      const protocol: string | undefined = resolved?.split(':', 1)[0];
-      if (
-        resolved === undefined ||
-        resolved.startsWith('catalog:') ||
-        ((protocol === 'file' || protocol === 'link') && semver.lt(pnpmVersion, '12.6.0')) ||
-        (protocol === 'workspace' && !semver.satisfies(pnpmVersion, '>=11.26.0 <12 || >=12.2.0'))
-      ) {
-        throw new Error(
-          `PNPM ${pnpmVersion} cannot resolve "${value}" in globalOverrides for "${key}": ` +
-            (resolved === undefined
-              ? `missing catalog entry for "${target.name}".`
-              : `unsupported catalog value "${resolved}".`)
-        );
-      }
-      value = resolved;
+  const groupsAndWildcards: boolean = supportsGroupsAndWildcards(pnpmVersion);
+  const entries: [string, string][] = [];
+  // The written key that each entry comes from, and the entries that expand a wildcard.
+  const declarations: number[] = [];
+  const expansions: Set<number> = new Set();
+  const resolveCatalogValue = (key: string, name: string, value: string): string => {
+    const resolved: string | undefined = tryResolvePnpmCatalogReference(
+      name,
+      value,
+      catalogs
+    )?.resolvedVersion;
+    // Never let a rejected catalog value compare equal to a previously valid literal override.
+    const protocol: string | undefined = resolved?.split(':', 1)[0];
+    if (
+      resolved === undefined ||
+      resolved.startsWith('catalog:') ||
+      ((protocol === 'file' || protocol === 'link') && semver.lt(pnpmVersion, '12.6.0')) ||
+      (protocol === 'workspace' && !semver.satisfies(pnpmVersion, '>=11.26.0 <12 || >=12.2.0'))
+    ) {
+      throw new Error(
+        `PNPM ${pnpmVersion} cannot resolve "${value}" in globalOverrides for "${key}": ` +
+          (resolved === undefined
+            ? `missing catalog entry for "${name}".`
+            : `unsupported catalog value "${resolved}".`)
+      );
     }
-    return [key, value];
+    return resolved;
+  };
+
+  Object.entries(overrides).forEach(([key, value], declaration) => {
+    const target: ISelector | undefined =
+      value.startsWith('catalog:') && semver.gte(pnpmVersion, '9.6.0')
+        ? parseOverride(key, value, trimKeys, groupsAndWildcards).target
+        : undefined;
+    if (!target?.pattern || semver.lt(pnpmVersion, '12.30.0')) {
+      entries.push([key, target ? resolveCatalogValue(key, target.name, value) : value]);
+      declarations.push(declaration);
+      return;
+    }
+    const catalog: Record<string, string> | undefined = catalogs?.[tryParsePnpmCatalogName(value)!];
+    const names: string[] = Object.keys(catalog ?? {}).filter(
+      (name) => isExactTargetName(name) && matchesName(target, name)
+    );
+    if (!names.length) {
+      throw new Error(
+        `PNPM ${pnpmVersion} cannot resolve "${value}" in globalOverrides for "${key}": ` +
+          `no catalog entry matches "${target.name}".`
+      );
+    }
+    // PNPM records each expansion under the selector with the matched name in place of the pattern.
+    const delimiter: number = key.search(PARENT_DELIMITER);
+    const parent: string = key.slice(0, delimiter + 1);
+    const rest: string = key
+      .slice(delimiter + 1)
+      .trim()
+      .slice(target.name.length);
+    for (const name of names) {
+      expansions.add(entries.length);
+      entries.push([`${parent}${name}${rest}`, resolveCatalogValue(key, name, value)]);
+      declarations.push(declaration);
+    }
   });
+
+  if (expansions.size) {
+    rejectCompetingExpansions(entries, declarations, expansions, trimKeys);
+  }
+  return entries;
+}
+
+// A catalog entry expands a wildcard only if its name reads back as the same exact target.
+function isExactTargetName(name: string): boolean {
+  if (/[*?>]/.test(name)) {
+    return false;
+  }
+  const { target, dependencyType } = parseOverride(name, '', false, true);
+  return target.name === name && target.range === undefined && !dependencyType;
+}
+
+/**
+ * Like PNPM, reject an expansion when a rule from another declaration has the same selector or can match the
+ * same dependency with an equally specific parent. Precedence could not choose between them.
+ */
+function rejectCompetingExpansions(
+  entries: [string, string][],
+  declarations: number[],
+  expansions: ReadonlySet<number>,
+  trim: boolean
+): void {
+  const parsed: IOverride[] = entries.map(([key, value]) => parseOverride(key, value, trim, true));
+  for (const index of expansions) {
+    const { parent, target } = parsed[index];
+    const competitor: number = parsed.findIndex(
+      (other, otherIndex) =>
+        declarations[otherIndex] !== declarations[index] &&
+        matchesName(other.target, target.name) &&
+        parentsCanTie(parent, other.parent)
+    );
+    if (competitor >= 0) {
+      throw new Error(
+        `The globalOverrides selectors "${entries[index][0]}" and "${entries[competitor][0]}" overlap. ` +
+          `PNPM rejects a wildcard catalog override that another override can compete with.`
+      );
+    }
+  }
+}
+
+function parentsCanTie(a: ISelector | undefined, b: ISelector | undefined): boolean {
+  if (!a || !b) {
+    return !a && !b;
+  }
+  if (!a.pattern || !b.pattern) {
+    return !a.pattern && !b.pattern && a.name === b.name;
+  }
+  // A conservative test: patterns whose literal prefixes or suffixes disagree cannot match the same name.
+  const first: string = a.pattern[0];
+  const otherFirst: string = b.pattern[0];
+  const last: string = a.pattern[a.pattern.length - 1];
+  const otherLast: string = b.pattern[b.pattern.length - 1];
+  return (
+    (first.startsWith(otherFirst) || otherFirst.startsWith(first)) &&
+    (last.endsWith(otherLast) || otherLast.endsWith(last))
+  );
 }
 
 /** PNPM writes the resolved catalog value, not the catalog reference, in lockfile.overrides. */
@@ -463,11 +561,9 @@ export class PnpmOverrides {
         if (entry.dependencyType && entry.dependencyType !== dependencyType) {
           continue;
         }
-        // An empty range ("pkg@") is a fallback pin, not an unconditional override.
+        // An empty range ("pkg@") is a fallback pin, not an unconditional override. Only the last pin counts.
         if (target.range === '' && semver.gte(pnpmVersion, '11.13.0')) {
-          if (semver.satisfies(value, version, true)) {
-            convergence = value;
-          }
+          convergence = semver.satisfies(value, version, true) ? value : undefined;
         } else if (matchesRange(target.range, specifier, useSubset)) {
           if (!parent) {
             generic.push(entry);

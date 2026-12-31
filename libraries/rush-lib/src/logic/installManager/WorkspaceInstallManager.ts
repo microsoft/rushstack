@@ -620,7 +620,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       this.rushConfiguration,
       subspace,
       variant,
-      installSettings.ignorePnpmfile
+      installSettings
     );
     let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
     for (const rushProject of subspace.getProjects()) {
