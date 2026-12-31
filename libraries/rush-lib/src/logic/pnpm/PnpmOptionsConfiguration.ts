@@ -1424,13 +1424,17 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       'modulesDir',
       'settingsDir',
       'workspaceDir',
-      'include'
+      'include',
+      // A newly added interpolated key can introduce a policy after the environment was checked.
+      ...Object.keys({ ...this.#pnpmWorkspaceSettings, ...current.#pnpmWorkspaceSettings }).filter((key) =>
+        key.includes('${')
+      )
     ]) {
       if (
         getStableJson(this.#pnpmWorkspaceSettings?.[setting]) !==
         getStableJson(current.#pnpmWorkspaceSettings?.[setting])
       ) {
-        changed.push(`pnpmWorkspaceSettings.${setting}`);
+        changed.push(setting.includes('${') ? 'pnpmWorkspaceSettings' : `pnpmWorkspaceSettings.${setting}`);
       }
     }
     if (getOnlyBuiltDependenciesFile(this) !== getOnlyBuiltDependenciesFile(current)) {

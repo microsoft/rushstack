@@ -21,6 +21,7 @@ import { RushConstants } from '../RushConstants';
 import { readPnpmModulesManifestAsync } from './checkExternalVirtualStoreLayout';
 import { getEffectiveAllowBuilds, getEffectivePnpmOptions } from './EffectivePnpmOptions';
 import {
+  expandSetting,
   getPnpmBooleanOverride,
   getPnpmConfigCwd,
   getPnpmConfigEnvironment,
@@ -40,6 +41,26 @@ import {
 } from './PnpmOptionsConfiguration';
 
 type Settings = Record<string, unknown>;
+
+// JS PNPM expands top-level YAML keys before merging settings. A second spelling can replace
+// the literal policy that Rush checked, and PNPM can copy its decisions into a new approval.
+function checkBuildSettingNames(version: string, env: NodeJS.ProcessEnv, workspace: Settings): void {
+  if (!semver.satisfies(version, '>=10.7.0 <12')) return;
+  for (const key of Object.keys(workspace)) {
+    if (!key.includes('${')) continue;
+    const name: string = expandSetting(key, env);
+    if (
+      PNPM_MANIFEST_BUILD_SETTINGS.includes(name) ||
+      name === 'onlyBuiltDependenciesFile' ||
+      name === 'dangerouslyAllowAllBuilds'
+    ) {
+      throw new Error(
+        `The interpolated build setting "${name}" in pnpm-workspace.yaml can override Rush's build policy. ` +
+          'Use literal build setting names in pnpm-config.json and run "rush update".'
+      );
+    }
+  }
+}
 
 function checkBuildEnvironment(
   version: string,
@@ -108,11 +129,20 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
   const version: string = rushConfiguration.packageManagerToolVersion;
   const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
   const workspace: Settings = getWorkspaceBuildSettings(pnpmOptions, version);
+  const childEnv: NodeJS.ProcessEnv = getPnpmConfigEnvironment(
+    env,
+    InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
+  );
+  if (
+    workspace.allowBuilds ||
+    workspace.onlyBuiltDependencies ||
+    workspace.neverBuiltDependencies ||
+    workspace.onlyBuiltDependenciesFile ||
+    (Array.isArray(workspace.ignoredBuiltDependencies) && workspace.ignoredBuiltDependencies.length)
+  ) {
+    checkBuildSettingNames(version, childEnv, workspace);
+  }
   if (semver.major(version) >= 11) {
-    const childEnv: NodeJS.ProcessEnv = getPnpmConfigEnvironment(
-      env,
-      InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
-    );
     checkBuildEnvironment(version, childEnv, workspaceFolder, workspaceFolder);
     // On PNPM 11 and early 12 the blanket switch takes precedence even over explicit denials.
     if (
@@ -156,7 +186,7 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
   ) {
     const external: Settings = await readPnpmConfigFilesAsync({
       version,
-      env: getPnpmConfigEnvironment(env, InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)),
+      env: childEnv,
       cwd: workspaceFolder,
       workspaceFolder,
       terminal: options.terminal
@@ -275,6 +305,8 @@ async function checkScriptSettingsAsync(
 ): Promise<boolean> {
   const { env, version } = files;
   const major: number = semver.major(version);
+  // Approval must also check workspaces without any literal decisions yet.
+  checkBuildSettingNames(version, env, workspace);
   if (semver.gte(version, '12.15.0') && Objects.isRecord(workspace.include)) {
     const keys: string[] = [
       'allowBuilds',

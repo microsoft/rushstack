@@ -133,10 +133,15 @@ function getApprovalOperands(args: readonly string[]): { operands: string[]; may
     if (
       /^-[^\d]/.test(value) ||
       (/^[sdLrqhH?vflpgSDPEOCwiFy]+$/.test(name) && /[gCw]/.test(name)) ||
+      // --config.d abbreviates --config.dir, but -d and --lo are logging options.
+      (key === 'd' && /config\./i.test(option)) ||
       (key.length > 1 &&
-        ['prefix', 'global', 'workspaceroot', 'workspacepackages', 'ignoreworkspace'].some((flag) =>
+        ['dir', 'prefix', 'global', 'workspaceroot', 'workspacepackages', 'ignoreworkspace'].some((flag) =>
           flag.startsWith(key)
         )) ||
+      ['lockfile', 'shrinkwrap'].some(
+        (prefix) => key.startsWith(prefix) && `${prefix}directory`.startsWith(key)
+      ) ||
       APPROVAL_POLICY_OPTIONS.has(key) ||
       APPROVAL_POLICY_OPTIONS.has(name.toLowerCase().replace(/[^a-z]/g, ''))
     ) {
@@ -898,11 +903,6 @@ export class RushPnpmCommandLineParser {
       if (this.#approveBuildsBaseline) {
         // Configured environment variables must not redirect approval to another subspace.
         environment.NPM_CONFIG_WORKSPACE_DIR = workspaceFolder;
-        const denials: string[] = this.#checkInstalledBuildPolicy(
-          this.#approveBuildsBaseline,
-          await import('semver')
-        );
-        await this.#checkApprovalSelectorsAsync(denials);
         this.#approvalIgnoreScripts = await checkPnpmApprovalEnvironmentAsync(
           rushConfiguration,
           this.#subspace,
@@ -913,6 +913,11 @@ export class RushPnpmCommandLineParser {
             workspace: this.#approveBuildsBaseline.workspace
           }
         );
+        const denials: string[] = this.#checkInstalledBuildPolicy(
+          this.#approveBuildsBaseline,
+          await import('semver')
+        );
+        await this.#checkApprovalSelectorsAsync(denials);
         // PNPM 10 requires an absolute path to load the generated shim even for an equivalent relative root.
         if (!isPnpm11OrNewer) environment.NPM_CONFIG_LOCKFILE_DIR = workspaceFolder;
         checkBuildSettingsUnchanged(this.#getApproveBuildsPnpmOptionsOrThrow(), 'before PNPM could start');

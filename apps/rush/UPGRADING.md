@@ -44,11 +44,16 @@ the new field.
    pending builds, run `rush install --purge`.
    Rush checks for stale decisions, including PNPM 10 lists in `package.json` that workspace settings
    override, before PNPM can rebuild a previously approved package without prompting.
+   Use literal build setting names in `pnpmWorkspaceSettings`. On PNPM 10.7 through 11, an
+   interpolated key such as `${POLICY}` can replace a build rule. Rush rejects these keys when
+   approving builds or installing with an existing build policy. Package selectors inside
+   `globalAllowBuilds` are literal, not environment variable references.
    On PNPM 10 and 11, edit approvals manually when `ignoreScripts` is in effect, including via the
    environment or PNPM 10's `.npmrc`. The approval command can run scripts despite that setting.
    On PNPM 10, move build rules from `unsupportedPackageJsonSettings.pnpm` and active
    `only-built-dependencies[]` grants from `.npmrc` to the dedicated fields in `pnpm-config.json`.
-   Keep the approval command in the selected workspace: omit `--dir`, `--prefix` and their aliases.
+   Keep the approval command in the selected workspace: omit `--dir`, `--prefix`, `--lockfile-directory`,
+   `--shrinkwrap-directory` and their abbreviations.
    Keep `sharedWorkspaceLockfile` enabled and remove settings that redirect pending builds or
    saved decisions, such as `lockfileDir`, `modulesDir` or PNPM 11's `settingsDir`.
    On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its

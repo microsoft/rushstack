@@ -450,6 +450,19 @@ describe(InstallHelpers.name, () => {
       }
     );
 
+    it.each([
+      ['10.27.0', '${SETTING}', 'onlyBuiltDependencies', ['probe']],
+      ['11.29.1', 'allowBuilds${SETTING-unused}', '', { probe: true }]
+    ] as const)('prevents PNPM %s from overriding a denial via %s', async (version, key, value, grants) => {
+      process.env.SETTING = value;
+      await expect(
+        getChildEnvironmentAsync(version, {
+          globalAllowBuilds: { probe: false },
+          pnpmWorkspaceSettings: { [key]: grants }
+        })
+      ).rejects.toThrow(/interpolated build.*pnpm-config\.json/i);
+    });
+
     it.each(['11.0.5', '11.0.6'])(
       'passes the ignoreScripts spelling that PNPM %s reads through child environment filtering',
       async (pnpmVersion) => {

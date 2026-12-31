@@ -696,7 +696,7 @@ async function readNpmrcAsync(
   };
 }
 
-function expandSetting(value: string, env: NodeJS.ProcessEnv, rust: boolean = false): string {
+export function expandSetting(value: string, env: NodeJS.ProcessEnv, rust: boolean = false): string {
   return value.replace(/(\\*)\$\{([^${}]+)\}/g, (token: string, escapes: string, expression: string) => {
     const prefix: string = escapes.slice(0, Math.floor(escapes.length / 2));
     if (escapes.length % 2) {

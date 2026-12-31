@@ -323,6 +323,11 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     });
 
     it.each([
+      ['10.27.0', '--di=../other'],
+      ['10.27.0', '--lockfile-directory=../other'],
+      ['10.27.0', '--shrinkwrap-directory=../other'],
+      ['10.27.0', '--lockfile-dire'],
+      ['10.27.0', '--config.shrinkwrap-dir=../other'],
       ['10.27.0', '--prefix=../other'],
       ['10.27.0', '-pre'],
       ['10.27.0', '---config.prefix=../other'],
@@ -330,6 +335,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['10.27.0', '--workspace-r'],
       ['10.27.0', '--glo'],
       ['10.27.0', '--silent=--pref=../other'],
+      ['11.29.1', '--config.d=../other'],
+      ['11.29.1', '--config.di'],
       ['11.29.0', '--config.location=global'],
       ['11.29.0', '--config.settings-dir=../other'],
       ['11.29.0', '--config.settings.dir=../other'],
@@ -343,6 +350,16 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(process.exitCode).toBe(1);
       expect(errors()).toContain('workspace or its build policy');
       expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it('does not mistake PNPM logging abbreviations for directory options', async () => {
+      const { initializeAsync, runPnpm, errors } = setup('11.29.1');
+      process.argv.push('-d', '--lo=warn');
+      runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+      const parser = await initializeAsync();
+      await parser.executeAsync();
+      expect(errors()).toBe('');
+      expect(runPnpm).toHaveBeenCalledTimes(1);
     });
 
     it('passes denials, option values and disjoint named versions through unchanged', async () => {
@@ -404,6 +421,56 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         expect(update).not.toHaveBeenCalled();
         expect(Utilities.executeCommandAndCaptureOutputAsync).not.toHaveBeenCalled();
         expect(JsonFile.load(owner).globalAllowBuilds.probe).toBe(false);
+      }
+    );
+
+    it.each([
+      ['11.29.1', 'generated', '${INIT_CWD:-unrelated}', 'allowBuilds', { probe: false }],
+      ['11.29.1', 'configured', '${INIT_CWD:-allowBuilds}', 'unrelated', { probe: false }],
+      ['10.27.0', 'generated', 'ignored${INIT_CWD}', 'BuiltDependencies', ['probe']],
+      ['10.27.0', 'configured', 'onlyBuilt${INIT_CWD:-DependenciesFile}', 'unrelated', './list.json']
+    ] as const)(
+      'rejects PNPM %s interpolated build decisions in the %s workspace before dispatch',
+      async (version, source, key, value, policy) => {
+        const { initializeAsync, runPnpm, update, owner, temp, errors } = setup(version);
+        // The approval inherits INIT_CWD, whereas Rush removes it from the install environment.
+        process.env.INIT_CWD = value;
+        const settings = { [key]: policy };
+        if (source === 'generated') {
+          JsonFile.save({ packages: [], ...settings }, `${temp}/pnpm-workspace.yaml`);
+        } else {
+          JsonFile.save({ ...JsonFile.load(owner), pnpmWorkspaceSettings: settings }, owner);
+        }
+        const before = FileSystem.readFile(owner);
+        process.argv.push('probe', '--yes');
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toMatch(/interpolated build.*pnpm-config\.json.*rush update/i);
+        expect(runPnpm).not.toHaveBeenCalled();
+        expect(Utilities.executeCommandAndCaptureOutputAsync).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+        expect(FileSystem.readFile(owner)).toBe(before);
+      }
+    );
+
+    it.each([
+      ['11.29.1', '${SETTING}', 'hoist'],
+      ['11.29.1', '\\${SETTING}', 'allowBuilds'],
+      ['12.30.1', '${SETTING}', 'allowBuilds']
+    ])(
+      'allows PNPM %s keys that do not expand to a policy: %s with SETTING=%s',
+      async (version, key, setting) => {
+        const { initializeAsync, runPnpm, owner, temp, errors } = setup(version);
+        process.env.SETTING = setting;
+        const pnpmWorkspaceSettings = { [key]: false };
+        JsonFile.save({ ...JsonFile.load(owner), pnpmWorkspaceSettings }, owner);
+        JsonFile.save({ packages: [], ...pnpmWorkspaceSettings }, `${temp}/pnpm-workspace.yaml`);
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(errors()).toBe('');
+        expect(runPnpm).toHaveBeenCalledTimes(1);
       }
     );
 
@@ -685,6 +752,22 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       }
     );
 
+    it.each(['onlyBuiltDependencies', 'ignoredBuiltDependencies'])(
+      'explains how to migrate %s when PNPM 10 package.json was generated from unmanaged settings',
+      async (setting) => {
+        const { initializeAsync, runPnpm, owner, temp, errors } = setup('10.27.0');
+        const pnpm = { [setting]: ['probe'] };
+        JsonFile.save({ ...JsonFile.load(owner), unsupportedPackageJsonSettings: { pnpm } }, owner);
+        JsonFile.save({ pnpm }, `${temp}/package.json`);
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toContain(`unsupportedPackageJsonSettings.pnpm.${setting}`);
+        expect(errors()).toMatch(/Move the decisions.*pnpm-config\.json.*rush update/);
+        expect(runPnpm).not.toHaveBeenCalled();
+      }
+    );
+
     it.each([
       ['10.27.0', 'cwd'],
       ['10.34.9', 'parent project'],
@@ -874,6 +957,26 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(errors()).not.toContain('"allowed": true');
       expect(JsonFile.load(owner).globalAllowBuilds).toBeUndefined();
       expectLockReleased(config.commonTempFolder, when === 'during');
+    });
+
+    it.each(['before', 'during'])('preserves an interpolated denial added %s approval', async (when) => {
+      process.env.POLICY_NAME = 'allowBuilds';
+      const { initializeAsync, runPnpm, owner, update, errors } = setup('11.29.1', () => {
+        if (when === 'during') denyBuild();
+      });
+      function denyBuild(): void {
+        const pnpmWorkspaceSettings = { '${POLICY_NAME}': { allowed: false } };
+        JsonFile.save({ ...JsonFile.load(owner), pnpmWorkspaceSettings }, owner);
+      }
+      const parser = await initializeAsync();
+      if (when === 'before') denyBuild();
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toMatch(/pnpmWorkspaceSettings.*changed/);
+      expect(errors()).not.toContain('"allowed": true');
+      expect(runPnpm).toHaveBeenCalledTimes(when === 'during' ? 1 : 0);
+      expect(update).not.toHaveBeenCalled();
+      expect(JsonFile.load(owner).globalAllowBuilds).toBeUndefined();
     });
 
     it('rechecks inherited build policy after initialization and before spawning PNPM', async () => {
