@@ -162,6 +162,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     | ((links?: PnpmDirectLinks) => Promise<ITransformedProjectsCheck>)
     | undefined;
   #needsConfigDependencyInstall: boolean = false;
+  #mayAddConfigDependencyDocument: boolean = false;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -601,14 +602,23 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText ?? '',
       this._terminal
     );
-    if (
-      installSettings.configDependenciesKnown &&
-      shrinkwrapFile?.isConfigDependencyGraphModified(installSettings.configDependencies)
-    ) {
+    const configDependencyGraphChange: 'modified' | 'retargeted' | undefined =
+      installSettings.configDependenciesKnown
+        ? shrinkwrapFile?.getConfigDependencyGraphChange(installSettings.configDependencies)
+        : undefined;
+    if (configDependencyGraphChange) {
       // PNPM 11 resolves the new graph, but Rush would otherwise not save the lockfile.
       shrinkwrapWarnings.push('The configDependencies setting does not match the current shrinkwrap.');
       shrinkwrapIsUpToDate = false;
     }
+    // PNPM 11 can keep a lockfile without the configuration document, but it adds the document when
+    // it installs new configuration dependencies. Only the installation shows whether it did.
+    this.#mayAddConfigDependencyDocument =
+      !!allowShrinkwrapUpdates &&
+      pnpmMajor === 11 &&
+      !!shrinkwrapFile &&
+      !shrinkwrapFile.environmentIntegrity &&
+      !!installSettings.configDependencies;
     // PNPM 8+ auto-installs peers by default.
     const autoInstallPeers: boolean =
       shrinkwrapFile?.getEffectiveAutoInstallPeers(installSettings.autoInstallPeers) ??
@@ -833,6 +843,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (recommendFullUpdate && allowShrinkwrapUpdates) {
       shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
     }
+    if (configDependencyGraphChange === 'retargeted') {
+      // PNPM checks a tarball entry's new integrity against the resolution that the lockfile records.
+      recommendFullUpdate = true;
+      if (allowShrinkwrapUpdates) {
+        shrinkwrapWarnings.push(
+          'A tarball in configDependencies pins a different version. If PNPM rejects its integrity, ' +
+            'run "rush update --full".'
+        );
+      }
+    }
 
     let previousLayout: IInstalledLayout | undefined;
     if (
@@ -1022,6 +1042,22 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       throw new Error(`Expected "${command}" to return a configuration object.`);
     }
     return settings as Record<string, unknown>;
+  }
+
+  protected override async saveShrinkwrapAfterInstallAsync(
+    subspace: Subspace,
+    variant: string | undefined,
+    shrinkwrapIsUpToDate: boolean
+  ): Promise<boolean> {
+    if (shrinkwrapIsUpToDate && this.#mayAddConfigDependencyDocument) {
+      const installed: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
+        subspace.getTempShrinkwrapFilename(),
+        { subspaceHasNoProjects: subspace.getProjects().length === 0 }
+      );
+      // "rush update" saves the configuration document if PNPM added it.
+      shrinkwrapIsUpToDate = !installed?.environmentIntegrity;
+    }
+    return await super.saveShrinkwrapAfterInstallAsync(subspace, variant, shrinkwrapIsUpToDate);
   }
 
   protected override async canSkipInstallAsync(

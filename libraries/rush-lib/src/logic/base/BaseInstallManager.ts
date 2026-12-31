@@ -1596,9 +1596,12 @@ ${gitLfsHookHandling}
         // Preserve the exact content and timestamp, even after a filtered install.
         const backup: string = `${file}.rush-backup`;
         try {
-          if ((validateBeforeSyncAsync && file === wanted) || (!hasShrinkwrap && file === preinstall)) {
-            // The settings query reads the current lockfile. A full update also keeps the
-            // previous preinstall lockfile visible to the hook.
+          if (
+            (validateBeforeSyncAsync && hasShrinkwrap && file === wanted) ||
+            (!hasShrinkwrap && file === preinstall)
+          ) {
+            // The settings query reads the current lockfile, but a full update must not use it.
+            // A full update also keeps the previous preinstall lockfile visible to the hook.
             const { atime, mtime } = await stat(file);
             await copyFile(file, backup);
             await utimes(backup, atime, mtime);
