@@ -1441,7 +1441,8 @@ describe(InstallHelpers.name, () => {
       ['12.30.0', { 'm*': 'catalog:', 'p>ms': '2.1.1' }, { ms: '2.1.2', 'p>ms': '2.1.1' }],
       ['12.30.0', { 'p@1>m*@^2 ': 'catalog:' }, { 'p@1>ms@^2': '2.1.2' }],
       ...['m*@', ' @types/*@', 'p>m*@', 'm*@:prod', 'm*@^2:dev'].map(
-        (key) => ['12.30.0', { [key]: 'catalog:' }, `cannot parse the globalOverrides selector "${key}"`] as const
+        (key) =>
+          ['12.30.0', { [key]: 'catalog:' }, `cannot parse the globalOverrides selector "${key}"`] as const
       ),
       ['12.30.0', { 'x*': 'catalog:' }, 'no catalog entry matches "x*"'],
       ['12.30.0', { 'm*': 'catalog:', ms: '2.1.1' }, 'selectors "ms" and "ms" overlap'],
