@@ -209,9 +209,15 @@ A pnpmfile can load its hooks from a configuration dependency (`configDependenci
 Rush checks how these hooks change the projects using the packages PNPM actually installed, before accepting
 the installation or saving an updated lockfile. Like PNPM, Rush runs pnpmfile hooks, with or without configuration
 dependencies, in the subspace's temporary folder with PNPM's environment, including `environmentVariables` from
-`pnpm-config.json`. If a required import is
-missing or the installed configuration doesn't match the requested resolution, run `rush install` before
-`rush install --check-only`. A missing configuration package that the pnpmfile doesn't import does not prevent
+`pnpm-config.json` and the settings that Rush passes to PNPM, such as `ignoreScripts`. When a `beforeInstall` plugin or a
+configuration dependency can change the hooks, Rush checks the projects again after PNPM runs. If PNPM fails or is
+interrupted after it creates project links that a hook added, the next installation removes the links to Rush projects
+that no hook adds anymore. Rush does not check pnpmfiles that PNPM 10.13 or newer loads from plugin configuration
+dependencies (`pnpm-plugin-*`, `@pnpm/plugin-*` or `@scope/pnpm-plugin-*`). With a pnpmfile, `rush install --check-only`
+reports the same build policy errors as `rush install`, since the hooks receive the same environment. If a required
+import (with `require` or `import`) is missing or the installed configuration doesn't match the requested resolution,
+including a range that `rush update --full` resolves again, Rush checks the hooks only after PNPM installs it, so run
+`rush install` before `rush install --check-only`. A missing configuration package that the pnpmfile doesn't import does not prevent
 a lockfile check, and `rush install` still runs PNPM to restore it, even without a pnpmfile. With PNPM 10.8 or newer,
 Rush rejects a global pnpmfile with an `updateConfig` hook, which could change PNPM's settings after Rush checks them. If Rush can
 only load it after PNPM installs its configuration dependencies, Rush rejects the installation before it marks the
@@ -226,7 +232,8 @@ document, Rush compares it with `configDependencies`, including entries from a l
 After adding, changing or removing a configuration dependency, run `rush update` to save the new graph. Until then,
 `rush install` reports that the lockfile is out of date. If an entry pins an integrity (`1.0.0+sha512-...`, also in
 the `integrity` of a `tarball` entry) that the lockfile doesn't record, even after changing the version, PNPM rejects
-it until the lockfile's resolution is discarded, so run `rush update --full` instead.
+it until the lockfile's resolution is discarded, so run `rush update --full` instead. A pin that matches the locked
+version and integrity, for example of a range that the lockfile resolved, needs no update.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or

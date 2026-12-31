@@ -2,7 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, readlink, realpath, rename, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readlink, realpath, rename, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 
 import { Async, FileSystem, Import, Path } from '@rushstack/node-core-library';
@@ -309,7 +309,44 @@ async function matchesStoreFolderAsync(folder: string, packageId: string): Promi
   );
 }
 
-async function getDirectLinkTargetAsync(link: string): Promise<string | undefined> {
+/**
+ * Lists the direct dependency folders of a node_modules folder, including scoped packages.
+ */
+export async function listDirectDependencyNamesAsync(modules: string): Promise<string[]> {
+  const names: string[] = [];
+  let entries: import('node:fs').Dirent[];
+  try {
+    entries = await readdir(modules, { withFileTypes: true });
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) {
+      return names;
+    }
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) {
+      continue;
+    }
+    if (entry.name.startsWith('@') && entry.isDirectory()) {
+      for (const child of await readdir(path.join(modules, entry.name))) {
+        names.push(`${entry.name}/${child}`);
+      }
+    } else {
+      names.push(entry.name);
+    }
+  }
+  return names;
+}
+
+/**
+ * Removes a direct dependency link and the binary shims that point into it.
+ */
+export async function removeDirectLinkAsync(modules: string, link: string): Promise<void> {
+  await removeObsoleteBinsAsync(modules, link);
+  await FileSystem.deleteFileAsync(link);
+}
+
+export async function getDirectLinkTargetAsync(link: string): Promise<string | undefined> {
   const parent: string = path.dirname(link);
   try {
     // Do not follow a redirected project, node_modules or @scope, or claim a real directory.

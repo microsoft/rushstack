@@ -35,7 +35,7 @@ export function isMissingConfigImport(
   } else if (error.code === 'ERR_MODULE_NOT_FOUND') {
     // An ES module reports the resolved path (or a bare package name) and its importer only in the message.
     const match: RegExpExecArray | null =
-      /^Cannot find (?:module|package) '([^']+)' imported from ([^\r\n]+)/.exec(error.message);
+      /^Cannot find (?:module|package) '(.+)' imported from ([^\r\n]+)/.exec(error.message);
     request = match?.[1];
     importer = match?.[2]?.startsWith('file:') ? fileURLToPath(match[2]) : match?.[2];
   }
