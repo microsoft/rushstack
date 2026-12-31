@@ -337,16 +337,17 @@ function normalizeWindowsEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
   return normalized;
 }
 
-// PNPM resolves local includes from its canonical workspace folder, which may not exist yet.
+// PNPM resolves local includes from its canonical workspace folder, which may not exist yet. Like PNPM, keep
+// the path if it can't be resolved for another reason, such as EPERM on some network shares.
 function getRealFolder(folder: string): string {
   try {
     return realpathSync.native(folder);
   } catch (error) {
     const parent: string = path.dirname(folder);
-    if (!FileSystem.isNotExistError(error) || parent === folder) {
-      throw error;
+    if (!FileSystem.isNotExistError(error)) {
+      return folder;
     }
-    return path.join(getRealFolder(parent), path.basename(folder));
+    return parent === folder ? folder : path.join(getRealFolder(parent), path.basename(folder));
   }
 }
 

@@ -111,9 +111,11 @@ also stops for PNPM plugins in `configDependencies`. Remove them while updating 
 `configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 
 Change pnpmfiles before running `rush install` or `rush update`. Rush checks the dependencies that the global
-and workspace pnpmfiles add, and stops if a `beforeInstall` plugin changes one of those pnpmfiles afterward. `rush
-deploy` applies the global pnpmfile before the workspace pnpmfile, as PNPM does, and stops if either `readPackage`
-hook is asynchronous.
+and workspace pnpmfiles add, and stops if a `beforeInstall` plugin changes one of those pnpmfiles, or a setting
+that selects a pnpmfile, afterward. The plugin may still change other settings, such as credentials. On PNPM 11
+and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary workspace folder, since PNPM would load it instead
+of Rush's pnpmfile. `rush deploy` applies the global pnpmfile before the workspace pnpmfile, as PNPM does,
+including asynchronous `readPackage` hooks.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

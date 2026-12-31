@@ -17,12 +17,12 @@
     },
     {
       "packageName": "@microsoft/rush",
-      "comment": "Apply `preferredVersions` to the manifest returned by an async pnpmfile `readPackage` hook. When checking whether the lockfile is up to date, Rush now awaits async hooks, applies the global pnpmfile that pnpm uses, loading an ES module and its default export the way that pnpm version does, and skips pnpmfiles that pnpm's `ignore-pnpmfile` setting disables. `rush update` allows a global pnpmfile without an `updateConfig` hook on pnpm 10.8 and later. `rush deploy` also applies the global pnpmfile before the workspace pnpmfile and skips an ignored pnpmfile.",
+      "comment": "Apply `preferredVersions` to the manifest returned by an async pnpmfile `readPackage` hook. When checking whether the lockfile is up to date, Rush now awaits async hooks, applies the global pnpmfile that pnpm uses, loading an ES module and its default export the way that pnpm version does, and skips pnpmfiles that pnpm's `ignore-pnpmfile` setting disables. `rush update` allows a global pnpmfile without an `updateConfig` hook on pnpm 10.8 and later. `rush deploy` also applies the global pnpmfile before the workspace pnpmfile, including asynchronous `readPackage` hooks, and skips an ignored pnpmfile.",
       "type": "patch"
     },
     {
       "packageName": "@microsoft/rush",
-      "comment": "Resolve a relative pnpm `globalPnpmfile` path from the workspace folder's real path, as pnpm does. `rush install` and `rush update` stop if a pnpmfile that pnpm loads changes after Rush checks its dependencies, for example in a `beforeInstall` plugin hook.",
+      "comment": "Resolve a relative pnpm `globalPnpmfile` path from the workspace folder's real path, as pnpm does. `rush install` and `rush update` stop if a pnpmfile that pnpm loads, or a setting that selects one, changes after Rush checks its dependencies, for example in a `beforeInstall` plugin hook. With pnpm 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary workspace folder, which pnpm would load instead of Rush's pnpmfile.",
       "type": "patch"
     }
   ],

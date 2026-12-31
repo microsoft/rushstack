@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/package-extractor",
+      "comment": "Allow `transformPackageJson` to return a promise, so that asynchronous pnpm `readPackage` hooks can transform manifests during extraction.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@rushstack/package-extractor"
+}

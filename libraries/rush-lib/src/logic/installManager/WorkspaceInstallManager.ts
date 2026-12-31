@@ -74,6 +74,9 @@ import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 import { tryResolvePnpmCatalogReference } from '../pnpm/PnpmCatalogReference';
 
+// PNPM 11+ loads this file instead of the generated .pnpmfile.cjs shim when both exist.
+const ESM_PNPMFILE_FILENAME: '.pnpmfile.mjs' = '.pnpmfile.mjs';
+
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
 }
@@ -145,7 +148,7 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
-  #checkValidatedPnpmfilesAsync: (() => Promise<void>) | undefined;
+  #checkValidatedPnpmfilesAsync: (() => Promise<IPnpmInstallSettings>) | undefined;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -608,29 +611,55 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText ?? '',
       this._terminal
     );
+    const tempFolder: string = subspace.getSubspaceTempFolderPath();
+    const esmPnpmfile: string = `${tempFolder}/${ESM_PNPMFILE_FILENAME}`;
+    if (pnpmMajor >= 11 && (await FileSystem.existsAsync(esmPnpmfile))) {
+      // Rush never writes this file, and PNPM would load it instead of Rush's shim.
+      this._terminal.writeWarningLine(
+        `Deleting ${esmPnpmfile}, which PNPM ${pnpmVersion} would load instead of the pnpmfile that Rush generates.`
+      );
+      await FileSystem.deleteFileAsync(esmPnpmfile);
+    }
     // Digest the pnpmfiles before loading them, so that later edits are detected.
     const pnpmfilesDigest: string = await getPnpmfilesDigestAsync(
       this.rushConfiguration,
       subspace,
       variant,
-      installSettings
+      installSettings,
+      npmrcText
     );
-    this.#checkValidatedPnpmfilesAsync = async () => {
+    const checkValidatedPnpmfilesAsync = async (): Promise<IPnpmInstallSettings> => {
+      // A "beforeInstall" plugin hook can also edit the .npmrc file that BaseInstallManager generated.
+      let currentNpmrcText: string | undefined;
+      try {
+        currentNpmrcText = await FileSystem.readFileAsync(`${tempFolder}/.npmrc`);
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
+        }
+      }
       const currentSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
         this.rushConfiguration,
         subspace,
-        npmrcText ?? ''
+        currentNpmrcText ?? ''
       );
       if (
-        (await getPnpmfilesDigestAsync(this.rushConfiguration, subspace, variant, currentSettings)) !==
-        pnpmfilesDigest
+        (await getPnpmfilesDigestAsync(
+          this.rushConfiguration,
+          subspace,
+          variant,
+          currentSettings,
+          currentNpmrcText
+        )) !== pnpmfilesDigest
       ) {
         throw new Error(
           'The pnpmfiles that PNPM loads changed after Rush checked the dependencies that they add, for ' +
             'example in a "beforeInstall" plugin hook. Change them before running "rush install" or "rush update".'
         );
       }
+      return currentSettings;
     };
+    this.#checkValidatedPnpmfilesAsync = checkValidatedPnpmfilesAsync;
     // PNPM 8+ auto-installs peers by default.
     const autoInstallPeers: boolean =
       shrinkwrapFile?.getEffectiveAutoInstallPeers(installSettings.autoInstallPeers) ??
@@ -815,9 +844,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           shrinkwrapIsUpToDate,
           shrinkwrapWarnings,
           validateAfterHookAsync: async () => {
+            // Check before PNPM reports its settings, which can run hooks, and before BaseInstallManager
+            // replaces the temporary lockfiles or clears the install flags.
+            const currentSettings: IPnpmInstallSettings = await checkValidatedPnpmfilesAsync();
+            this.#checkValidatedPnpmfilesAsync = undefined;
             this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(
               subspace,
-              !installSettings.ignorePnpmfile
+              !currentSettings.ignorePnpmfile
             );
           }
         };
@@ -1537,24 +1570,53 @@ async function mayDefineUpdateConfigHookAsync(
 /**
  * Digests the effective pnpmfile settings and the pnpmfiles that PNPM loads, so that Rush can detect changes
  * after it validated their effects. Modules that the pnpmfiles load are not included.
+ * @param npmrcText - The .npmrc file in the workspace folder
  */
 async function getPnpmfilesDigestAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   variant: string | undefined,
-  { ignorePnpmfile, globalPnpmfile }: IPnpmInstallSettings
+  { ignorePnpmfile, globalPnpmfile }: IPnpmInstallSettings,
+  npmrcText: string | undefined
 ): Promise<string> {
-  const hash: Hash = createHash('sha256').update(JSON.stringify([ignorePnpmfile, globalPnpmfile]));
+  const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+  const pnpmMajor: number = semver.major(rushConfiguration.packageManagerToolVersion);
+  // Rush doesn't resolve every setting that selects pnpmfiles, so also digest those settings where PNPM
+  // reads them, even if PNPM ignores pnpmfiles. Other settings in these files, such as credentials, can change.
+  const isPnpmfileSource = (key: string): boolean =>
+    /pnpmfile/i.test(key) || key === 'include' || key === 'configDependencies';
+  const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
+    `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
+  );
+  const hash: Hash = createHash('sha256').update(
+    JSON.stringify([
+      ignorePnpmfile,
+      globalPnpmfile,
+      // PNPM 11 and newer don't read pnpmfile settings from .npmrc.
+      pnpmMajor < 11
+        ? (npmrcText ?? '')
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => /^[^;#=]*pnpmfile/i.test(line))
+        : [],
+      Object.entries(workspaceSettings).filter(([key]) => isPnpmfileSource(key)),
+      Object.entries(process.env)
+        .filter(([name]) => /^p?npm_config_.*pnpmfile$/i.test(name))
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    ])
+  );
   if (!ignorePnpmfile) {
-    const workingDirectory: string = subspace.getSubspaceTempFolderPath();
     const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
     // Rush's shims load their settings and the user's pnpmfile.
     const files: (string | undefined)[] = [
       globalPnpmfile,
       subspace.getPnpmfilePath(variant),
-      ...[pnpmfileFilename, RushConstants.pnpmfileGlobalFilename, 'pnpmfileSettings.json'].map(
-        (filename) => `${workingDirectory}/${filename}`
-      )
+      ...[
+        pnpmfileFilename,
+        RushConstants.pnpmfileGlobalFilename,
+        'pnpmfileSettings.json',
+        ...(pnpmMajor >= 11 ? [ESM_PNPMFILE_FILENAME] : [])
+      ].map((filename) => `${workingDirectory}/${filename}`)
     ];
     for (const file of files) {
       if (file) {

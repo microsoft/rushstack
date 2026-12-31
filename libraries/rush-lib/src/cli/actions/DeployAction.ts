@@ -2,9 +2,8 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
-import { isPromise } from 'node:util/types';
 
-import { FileSystem, type IPackageJson } from '@rushstack/node-core-library';
+import { FileSystem } from '@rushstack/node-core-library';
 import type { CommandLineFlagParameter, CommandLineStringParameter } from '@rushstack/ts-command-line';
 import type {
   PackageExtractor,
@@ -15,10 +14,7 @@ import type {
 import { BaseRushAction } from './BaseRushAction';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
 import { getPnpmInstallSettingsAsync } from '../../logic/pnpm/PnpmLinkExclusion';
-import {
-  createPnpmManifestTransformerAsync,
-  type TransformPnpmManifest
-} from '../../logic/pnpm/PnpmShrinkwrapFile';
+import { createPnpmManifestTransformerAsync } from '../../logic/pnpm/PnpmShrinkwrapFile';
 import type { ILogger } from '../../pluginFramework/logging/Logger';
 import type {
   DeployScenarioConfiguration,
@@ -185,7 +181,7 @@ export class DeployAction extends BaseRushAction {
           }
         }
         // PNPM did not run an ignored pnpmfile, which might require an uninstalled config dependency.
-        const transform: TransformPnpmManifest | undefined = await createPnpmManifestTransformerAsync(
+        subspace.transformPackageJson = await createPnpmManifestTransformerAsync(
           this.rushConfiguration,
           project.subspace,
           currentlyInstalledVariant,
@@ -196,19 +192,6 @@ export class DeployAction extends BaseRushAction {
             this.#logger.terminal
           )
         );
-        if (transform) {
-          subspace.transformPackageJson = (packageJson) => {
-            const result: IPackageJson | Promise<IPackageJson> = transform(packageJson);
-            if (isPromise(result)) {
-              // PackageExtractor requires a synchronous manifest to discover the dependencies to copy.
-              result.catch((error) => this.#logger.emitError(error));
-              throw new Error(
-                'rush deploy does not support asynchronous readPackage hooks in the global or workspace pnpmfile.'
-              );
-            }
-            return result;
-          };
-        }
 
         if (!scenarioConfiguration.json.omitPnpmWorkaroundLinks) {
           subspace.pnpmInstallFolder = tempFolder;
