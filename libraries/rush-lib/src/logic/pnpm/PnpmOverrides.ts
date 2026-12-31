@@ -147,6 +147,11 @@ export function resolvePnpmOverrideEntries(
       declarations.push(declaration);
       return;
     }
+    // Like PNPM, reject an invalid wildcard selector before expanding it. A wildcard cannot be a fallback pin ("pkg@"),
+    // so expanding "m*@" would otherwise produce the valid "ms@". A range cannot contain ":", even as "@:prod".
+    if (target.range === '' || target.range?.includes(':')) {
+      throw new Error(`PNPM ${pnpmVersion} cannot parse the globalOverrides selector "${key}".`);
+    }
     const catalog: Record<string, string> | undefined = catalogs?.[tryParsePnpmCatalogName(value)!];
     const names: string[] = Object.keys(catalog ?? {}).filter(
       (name) => isExactTargetName(name) && matchesName(target, name)
