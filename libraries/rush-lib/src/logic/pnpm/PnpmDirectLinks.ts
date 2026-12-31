@@ -310,58 +310,94 @@ async function matchesStoreFolderAsync(folder: string, packageId: string): Promi
 }
 
 /**
+ * An entry that {@link removeUndeclaredProjectLinksAsync} could not check or remove
+ */
+export interface IUncheckedLink {
+  path: string;
+  reason: string;
+}
+
+/**
  * The result of {@link removeUndeclaredProjectLinksAsync}
  */
 export interface IUndeclaredProjectLinks {
   /** The links that Rush removed */
   removed: string[];
-  /** The links to Rush projects that Rush didn't remove, because a folder in their path is redirected */
-  unchecked: string[];
+  /** The entries that may link to Rush projects, which Rush could not check or remove */
+  unchecked: IUncheckedLink[];
 }
 
 /**
  * Removes the links to Rush projects that a project doesn't declare. Like {@link PnpmDirectLinks.reconcileAsync},
  * inspects the real project folders even if the repository is opened through a substituted drive, junction or
  * symbolic link, but never removes a link through a redirected project, node_modules or scope folder.
+ * Reports an entry that it can't read or remove instead of failing, so that every removal is reported.
  *
- * @param projects - Whether a project declares a dependency name, by project folder
+ * @param projects - The dependency names that each project declares, by project folder
  * @param rushProjectFolders - The folders of all Rush projects
  */
 export async function removeUndeclaredProjectLinksAsync(
   repoRoot: string,
-  projects: ReadonlyMap<string, (name: string) => boolean>,
+  projects: ReadonlyMap<string, ReadonlySet<string>>,
   rushProjectFolders: readonly string[]
 ): Promise<IUndeclaredProjectLinks> {
   const realRoot: string = await realpath(repoRoot);
   const rushProjects: Set<string> = new Set(await Promise.all(rushProjectFolders.map(tryGetRealPathAsync)));
   const result: IUndeclaredProjectLinks = { removed: [], unchecked: [] };
-  for (const [projectFolder, isDeclared] of projects) {
-    // PnpmDirectLinks doesn't record a project outside the repository folder, so resolve its own parent folder.
-    const project: string = Path.isUnder(projectFolder, repoRoot)
-      ? path.resolve(realRoot, path.relative(repoRoot, projectFolder))
-      : path.join(await tryGetRealPathAsync(path.dirname(projectFolder)), path.basename(projectFolder));
-    const modules: string = path.join(project, RushConstants.nodeModulesFolderName);
-    for (const name of await listDirectDependencyNamesAsync(modules)) {
-      if (isDeclared(name)) {
-        continue;
-      }
-      const link: string = path.join(modules, name);
-      const target: string | undefined = await getDirectLinkTargetAsync(link);
-      if (target) {
-        if (rushProjects.has(await tryGetRealPathAsync(target))) {
-          await removeObsoleteBinsAsync(modules, link);
-          await FileSystem.deleteFileAsync(link);
-          result.removed.push(link);
-        }
-      } else if (
-        (await FileSystem.getLinkStatisticsAsync(link)).isSymbolicLink() &&
-        rushProjects.has(await tryGetRealPathAsync(link))
-      ) {
-        result.unchecked.push(link);
+  const tryCheckAsync = async (entry: string, checkAsync: () => Promise<void>): Promise<void> => {
+    try {
+      await checkAsync();
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error)) {
+        result.unchecked.push({ path: entry, reason: getErrorReason(error) });
       }
     }
+  };
+  for (const [projectFolder, declared] of projects) {
+    await tryCheckAsync(projectFolder, async () => {
+      // PnpmDirectLinks doesn't record a project outside the repository folder, so resolve its own parent folder.
+      const project: string = Path.isUnder(projectFolder, repoRoot)
+        ? path.resolve(realRoot, path.relative(repoRoot, projectFolder))
+        : path.join(await tryGetRealPathAsync(path.dirname(projectFolder)), path.basename(projectFolder));
+      const modules: string = path.join(project, RushConstants.nodeModulesFolderName);
+      for (const name of await listDirectDependencyNamesAsync(modules, result.unchecked)) {
+        if (declared.has(name)) {
+          continue;
+        }
+        const link: string = path.join(modules, name);
+        await tryCheckAsync(link, async () => {
+          // A differently cased declared dependency is the same link on a case-insensitive file system.
+          const lowerName: string = name.toLowerCase();
+          for (const variant of declared) {
+            if (
+              variant.toLowerCase() === lowerName &&
+              (await isSameEntryAsync(link, path.join(modules, variant)))
+            ) {
+              return;
+            }
+          }
+          const target: string | undefined = await getDirectLinkTargetAsync(link);
+          if (target) {
+            if (rushProjects.has(await tryGetRealPathAsync(target))) {
+              await removeObsoleteBinsAsync(modules, link);
+              await FileSystem.deleteFileAsync(link);
+              result.removed.push(link);
+            }
+          } else if (
+            (await FileSystem.getLinkStatisticsAsync(link)).isSymbolicLink() &&
+            rushProjects.has(await tryGetRealPathAsync(link))
+          ) {
+            result.unchecked.push({ path: link, reason: 'a folder in its path is redirected' });
+          }
+        });
+      }
+    });
   }
   return result;
+}
+
+function getErrorReason(error: unknown): string {
+  return (error as NodeJS.ErrnoException).code ?? (error as Error).message;
 }
 
 async function tryGetRealPathAsync(target: string): Promise<string> {
@@ -377,8 +413,12 @@ async function tryGetRealPathAsync(target: string): Promise<string> {
 
 /**
  * Lists the direct dependency folders of a node_modules folder, including scoped packages.
+ * Reports a scope folder that it can't read.
  */
-async function listDirectDependencyNamesAsync(modules: string): Promise<string[]> {
+async function listDirectDependencyNamesAsync(
+  modules: string,
+  unchecked: IUncheckedLink[]
+): Promise<string[]> {
   const names: string[] = [];
   let entries: import('node:fs').Dirent[];
   try {
@@ -393,31 +433,26 @@ async function listDirectDependencyNamesAsync(modules: string): Promise<string[]
     if (entry.name.startsWith('.')) {
       continue;
     }
-    const scope: string = path.join(modules, entry.name);
-    // Look through a redirected scope folder, so that the caller can report the links inside it.
-    if (
-      entry.name.startsWith('@') &&
-      (entry.isDirectory() || (entry.isSymbolicLink() && (await isDirectoryAsync(scope))))
-    ) {
-      for (const child of await readdir(scope)) {
-        names.push(`${entry.name}/${child}`);
+    if (entry.name.startsWith('@') && (entry.isDirectory() || entry.isSymbolicLink())) {
+      const scope: string = path.join(modules, entry.name);
+      try {
+        // Look through a redirected scope folder, so that the caller can report the links inside it.
+        if (entry.isDirectory() || (await stat(scope)).isDirectory()) {
+          for (const child of await readdir(scope)) {
+            names.push(`${entry.name}/${child}`);
+          }
+          continue;
+        }
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          unchecked.push({ path: scope, reason: getErrorReason(error) });
+          continue;
+        }
       }
-    } else {
-      names.push(entry.name);
     }
+    names.push(entry.name);
   }
   return names;
-}
-
-async function isDirectoryAsync(folder: string): Promise<boolean> {
-  try {
-    return (await stat(folder)).isDirectory();
-  } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return false;
-    }
-    throw error;
-  }
 }
 
 async function getDirectLinkTargetAsync(link: string): Promise<string | undefined> {

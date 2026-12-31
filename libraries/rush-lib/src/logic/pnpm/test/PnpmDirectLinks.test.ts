@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
 import { LastInstallFlag } from '../../../api/LastInstallFlag';
-import { PnpmDirectLinks } from '../PnpmDirectLinks';
+import { PnpmDirectLinks, removeUndeclaredProjectLinksAsync } from '../PnpmDirectLinks';
 import { PnpmShrinkwrapFile } from '../PnpmShrinkwrapFile';
 
 describe(PnpmDirectLinks.name, () => {
@@ -516,5 +516,47 @@ describe(PnpmDirectLinks.name, () => {
     expect(isLinked('@scope/lib')).toBe(true);
     expect(FileSystem.exists(path.join(modules, 'folder'))).toBe(true);
     expect(FileSystem.exists(path.join(elsewhere, 'tool'))).toBe(true);
+  });
+
+  describe(removeUndeclaredProjectLinksAsync.name, () => {
+    it('keeps an undeclared link that is the same file system entry as a differently cased declaration', async () => {
+      link('library');
+      const caseInsensitive: boolean = FileSystem.exists(path.join(modules, 'LIBRARY'));
+      const result = await removeUndeclaredProjectLinksAsync(root, new Map([[app, new Set(['Library'])]]), [
+        app,
+        library
+      ]);
+      expect(isLinked('library')).toBe(caseInsensitive);
+      expect(result).toEqual({
+        removed: caseInsensitive ? [] : [path.join(modules, 'library')],
+        unchecked: []
+      });
+    });
+
+    it('reports entries that it cannot read without failing or losing earlier removals', async () => {
+      // A cycle of links makes stat and realpath fail with ELOOP.
+      const createLoop = (name: string): void => {
+        const entry: string = path.join(modules, name);
+        const other: string = path.join(root, `loop-${name}`);
+        FileSystem.ensureFolder(other);
+        FileSystem.ensureFolder(modules);
+        FileSystem.createSymbolicLinkJunction({ newLinkPath: entry, linkTargetPath: other });
+        FileSystem.deleteFolder(other);
+        FileSystem.createSymbolicLinkJunction({ newLinkPath: other, linkTargetPath: entry });
+      };
+      createLoop('@loop');
+      link('library');
+      createLoop('zz');
+      const result = await removeUndeclaredProjectLinksAsync(root, new Map([[app, new Set<string>()]]), [
+        app,
+        library
+      ]);
+      expect(result.removed).toEqual([path.join(modules, 'library')]);
+      expect(result.unchecked.sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+        { path: path.join(modules, '@loop'), reason: 'ELOOP' },
+        { path: path.join(modules, 'zz'), reason: 'ELOOP' }
+      ]);
+      expect(isLinked('library')).toBe(false);
+    });
   });
 });

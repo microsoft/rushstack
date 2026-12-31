@@ -1583,20 +1583,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       { subspaceHasNoProjects: dependencyNames.size === 0 }
     );
     const workspace: string = subspace.getSubspaceTempFolderPath();
-    const declarations: Map<string, (name: string) => boolean> = new Map();
+    const declarations: Map<string, Set<string>> = new Map();
     for (const [projectFolder, declared] of dependencyNames) {
       const importer: IPnpmShrinkwrapImporterYaml | undefined = wanted?.getImporter(
         wanted.getImporterKeyByPath(workspace, projectFolder)
       );
       declarations.set(
         projectFolder,
-        (name) =>
-          declared.has(name) ||
-          !!(
-            importer?.dependencies?.[name] ||
-            importer?.devDependencies?.[name] ||
-            importer?.optionalDependencies?.[name]
-          )
+        new Set([
+          ...declared,
+          ...Object.keys(importer?.dependencies ?? {}),
+          ...Object.keys(importer?.devDependencies ?? {}),
+          ...Object.keys(importer?.optionalDependencies ?? {})
+        ])
       );
     }
     const { removed, unchecked } = await removeUndeclaredProjectLinksAsync(
@@ -1611,10 +1610,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
     if (unchecked.length) {
       this._terminal.writeWarningLine(
-        'Rush did not remove these links to Rush projects, which an earlier installation may have left, ' +
-          'because a folder in their path is redirected. Remove them if no dependency declares them. ' +
-          'Rush will check them again during the next installation:\n' +
-          unchecked.map((link) => `  ${link}`).join('\n')
+        'Rush could not check or remove these entries, which an earlier installation may have left as links ' +
+          'to Rush projects. Remove them if no dependency declares them. Rush will check them again during ' +
+          'the next installation:\n' +
+          unchecked.map(({ path: entry, reason }) => `  ${entry} (${reason})`).join('\n')
       );
     }
     return !unchecked.length;
