@@ -635,6 +635,122 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   });
 
+  it('packs only real projects under a phased lock with native unfiltered recursive pack', async () => {
+    const pnpmPath =
+      process.env.PNPM_TEST_EXECUTABLE ??
+      path.resolve(PACKAGE_ROOT, '../../common/temp/pnpm-local/node_modules/.bin/pnpm');
+    const env: NodeJS.ProcessEnv = { HOME: TEST_TEMP_FOLDER, USERPROFILE: TEST_TEMP_FOLDER, CI: 'true' };
+    for (const key of Object.keys(process.env)) {
+      const name = key.toUpperCase();
+      if (
+        ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP'].includes(name)
+      ) {
+        env[name] = process.env[key];
+      }
+    }
+    const version = await Utilities.executeCommandAndCaptureOutputAsync({
+      command: pnpmPath,
+      args: ['--version'],
+      workingDirectory: TEST_TEMP_FOLDER,
+      environment: env,
+      keepEnvironment: true
+    });
+    await setPnpmVersionAsync(version.trim());
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'recursive');
+    Object.defineProperty(parserOptions.rushConfiguration, 'packageManagerToolFilename', { value: pnpmPath });
+    const folder = parserOptions.rushConfiguration.commonTempFolder;
+    const graph: IOperationGraph = Object.create(null);
+    const project = `${TEST_TEMP_FOLDER}/one`;
+    for (const [name, directory] of [
+      ['rush-common', folder],
+      ['one', project],
+      ['two', `${TEST_TEMP_FOLDER}/two`]
+    ]) {
+      await JsonFile.saveAsync({ name, version: '1.0.0' }, `${directory}/package.json`, {
+        ensureFolderExists: true
+      });
+    }
+    await FileSystem.writeFileAsync(`${folder}/pnpm-workspace.yaml`, 'packages: [../../one, ../../two]\n');
+    const originalExitCode = process.exitCode;
+    const held = LockFile.tryAcquire(folder, 'rush')!;
+    const end = await beginPhasedExecutionAsync(graph, folder);
+    try {
+      setPhasedCommandEnvironment(graph, folder, env);
+      jest.replaceProperty(process, 'env', env);
+      jest.spyOn(process, 'cwd').mockReturnValue(project);
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['pack']);
+      expect(process.exitCode).toBe(0);
+      expect(
+        FileSystem.readFolderItemNames(project)
+          .filter((name) => name.endsWith('.tgz'))
+          .sort()
+      ).toEqual(['one-1.0.0.tgz', 'two-1.0.0.tgz']);
+    } finally {
+      end();
+      held.release();
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  }, 60000);
+
+  it.each([
+    ['pack', 'pack'],
+    ['pack --pack-destination recursive', 'pack --pack-destination recursive'],
+    ['pack --recursive=false', 'pack --recursive=false'],
+    ['pack -r --no-recursive', 'pack -r --no-recursive'],
+    ['pm -C recursive pack', 'pm -C recursive pack'],
+    ['pack -r', 'pack -r --filter=!generated'],
+    ['recursive pack --recursive=false', 'recursive pack --recursive=false --filter=!generated'],
+    ['recursive pack -- --arg', 'recursive pack --filter=!generated -- --arg'],
+    ['recursive --filter one pack', 'recursive --filter one --filter=!generated pack'],
+    ['with current pack -F one', 'with current pack -F one --filter=!generated'],
+    ['pack --filter-prod=two', 'pack --filter-prod=two --filter-prod=!generated'],
+    [
+      'pack --filter=a --filter=b --filter-prod=c',
+      'pack --filter=a --filter=b --filter=!generated --filter-prod=c --filter-prod=!generated'
+    ]
+  ])('preserves project selection when excluding the workspace from %s', async (command, expected) => {
+    await setPnpmVersionAsync('12.30.1');
+    const [name, ...args] = command.split(' ');
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, name);
+    const folder = parserOptions.rushConfiguration.commonTempFolder;
+    await JsonFile.saveAsync({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+    const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, args);
+      expect(process.exitCode).toBe(0);
+      expect(execute.mock.calls[0][0].args).toEqual(expected.split(' '));
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it('does not broaden a pack that explicitly selects the generated workspace root', async () => {
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'pack');
+    const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+    const execute = jest.spyOn(Utilities, 'executeCommandAsync').mockResolvedValue(undefined);
+    const originalExitCode = process.exitCode;
+    try {
+      for (const args of [
+        ['-r', '-w'],
+        ['--dir', parserOptions.rushConfiguration.commonTempFolder]
+      ]) {
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, args);
+        expect(process.exitCode).toBe(1);
+        expect(error).toHaveBeenLastCalledWith(
+          expect.stringContaining('Cannot pack the generated Rush workspace')
+        );
+      }
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
   it.each(['pack', 'pm pack', 'with current pack', 'recursive pack'])(
     'makes %s wait for sibling packs in a command that runs alongside others',
     async (command) => {

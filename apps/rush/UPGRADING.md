@@ -221,6 +221,9 @@ are reused between runs and from the operations of a daemon's execution lease, e
 is safe to run alongside other Rush commands. When run from the command line, such a command doesn't hold
 the lock, so `rush-pnpm pack` in its operations waits for the packs of its other operations instead.
 These rules also apply when PNPM resolves a prefix such as `pm`, `with current` or `recursive` to `pack`.
+For recursive and filtered packs, Rush excludes the generated workspace package (`rush-common` by
+default) so PNPM archives the selected projects without including private temp files or active locks.
+Run `rush-pnpm pack` from a project, not with `--workspace-root` or from the generated workspace itself.
 Automatic installs wait until the last parallel pack and its lifecycle scripts finish. A pack that
 starts during an automatic install stops instead of reading packages that can change underneath it.
 Rush keeps the lock through any follow-up update and reports a failure

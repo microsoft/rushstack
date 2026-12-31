@@ -59,6 +59,11 @@ import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import { getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import {
+  excludeRushWorkspaceFromPack,
+  PNPM_OPTIONS_WITH_VALUE,
+  PNPM_SEPARATOR
+} from './RushPnpmWorkspaceArguments';
+import {
   applyWorkspaceCatalogChanges,
   checkPatchOverrides,
   checkPnpm10PatchRemovalAsync,
@@ -128,7 +133,6 @@ const RUSH_PNPM_RECURSIVE_DEFAULT_COMMANDS: Set<string> = new Set(['outdated', '
 const RUSH_PNPM_DISPATCH_COMMANDS: Set<string> = new Set(['recursive', 'multi', 'm', 'pm', 'with']);
 const RUSH_PNPM_CATALOG_COMMANDS: Set<string> = new Set(['update', 'up', 'upgrade']);
 const INFORMATIONAL_FLAG: RegExp = /^(-[hH?v]+|--(help|usage|version)(=true)?)$/;
-const PNPM_SEPARATOR: RegExp = /^-{2,}$/;
 const RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS: Set<string> = new Set([
   'patch-commit',
   'patch-remove',
@@ -137,16 +141,6 @@ const RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS: Set<string> = new Set([
 function _isSyncedCommand(arg: string): boolean {
   return RUSH_PNPM_CATALOG_COMMANDS.has(arg) || RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS.has(arg);
 }
-const PNPM_OPTIONS_WITH_VALUE: Set<string> = new Set([
-  '--filter',
-  '-F',
-  '--filter-prod',
-  '--dir',
-  '-C',
-  '--reporter',
-  '--loglevel'
-]);
-
 const PNPM_PREFIX_FLAGS: Set<string> = new Set([
   '--silent',
   '-s',
@@ -1287,6 +1281,9 @@ export class RushPnpmCommandLineParser {
     const environment: NodeJS.ProcessEnv = pnpmEnvironmentMap.toObject();
     clearPhasedCommandEnvironment(environment);
     const workingDirectory: string = process.cwd();
+    if (this.#commandName === 'pack') {
+      excludeRushWorkspaceFromPack(this.#pnpmArgs, this.#commandIndex, workspaceFolder);
+    }
     if (this.#commandName === 'approve-builds') {
       if (this.#approveBuildsBaseline) {
         // Configured environment variables must not redirect approval to another subspace.
