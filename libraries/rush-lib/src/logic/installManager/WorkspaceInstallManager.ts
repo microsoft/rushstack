@@ -3,7 +3,6 @@
 
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
 
 import * as semver from 'semver';
 
@@ -83,12 +82,7 @@ import {
   readIsolatedPnpmLayoutAsync,
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
-import {
-  getDirectLinkTargetAsync,
-  listDirectDependencyNamesAsync,
-  PnpmDirectLinks,
-  removeDirectLinkAsync
-} from '../pnpm/PnpmDirectLinks';
+import { PnpmDirectLinks, removeUndeclaredProjectLinksAsync } from '../pnpm/PnpmDirectLinks';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 import { tryResolvePnpmCatalogReference } from '../pnpm/PnpmCatalogReference';
@@ -892,8 +886,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // PNPM may replace the configuration graph even if an earlier hook was loadable.
     this.#configDependencyHooks = !!configDependencies;
     // An earlier installation that didn't finish may have created links that a hook no longer adds.
+    const tracksLinks: boolean =
+      this.rushConfiguration.isPnpm &&
+      pnpmMajor >= 8 &&
+      pnpmMajor <= 12 &&
+      !this.options.checkOnly &&
+      !this.options.onlyShrinkwrap &&
+      !this.options.resolutionOnly;
+    // Only an installation that tracks the links can remove them.
     this.#pendingLinkCheck =
-      !this.options.checkOnly && (await FileSystem.existsAsync(this.#getPendingLinkCheckPath(subspace)));
+      tracksLinks && (await FileSystem.existsAsync(this.#getPendingLinkCheckPath(subspace)));
     // A beforeInstall plugin can add or replace a pnpmfile after this check.
     this.#checkProjectsAfterInstallAsync =
       configDependencies || this.options.beforeInstallAsync || this.#pendingLinkCheck
@@ -934,14 +936,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     let previousLayout: IInstalledLayout | undefined;
     // The global virtual store is shared with other checkouts and isn't laid out like a local one.
     const globalVirtualStore: boolean = EnvironmentConfiguration.enablePnpmGlobalVirtualStore;
-    if (
-      this.rushConfiguration.isPnpm &&
-      pnpmMajor >= 8 &&
-      pnpmMajor <= 12 &&
-      !this.options.checkOnly &&
-      !this.options.onlyShrinkwrap &&
-      !this.options.resolutionOnly
-    ) {
+    if (tracksLinks) {
       // With the global virtual store, only remember project links, which PNPM doesn't remove.
       const links: PnpmDirectLinks = new PnpmDirectLinks(
         subspace.getSubspaceTempFolderPath(),
@@ -1583,62 +1578,46 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     subspace: Subspace,
     dependencyNames: Map<string, Set<string>>
   ): Promise<boolean> {
-    const projects: readonly RushConfigurationProject[] = subspace.getProjects();
     const wanted: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
       subspace.getTempShrinkwrapFilename(),
-      { subspaceHasNoProjects: projects.length === 0 }
-    );
-    const projectFolders: Set<string> = new Set(
-      this.rushConfiguration.projects.map((project) => tryGetRealPath(project.projectFolder))
+      { subspaceHasNoProjects: dependencyNames.size === 0 }
     );
     const workspace: string = subspace.getSubspaceTempFolderPath();
-    // Like PnpmDirectLinks, inspect the real project folders, even if the repository is opened through a
-    // substituted drive, junction or symbolic link.
-    const repoRoot: string = this.rushConfiguration.rushJsonFolder;
-    const realRoot: string = await realpath(repoRoot);
-    let complete: boolean = true;
-    for (const project of projects) {
-      const declared: Set<string> | undefined = dependencyNames.get(project.projectFolder);
-      if (!declared || !Path.isUnder(project.projectFolder, repoRoot)) {
-        complete = false;
-        continue;
-      }
-      const projectFolder: string = path.resolve(realRoot, path.relative(repoRoot, project.projectFolder));
+    const declarations: Map<string, (name: string) => boolean> = new Map();
+    for (const [projectFolder, declared] of dependencyNames) {
       const importer: IPnpmShrinkwrapImporterYaml | undefined = wanted?.getImporter(
-        wanted.getImporterKeyByPath(workspace, project.projectFolder)
+        wanted.getImporterKeyByPath(workspace, projectFolder)
       );
-      const modules: string = path.join(projectFolder, RushConstants.nodeModulesFolderName);
-      for (const name of await listDirectDependencyNamesAsync(modules)) {
-        if (
+      declarations.set(
+        projectFolder,
+        (name) =>
           declared.has(name) ||
-          importer?.dependencies?.[name] ||
-          importer?.devDependencies?.[name] ||
-          importer?.optionalDependencies?.[name]
-        ) {
-          continue;
-        }
-        const link: string = path.join(modules, name);
-        const target: string | undefined = await getDirectLinkTargetAsync(link);
-        if (target) {
-          if (projectFolders.has(tryGetRealPath(target))) {
-            this._terminal.writeLine(
-              `Removing "${link}", a link to a Rush project that the installation does not declare.`
-            );
-            await removeDirectLinkAsync(modules, link);
-          }
-        } else if ((await FileSystem.getLinkStatisticsAsync(link)).isSymbolicLink()) {
-          // A redirected node_modules or @scope folder.
-          complete = false;
-        }
-      }
-    }
-    if (!complete) {
-      this._terminal.writeWarningLine(
-        'Rush could not check every project link left by an earlier installation. It will check them again ' +
-          'during the next installation.'
+          !!(
+            importer?.dependencies?.[name] ||
+            importer?.devDependencies?.[name] ||
+            importer?.optionalDependencies?.[name]
+          )
       );
     }
-    return complete;
+    const { removed, unchecked } = await removeUndeclaredProjectLinksAsync(
+      this.rushConfiguration.rushJsonFolder,
+      declarations,
+      this.rushConfiguration.projects.map(({ projectFolder }) => projectFolder)
+    );
+    for (const link of removed) {
+      this._terminal.writeLine(
+        `Removed "${link}", a link to a Rush project that the installation does not declare.`
+      );
+    }
+    if (unchecked.length) {
+      this._terminal.writeWarningLine(
+        'Rush did not remove these links to Rush projects, which an earlier installation may have left, ' +
+          'because a folder in their path is redirected. Remove them if no dependency declares them. ' +
+          'Rush will check them again during the next installation:\n' +
+          unchecked.map((link) => `  ${link}`).join('\n')
+      );
+    }
+    return !unchecked.length;
   }
 
   async #reconcileDirectLinksAsync(subspace: Subspace): Promise<void> {

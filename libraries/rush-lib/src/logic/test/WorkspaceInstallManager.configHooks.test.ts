@@ -336,7 +336,12 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
       await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
       const marker: string = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+      expect(config.subspacesFeatureEnabled).toBe(true);
       const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        // Rush's own global pnpmfile doesn't count as a pnpmfile that could change the projects.
+        expect(
+          await FileSystem.existsAsync(`${subspace.getSubspaceTempFolderPath()}/global-pnpmfile.cjs`)
+        ).toBe(true);
         expect(await FileSystem.existsAsync(marker)).toBe(false);
       });
       const transform = jest.spyOn(PnpmfileConfiguration.prototype, 'transformInWorkerAsync');
@@ -349,7 +354,33 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       expect(transform).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['the real folder', 'a junction', 'a redirected node_modules folder'])(
+    it('keeps the marker of an interrupted install without checking the projects again for a resolution-only run', async () => {
+      const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
+      await FileSystem.writeFileAsync(
+        subspace.getPnpmfilePath(),
+        'exports.hooks = { readPackage: pkg => pkg };'
+      );
+      const marker: string = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+      await FileSystem.writeFileAsync(marker, '', { ensureFolderExists: true });
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      const transform = jest.spyOn(PnpmfileConfiguration.prototype, 'transformInWorkerAsync');
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false,
+        resolutionOnly: true
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+      // A resolution-only run doesn't track links, so it leaves them for the next installation.
+      expect(transform).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.existsAsync(marker)).toBe(true);
+    });
+
+    it.each([
+      'the real folder',
+      'a junction',
+      'a project outside the repository',
+      'a redirected node_modules folder',
+      'a redirected @scope folder'
+    ])(
       'removes a project link left by an interrupted install that recorded no receipt, opened through %s',
       async (layout) => {
         const prepared = await prepareConfigHookAsync('12.24.0');
@@ -364,9 +395,31 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
           });
           config = RushConfiguration.loadFromConfigurationFile(`${junction}/rush.json`);
           subspace = config.defaultSubspace;
+        } else if (layout === 'a project outside the repository') {
+          // rush.json allows a project folder such as "../outside-c".
+          await FileSystem.moveAsync({
+            sourcePath: `${config.rushJsonFolder}/c`,
+            destinationPath: `${tempFolderPath}/outside-c`
+          });
+          const rushJson: { projects: { packageName: string; projectFolder: string }[] } =
+            await JsonFile.loadAsync(config.rushJsonFile);
+          rushJson.projects.find(({ packageName }) => packageName === 'c')!.projectFolder = '../outside-c';
+          await JsonFile.saveAsync(rushJson, config.rushJsonFile, { updateExistingFile: true });
+          config = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
+          subspace = config.defaultSubspace;
+          await FileSystem.writeFileAsync(
+            subspace.getCommittedShrinkwrapFilePath(),
+            getShrinkwrapText('catalog:')
+              .replace('../../../c:', '../../../../outside-c:')
+              .replace("'link:../b'", "'link:../repo/b'")
+          );
+          await subspace.getRepoState().refreshStateAsync(config, subspace);
         }
-        const a: string = config.getProjectByName('a')!.projectFolder;
-        const link: string = `${a}/node_modules/b`;
+        // The project that a hook linked to another Rush project
+        const [owner, target] = layout === 'a project outside the repository' ? ['c', 'a'] : ['a', 'b'];
+        const ownerFolder: string = config.getProjectByName(owner)!.projectFolder;
+        const name: string = layout === 'a redirected @scope folder' ? `@scope/${target}` : target;
+        const link: string = `${ownerFolder}/node_modules/${name}`;
         const marker: string = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
         const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
           // The marker exists while PNPM runs.
@@ -376,17 +429,22 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
         jest.spyOn(console, 'log').mockImplementation(() => undefined);
         // For example, Rush was killed after PNPM created a link that a hook added.
         await FileSystem.writeFileAsync(marker, '', { ensureFolderExists: true });
-        if (layout === 'a redirected node_modules folder') {
-          await FileSystem.ensureFolderAsync(`${tempFolderPath}/other-modules`);
+        const redirect: string | undefined = {
+          'a redirected node_modules folder': `${ownerFolder}/node_modules`,
+          'a redirected @scope folder': `${ownerFolder}/node_modules/@scope`
+        }[layout];
+        if (redirect) {
+          await FileSystem.ensureFolderAsync(`${tempFolderPath}/other-folder`);
+          await FileSystem.ensureFolderAsync(path.dirname(redirect));
           FileSystem.createSymbolicLinkJunction({
-            linkTargetPath: `${tempFolderPath}/other-modules`,
-            newLinkPath: `${a}/node_modules`
+            linkTargetPath: `${tempFolderPath}/other-folder`,
+            newLinkPath: redirect
           });
         } else {
-          await FileSystem.ensureFolderAsync(`${a}/node_modules`);
+          await FileSystem.ensureFolderAsync(`${ownerFolder}/node_modules`);
         }
         FileSystem.createSymbolicLinkJunction({
-          linkTargetPath: config.getProjectByName('b')!.projectFolder,
+          linkTargetPath: config.getProjectByName(target)!.projectFolder,
           newLinkPath: link
         });
         const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
@@ -395,14 +453,15 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
           terminal: new Terminal(terminalProvider)
         }).doInstallAsync();
         expect(install).toHaveBeenCalledTimes(1);
-        const redirected: boolean = layout === 'a redirected node_modules folder';
-        // Rush doesn't follow a redirected folder, so it keeps the marker and checks again next time.
-        expect(await FileSystem.existsAsync(link)).toBe(redirected);
-        expect(await FileSystem.existsAsync(`${a}/node_modules`)).toBe(true);
-        expect(await FileSystem.existsAsync(marker)).toBe(redirected);
-        expect(terminalProvider.getWarningOutput()).toContain(
-          redirected ? 'could not check every project link' : ''
-        );
+        // Rush doesn't follow a redirected folder, so it reports the link and checks again next time.
+        expect(await FileSystem.existsAsync(link)).toBe(!!redirect);
+        expect(await FileSystem.existsAsync(`${ownerFolder}/node_modules`)).toBe(true);
+        expect(await FileSystem.existsAsync(marker)).toBe(!!redirect);
+        if (redirect) {
+          expect(terminalProvider.getWarningOutput()).toContain(path.join('node_modules', name));
+        } else {
+          expect(terminalProvider.getWarningOutput()).toBe('');
+        }
       }
     );
 
