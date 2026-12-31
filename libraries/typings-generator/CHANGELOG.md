@@ -1,6 +1,13 @@
 # Change Log - @rushstack/typings-generator
 
-This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+This log was last generated on Wed, 30 Dec 2026 00:16:38 GMT and should not be manually modified.
+
+## 0.18.0
+Wed, 30 Dec 2026 00:16:38 GMT
+
+### Minor changes
+
+- Add an optional typingsFileSuffix to generate additional per-file import variants while preserving the source-relative folder layout.
 
 ## 0.17.14
 Mon, 21 Dec 2026 01:01:45 GMT

@@ -1,6 +1,11 @@
 # Change Log - @rushstack/set-webpack-public-path-plugin
 
-This log was last generated on Mon, 21 Dec 2026 01:01:45 GMT and should not be manually modified.
+This log was last generated on Wed, 30 Dec 2026 00:16:39 GMT and should not be manually modified.
+
+## 5.3.39
+Wed, 30 Dec 2026 00:16:39 GMT
+
+_Version update only_
 
 ## 5.3.38
 Mon, 21 Dec 2026 01:01:45 GMT

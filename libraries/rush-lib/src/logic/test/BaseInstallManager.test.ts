@@ -945,7 +945,7 @@ importers:
         ensureFolderExists: true
       });
       JsonFile.save({}, subspace.getCommonVersionsFilePath());
-      subspace.getRepoState().refreshState(config, subspace);
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
       jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
       const run = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
       const installAsync = (variant?: string): Promise<void> =>
@@ -1089,7 +1089,7 @@ importers:
             if (args.includes('--lockfile-only') !== retry) {
               await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, RESOLVED_SHRINKWRAP);
               if (retry) {
-                onRetry!();
+                await onRetry!();
               }
             }
           });
@@ -1225,7 +1225,7 @@ importers:
         getCommonVersionsFilePath: () => `${TEST_FOLDER}/common/config/rush/common-versions.json`,
         getPnpmfilePath: () => `${TEST_FOLDER}/common/config/rush/.pnpmfile.cjs`,
         getPnpmOptions: () => undefined,
-        getRepoState: () => ({ refreshState: () => false })
+        getRepoState: () => ({ refreshStateAsync: async () => false })
       } as unknown as Subspace;
       const rushConfiguration: RushConfiguration = {
         packageManager: 'pnpm',

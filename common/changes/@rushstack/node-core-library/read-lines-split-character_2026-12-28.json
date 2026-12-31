@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Fix an issue where `Text.readLinesFromIterable()` and `Text.readLinesFromIterableAsync()` replaced a multi-byte character with \"\\uFFFD\" when its bytes were split between two `Buffer` chunks.",
+      "type": "patch",
+      "packageName": "@rushstack/node-core-library"
+    }
+  ],
+  "packageName": "@rushstack/node-core-library",
+  "email": "129738392+rasidi3112@users.noreply.github.com"
+}

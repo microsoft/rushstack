@@ -56,7 +56,7 @@ describe('WorkspaceInstallManager install state', () => {
     async (scenario) => {
       const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
       if (scenario !== 'outdated lockfile') {
-        subspace.getRepoState().refreshState(config, subspace, 'canary');
+        await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
       }
       // rush-pnpm loads these settings, so they must keep describing the installed variant.
       const pnpmfileSettings: string = `${subspace.getSubspaceTempFolderPath()}/pnpmfileSettings.json`;
@@ -103,7 +103,7 @@ describe('WorkspaceInstallManager install state', () => {
   }> {
     const fixture = await prepareInstalledSubspaceAsync(pnpmVersion);
     const { config, subspace } = fixture;
-    subspace.getRepoState().refreshState(config, subspace, 'canary');
+    await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
     await FileSystem.writeFileAsync(
       subspace.getCommittedShrinkwrapFilePath('canary'),
       installedInjectedLockfile
@@ -381,7 +381,7 @@ describe('WorkspaceInstallManager install state', () => {
       const linkFlag = `${temp}/last-link.flag`;
       const requested = getShrinkwrapText('catalog:');
       const variantFile = config.currentVariantJsonFilePath;
-      subspace.getRepoState().refreshState(config, subspace);
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
       await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), requested);
       await FileSystem.writeFileAsync(wanted, 'wanted');
       await FileSystem.writeFileAsync(preinstall, 'previous');
@@ -737,7 +737,7 @@ describe('WorkspaceInstallManager install state', () => {
       ...config.experimentsConfiguration.configuration,
       usePnpmSyncForInjectedDependencies: true
     });
-    subspace.getRepoState().refreshState(config, subspace, 'canary');
+    await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
     await FileSystem.writeFileAsync(
       subspace.getCommittedShrinkwrapFilePath('canary'),
       installedInjectedLockfile
@@ -949,7 +949,7 @@ describe('WorkspaceInstallManager install state', () => {
         subspace.getPnpmfilePath(undefined),
         `module.exports = { hooks: require(${JSON.stringify(folder)}) };`
       );
-      subspace.getRepoState().refreshState(config, subspace);
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
       await FileSystem.writeFileAsync(
         subspace.getCommittedShrinkwrapFilePath(),
         getShrinkwrapText('catalog:')

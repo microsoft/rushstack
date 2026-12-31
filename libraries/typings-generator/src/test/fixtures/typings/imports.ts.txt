@@ -1,0 +1,7 @@
+import url from './nested/diagram.svg';
+import image from './nested/diagram.svg.sized';
+
+const urlString: string = url;
+const sizedImage: { src: string; width: number; height: number } = image;
+
+export { urlString, sizedImage };

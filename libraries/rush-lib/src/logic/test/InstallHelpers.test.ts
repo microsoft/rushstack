@@ -16,7 +16,8 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { Utilities } from '../../utilities/Utilities';
 import { copyTemplateFileAsync } from '../../utilities/templateUtilities';
-import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
+import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
+import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import type { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import type { Subspace } from '../../api/Subspace';
@@ -387,6 +388,110 @@ describe(InstallHelpers.name, () => {
       packageManagerEnvironment[environmentVariableName] = 'test value';
 
       expect(process.env[environmentVariableName]).toBe(originalValue);
+    });
+  });
+
+  describe(getPnpmWorkspaceInstallEnvironmentAsync.name, () => {
+    let folder: string;
+
+    beforeEach(() => {
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-pnpm-build-policy-'));
+      jest.replaceProperty(
+        process,
+        'env',
+        Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^p?npm_config_/i.test(key)))
+      );
+    });
+
+    afterEach(async () => {
+      jest.restoreAllMocks();
+      await FileSystem.deleteFolderAsync(folder);
+    });
+
+    async function getChildEnvironmentAsync(
+      pnpmVersion: string,
+      options: IPnpmOptionsJson = {}
+    ): Promise<NodeJS.ProcessEnv> {
+      const rushJson = `${folder}/rush.json`;
+      JsonFile.save(
+        { ...JsonFile.load(`${__dirname}/pnpmWorkspaceSettings/rush.json`), pnpmVersion },
+        rushJson
+      );
+      JsonFile.save({ useWorkspaces: true, ...options }, `${folder}/common/config/rush/pnpm-config.json`, {
+        ensureFolderExists: true
+      });
+      const config = RushConfiguration.loadFromConfigurationFile(rushJson);
+      const environment = await getPnpmWorkspaceInstallEnvironmentAsync(config, config.defaultSubspace, {
+        terminal: new Terminal(new StringBufferTerminalProvider()),
+        suppressOutput: true
+      });
+      return Utilities.createEnvironmentForRushCommand({
+        initialEnvironment: environment,
+        preserveNpmUserConfig: InstallHelpers.getPackageManagerExecutionOptions(config).preserveNpmUserConfig
+      });
+    }
+
+    it.each([
+      ['12.29.0', true, 'true', 'true'],
+      ['12.8.0', '${BLOCK_BUILDS}', 'true', 'true'],
+      ['12.29.0', '${BLOCK_BUILDS}', 'false', 'false'],
+      ['11.29.0', '${BLOCK_BUILDS}', 'true', 'true']
+    ] as const)(
+      'preserves PNPM %s ignoreScripts=%s with BLOCK_BUILDS=%s',
+      async (pnpmVersion, ignoreScripts, value, expected) => {
+        const environment = await getChildEnvironmentAsync(pnpmVersion, {
+          pnpmWorkspaceSettings: { ignoreScripts },
+          environmentVariables: {
+            BLOCK_BUILDS: { value, override: true },
+            PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'false', override: true }
+          }
+        });
+        expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
+    it.each(['11.0.5', '11.0.6'])(
+      'passes the ignoreScripts spelling that PNPM %s reads through child environment filtering',
+      async (pnpmVersion) => {
+        process.env.pnpm_config_ignore_scripts = 'true';
+        const child = await getChildEnvironmentAsync(pnpmVersion);
+        expect(
+          child[pnpmVersion === '11.0.5' ? 'pnpm_config_ignore_scripts' : 'PNPM_CONFIG_IGNORE_SCRIPTS']
+        ).toBe('true');
+      }
+    );
+
+    it.each([
+      ['12.14.0', ['ignoreScripts'], true, 'false', 'false'],
+      ['12.15.0', ['ignoreScripts'], '${BLOCK_BUILDS}', 'false', 'true'],
+      ['12.24.0', '*', true, 'false', 'true'],
+      ['12.29.0', '*', false, 'true', 'true'],
+      ['12.29.0', ['hoist'], true, 'false', 'false']
+    ] as const)(
+      'checks PNPM %s include %j for ignoreScripts=%s against environment %s',
+      async (pnpmVersion, keys, ignoreScripts, override, expected) => {
+        JsonFile.save(keys[0] === 'hoist' ? { hoist: false } : { ignoreScripts }, `${folder}/shared.yaml`);
+        process.env.BLOCK_BUILDS = 'true';
+        process.env.npm_config_ignore_scripts = override;
+        const environment = await getChildEnvironmentAsync(pnpmVersion, {
+          pnpmWorkspaceSettings: { include: { '../../shared.yaml': keys } }
+        });
+        expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
+    it('does not let an environment override disable unresolved script suppression from a config dependency', async () => {
+      const pnpmWorkspaceSettings = {
+        configDependencies: { policy: '1.0.0+sha512-YQ==' },
+        include: { policy: ['ignoreScripts'] }
+      };
+      process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'false';
+      await expect(getChildEnvironmentAsync('12.29.0', { pnpmWorkspaceSettings })).rejects.toThrow(
+        /PNPM_CONFIG_IGNORE_SCRIPTS.*include/
+      );
+      process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
+      const environment = await getChildEnvironmentAsync('12.29.0', { pnpmWorkspaceSettings });
+      expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe('true');
     });
   });
 
@@ -1139,6 +1244,38 @@ describe(InstallHelpers.name, () => {
       );
       expect(resolved?.workspaceFile.additionalSettings).toEqual(settings);
     });
+
+    it.each([
+      // PNPM 12.10 added a lockfile settings section, which turns the lockfile on.
+      { pnpmVersion: '12.10.0', lockfile: {}, accepted: true },
+      { pnpmVersion: '12.24.0', lockfile: { format: 'v9' }, accepted: true },
+      // PNPM 11 ignores the section, and earlier PNPM 12 versions cannot read it.
+      { pnpmVersion: '11.29.0', lockfile: { format: 'v9' }, accepted: false },
+      { pnpmVersion: '12.9.1', lockfile: {}, accepted: false }
+    ])(
+      'checks whether a lockfile section overrides packageLock=false on PNPM $pnpmVersion',
+      ({ pnpmVersion, lockfile, accepted }) => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          `${__dirname}/pnpmWorkspaceSettings/rush.json`
+        );
+        Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: pnpmVersion });
+        const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+        Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', {
+          value: { lockfile, packageLock: false }
+        });
+        const resolve = (): unknown =>
+          InstallHelpers.resolvePnpmSettings(
+            rushConfiguration,
+            rushConfiguration.defaultSubspace,
+            new Terminal(new StringBufferTerminalProvider())
+          );
+        if (accepted) {
+          expect(resolve).not.toThrow();
+        } else {
+          expect(resolve).toThrow('The "packageLock" setting');
+        }
+      }
+    );
 
     it('leaves lockfile.format to PNPM versions before the v13 opt-in was introduced', () => {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(

@@ -18,6 +18,7 @@ import {
 } from '../../utilities/PathConstants';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
+import { readPnpmModulesManifestAsync } from './checkExternalVirtualStoreLayout';
 import { getEffectiveAllowBuilds, getEffectivePnpmOptions } from './EffectivePnpmOptions';
 import {
   getPnpmBooleanOverride,
@@ -27,6 +28,7 @@ import {
   hasConfigHooks,
   type IPnpmConfigFileOptions,
   isPnpmfileIgnored,
+  readIncludedSettingAsync,
   readLocalPnpmIncludeAsync,
   readPnpmConfigFilesAsync
 } from './PnpmLinkExclusion';
@@ -125,6 +127,26 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
     }
     if (getYamlSetting(workspace, version, childEnv, 'ignoreScripts', true)) {
       env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
+    } else if (getPnpmBooleanOverride(version, childEnv.PNPM_CONFIG_IGNORE_SCRIPTS) === false) {
+      // Only an explicit false can lift suppression. Don't load a config dependency to find out.
+      const { value, unknown } = await readIncludedSettingAsync(
+        workspace,
+        workspaceFolder,
+        version,
+        childEnv,
+        'ignoreScripts'
+      );
+      if (unknown) {
+        throw new Error(
+          'Remove PNPM_CONFIG_IGNORE_SCRIPTS=false (or its npm alias). Rush cannot verify "ignoreScripts" ' +
+            'from a config dependency in "include" before installation.'
+        );
+      }
+      if (value) env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
+    }
+    if (semver.lt(version, '11.0.6') && env.PNPM_CONFIG_IGNORE_SCRIPTS !== undefined) {
+      env.pnpm_config_ignore_scripts = env.PNPM_CONFIG_IGNORE_SCRIPTS;
+      delete env.PNPM_CONFIG_IGNORE_SCRIPTS;
     }
   } else if (
     semver.gte(version, '10.6.0') &&
@@ -200,6 +222,52 @@ function hasUnexpectedPnpmfile(folder: string, major: number): boolean {
   );
 }
 
+// The prompt reads .modules.yaml and writes decisions separately. Neither may be redirected away
+// from the files Rush checked, even if the other still points to the selected subspace.
+function checkApprovalDirectories(
+  workspace: Settings,
+  external: Settings,
+  files: IPnpmConfigFileOptions
+): void {
+  const { env, version } = files;
+  const major: number = semver.major(version);
+  const root: string = getPnpmConfigCwd(files.workspaceFolder);
+  const cwd: string = getPnpmConfigCwd(files.cwd);
+  const modules: string = path.join(root, RushConstants.nodeModulesFolderName);
+  const check = (key: string, value: unknown, expected: string, base: string = cwd): void => {
+    if (value != null && (typeof value !== 'string' || !Path.isEqual(path.resolve(base, value), expected))) {
+      throw new Error(
+        `Remove "${key}" and run "rush update". PNPM can read or save approvals outside the selected workspace.`
+      );
+    }
+  };
+  const setting = (key: string): unknown => getYamlSetting(workspace, version, env, key, true);
+  if (major === 10) {
+    check('lockfile-dir', external['lockfile-dir'], root);
+    check('modules-dir', external['modules-dir'], modules);
+  } else {
+    const shared: unknown =
+      getPnpmBooleanOverride(version, env.PNPM_CONFIG_SHARED_WORKSPACE_LOCKFILE) ??
+      setting('sharedWorkspaceLockfile');
+    if (shared === false) {
+      throw new Error(
+        'Enable "sharedWorkspaceLockfile" and run "rush update". Otherwise PNPM can approve builds from the current directory.'
+      );
+    }
+    if (semver.gte(version, '11.0.6')) {
+      check('PNPM_CONFIG_LOCKFILE_DIR', env.PNPM_CONFIG_LOCKFILE_DIR, root);
+      check('PNPM_CONFIG_MODULES_DIR', env.PNPM_CONFIG_MODULES_DIR, modules);
+    }
+    if (major === 11) {
+      check('settingsDir', setting('settingsDir'), root);
+      check('workspaceDir', setting('workspaceDir'), root);
+    }
+  }
+  // Only the YAML paths moved to the workspace root. Environment paths still use the launch folder.
+  check('lockfileDir', setting('lockfileDir'), root, semver.gte(version, '11.28.7') ? root : cwd);
+  check('modulesDir', setting('modulesDir'), modules, major >= 12 ? root : cwd);
+}
+
 async function checkScriptSettingsAsync(
   rushConfiguration: RushConfiguration,
   workspace: Settings,
@@ -213,6 +281,9 @@ async function checkScriptSettingsAsync(
       'permissions',
       'dangerouslyAllowAllBuilds',
       'ignoreScripts',
+      'lockfileDir',
+      'sharedWorkspaceLockfile',
+      'modulesDir',
       'pnpmfile',
       'globalPnpmfile',
       'ignorePnpmfile',
@@ -232,28 +303,7 @@ async function checkScriptSettingsAsync(
     }
   }
   const external: Settings = await readPnpmConfigFilesAsync(files);
-  if (major === 10) {
-    // PNPM chooses the manifest for write-back before reading the YAML, but can then read pending
-    // builds from the YAML's lockfileDir. Both must refer to the workspace that Rush snapshots.
-    for (const directory of [
-      external['lockfile-dir'],
-      getYamlSetting(workspace, version, env, 'lockfileDir', true)
-    ]) {
-      if (
-        directory != null &&
-        (typeof directory !== 'string' ||
-          !Path.isEqual(
-            path.resolve(getPnpmConfigCwd(files.cwd), directory),
-            getPnpmConfigCwd(files.workspaceFolder)
-          ))
-      ) {
-        throw new Error(
-          'PNPM 10 can read or save approvals in another workspace. Remove "lockfile-dir" from .npmrc ' +
-            'or the environment and "lockfileDir" from workspace settings, then run "rush update".'
-        );
-      }
-    }
-  }
+  checkApprovalDirectories(workspace, external, files);
   // PNPM 10 can copy unrelated grants from .npmrc into the answers as if the user selected them.
   const grants: unknown = external['only-built-dependencies'];
   if (
@@ -300,7 +350,7 @@ async function checkScriptSettingsAsync(
     );
   }
   const ignoreScripts: boolean =
-    getPnpmBooleanOverride(version, env.PNPM_CONFIG_IGNORE_SCRIPTS) ??
+    getPnpmBooleanOverride(version, env.PNPM_CONFIG_IGNORE_SCRIPTS, env.pnpm_config_ignore_scripts) ??
     !!getSetting('ignoreScripts', 'ignore-scripts');
   if (
     (major < 12 && ignoreScripts) ||
@@ -312,6 +362,28 @@ async function checkScriptSettingsAsync(
     );
   }
   return ignoreScripts;
+}
+
+/** Check the actual selection PNPM offers, not just the individual versions that are pending. */
+export async function checkPendingBuildsAsync(
+  version: string,
+  workspaceFolder: string,
+  denials: readonly string[]
+): Promise<void> {
+  const modulesFolder: string = path.join(workspaceFolder, RushConstants.nodeModulesFolderName);
+  const { ignoredBuilds = [] } = (await readPnpmModulesManifestAsync(modulesFolder)) ?? {};
+  for (const pending of ignoredBuilds) {
+    const selector: string = InstallHelpers.getPendingBuildSelector(pending, version);
+    const denied: string | undefined = denials.find((entry) =>
+      InstallHelpers.doBuildSelectorsOverlap(selector, entry)
+    );
+    if (denied !== undefined) {
+      throw new Error(
+        `PNPM offers "${selector}" for "${pending}", but pnpm-config.json denies "${denied}". ` +
+          'Edit per-version decisions manually or run "rush install --purge" to clear stale pending builds.'
+      );
+    }
+  }
 }
 
 /**
