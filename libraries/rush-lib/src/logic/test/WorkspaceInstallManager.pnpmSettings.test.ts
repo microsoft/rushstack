@@ -713,6 +713,21 @@ describe(WorkspaceInstallManager.name, () => {
       }
     });
 
+    // Jest can't import ES modules, so this hook has the shape of the namespace that require() returns for one.
+    it.each([
+      ['11.29.0', false],
+      ['12.24.0', true]
+    ])('applies a global ES module default export on PNPM %s: %s', async (pnpmVersion, rejected) => {
+      const hook = `${tempFolderPath}/hook-esm-${pnpmVersion}.cjs`;
+      await FileSystem.writeFileAsync(
+        hook,
+        "module.exports = { [Symbol.toStringTag]: 'Module', default: { hooks: { readPackage: (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p } } };"
+      );
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      const config = await prepareFixtureRepoAsync({ pnpmVersion });
+      await expectProjectLinkGuardAsync(config, rejected);
+    });
+
     it('compares importers after the global pnpmfile', async () => {
       const hook = `${tempFolderPath}/hook-foo.cjs`;
       await FileSystem.writeFileAsync(

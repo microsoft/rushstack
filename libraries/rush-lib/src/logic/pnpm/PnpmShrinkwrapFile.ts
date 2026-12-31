@@ -52,6 +52,7 @@ import {
 } from './PnpmLinkExclusion';
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
 import type { IPnpmfile } from './IPnpmfile';
+import { loadPnpmfileAsync } from './loadPnpmfileAsync';
 import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
 import { convertLockfileV9ToLockfileObject } from './PnpmShrinkWrapFileConverters';
@@ -547,7 +548,9 @@ export async function createPnpmProjectTransformerAsync(
   );
   // Like PNPM, skip a global pnpmfile that does not exist.
   const globalPnpmfile: IPnpmfile | undefined =
-    globalFilename && (await FileSystem.existsAsync(globalFilename)) ? require(globalFilename) : undefined;
+    globalFilename && (await FileSystem.existsAsync(globalFilename))
+      ? await loadPnpmfileAsync(globalFilename, rushConfiguration.packageManagerToolVersion)
+      : undefined;
 
   return async (project) => {
     const packageJson: IPackageJson = project.packageJsonEditor.saveToObject();
