@@ -635,6 +635,25 @@ describe(PublishUtilities.sortChangeRequests.name, () => {
   });
 });
 
+describe('Publish order', () => {
+  it('publishes dependencies first when a downstream package has the first change', async () => {
+    const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+      `${__dirname}/packages/rush.json`
+    );
+    const allChanges: IChangeRequests = await PublishUtilities.findChangeRequestsAsync(
+      rushConfiguration.projectsByName,
+      rushConfiguration,
+      createChangeFiles(`${__dirname}/downstreamChangeFirst`)
+    );
+    const publishOrder: string[] = PublishUtilities.sortChangeRequests(allChanges.packageChanges).map(
+      ({ packageName }) => packageName
+    );
+
+    // "d" depends on "c", which depends on "b", which depends on "a"
+    expect(publishOrder.filter((name) => ['a', 'b', 'c', 'd'].includes(name))).toEqual(['a', 'b', 'c', 'd']);
+  });
+});
+
 describe(PublishUtilities.isRangeDependency.name, () => {
   it('can test ranges', () => {
     expect(PublishUtilities.isRangeDependency('>=1.0.0 <2.0.0')).toEqual(true);
