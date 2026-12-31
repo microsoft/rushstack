@@ -243,10 +243,21 @@ async function getGlobalPnpmfileAsync(
   if (typeof value !== 'string') {
     throw new Error('Invalid PNPM "globalPnpmfile" setting.');
   }
-  // Like PNPM, resolve a relative path from the workspace and "~/" from the home folder.
-  return /^~[\\/]/.test(value)
-    ? path.resolve(env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir(), value.slice(2))
-    : path.resolve(workingDirectory, value);
+  return resolvePnpmfilePath(value, workingDirectory, env);
+}
+
+/**
+ * Resolves a pnpmfile path like PNPM: "~/" from the home folder, and a relative path from the canonical
+ * workspace folder, even when Rush runs PNPM through a symlink or junction.
+ */
+export function resolvePnpmfilePath(value: string, workingDirectory: string, env: NodeJS.ProcessEnv): string {
+  if (/^~[\\/]/.test(value)) {
+    return path.resolve(
+      env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir(),
+      value.slice(2)
+    );
+  }
+  return path.isAbsolute(value) ? path.resolve(value) : path.resolve(getRealFolder(workingDirectory), value);
 }
 
 function getPnpmEnvironment(

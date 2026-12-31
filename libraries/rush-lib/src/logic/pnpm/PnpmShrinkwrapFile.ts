@@ -5,6 +5,7 @@ import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import crypto from 'node:crypto';
+import { isPromise } from 'node:util/types';
 
 import * as semver from 'semver';
 import type {
@@ -51,7 +52,7 @@ import {
   type PnpmLinkExclusion
 } from './PnpmLinkExclusion';
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
-import type { IPnpmfile } from './IPnpmfile';
+import type { IPnpmfile, IPnpmfileContext, IPnpmfileHooks } from './IPnpmfile';
 import { loadPnpmfileAsync } from './loadPnpmfileAsync';
 import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
@@ -530,16 +531,22 @@ export function getPnpmLinkTarget(
 
 export type TransformPnpmProject = (project: RushConfigurationProject) => Promise<PackageJsonEditor>;
 
-/** Apply the workspace's pnpmfiles once per project, before selecting overrides or comparing importers. */
-export async function createPnpmProjectTransformerAsync(
+/** Transforms a manifest like PNPM's readPackage hooks. The result is synchronous when the hooks are. */
+export type TransformPnpmManifest = (packageJson: IPackageJson) => IPackageJson | Promise<IPackageJson>;
+
+/**
+ * Applies the global pnpmfile and then the workspace's pnpmfile, in PNPM's order.
+ * @returns undefined if PNPM ignores the pnpmfiles
+ */
+export async function createPnpmManifestTransformerAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   variant: string | undefined,
   { ignorePnpmfile, globalPnpmfile: globalFilename }: Omit<IPnpmInstallSettings, 'autoInstallPeers'>
-): Promise<TransformPnpmProject> {
+): Promise<TransformPnpmManifest | undefined> {
   if (ignorePnpmfile) {
     // PNPM loads neither Rush's shims nor the pnpmfiles that they call.
-    return async (project) => project.packageJsonEditor;
+    return undefined;
   }
   const pnpmfile: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
     rushConfiguration,
@@ -551,17 +558,50 @@ export async function createPnpmProjectTransformerAsync(
     globalFilename && (await FileSystem.existsAsync(globalFilename))
       ? await loadPnpmfileAsync(globalFilename, rushConfiguration.packageManagerToolVersion)
       : undefined;
-
-  return async (project) => {
-    const packageJson: IPackageJson = project.packageJsonEditor.saveToObject();
-    const globalResult: IPackageJson | undefined = await globalPnpmfile?.hooks?.readPackage?.(packageJson, {
-      // eslint-disable-next-line no-console
-      log: (message) => console.log(message)
-    });
-    const transformed: IPackageJson = globalResult ?? packageJson;
-    const result: IPackageJson = await pnpmfile.transform(transformed);
-    return PackageJsonEditor.fromObject(result ?? transformed, project.packageJsonEditor.filePath);
+  const readPackage: IPnpmfileHooks['readPackage'] = globalPnpmfile?.hooks?.readPackage;
+  const context: IPnpmfileContext = {
+    // eslint-disable-next-line no-console
+    log: (message) => console.log(message)
   };
+  const applyWorkspacePnpmfile = (packageJson: IPackageJson): IPackageJson | Promise<IPackageJson> => {
+    const result: IPackageJson | Promise<IPackageJson> = pnpmfile.transform(packageJson);
+    return isPromise(result) ? result.then((resolved) => resolved ?? packageJson) : (result ?? packageJson);
+  };
+
+  return (packageJson) => {
+    const globalResult: IPackageJson | PromiseLike<IPackageJson> | undefined = readPackage?.(
+      packageJson,
+      context
+    );
+    // Like PNPM's await, accept any thenable.
+    return typeof (globalResult as Partial<PromiseLike<IPackageJson>> | undefined)?.then === 'function'
+      ? Promise.resolve(globalResult).then((resolved) => applyWorkspacePnpmfile(resolved ?? packageJson))
+      : applyWorkspacePnpmfile((globalResult as IPackageJson | undefined) ?? packageJson);
+  };
+}
+
+/** Apply the workspace's pnpmfiles once per project, before selecting overrides or comparing importers. */
+export async function createPnpmProjectTransformerAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  variant: string | undefined,
+  installSettings: Omit<IPnpmInstallSettings, 'autoInstallPeers'>
+): Promise<TransformPnpmProject> {
+  const transform: TransformPnpmManifest | undefined = await createPnpmManifestTransformerAsync(
+    rushConfiguration,
+    subspace,
+    variant,
+    installSettings
+  );
+  if (!transform) {
+    return async (project) => project.packageJsonEditor;
+  }
+
+  return async (project) =>
+    PackageJsonEditor.fromObject(
+      await transform(project.packageJsonEditor.saveToObject()),
+      project.packageJsonEditor.filePath
+    );
 }
 
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
@@ -1799,7 +1839,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     if (!this.#environmentLockfile) {
       return workspace;
     }
-    const environment: string = serializeDocument(this.#yaml, this.#environmentLockfile, omitImporters);
+    // The configuration document's only importer selects which configuration code PNPM runs,
+    // so the experiment that omits workspace importers must still hash it.
+    const environment: string = serializeDocument(this.#yaml, this.#environmentLockfile, false);
     return `---\n${environment}---\n${workspace}`;
   }
 }

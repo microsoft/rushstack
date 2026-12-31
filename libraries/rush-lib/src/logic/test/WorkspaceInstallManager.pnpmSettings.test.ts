@@ -9,6 +9,7 @@ import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/En
 import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
+import { InstallHelpers } from '../installManager/InstallHelpers';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { Utilities } from '../../utilities/Utilities';
@@ -519,6 +520,43 @@ describe(WorkspaceInstallManager.name, () => {
       await expectProjectLinkGuardAsync(config, true);
     });
 
+    it.each(['readPackage', 'updateConfig'])(
+      'loads a relative global pnpmfile from the physical workspace to check %s hooks',
+      async (hookName) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
+        const workspace = config.defaultSubspace.getSubspaceTempFolderPath();
+        // Keep the depth of common/temp/default so that the importer paths still find the projects.
+        // Node caches required pnpmfiles by path.
+        const physical = `${config.rushJsonFolder}/physical-${hookName}/temp/default`;
+        await FileSystem.ensureFolderAsync(physical);
+        await FileSystem.deleteFolderAsync(workspace);
+        await FileSystem.createSymbolicLinkJunctionAsync({
+          linkTargetPath: physical,
+          newLinkPath: workspace
+        });
+        // PNPM follows the junction before applying "..", so it never loads this file.
+        await FileSystem.writeFileAsync(
+          `${path.dirname(workspace)}/hook.cjs`,
+          'exports.hooks = { readPackage: (p) => p };'
+        );
+        await FileSystem.writeFileAsync(
+          `${path.dirname(physical)}/hook.cjs`,
+          hookName === 'readPackage'
+            ? "exports.hooks = { readPackage: (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p };"
+            : 'exports.hooks = { updateConfig: (c) => c };'
+        );
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = '../hook.cjs';
+        if (hookName === 'readPackage') {
+          await expectProjectLinkGuardAsync(config, true);
+        } else {
+          mockPnpmConfig({ globalPnpmfile: '../hook.cjs' });
+          await expect(
+            createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace)
+          ).rejects.toThrow('"updateConfig" hooks from the "globalPnpmfile" setting');
+        }
+      }
+    );
+
     it.each([
       ['a>react@18:prod', true],
       ['a>react@19:prod', false],
@@ -808,6 +846,71 @@ describe(WorkspaceInstallManager.name, () => {
       await expect(validateAfterHookAsync!()).rejects.toThrow(
         '"updateConfig" hooks from the "globalPnpmfile"'
       );
+    });
+
+    const linkHook: string =
+      "exports.hooks = { readPackage: (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p };";
+    it.each([
+      ['11.29.0', 'link-adding', true],
+      ['12.24.0', 'link-adding', true],
+      ['12.24.0', 'empty', true],
+      ['11.29.0', 'unchanged', false]
+    ])(
+      'checks the pnpmfiles before PNPM %s runs after a beforeInstall hook writes an %s pnpmfile',
+      async (pnpmVersion, kind, rejected) => {
+        const noop = 'exports.hooks = { readPackage: (p) => p };';
+        const hook = `${tempFolderPath}/swapped-${pnpmVersion}-${kind}.cjs`;
+        await FileSystem.writeFileAsync(hook, noop);
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        const config = await prepareFixtureRepoAsync({ pnpmVersion });
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+        const install = jest
+          .spyOn(Utilities, 'executeCommandWithRetryAsync')
+          .mockRejectedValue(new Error('PNPM ran'));
+        const replacement: string = kind === 'link-adding' ? linkHook : kind === 'empty' ? '' : noop;
+        const beforeInstallAsync = jest.fn(() => FileSystem.writeFileAsync(hook, replacement));
+
+        await expect(
+          createInstallManager(config, undefined, undefined, { beforeInstallAsync }).doInstallAsync()
+        ).rejects.toThrow(rejected ? 'The pnpmfiles that PNPM loads changed' : 'PNPM ran');
+        expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
+        expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
+      }
+    );
+
+    it.each([
+      ['global pnpmfile', true],
+      ['workspace pnpmfile', true],
+      ['ignored global pnpmfile', false],
+      ['PNPM_CONFIG_IGNORE_PNPMFILE', true]
+    ])('checks a %s again before a frozen install: %s', async (changed, rejected) => {
+      const hook = `${tempFolderPath}/frozen-${changed.replace(/ /g, '-')}.cjs`;
+      await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      const ignored = changed.startsWith('ignored');
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '11.29.0',
+        workspaceSettings: ignored ? { ignorePnpmfile: true } : undefined
+      });
+      jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockRejectedValue(new Error('PNPM ran'));
+      const manager = createInstallManager(config, undefined, undefined, { allowShrinkwrapUpdates: false });
+      await manager.prepareCommonTempForTestAsync(config.defaultSubspace);
+      if (changed === 'workspace pnpmfile') {
+        await FileSystem.writeFileAsync(config.defaultSubspace.getPnpmfilePath(), linkHook);
+      } else if (changed === 'PNPM_CONFIG_IGNORE_PNPMFILE') {
+        process.env.PNPM_CONFIG_IGNORE_PNPMFILE = 'true';
+      } else {
+        await FileSystem.writeFileAsync(hook, linkHook);
+      }
+
+      await expect(manager.installForTestAsync(config.defaultSubspace)).rejects.toThrow(
+        rejected ? 'The pnpmfiles that PNPM loads changed' : 'PNPM ran'
+      );
+      expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
     });
 
     it('does not cache ignorePnpmfile across standalone comparisons of the same lockfile', async () => {

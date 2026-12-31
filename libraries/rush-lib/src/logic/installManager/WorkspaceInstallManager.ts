@@ -2,7 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 
 import * as semver from 'semver';
@@ -32,6 +32,7 @@ import {
   DependencyType,
   type PackageJsonDependencyMeta
 } from '../../api/PackageJsonEditor';
+import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { RushConstants } from '../RushConstants';
@@ -58,6 +59,7 @@ import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEdi
 import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
+  resolvePnpmfilePath,
   type IPnpmInstallSettings,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
@@ -143,6 +145,7 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
+  #checkValidatedPnpmfilesAsync: (() => Promise<void>) | undefined;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -605,6 +608,29 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText ?? '',
       this._terminal
     );
+    // Digest the pnpmfiles before loading them, so that later edits are detected.
+    const pnpmfilesDigest: string = await getPnpmfilesDigestAsync(
+      this.rushConfiguration,
+      subspace,
+      variant,
+      installSettings
+    );
+    this.#checkValidatedPnpmfilesAsync = async () => {
+      const currentSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
+        this.rushConfiguration,
+        subspace,
+        npmrcText ?? ''
+      );
+      if (
+        (await getPnpmfilesDigestAsync(this.rushConfiguration, subspace, variant, currentSettings)) !==
+        pnpmfilesDigest
+      ) {
+        throw new Error(
+          'The pnpmfiles that PNPM loads changed after Rush checked the dependencies that they add, for ' +
+            'example in a "beforeInstall" plugin hook. Change them before running "rush install" or "rush update".'
+        );
+      }
+    };
     // PNPM 8+ auto-installs peers by default.
     const autoInstallPeers: boolean =
       shrinkwrapFile?.getEffectiveAutoInstallPeers(installSettings.autoInstallPeers) ??
@@ -952,6 +978,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    * Runs "pnpm install" in the common folder.
    */
   protected async installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void> {
+    // A "beforeInstall" plugin hook runs after Rush validated the dependencies that the pnpmfiles add.
+    await this.#checkValidatedPnpmfilesAsync?.();
+
     // Example: "C:\MyRepo\common\temp\npm-local\node_modules\.bin\npm"
     const packageManagerFilename: string = this.rushConfiguration.packageManagerToolFilename;
 
@@ -1506,6 +1535,48 @@ async function mayDefineUpdateConfigHookAsync(
 }
 
 /**
+ * Digests the effective pnpmfile settings and the pnpmfiles that PNPM loads, so that Rush can detect changes
+ * after it validated their effects. Modules that the pnpmfiles load are not included.
+ */
+async function getPnpmfilesDigestAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  variant: string | undefined,
+  { ignorePnpmfile, globalPnpmfile }: IPnpmInstallSettings
+): Promise<string> {
+  const hash: Hash = createHash('sha256').update(JSON.stringify([ignorePnpmfile, globalPnpmfile]));
+  if (!ignorePnpmfile) {
+    const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+    const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
+    // Rush's shims load their settings and the user's pnpmfile.
+    const files: (string | undefined)[] = [
+      globalPnpmfile,
+      subspace.getPnpmfilePath(variant),
+      ...[pnpmfileFilename, RushConstants.pnpmfileGlobalFilename, 'pnpmfileSettings.json'].map(
+        (filename) => `${workingDirectory}/${filename}`
+      )
+    ];
+    for (const file of files) {
+      if (file) {
+        let contents: Buffer | undefined;
+        try {
+          contents = await FileSystem.readFileToBufferAsync(file);
+        } catch (error) {
+          if (!FileSystem.isNotExistError(error)) {
+            throw error;
+          }
+        }
+        hash.update(`\0${file}\0${contents ? 'file' : 'missing'}\0`);
+        if (contents) {
+          hash.update(contents);
+        }
+      }
+    }
+  }
+  return hash.digest('hex');
+}
+
+/**
  * Since PNPM 10.8, "updateConfig" hooks can change any setting after "pnpm config list" reports it.
  * Rush's generated pnpmfiles don't have this hook, so only other pnpmfiles and config dependency plugins matter.
  * PNPM loads a global pnpmfile that it doesn't ignore before the update anyway, so Rush loads it to allow
@@ -1545,7 +1616,7 @@ async function getUpdateConfigHookSourcesAsync(
         environment &&
         typeof value === 'string' &&
         !(await mayDefineUpdateConfigHookAsync(
-          path.resolve(workingDirectory, value),
+          resolvePnpmfilePath(value, workingDirectory, environment),
           workingDirectory,
           environment
         ))

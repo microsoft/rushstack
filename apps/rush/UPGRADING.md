@@ -110,6 +110,11 @@ global pnpmfile when `ignorePnpmfile` is set, so the update stops. On PNPM 10.13
 also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
 `configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 
+Change pnpmfiles before running `rush install` or `rush update`. Rush checks the dependencies that the global
+and workspace pnpmfiles add, and stops if a `beforeInstall` plugin changes one of those pnpmfiles afterward. `rush
+deploy` applies the global pnpmfile before the workspace pnpmfile, as PNPM does, and stops if either `readPackage`
+hook is asynchronous.
+
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
 PNPM 11.5.3 stopped expanding environment variables in registry credentials and request destinations
