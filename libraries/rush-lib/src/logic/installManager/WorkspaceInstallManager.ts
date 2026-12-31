@@ -14,6 +14,7 @@ import {
   Async,
   Executable,
   type IDependenciesMetaTable,
+  Import,
   InternalError,
   JsonFile,
   Objects,
@@ -81,6 +82,7 @@ import { tryResolvePnpmCatalogReference } from '../pnpm/PnpmCatalogReference';
 
 // PNPM 11+ loads this file instead of the generated .pnpmfile.cjs shim when both exist.
 const ESM_PNPMFILE_FILENAME: '.pnpmfile.mjs' = '.pnpmfile.mjs';
+const ini: typeof import('ini') = Import.lazy('ini', require);
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -610,12 +612,21 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
     const excludeLinksFromLockfile: boolean =
       shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
-    const installSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
-      this.rushConfiguration,
-      subspace,
-      npmrcText ?? '',
-      this._terminal
-    );
+    const installSettingsWarnings: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    let installSettings: IPnpmInstallSettings;
+    try {
+      installSettings = await getPnpmInstallSettingsAsync(
+        this.rushConfiguration,
+        subspace,
+        npmrcText ?? '',
+        new Terminal(installSettingsWarnings)
+      );
+    } finally {
+      for (const warning of getWarningLines(installSettingsWarnings)) {
+        this._terminal.writeWarningLine(warning);
+      }
+    }
+    const initialWarnings: Set<string> = new Set(getWarningLines(installSettingsWarnings));
     const tempFolder: string = subspace.getSubspaceTempFolderPath();
     const esmPnpmfile: string = `${tempFolder}/${ESM_PNPMFILE_FILENAME}`;
     if (pnpmMajor >= 11 && (await FileSystem.existsAsync(esmPnpmfile))) {
@@ -662,12 +673,14 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         )
       );
       if (changedInputs.length > 0) {
-        const causes: string = warnings.getWarningOutput({ normalizeSpecialCharacters: false }).trim();
+        // Warnings that Rush already reported, such as for a user .npmrc file with an undefined variable,
+        // didn't cause the change.
+        const causes: string[] = getWarningLines(warnings).filter((warning) => !initialWarnings.has(warning));
         throw new Error(
           'The pnpmfiles that PNPM loads, or the settings that select them, changed after Rush checked the ' +
             'dependencies that they add, for example in a "beforeInstall" plugin hook:\n' +
             changedInputs.map((input) => `  ${input}\n`).join('') +
-            (causes ? `${causes}\n` : '') +
+            causes.map((cause) => `${cause}\n`).join('') +
             'Change them before running "rush install" or "rush update".'
         );
       }
@@ -1592,6 +1605,13 @@ function getDigest(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+function getWarningLines(provider: StringBufferTerminalProvider): string[] {
+  return provider
+    .getWarningOutput({ normalizeSpecialCharacters: false })
+    .split(/\r?\n/)
+    .filter((line) => line.trim());
+}
+
 /**
  * Serializes a setting with sorted object keys, so that reformatting a settings file doesn't change it.
  * Arrays keep their order.
@@ -1630,17 +1650,20 @@ async function getPnpmfileInputDigestsAsync(
   // reads them, even if PNPM ignores pnpmfiles. Other settings in these files, such as credentials, can change.
   // PNPM 11 and newer don't read pnpmfile settings from .npmrc.
   if (pnpmMajor < 11) {
-    const npmrcLines: Map<string, string[]> = new Map();
-    for (const line of (npmrcText ?? '').split(/\r?\n/)) {
-      const setting: string = line.trim();
-      if (/^[^;#=]*pnpmfile/i.test(setting)) {
-        const key: string = setting.split('=', 1)[0].trim();
-        npmrcLines.set(key, [...(npmrcLines.get(key) ?? []), setting]);
+    const npmrcFilename: string = `${workingDirectory}/.npmrc`;
+    // Digest the values that ini parses, since a later or quoted key can override a key, and keys can
+    // move into sections.
+    const addNpmrcSettings = (fields: Record<string, unknown>, sections: string[]): void => {
+      for (const [key, value] of Object.entries(fields)) {
+        if (/pnpmfile/i.test(key)) {
+          const section: string = sections.length ? `the ${JSON.stringify(sections)} section of ` : '';
+          addSetting(`${JSON.stringify(key)} in ${section}${npmrcFilename}`, value);
+        } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+          addNpmrcSettings(value as Record<string, unknown>, [...sections, key]);
+        }
       }
-    }
-    for (const [key, lines] of npmrcLines) {
-      addSetting(`"${key}" in ${workingDirectory}/.npmrc`, lines);
-    }
+    };
+    addNpmrcSettings(ini.parse(npmrcText ?? ''), []);
   }
   const workspaceFilename: string = `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`;
   for (const [key, value] of Object.entries(await readWorkspaceSettingsAsync(workspaceFilename))) {

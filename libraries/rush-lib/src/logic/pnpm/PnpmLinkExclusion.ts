@@ -62,7 +62,16 @@ export async function getPnpmLinkExclusionAsync(
   if (npmrcText !== undefined && major >= 8) {
     const { cwd, home, configDir } = getConfigPaths(version, env, workingDirectory);
     if (major < 11) {
-      npmrc = await readNpmrcAsync(npmrcText, env, version, cwd, home, configDir, terminal);
+      npmrc = await readNpmrcAsync(
+        npmrcText,
+        env,
+        version,
+        cwd,
+        home,
+        configDir,
+        terminal,
+        `the "${settingName}" setting`
+      );
       value = npmrc[npmrcName];
     } else if (major === 11 || semver.gte(version, '12.22.0')) {
       const globalFile: string = path.join(configDir, 'config.yaml');
@@ -140,7 +149,16 @@ export async function getPnpmInstallSettingsAsync(
   let npmrc: Settings = {};
   if (npmrcText !== undefined && legacyNpmrc) {
     const { cwd, home, configDir } = getConfigPaths(version, env, workingDirectory);
-    npmrc = await readNpmrcAsync(npmrcText, env, version, cwd, home, configDir, terminal);
+    npmrc = await readNpmrcAsync(
+      npmrcText,
+      env,
+      version,
+      cwd,
+      home,
+      configDir,
+      terminal,
+      'the pnpmfile and "auto-install-peers" settings'
+    );
   }
 
   const local: unknown = getYamlSetting(workspace, version, env, 'ignorePnpmfile', true);
@@ -644,7 +662,8 @@ async function readNpmrcAsync(
   cwd: string,
   home: string,
   configDir: string,
-  terminal: ITerminal | undefined
+  terminal: ITerminal | undefined,
+  checkedSettings: string
 ): Promise<Settings> {
   const overrides: Settings = Object.create(null);
   for (const [name, value] of Object.entries(env)) {
@@ -662,7 +681,7 @@ async function readNpmrcAsync(
       if (error instanceof UnresolvedVariableError) {
         terminal?.writeWarningLine(`Ignoring "${filename}" because an environment variable is undefined.`);
       } else if (!FileSystem.isNotExistError(error) && error.code !== 'EISDIR') {
-        terminal?.writeWarningLine(`Unable to read "${filename}" while checking "${settingName}".`);
+        terminal?.writeWarningLine(`Unable to read "${filename}" while checking ${checkedSettings}.`);
       }
       return {};
     }

@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import yaml from 'js-yaml';
 
 import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
+import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import { DependencyType } from '../../api/PackageJsonEditor';
@@ -871,13 +872,14 @@ describe(WorkspaceInstallManager.name, () => {
      * Runs a stale update whose "beforeInstall" hook calls `change`. When Rush rejects the change, it must keep
      * the previous install state: the install and link flags, the temporary lockfile and the installed variant.
      * The error must name the `changedInputs`.
+     * @returns The error message and the warnings that Rush wrote
      */
     async function expectBeforeInstallChangeAsync(
       config: RushConfiguration,
       change: () => Promise<void>,
       rejected: boolean,
       changedInputs: string[] = []
-    ): Promise<void> {
+    ): Promise<{ message: string; warnings: string }> {
       jest.spyOn(console, 'log').mockImplementation(() => undefined);
       jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
       const install = jest
@@ -894,9 +896,11 @@ describe(WorkspaceInstallManager.name, () => {
         await FileSystem.writeFileAsync(file, 'previous');
       }
       const beforeInstallAsync = jest.fn(change);
+      const output: StringBufferTerminalProvider = new StringBufferTerminalProvider();
 
       const error: Error = await createInstallManager(config, undefined, undefined, {
-        beforeInstallAsync
+        beforeInstallAsync,
+        terminal: new Terminal(output)
       })
         .doInstallAsync()
         .then(
@@ -915,6 +919,10 @@ describe(WorkspaceInstallManager.name, () => {
         }
         await expect(FileSystem.existsAsync(config.currentVariantJsonFilePath)).resolves.toBe(false);
       }
+      return {
+        message: error.message,
+        warnings: output.getWarningOutput({ normalizeSpecialCharacters: false })
+      };
     }
 
     it.each([
@@ -985,6 +993,65 @@ describe(WorkspaceInstallManager.name, () => {
         await expectBeforeInstallChangeAsync(config, changeSettingAsync, rejected, changedInputs);
       }
     );
+
+    it.each([
+      ['swaps a quoted and an unquoted "pnpmfile" key in', '"pnpmfile" in'],
+      ['moves the "pnpmfile" keys into a section of', '"pnpmfile" in the ["section"] section of']
+    ])(
+      'checks the effective pnpmfile setting before PNPM 10 runs after a beforeInstall hook %s .npmrc',
+      async (change, changedInput) => {
+        const hooks: string[] = [];
+        for (const name of ['first', 'second']) {
+          const hook = `${tempFolderPath}/npmrc-${name}-hook.cjs`;
+          await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
+          hooks.push(hook.replace(/\\/g, '/'));
+        }
+        // ini unquotes keys, so the second line overrides the first.
+        const settings: string[] = [`pnpmfile=${hooks[0]}`, `"pnpmfile"=${hooks[1]}`];
+        const config = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+        await FileSystem.writeFileAsync(
+          `${config.defaultSubspace.getSubspaceConfigFolderPath()}/.npmrc`,
+          settings.join('\n')
+        );
+        const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/.npmrc`;
+        await expectBeforeInstallChangeAsync(
+          config,
+          async () => {
+            const lines: string[] = (await FileSystem.readFileAsync(file)).split('\n');
+            expect(lines).toEqual(expect.arrayContaining(settings));
+            const others: string[] = lines.filter((line) => !settings.includes(line));
+            const changed: string[] = change.startsWith('swaps')
+              ? [...others, settings[1], settings[0]]
+              : [...others, '[section]', ...settings];
+            await FileSystem.writeFileAsync(file, changed.join('\n'));
+          },
+          true,
+          [`${changedInput} ${file}`]
+        );
+      }
+    );
+
+    it('reports only the warnings that a beforeInstall hook causes when it changes pnpmfile settings', async () => {
+      // PNPM 10 ignores a user .npmrc file with an undefined variable, before and after the hook.
+      const userNpmrc: string = path.join(tempFolderPath, '.npmrc');
+      await FileSystem.writeFileAsync(userNpmrc, '//registry.example/:_authToken=${RUSH_TEST_UNSET_TOKEN}');
+      const hook = `${tempFolderPath}/user-npmrc-hook.cjs`;
+      await FileSystem.writeFileAsync(hook, linkHook);
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+      const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/.npmrc`;
+      const unrelatedWarning: string = `Ignoring "${userNpmrc}" because an environment variable is undefined.`;
+      const { message, warnings } = await expectBeforeInstallChangeAsync(
+        config,
+        async () => {
+          const text: string = await FileSystem.readFileAsync(file);
+          await FileSystem.writeFileAsync(file, `${text}\npnpmfile=${hook.replace(/\\/g, '/')}\n`);
+        },
+        true,
+        [`"pnpmfile" in ${file}`]
+      );
+      expect(warnings).toContain(unrelatedWarning);
+      expect(message).not.toContain('Ignoring');
+    });
 
     it.each([
       ['reorders', false],
