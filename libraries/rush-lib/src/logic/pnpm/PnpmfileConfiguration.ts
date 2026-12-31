@@ -22,16 +22,30 @@ import type { IPnpmfileTransformInput, PnpmfileTransformOutput } from './Pnpmfil
 import type { IPnpmfileContext, IPnpmfileShimSettings } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 
+export interface IPnpmHookProcessOptions {
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+}
+
+// Declared here because rush-sdk's typings include this module but not the worker script.
+export interface IPnpmfileTransformResult {
+  packages: IPackageJson[];
+  /** Whether the global pnpmfile, which PNPM loads directly, defines an "updateConfig" hook. */
+  updateConfig: boolean;
+}
+
 /**
  * Loads PNPM's pnpmfile.js configuration, and invokes it to preprocess package.json files,
  * optionally utilizing a pnpmfile shim to inject preferred versions.
  */
 export class PnpmfileConfiguration {
   #context: IPnpmfileContext | undefined;
+  readonly #pnpmVersion: string;
 
-  private constructor(context: IPnpmfileContext) {
+  private constructor(context: IPnpmfileContext, pnpmVersion: string) {
     pnpmfile.reset();
     this.#context = context;
+    this.#pnpmVersion = pnpmVersion;
   }
 
   public static async initializeAsync(
@@ -51,7 +65,7 @@ export class PnpmfileConfiguration {
       pnpmfileShimSettings: await _getPnpmfileShimSettingsAsync(rushConfiguration, subspace, variant)
     };
 
-    return new PnpmfileConfiguration(context);
+    return new PnpmfileConfiguration(context, rushConfiguration.packageManagerToolVersion);
   }
 
   public static async writeCommonTempPnpmfileShimAsync(
@@ -105,43 +119,72 @@ export class PnpmfileConfiguration {
    * PNPM can retarget .pnpm-config symlinks. Even deleting require.cache leaves Node's old resolutions.
    * Unlike a Worker's copy of process.env, a child process keeps the platform's environment semantics
    * (such as case-insensitive names on Windows), as when PNPM runs the hook.
+   * @param hookProcess - The environment and working directory that PNPM runs the hook with.
    */
   public async transformInWorkerAsync(
     packages: IPackageJson[],
-    globalPnpmfilePath: string | undefined
-  ): Promise<IPackageJson[]> {
-    const input: IPnpmfileTransformInput = {
-      packages,
-      globalPnpmfilePath,
-      pnpmfileShimSettings: this.#context?.pnpmfileShimSettings
-    };
-    const child: ChildProcess = fork(path.join(scriptsFolderPath, pnpmfileTransformWorkerFilename), [], {
-      env: process.env,
-      execArgv: [],
-      serialization: 'advanced',
-      stdio: ['ignore', 'inherit', 'inherit', 'ipc']
+    globalPnpmfilePath: string | undefined,
+    hookProcess?: IPnpmHookProcessOptions
+  ): Promise<IPnpmfileTransformResult> {
+    return await runTransformWorkerAsync(
+      {
+        packages,
+        globalPnpmfilePath,
+        pnpmVersion: this.#pnpmVersion,
+        pnpmfileShimSettings: this.#context?.pnpmfileShimSettings
+      },
+      hookProcess
+    );
+  }
+
+  /**
+   * Loads a global pnpmfile the way PNPM does, in a new process with the hook environment.
+   * @returns Whether it defines an "updateConfig" hook. A load error has the code and require stack from Node.
+   */
+  public static async definesUpdateConfigHookAsync(
+    globalPnpmfilePath: string,
+    pnpmVersion: string,
+    hookProcess: IPnpmHookProcessOptions
+  ): Promise<boolean> {
+    const { updateConfig } = await runTransformWorkerAsync(
+      { packages: [], globalPnpmfilePath, pnpmVersion, pnpmfileShimSettings: undefined },
+      hookProcess
+    );
+    return updateConfig;
+  }
+}
+
+async function runTransformWorkerAsync(
+  input: IPnpmfileTransformInput,
+  hookProcess: IPnpmHookProcessOptions | undefined
+): Promise<IPnpmfileTransformResult> {
+  const child: ChildProcess = fork(path.join(scriptsFolderPath, pnpmfileTransformWorkerFilename), [], {
+    cwd: hookProcess?.cwd,
+    env: hookProcess?.env ?? process.env,
+    execArgv: [],
+    serialization: 'advanced',
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc']
+  });
+  try {
+    const output: PnpmfileTransformOutput = await new Promise((resolve, reject) => {
+      child.once('message', resolve);
+      child.once('error', reject);
+      child.once('exit', (code) =>
+        reject(new Error(`The PNPM hook process exited without a result (code ${code}).`))
+      );
+      child.send(input);
     });
-    try {
-      const output: PnpmfileTransformOutput = await new Promise((resolve, reject) => {
-        child.once('message', resolve);
-        child.once('error', reject);
-        child.once('exit', (code) =>
-          reject(new Error(`The PNPM hook process exited without a result (code ${code}).`))
-        );
-        child.send(input);
-      });
-      if ('error' in output) {
-        const { message, stack, ...details } = output.error;
-        const error: Error = Object.assign(new Error(message), details);
-        if (stack) {
-          error.stack = stack;
-        }
-        throw error;
+    if ('error' in output) {
+      const { message, stack, ...details } = output.error;
+      const error: Error = Object.assign(new Error(message), details);
+      if (stack) {
+        error.stack = stack;
       }
-      return output.packages;
-    } finally {
-      child.kill();
+      throw error;
     }
+    return output;
+  } finally {
+    child.kill();
   }
 }
 

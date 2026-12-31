@@ -66,6 +66,38 @@ describe(PnpmfileConfiguration.name, () => {
     expect((await result).dependencies).toEqual({ ms: '2.1.2' });
   });
 
+  it.each([
+    ['hooks', '12.30.1', 'cjs', 'module.exports = { hooks: { updateConfig: (c) => c } };', true],
+    // Only an ES module's default export provides hooks, and only from PNPM 12.6.
+    [
+      'CommonJS default',
+      '12.30.1',
+      'cjs',
+      'module.exports = { default: { hooks: { updateConfig: (c) => c } } };',
+      false
+    ],
+    ['ES module default', '12.30.1', 'mjs', 'export default { hooks: { updateConfig: (c) => c } };', true],
+    ['ES module default', '11.29.1', 'mjs', 'export default { hooks: { updateConfig: (c) => c } };', false],
+    ['readPackage only', '12.30.1', 'cjs', 'module.exports = { hooks: { readPackage: (p) => p } };', false]
+  ])(
+    'reports whether the global pnpmfile defines updateConfig (%s, PNPM %s)',
+    async (kind, pnpmVersion, extension, source, expected) => {
+      const globalPnpmfilePath: string = `${__dirname}/temp/PnpmfileWorker/${pnpmVersion}-${kind.replace(/ /g, '-')}.${extension}`;
+      await FileSystem.writeFileAsync(globalPnpmfilePath, source, { ensureFolderExists: true });
+      jest.replaceProperty(rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+      const pnpmfileConfiguration: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
+        rushConfiguration,
+        rushConfiguration.defaultSubspace,
+        undefined
+      );
+      const result = await pnpmfileConfiguration.transformInWorkerAsync(
+        [{ name: 'app', version: '1.0.0' }],
+        globalPnpmfilePath
+      );
+      expect(result).toEqual({ packages: [{ name: 'app', version: '1.0.0' }], updateConfig: expected });
+    }
+  );
+
   describe('with PNPM catalogs', () => {
     const catalogRushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       `${__dirname}/repoWithCatalogs/rush.json`

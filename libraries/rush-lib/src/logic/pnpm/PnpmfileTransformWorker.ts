@@ -4,11 +4,15 @@
 import type { IPackageJson } from '@rushstack/node-core-library';
 
 import type { IPnpmfile, IPnpmfileContext, IPnpmfileShimSettings } from './IPnpmfile';
+import type { IPnpmfileTransformResult } from './PnpmfileConfiguration';
 import { hooks } from './PnpmfileShim';
+import { loadPnpmfileAsync } from './loadPnpmfileAsync';
 
 export interface IPnpmfileTransformInput {
   packages: IPackageJson[];
   globalPnpmfilePath: string | undefined;
+  /** PNPM's version, which determines how PNPM loads the global pnpmfile. */
+  pnpmVersion: string;
   pnpmfileShimSettings: IPnpmfileShimSettings | undefined;
 }
 
@@ -19,14 +23,20 @@ export interface IPnpmfileTransformError {
   requireStack?: unknown;
 }
 
-export type PnpmfileTransformOutput = { packages: IPackageJson[] } | { error: IPnpmfileTransformError };
+export type PnpmfileTransformOutput = IPnpmfileTransformResult | { error: IPnpmfileTransformError };
 
 async function transformAsync({
   packages,
   globalPnpmfilePath,
+  pnpmVersion,
   pnpmfileShimSettings
-}: IPnpmfileTransformInput): Promise<IPackageJson[]> {
-  const globalFile: IPnpmfile | undefined = globalPnpmfilePath && require(globalPnpmfilePath);
+}: IPnpmfileTransformInput): Promise<IPnpmfileTransformResult> {
+  const globalFile: IPnpmfile | undefined = globalPnpmfilePath
+    ? await loadPnpmfileAsync(globalPnpmfilePath, pnpmVersion)
+    : undefined;
+  // Rush's shims don't forward "updateConfig", so only the global pnpmfile can define one for PNPM.
+  const updateConfig: boolean =
+    (globalFile?.hooks as Record<string, unknown> | undefined)?.updateConfig !== undefined;
   const context: IPnpmfileContext = { log: () => {}, pnpmfileShimSettings };
   for (const [index, pkg] of packages.entries()) {
     const transformed: IPackageJson =
@@ -35,13 +45,13 @@ async function transformAsync({
       })) ?? pkg;
     packages[index] = (await hooks.readPackage!(transformed, context)) ?? transformed;
   }
-  return packages;
+  return { packages, updateConfig };
 }
 
 // Keep listening so that the IPC channel keeps this process alive until the parent receives the result.
 process.on('message', (input: IPnpmfileTransformInput) => {
   transformAsync(input).then(
-    (packages) => process.send!({ packages } satisfies PnpmfileTransformOutput),
+    (result) => process.send!(result satisfies PnpmfileTransformOutput),
     (error: unknown) => {
       // A serialized Error drops Node's code and requireStack, which identify a missing module.
       const { message, stack, code, requireStack } =

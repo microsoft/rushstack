@@ -44,11 +44,16 @@ the new field.
    pending builds, run `rush install --purge`.
    Rush checks for stale decisions, including PNPM 10 lists in `package.json` that workspace settings
    override, before PNPM can rebuild a previously approved package without prompting.
+   Use literal build setting names in `pnpmWorkspaceSettings`. On PNPM 10.7 through 11, an
+   interpolated key such as `${POLICY}` can replace a build rule. Rush rejects these keys when
+   approving builds or installing with an existing build policy. Package selectors inside
+   `globalAllowBuilds` are literal, not environment variable references.
    On PNPM 10 and 11, edit approvals manually when `ignoreScripts` is in effect, including via the
    environment or PNPM 10's `.npmrc`. The approval command can run scripts despite that setting.
    On PNPM 10, move build rules from `unsupportedPackageJsonSettings.pnpm` and active
    `only-built-dependencies[]` grants from `.npmrc` to the dedicated fields in `pnpm-config.json`.
-   Keep the approval command in the selected workspace: omit `--dir`, `--prefix` and their aliases.
+   Keep the approval command in the selected workspace: omit `--dir`, `--prefix`, `--lockfile-directory`,
+   `--shrinkwrap-directory` and their abbreviations.
    Keep `sharedWorkspaceLockfile` enabled and remove settings that redirect pending builds or
    saved decisions, such as `lockfileDir`, `modulesDir` or PNPM 11's `settingsDir`.
    On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
@@ -131,7 +136,8 @@ the new field.
    successive filtered installs. Once those records are gone, Rush cannot identify leftover links.
    Check where Node resolves a dependency **from its parent**, not just whether the expected package
    folder exists. Rush skips the resize check and the link cleanup for installs that use PNPM's
-   global virtual store (`RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE`), which other checkouts share.
+   global virtual store (`RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE`), which other checkouts share. With
+   that store, Rush still removes project links that it rejected after a pnpmfile hook added them.
    If you use the [resolver-cache plugin](../../rush-plugins/rush-resolver-cache-plugin/README.md),
    use its supported isolated linker and upgrade its webpack consumer before using package-root links.
 4. Use `rush install --to <project>` to include workspace dependencies, or `--only <project>`
@@ -187,7 +193,9 @@ Whether `--resolution-only` succeeds or fails, Rush restores the previous tempor
 not run `afterInstall` plugins. The resolved result is not saved in `common/temp/pnpm-lock.yaml` or
 the corresponding subspace file. Rush stages the temporary lockfiles before removing packages linked by
 `rush link-package` or `rush bridge-package` for a `beforeInstall` plugin. This prevents a cache restore from overwriting
-the linked projects' files. If staging fails, the links and pnpm-sync metadata stay intact.
+the linked projects' files. If staging fails, the links and pnpm-sync metadata stay intact. If the plugin restores
+different temporary lockfiles, Rush stages the requested lockfile again before validating and installing it. Rush
+replaces the restored files rather than writing through links to the plugin's cache.
 
 PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check, resolution-only run
 or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both
@@ -199,18 +207,26 @@ run `rush install --purge` instead: the remaining success flags may not describe
 
 A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
 Rush checks how these hooks change the projects using the packages PNPM actually installed, before accepting
-the installation or saving an updated lockfile. If a required import is missing or the installed configuration
-doesn't match the requested resolution, run `rush install` before `rush install --check-only`. A missing
-configuration package that the pnpmfile doesn't import does not prevent a lockfile check, and `rush install`
-still runs PNPM to restore it.
+the installation or saving an updated lockfile. Like PNPM, Rush runs pnpmfile hooks, with or without configuration
+dependencies, in the subspace's temporary folder with PNPM's environment, including `environmentVariables` from
+`pnpm-config.json`. If a required import is
+missing or the installed configuration doesn't match the requested resolution, run `rush install` before
+`rush install --check-only`. A missing configuration package that the pnpmfile doesn't import does not prevent
+a lockfile check, and `rush install` still runs PNPM to restore it, even without a pnpmfile. With PNPM 10.8 or newer,
+Rush rejects a global pnpmfile with an `updateConfig` hook, which could change PNPM's settings after Rush checks them. If Rush can
+only load it after PNPM installs its configuration dependencies, Rush rejects the installation before it marks the
+installation as successful or saves the lockfile. Rush cannot read a `globalPnpmfile` that a configuration dependency
+can provide through `include`, so unless `ignorePnpmfile` is set or `PNPM_CONFIG_GLOBAL_PNPMFILE` overrides it, Rush
+stops. Include `globalPnpmfile` from a local file instead, or list the included settings without it.
 
 PNPM 11 and later can record the configuration dependencies in a separate document at the start of the lockfile.
 PNPM 11 adds this document to an existing lockfile when it installs new configuration dependencies, and
 `rush update` saves it, even if `rush install` installed them first. When the committed lockfile has this
-document, Rush compares it with `configDependencies`.
+document, Rush compares it with `configDependencies`, including entries from a local file in `include`.
 After adding, changing or removing a configuration dependency, run `rush update` to save the new graph. Until then,
-`rush install` reports that the lockfile is out of date. If an entry with a `tarball` pins another version in its
-`integrity`, PNPM rejects the integrity recorded in the lockfile, so run `rush update --full` instead.
+`rush install` reports that the lockfile is out of date. If an entry pins an integrity (`1.0.0+sha512-...`, also in
+the `integrity` of a `tarball` entry) that the lockfile doesn't record, even after changing the version, PNPM rejects
+it until the lockfile's resolution is discarded, so run `rush update --full` instead.
 
 `rush-pnpm` now takes the repository lock even for queries. Wait for other Rush commands to finish
 before running it. Some PNPM versions can delete packages during `dedupe --check` or run project
@@ -357,6 +373,15 @@ For workspace installs that use `--frozen-lockfile` with the `usePnpmFrozenLockf
 experiment, PNPM checks the lockfile with `--lockfile-only` before Rush switches variants or removes
 packages. This adds one PNPM invocation unless the install is already up to date. If PNPM rejects the
 lockfile, for example after an `autoInstallPeers` change, run `rush update` for that variant.
+
+PNPM `updateConfig` hooks can change these settings after Rush checks them. On PNPM 10.8 and newer, an update
+that needs to refresh the lockfile stops if PNPM would load a pnpmfile other than Rush's that may have this hook.
+Rush loads a global pnpmfile, for example from `global-pnpmfile` in `.npmrc` or a `PNPM_CONFIG_GLOBAL_PNPMFILE`
+environment variable, in a separate process, and allows one without an `updateConfig` hook. If it can't load only
+because it imports a configuration dependency that PNPM hasn't installed yet, Rush checks it after the installation
+instead. It doesn't load a global pnpmfile when `ignorePnpmfile` is set, so the update stops. On PNPM 10.13 and newer, it
+also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
+`configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

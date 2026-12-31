@@ -538,6 +538,29 @@ export function getReferencedPatchFiles(
   return referenced;
 }
 
+// PNPM 9 uses the same unpadded base32 digest as the resolver-cache plugin's depPath/hash.ts.
+export function getPnpm9PatchHash(contents: string): string {
+  const alphabet: string = 'abcdefghijklmnopqrstuvwxyz234567';
+  let result: string = '';
+  let bits: number = 0;
+  let buffer: number = 0;
+  for (const byte of createHash('md5').update(contents).digest()) {
+    // eslint-disable-next-line no-bitwise
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      // eslint-disable-next-line no-bitwise
+      result += alphabet[(buffer >> bits) & 31];
+    }
+  }
+  if (bits) {
+    // eslint-disable-next-line no-bitwise
+    result += alphabet[(buffer << (5 - bits)) & 31];
+  }
+  return result;
+}
+
 export function getPatchFileHash(contents: string): string {
   return createHash('sha256').update(contents).digest('hex');
 }

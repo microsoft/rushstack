@@ -5,19 +5,28 @@ import { FileSystem, type IWaitForExitResult, JsonFile } from '@rushstack/node-c
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
+import { getCommonTempFlag, type LastInstallFlag } from '../../api/LastInstallFlag';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
-import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
-import { PurgeManager } from '../PurgeManager';
+import type { IInstallValidation } from '../base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
-import type { PnpmLinkExclusion } from '../pnpm/PnpmLinkExclusion';
+import { InstallHelpers } from '../installManager/InstallHelpers';
+import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
 import type { IPnpmOptionsJson, PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { PurgeManager } from '../PurgeManager';
 import { Utilities } from '../../utilities/Utilities';
 
 export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
+  /** The checks that the last preparation returned. */
+  public validation: IInstallValidation | undefined;
+
+  /**
+   * Prepares the temporary folder and runs the checks that BaseInstallManager runs before it syncs the
+   * temporary lockfiles.
+   */
   public async prepareCommonTempForTestAsync(
     subspace: Subspace,
     shrinkwrapFile?: PnpmShrinkwrapFile,
@@ -28,6 +37,7 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
       shrinkwrapFile,
       npmrcText
     );
+    this.validation = validation;
     await validation?.validateBeforeSyncAsync?.();
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
   }
@@ -48,21 +58,22 @@ export const configResult = (settings: object): IWaitForExitResult<string> => ({
   signal: null
 });
 
+/** PNPM 10 and 11 would otherwise install config dependencies while Rush reads the settings. */
+export const getConfigListArgs = (pnpmVersion: string, ...args: string[]): string[] => [
+  'config',
+  'list',
+  '--json',
+  ...args,
+  ...(/^1[01]\./.test(pnpmVersion) ? ['--config.config-dependencies='] : [])
+];
+
+/**
+ * Isolates the environment and PNPM settings, and reports empty PNPM settings by default.
+ * @returns The mock of the PNPM settings query
+ */
 export async function setupWorkspaceTestAsync(tempFolderPath: string): Promise<jest.SpyInstance> {
-  jest.replaceProperty(
-    process,
-    'env',
-    Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^p?npm_config_/i.test(key)))
-  );
-  delete process.env.MISSING_SCOPE;
-  delete process.env.MISSING_ROOT;
-  delete process.env.NOT_SET;
-  delete process.env.UNSET_GLOB;
-  delete process.env.DESTDIR;
-  process.env.PREFIX = tempFolderPath;
-  process.env.HOME = tempFolderPath;
-  process.env.USERPROFILE = tempFolderPath;
-  process.env.XDG_CONFIG_HOME = `${tempFolderPath}/config`;
+  jest.replaceProperty(process, 'env', { ...process.env });
+  isolatePnpmSettings(tempFolderPath);
   delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
   delete process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
   EnvironmentConfiguration.reset();
@@ -77,18 +88,66 @@ export async function cleanupWorkspaceTestAsync(tempFolderPath: string): Promise
   await FileSystem.deleteFolderAsync(tempFolderPath);
 }
 
-export async function prepareWorkspaceRepoAsync(
-  tempFolderPath: string,
-  options: {
-    pnpmStore?: PnpmStoreLocation;
-    pnpmVersion?: string;
-    injected?: boolean;
-    excludeLinksFromLockfile?: PnpmLinkExclusion;
-    workspaceSettings?: Record<string, unknown>;
-    environmentVariables?: IConfigurationEnvironment;
-    globalOverrides?: Record<string, string>;
-    buildSettings?: Pick<IPnpmOptionsJson, 'globalNeverBuiltDependencies' | 'unsupportedPackageJsonSettings'>;
+/**
+ * Keeps the PNPM settings and pnpmfiles of the user running the tests out of Rush's settings resolution.
+ * Call this after replacing `process.env` for the test.
+ */
+export function isolatePnpmSettings(tempFolderPath: string): void {
+  for (const key of Object.keys(process.env)) {
+    if (/^p?npm_config_/i.test(key)) {
+      delete process.env[key];
+    }
   }
+  delete process.env.MISSING_SCOPE;
+  delete process.env.MISSING_ROOT;
+  delete process.env.NOT_SET;
+  delete process.env.UNSET_GLOB;
+  delete process.env.DESTDIR;
+  process.env.PREFIX = tempFolderPath;
+  process.env.HOME = tempFolderPath;
+  process.env.USERPROFILE = tempFolderPath;
+  process.env.XDG_CONFIG_HOME = `${tempFolderPath}/config`;
+}
+
+export async function createInstalledSubspaceAsync(
+  tempFolderPath: string,
+  pnpmVersion?: string
+): Promise<{
+  config: RushConfiguration;
+  subspace: Subspace;
+  installedLockfile: string;
+}> {
+  const config: RushConfiguration = await createFixtureRepoAsync(tempFolderPath, {
+    injected: true,
+    pnpmVersion
+  });
+  const subspace: Subspace = config.getSubspace('consumer-subspace');
+  const installedLockfile: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm/lock.yaml`;
+  await FileSystem.writeFileAsync(installedLockfile, 'installed', { ensureFolderExists: true });
+  await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), 'wanted');
+  await JsonFile.saveAsync({ variant: null }, config.currentVariantJsonFilePath);
+  jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+  return { config, subspace, installedLockfile };
+}
+
+export interface IFixtureRepoOptions {
+  pnpmStore?: PnpmStoreLocation;
+  pnpmVersion?: string;
+  injected?: boolean;
+  // eslint-disable-next-line @rushstack/no-new-null -- PNPM reads a null setting from pnpm-workspace.yaml.
+  excludeLinksFromLockfile?: boolean | string | number | null;
+  workspaceSettings?: Record<string, unknown>;
+  environmentVariables?: IConfigurationEnvironment;
+  globalOverrides?: Record<string, string>;
+  buildSettings?: Pick<IPnpmOptionsJson, 'globalNeverBuiltDependencies' | 'unsupportedPackageJsonSettings'>;
+}
+
+/**
+ * Copies the fixture repo to `<tempFolderPath>/repo` and applies the options.
+ */
+export async function createFixtureRepoAsync(
+  tempFolderPath: string,
+  options: IFixtureRepoOptions
 ): Promise<RushConfiguration> {
   const repoPath: string = `${tempFolderPath}/repo`;
   await FileSystem.copyFilesAsync({
@@ -216,3 +275,26 @@ export const installedInjectedLockfile: string = injectedLockfile.replace(
   'workspace:*',
   'file:../catalog-provider'
 );
+
+export async function createVariantSwitchAsync(
+  tempFolderPath: string,
+  pnpmVersion: string = '12.24.0'
+): Promise<{
+  config: RushConfiguration;
+  subspace: Subspace;
+  installedLockfile: string;
+  flag: LastInstallFlag;
+}> {
+  const fixture = await createInstalledSubspaceAsync(tempFolderPath, pnpmVersion);
+  const { config, subspace } = fixture;
+  await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
+  await FileSystem.writeFileAsync(
+    subspace.getCommittedShrinkwrapFilePath('canary'),
+    installedInjectedLockfile
+  );
+  await FileSystem.writeFileAsync(subspace.getTempShrinkwrapPreinstallFilePath(), 'previous');
+  const flag: LastInstallFlag = getCommonTempFlag(config, subspace);
+  flag.mergeFromObject({ variant: null });
+  await flag.createAsync();
+  return { ...fixture, flag };
+}

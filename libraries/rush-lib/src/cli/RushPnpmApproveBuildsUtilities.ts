@@ -570,10 +570,15 @@ function checkApprovalOption(arg: string): void {
   if (
     /^-[^\d]/.test(value) ||
     (/^[sdLrqhH?vflpgSDPEOCwiFy]+$/.test(name) && /[gCw]/.test(name)) ||
+    // --config.d abbreviates --config.dir, but -d and --lo are logging options.
+    (key === 'd' && /config\./i.test(option)) ||
     (key.length > 1 &&
-      ['prefix', 'global', 'workspaceroot', 'workspacepackages', 'ignoreworkspace'].some((flag) =>
+      ['dir', 'prefix', 'global', 'workspaceroot', 'workspacepackages', 'ignoreworkspace'].some((flag) =>
         flag.startsWith(key)
       )) ||
+    ['lockfile', 'shrinkwrap'].some(
+      (prefix) => key.startsWith(prefix) && `${prefix}directory`.startsWith(key)
+    ) ||
     APPROVAL_POLICY_OPTIONS.has(key) ||
     APPROVAL_POLICY_OPTIONS.has(name.toLowerCase().replace(/[^a-z]/g, ''))
   ) {
@@ -687,14 +692,6 @@ export async function checkApprovalCommandAsync(
     subspace,
     rushConfiguration
   );
-  const semver: typeof import('semver') = await import('semver');
-  const denials: string[] = checkInstalledBuildPolicy(installed, pnpmOptions, rushConfiguration, semver);
-  await checkApprovalSelectorsAsync(
-    getApprovalOperands(command.args, command.commandIndex),
-    denials,
-    subspace,
-    rushConfiguration.packageManagerToolVersion
-  );
   const ignoreScripts: boolean = await checkPnpmApprovalEnvironmentAsync(
     rushConfiguration,
     subspace,
@@ -704,6 +701,14 @@ export async function checkApprovalCommandAsync(
       env: command.env,
       workspace: installed.workspace
     }
+  );
+  const semver: typeof import('semver') = await import('semver');
+  const denials: string[] = checkInstalledBuildPolicy(installed, pnpmOptions, rushConfiguration, semver);
+  await checkApprovalSelectorsAsync(
+    getApprovalOperands(command.args, command.commandIndex),
+    denials,
+    subspace,
+    rushConfiguration.packageManagerToolVersion
   );
   checkBuildSettingsUnchanged(pnpmOptions, 'before PNPM could start');
   return ignoreScripts;

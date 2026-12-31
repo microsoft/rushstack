@@ -1527,6 +1527,37 @@ ${gitLfsHookHandling}
     }
   }
 
+  async #restageTempShrinkwrapAsync(subspace: Subspace): Promise<void> {
+    const requested: Buffer = await FileSystem.readFileToBufferAsync(
+      subspace.getCommittedShrinkwrapFilePath(this.options.variant)
+    );
+    for (const file of [
+      subspace.getTempShrinkwrapFilename(),
+      subspace.getTempShrinkwrapPreinstallFilePath()
+    ]) {
+      let stats: FileSystemStats | undefined;
+      try {
+        stats = await FileSystem.getLinkStatisticsAsync(file);
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
+        }
+      }
+      if (stats) {
+        // A cache restore can link the file to its cache. Replace the link instead of writing through it.
+        if (
+          !stats.isSymbolicLink() &&
+          stats.nlink === 1 &&
+          (await FileSystem.readFileToBufferAsync(file)).equals(requested)
+        ) {
+          continue;
+        }
+        await FileSystem.deleteFileAsync(file);
+      }
+      await FileSystem.writeFileAsync(file, requested);
+    }
+  }
+
   async #clearFlagsAsync(installFlag: LastInstallFlag): Promise<void> {
     await installFlag.clearAsync();
     await this.#commonTempLinkFlag.clearAsync();
@@ -1649,6 +1680,9 @@ ${gitLfsHookHandling}
           if (!hasShrinkwrap) {
             // A full update must resolve from scratch, even if the hook restored a cached lockfile.
             await FileSystem.deleteFileAsync(wanted);
+          } else {
+            // A hook may restore cached lockfiles, but validation and PNPM must use the requested one.
+            await this.#restageTempShrinkwrapAsync(subspace);
           }
           // PNPM 10 and early PNPM 11 releases record the global store setting only in Rush's install flag.
           restoredFlag = await installFlag.tryLoadStateAsync();

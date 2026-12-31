@@ -4,7 +4,7 @@
 import * as path from 'node:path';
 import { isPromise } from 'node:util/types';
 
-import type { IPackageJson } from '@rushstack/node-core-library';
+import { FileSystem, type IPackageJson } from '@rushstack/node-core-library';
 import type { CommandLineFlagParameter, CommandLineStringParameter } from '@rushstack/ts-command-line';
 import type {
   PackageExtractor,
@@ -15,6 +15,7 @@ import type {
 import { BaseRushAction } from './BaseRushAction';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
 import { PnpmfileConfiguration } from '../../logic/pnpm/PnpmfileConfiguration';
+import { getPnpmInstallSettingsAsync } from '../../logic/pnpm/PnpmLinkExclusion';
 import type { ILogger } from '../../pluginFramework/logging/Logger';
 import type {
   DeployScenarioConfiguration,
@@ -166,14 +167,34 @@ export class DeployAction extends BaseRushAction {
       const currentlyInstalledVariant: string | undefined =
         await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
       for (const project of projects) {
-        const pnpmfileConfiguration: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
+        const subspaceName: string = project.subspace.subspaceName;
+        if (subspaces.has(subspaceName)) {
+          continue;
+        }
+        const subspace: IExtractorSubspace = { subspaceName };
+        const tempFolder: string = project.subspace.getSubspaceTempFolderPath();
+        let npmrcText: string | undefined;
+        try {
+          npmrcText = await FileSystem.readFileAsync(`${tempFolder}/.npmrc`);
+        } catch (error) {
+          if (!FileSystem.isNotExistError(error)) {
+            throw error;
+          }
+        }
+        // PNPM did not run an ignored pnpmfile, which might require an uninstalled config dependency.
+        const { ignorePnpmfile } = await getPnpmInstallSettingsAsync(
           this.rushConfiguration,
           project.subspace,
-          currentlyInstalledVariant
+          npmrcText,
+          this.#logger.terminal
         );
-        const subspace: IExtractorSubspace = {
-          subspaceName: project.subspace.subspaceName,
-          transformPackageJson: (packageJson) => {
+        if (!ignorePnpmfile) {
+          const pnpmfileConfiguration: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
+            this.rushConfiguration,
+            project.subspace,
+            currentlyInstalledVariant
+          );
+          subspace.transformPackageJson = (packageJson) => {
             const result: IPackageJson | Promise<IPackageJson> = pnpmfileConfiguration.transform(packageJson);
             if (isPromise(result)) {
               // PackageExtractor requires a synchronous manifest to discover the dependencies to copy.
@@ -181,17 +202,13 @@ export class DeployAction extends BaseRushAction {
               throw new Error('rush deploy does not support asynchronous pnpmfile readPackage hooks.');
             }
             return result;
-          }
-        };
-
-        if (subspaces.has(subspace.subspaceName)) {
-          continue;
+          };
         }
 
         if (!scenarioConfiguration.json.omitPnpmWorkaroundLinks) {
-          subspace.pnpmInstallFolder = project.subspace.getSubspaceTempFolderPath();
+          subspace.pnpmInstallFolder = tempFolder;
         }
-        subspaces.set(subspace.subspaceName, subspace);
+        subspaces.set(subspaceName, subspace);
       }
     }
 

@@ -364,6 +364,33 @@ describe(PnpmDirectLinks.name, () => {
     expect(isLinked('literal')).toBe(false);
   });
 
+  it('removes rejected project links but not store links with the global virtual store', async () => {
+    const shared: string = path.join(root, 'cas/links');
+    JsonFile.save(
+      {
+        packageManager: 'pnpm@12.24.0',
+        nodeLinker: 'isolated',
+        storeDir: path.join(root, 'cas'),
+        virtualStoreDir: shared,
+        virtualStoreDirMaxLength: 60
+      },
+      manifest
+    );
+    link('rejected');
+    link('stored', path.join(shared, 'stored@1.0.0/node_modules/stored'));
+    const first: PnpmDirectLinks = new PnpmDirectLinks(workspace, true);
+    first.recordRejectedLink(app, 'rejected', library);
+    await first.reconcileAsync(
+      root,
+      [app],
+      await wanted({ dependencies: { stored: { specifier: '1.0.0', version: '1.0.0' } } })
+    );
+
+    await new PnpmDirectLinks(workspace, true).reconcileAsync(root, [app], await wanted({}));
+    expect(isLinked('rejected')).toBe(false);
+    expect(isLinked('stored')).toBe(true);
+  });
+
   it('does not claim records from an installation that used the global virtual store', async () => {
     const cas: string = path.join(root, 'cas');
     const shared: string = path.join(cas, 'links');
