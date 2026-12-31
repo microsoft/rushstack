@@ -368,6 +368,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // the selected lockfile against the files PNPM actually restored.
     this.#checkInstalledPatches = configPatches.size
       ? () => {
+          const missing: string | undefined = [...configPatches].find((file) => !FileSystem.exists(file));
+          if (missing) {
+            throw new Error(
+              `The PNPM configuration dependency did not provide "${missing}". Check the patch path and package version.`
+            );
+          }
           if (
             !allowShrinkwrapUpdates &&
             shrinkwrapFile?.hasOutdatedPatches(folder, pnpmMajor, pnpmOptions, this.pnpmPatchSettings)
@@ -389,7 +395,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         'Rush cannot check the patches supplied by the PNPM configuration. Run "rush install" instead.'
       );
     }
-    const patchRefresh: FlagFile = getPnpmPatchRefreshFlag(subspace.getSubspaceTempFolderPath(), variant);
+    const patchRefresh: FlagFile = getPnpmPatchRefreshFlag(folder, variant);
     this.#pendingPatchRefresh = (await FileSystem.existsAsync(patchRefresh.path)) ? patchRefresh : undefined;
     // A local retry marker can be missing in a new checkout or left behind after a branch switch.
     // For v9 lockfiles the selected lockfile itself is authoritative, unless PNPM takes the patches from
@@ -397,7 +403,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const patchesChanged: boolean =
       (pnpmMajor >= 9
         ? shrinkwrapFile?.hasOutdatedPatches(
-            subspace.getSubspaceTempFolderPath(),
+            folder,
             pnpmMajor,
             pnpmOptions,
             this.pnpmPatchSettings,

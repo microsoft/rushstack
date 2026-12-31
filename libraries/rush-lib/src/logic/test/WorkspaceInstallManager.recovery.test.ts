@@ -526,7 +526,9 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
   it.each([
     ['9.15.9', 'global'],
     ['10.34.10', 'global'],
+    ['10.34.10', 'local'],
     ['11.29.1', 'global'],
+    ['11.29.1', 'local'],
     ['12.30.1', 'global'],
     ['12.30.1', 'included global'],
     ['12.30.1', 'local'],
@@ -588,33 +590,35 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     }
   });
 
-  it('still checks local patches when a declared configuration package needs to be restored', async () => {
-    const config = await prepareFixtureRepoAsync({
-      pnpmVersion: '12.30.1',
-      workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
-    });
-    const subspace = config.defaultSubspace;
-    const folder = subspace.getSubspaceTempFolderPath();
-    const local = 'node_modules/.pnpm-config/cfg-other/bar.patch';
-    subspace.getPnpmOptions()!.updateGlobalPatchedDependencies({
-      foo: 'node_modules/.pnpm-config/cfg/foo.patch',
-      bar: local
-    });
-    await subspace.getRepoState().refreshStateAsync(config, subspace);
-    const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
-      `${getShrinkwrapText('catalog:')}\npatchedDependencies: { foo: ${patchHash}, bar: ${patchHash} }\n`,
-      { subspaceHasNoProjects: false }
-    );
-    const prepare = (): ReturnType<TestWorkspaceInstallManager['prepareCommonTempForTestAsync']> =>
-      createInstallManager(config, subspace, undefined, {
-        allowShrinkwrapUpdates: false
-      }).prepareCommonTempForTestAsync(subspace, lockfile, '');
-    await expect(prepare()).rejects.toThrow('bar.patch');
-    await FileSystem.writeFileAsync(`${folder}/${local}`, 'V2\n', { ensureFolderExists: true });
-    expect((await prepare()).shrinkwrapWarnings).toContainEqual(expect.stringContaining('patch change'));
-  });
+  it.each(['node_modules/.pnpm-config/cfg-other/bar.patch', 'pnpm-patches/bar.patch'])(
+    'still checks %s when a declared configuration package needs to be restored',
+    async (local) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.30.1',
+        workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
+      });
+      const subspace = config.defaultSubspace;
+      const folder = subspace.getSubspaceTempFolderPath();
+      subspace.getPnpmOptions()!.updateGlobalPatchedDependencies({
+        foo: 'node_modules/.pnpm-config/cfg/foo.patch',
+        bar: local
+      });
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
+        `${getShrinkwrapText('catalog:')}\npatchedDependencies: { foo: ${patchHash}, bar: ${patchHash} }\n`,
+        { subspaceHasNoProjects: false }
+      );
+      const prepare = (): ReturnType<TestWorkspaceInstallManager['prepareCommonTempForTestAsync']> =>
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false
+        }).prepareCommonTempForTestAsync(subspace, lockfile, '');
+      await expect(prepare()).rejects.toThrow('bar.patch');
+      await FileSystem.writeFileAsync(`${folder}/${local}`, 'V2\n', { ensureFolderExists: true });
+      expect((await prepare()).shrinkwrapWarnings).toContainEqual(expect.stringContaining('patch change'));
+    }
+  );
 
-  it.each(['install', 'update', 'stale install', 'stale update'])(
+  it.each(['install', 'update', 'stale install', 'stale update', 'missing install', 'missing update'])(
     'defers a missing configuration package patch until after %s',
     async (command) => {
       const config = await prepareFixtureRepoAsync({
@@ -631,9 +635,15 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
       await FileSystem.writeFileAsync(committed, lockfile);
       jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
       const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        await FileSystem.writeFileAsync(`${folder}/${file}`, command.startsWith('stale') ? 'V2\n' : 'V1\n', {
-          ensureFolderExists: true
-        });
+        if (!command.startsWith('missing')) {
+          await FileSystem.writeFileAsync(
+            `${folder}/${file}`,
+            command.startsWith('stale') ? 'V2\n' : 'V1\n',
+            {
+              ensureFolderExists: true
+            }
+          );
+        }
         await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), lockfile);
       });
       const run = (checkOnly: boolean): Promise<void> =>
@@ -643,7 +653,9 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
         }).doInstallAsync();
       await expect(run(true)).rejects.toThrow(/patch.*rush install/);
       expect(install).not.toHaveBeenCalled();
-      if (command.startsWith('stale')) {
+      if (command.startsWith('missing')) {
+        await expect(run(false)).rejects.toThrow(/configuration dependency.*foo\.patch.*patch path/i);
+      } else if (command.startsWith('stale')) {
         await expect(run(false)).rejects.toThrow('outdated patches');
       } else {
         await run(false);

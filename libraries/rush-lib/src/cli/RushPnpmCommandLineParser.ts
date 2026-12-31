@@ -60,8 +60,7 @@ import { getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import {
   excludeRushWorkspaceFromPack,
-  getPnpmDirectoryOption,
-  type IPnpmDirectoryOption,
+  getPnpmWorkspaceArgument,
   PNPM_OPTIONS_WITH_VALUE,
   PNPM_SEPARATOR
 } from './RushPnpmWorkspaceArguments';
@@ -159,12 +158,14 @@ const PATCH_WRITE_SENTINEL_TIME: number = Date.UTC(2000, 0, 1);
 // Resolve dispatch prefixes without changing the arguments passed to PNPM.
 function _getCommandIndex(args: readonly string[], pnpmVersion: string): number {
   const major: number = parseInt(pnpmVersion, 10);
+  // Don't reinterpret ambiguous options when the dispatcher could invoke a synchronized command.
+  const allowPackSyntax: boolean = args.includes('pack') && !args.some(_isSyncedCommand);
   let index: number = 0;
   let separated: boolean = false;
   let expectVersion: boolean = false;
   let otherVersion: string | undefined;
   while (index < args.length) {
-    const arg: string = args[index];
+    const { arg, option } = getPnpmWorkspaceArgument(args[index], major, allowPackSyntax);
     if ((arg === 'pm' || arg === 'with') && major < 11) {
       // Older PNPM versions can resolve these as project scripts.
       return index;
@@ -172,10 +173,10 @@ function _getCommandIndex(args: readonly string[], pnpmVersion: string): number 
     // PNPM can reinterpret a value such as "-C" as another option, or "=--" as a separator.
     // Leave ambiguous operands to the unresolved-command check below.
     const operand: string | undefined = args[index + 1];
-    const directory: IPnpmDirectoryOption | undefined = getPnpmDirectoryOption(arg, major);
     if (
-      (PNPM_OPTIONS_WITH_VALUE.has(arg) || (directory && directory.value === undefined)) &&
-      (PNPM_SEPARATOR.test(operand) || !operand?.startsWith('-'))
+      (PNPM_OPTIONS_WITH_VALUE.has(arg) ||
+        (option && option.name !== 'flags' && option.value === undefined)) &&
+      (PNPM_SEPARATOR.test(operand) || !operand?.startsWith('-') || (allowPackSyntax && operand === '-'))
     ) {
       index += PNPM_SEPARATOR.test(operand) ? 1 : 2;
     } else if (PNPM_PREFIX_FLAGS.has(arg)) {
@@ -183,7 +184,11 @@ function _getCommandIndex(args: readonly string[], pnpmVersion: string): number 
       index += operand === 'true' || operand === 'false' ? 2 : 1;
     } else if (
       RUSH_PNPM_DISPATCH_COMMANDS.has(arg) ||
-      (directory && directory.value !== undefined && !directory.value.startsWith('-')) ||
+      (option && option.value !== undefined && !option.value.startsWith('-')) ||
+      (allowPackSyntax &&
+        (option?.name === 'flags' ||
+          arg === '--yes' ||
+          (major < 12 && (option?.name === 'dir' || arg === '--reporter')))) ||
       // PNPM prints help or its version for these, even before a nested command.
       (!separated && INFORMATIONAL_FLAG.test(arg)) ||
       /^--(?:filter|filter-prod|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/.test(arg)

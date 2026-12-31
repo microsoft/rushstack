@@ -23,10 +23,16 @@ describe('PNPM configuration publication', () => {
     async (kind) => {
       FileSystem.writeFile(filename, '{}');
       const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder);
-      const edited = '{"minimumReleaseAgeMinutes":5}';
+      const edited = '{"globalOverrides":{"ms":"2.1.3"}}';
+      const backup = path.join(folder, '.pnpm-config.json.rush-pnpm-backup');
+      const original = path.join(backup, 'original');
+      const published =
+        kind === 'catalog'
+          ? { globalCatalogs: { added: { ms: '1.0.0' } } }
+          : { globalAllowBuilds: { added: true } };
       const fd = fs.openSync(filename, 'r+');
       const link = fs.linkSync;
-      jest.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+      const spy = jest.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
         if (to === filename) {
           fs.writeSync(fd, edited, 0);
           fs.fsyncSync(fd);
@@ -38,11 +44,31 @@ describe('PNPM configuration publication', () => {
           kind === 'catalog'
             ? options.updateGlobalCatalogsAsync({ added: { ms: '1.0.0' } })
             : options.updateGlobalAllowBuildsAsync({ added: true })
-        ).rejects.toThrow(/changed.*rush-pnpm-backup/);
-        expect(FileSystem.readFile(`${folder}/.pnpm-config.json.rush-pnpm-backup/original`)).toBe(edited);
+        ).rejects.toThrow(/changed.*rush-pnpm-backup.*original.*restore.*remove.*retry/i);
       } finally {
+        spy.mockRestore();
         fs.closeSync(fd);
       }
+      expect(JsonFile.load(filename)).toEqual(published);
+      expect(FileSystem.readFile(original)).toBe(edited);
+      const save = (): Promise<void> =>
+        PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder).updateGlobalAllowBuildsAsync({
+          added: true,
+          next: false
+        });
+      await expect(save()).rejects.toThrow(
+        /interrupted.*pnpm-config.json.rush-pnpm-backup.*original.*remove/i
+      );
+      expect(JsonFile.load(filename)).toEqual(published);
+      expect(FileSystem.readFile(original)).toBe(edited);
+      JsonFile.save({ ...published, ...JsonFile.load(original) }, filename);
+      FileSystem.deleteFolder(backup);
+      await save();
+      expect(JsonFile.load(filename)).toEqual({
+        ...published,
+        globalOverrides: { ms: '2.1.3' },
+        globalAllowBuilds: { added: true, next: false }
+      });
     }
   );
 

@@ -1,8 +1,9 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import * as path from 'node:path';
+import { realpathSync } from 'node:fs';
 import { symlink } from 'node:fs/promises';
+import * as path from 'node:path';
 
 import { Async, FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
@@ -10,6 +11,7 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
+import { excludeRushWorkspaceFromPack } from '../RushPnpmWorkspaceArguments';
 import { InstallHelpers } from '../../logic/installManager/InstallHelpers';
 import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
 import {
@@ -117,6 +119,18 @@ describe(RushPnpmCommandLineParser.name, () => {
   ])('refuses to guess the command to synchronize in %s', async (command) => {
     await expect(validatePnpmArgsAsync(command.split(' '))).rejects.toThrow('put the command first');
   });
+
+  it.each(['pm -yC../other approve-builds --all', 'pm -yF one patch-commit dir', 'pm -yF pack update'])(
+    'does not apply pack-specific prefix parsing to %s',
+    async (command) => {
+      await expect(
+        RushPnpmCommandLineParser._validatePnpmUsageForTestingAsync(command.split(' '), {
+          rushConfiguration: { packageManagerToolVersion: '12.30.1' } as RushConfiguration,
+          terminal: new Terminal(new StringBufferTerminalProvider())
+        })
+      ).rejects.toThrow('put the command first');
+    }
+  );
 
   it.each([
     ['with 10.27.0 patch-commit edit', 'with 10.27.0'],
@@ -704,6 +718,16 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     ['recursive --prefix . pack', 'recursive --prefix . pack --filter=!generated'],
     ['recursive -C=. pack', 'recursive -C=. pack --filter=!generated'],
     ['pack -rC.', 'pack -rC. --filter=!generated'],
+    ['pack -yr', 'pack -yr --filter=!generated'],
+    ['pack -ry', 'pack -ry --filter=!generated'],
+    ['pack -yF *', 'pack -yF * --filter=!generated'],
+    ['pack -yrFone', 'pack -yrFone --filter=!generated'],
+    ['pm -yF one pack', 'pm -yF one --filter=!generated pack'],
+    ['pm -yr pack', 'pm -yr pack --filter=!generated'],
+    ['pack -yFwow', 'pack -yFwow --filter=!generated'],
+    ['pack -yhC .', 'pack -yhC .'],
+    ['pack --dir -r', 'pack --dir -r'],
+    ['pack --dir - -r', 'pack --dir - -r --filter=!generated'],
     ['pack -r', 'pack -r --filter=!generated'],
     ['recursive pack --recursive=false', 'recursive pack --recursive=false --filter=!generated'],
     ['recursive pack -- --arg', 'recursive pack --filter=!generated -- --arg'],
@@ -733,7 +757,42 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   });
 
-  it.each(['9.15.9', '10.34.10', '11.29.1', '12.30.1'])(
+  it.each([10, 11])('distinguishes PNPM %i flags from option values that start with a dash', (major) => {
+    const folder = path.join(TEST_TEMP_FOLDER, 'common/temp');
+    JsonFile.save({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+    const recursive = ['--dir -r', '-C -r', '-C=-r', '-sC=-r', '--dir --filter one', '--reporter -r'];
+    if (major === 11) recursive.push('-yF one', '--config.dir=-r');
+    for (const command of recursive) {
+      const args = ['pack', ...command.split(' ')];
+      const expected = [...args, '--filter=!generated'];
+      excludeRushWorkspaceFromPack(args, 0, folder, major);
+      expect(args).toEqual(expected);
+    }
+    for (const command of ['--dir -- -r', '--loglevel=-r', '--loglevel -r', '--pack-gzip-level -r']) {
+      const args = ['pack', ...command.split(' ')];
+      const expected = [...args];
+      excludeRushWorkspaceFromPack(args, 0, folder, major);
+      expect(args).toEqual(expected);
+    }
+  });
+
+  it.each(['EACCES', 'EPERM'])('explains why a pack directory cannot be checked on %s', (code) => {
+    const target = path.resolve(TEST_TEMP_FOLDER, 'restricted');
+    const native = realpathSync.native;
+    const spy = jest.spyOn(realpathSync, 'native').mockImplementation((file) => {
+      if (file === target) throw Object.assign(new Error(code), { code });
+      return native(file);
+    });
+    try {
+      expect(() => excludeRushWorkspaceFromPack(['pack', '-C', target], 0, TEST_TEMP_FOLDER, 12)).toThrow(
+        `Cannot check the pack directory "${target}". Check its permissions`
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['9.15.9', '10.34.10', '11.29.1', '12.24.0', '12.30.1'])(
     'does not pack the generated workspace through PNPM %s directory aliases',
     async (version) => {
       await setPnpmVersionAsync(version);
@@ -761,17 +820,33 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
           [`--prefix=${alias}`],
           ['--dir', relative, '--prefix', '.']
         ];
+        if (process.platform === 'win32') argsList.push(['--dir', root.toUpperCase()]);
         if (version.startsWith('12.')) {
+          argsList.push([`-C${relative}`], ['-yC', relative], [`-yC${alias}`], [`-yC=${alias}`], ['-yw']);
+        }
+        if (version === '12.30.1') {
+          if (process.platform === 'win32') {
+            const drive = path.parse(alias).root.slice(0, 2);
+            const operand = `${drive}/${relative.replace(/\\/g, '/')}`;
+            argsList.push([`file:///${operand}`], [`link:/${operand}`], ['--dir', root, `///${operand}`]);
+          }
           argsList.push(
-            [`-C${relative}`],
             [alias],
             ['--', alias],
             [`file:${alias}`],
             ['.', `link:${relative}`],
+            ['-yC', alias, `../${path.basename(root)}`],
+            [`file:${alias}/../${path.basename(root)}`],
             ['--dir', TEST_TEMP_FOLDER, './alias']
           );
-        } else {
+        } else if (!version.startsWith('12.')) {
           argsList.push(
+            ['--dir', '-w'],
+            ['-C', '--dir', relative],
+            [`--dir=-C=${relative}`],
+            [`-sC=--dir=${alias}`],
+            ['-rC=-w'],
+            [`--reporter=--dir=${alias}`],
             ['--pre', alias],
             ['-sC', alias],
             [`--sC=${relative}`],
@@ -799,7 +874,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
         ]);
         expect(execute).toHaveBeenCalledTimes(1);
         expect(process.exitCode).toBe(0);
-        if (version.startsWith('12.')) {
+        if (version === '12.30.1') {
           await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['--dir', root, '../..']);
           expect(execute).toHaveBeenCalledTimes(2);
           expect(process.exitCode).toBe(0);

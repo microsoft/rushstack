@@ -352,7 +352,8 @@ that clears them. Invalid overrides are ignored. On PNPM 12.15 and newer, Rush a
 `patchedDependencies` from local YAML includes relative to the included file. A `readPackage` hook or
 an include that supplies only `excludeLinksFromLockfile` does not prevent checking patch contents.
 If a patch belongs to a missing configuration dependency, run `rush install` to restore it and
-check its contents against the lockfile before using `--check-only`. If a configuration
+check its contents against the lockfile before using `--check-only`. If the patch is still missing,
+check that the configured package version ships the file at the specified path. If a configuration
 dependency or hook prevents Rush from verifying configured or recorded patches, `--check-only` reports that
 it cannot verify them and a regular install or update runs PNPM instead of skipping it.
 Run `rush update` for each affected variant.

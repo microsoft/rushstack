@@ -10,13 +10,17 @@ function getBackupFolder(target: string): string {
   return path.join(path.dirname(target), `.${path.basename(target)}.rush-pnpm-backup`);
 }
 
+function getRecoveryInstructions(folder: string): string {
+  return `Compare "${path.join(folder, 'original')}" with the current file, restore any missing edits and remove "${folder}" before retrying.`;
+}
+
 /** Don't overwrite a displaced file while a previous publication is unresolved. */
 export function checkForInterruptedPnpmSave(target: string): void {
   const folder: string = getBackupFolder(target);
   if (FileSystem.exists(folder)) {
     throw new Error(
-      `A save of "${target}" is in progress or was interrupted. Wait for it to finish. ` +
-        `If interrupted, check "${folder}" for the original file, restore it if needed and remove the folder.`
+      `A save of "${target}" is in progress or was interrupted. Wait for any active save to finish. ` +
+        `If interrupted, check for a backup. ${getRecoveryInstructions(folder)}`
     );
   }
 }
@@ -113,7 +117,7 @@ export function tryPublishPnpmFile(target: string, expected: string, staged?: st
         throw new AggregateError(
           publicationError ? [publicationError, restoreError] : [restoreError],
           `Cannot save "${target}": ${publicationError?.message ?? 'the file changed'}. ` +
-            `Rush kept the displaced file at "${original}": ${(restoreError as Error).message}`
+            `Rush kept the displaced file. ${getRecoveryInstructions(folder)} ${(restoreError as Error).message}`
         );
       }
       if (publicationError) throw publicationError;
