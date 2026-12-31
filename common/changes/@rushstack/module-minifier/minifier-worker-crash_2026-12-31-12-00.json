@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/module-minifier",
+      "comment": "Fix an issue where \"WorkerPoolMinifier\" never reported a result for the code that a worker was processing when it crashed, for example when it ran out of memory.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/module-minifier",
+  "email": "26165459+Andr1mon@users.noreply.github.com"
+}

@@ -122,22 +122,22 @@ export class WorkerPool {
   public async finishAsync(): Promise<void> {
     this.#finishing = true;
 
-    if (this.#error) {
-      throw this.#error;
-    }
+    // Calling reset() during the wait below clears the field
+    const error: Error | undefined = this.#error;
 
-    if (!this.#alive.length) {
-      // The pool has no live workers, this is a no-op
-      return;
-    }
-
-    // Clean up all idle workers
+    // Clean up all idle workers, even after an error, since a live worker keeps the process running
     for (const worker of this.#idle.splice(0)) {
       worker.postMessage(false);
     }
 
-    // There are still active workers, wait for them to clean up.
-    await new Promise<void>((resolve, reject) => this.#onComplete.push([resolve, reject]));
+    if (this.#alive.length) {
+      // There are still active workers, wait for them to clean up.
+      await new Promise<void>((resolve, reject) => this.#onComplete.push([resolve, reject]));
+    }
+
+    if (error) {
+      throw error;
+    }
   }
 
   /**
@@ -218,8 +218,8 @@ export class WorkerPool {
     this.#alive.push(worker);
 
     worker.on('error', (err) => {
+      // The "exit" event always follows and cleans up the worker
       this.#onError(err);
-      this.#destroyWorker(worker);
     });
 
     worker.once('exit', (exitCode) => {
@@ -256,7 +256,7 @@ export class WorkerPool {
       this.#onWorkerDestroyed();
     }
 
-    if (!this.#alive.length && !this.#error) {
+    if (!this.#alive.length) {
       for (const [resolve] of this.#onComplete.splice(0)) {
         resolve();
       }
@@ -267,6 +267,11 @@ export class WorkerPool {
    * Notifies all pending callbacks that an error has occurred and switches this pool into error state.
    */
   #onError(error: Error): void {
+    if (this.#error) {
+      // Keep the first error; the "exit" event that follows an "error" event is less specific
+      return;
+    }
+
     this.#error = error;
 
     for (const [, reject] of this.#pending.splice(0)) {

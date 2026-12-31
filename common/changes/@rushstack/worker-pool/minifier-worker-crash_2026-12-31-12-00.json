@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/worker-pool",
+      "comment": "Fix an issue where \"WorkerPool.finishAsync()\" left idle workers running after another worker crashed, which prevented the process from exiting, and make it report the first error.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/worker-pool",
+  "email": "26165459+Andr1mon@users.noreply.github.com"
+}

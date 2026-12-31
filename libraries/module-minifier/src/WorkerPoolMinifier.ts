@@ -129,6 +129,20 @@ export class WorkerPoolMinifier implements IModuleMinifier {
     this.#activeRequests.set(hash, [callback]);
     ++this.#minified;
 
+    const onError: (error: Error) => void = (error: Error): void => {
+      const errorCallbacks: IModuleMinificationCallback[] = this.#activeRequests.get(hash)!;
+      // Otherwise a later request for the same code would wait for this failed one
+      this.#activeRequests.delete(hash);
+      for (const errorCallback of errorCallbacks) {
+        errorCallback({
+          hash,
+          error,
+          code: undefined,
+          map: undefined
+        });
+      }
+    };
+
     this.#pool
       .checkoutWorkerAsync(true)
       .then((worker) => {
@@ -136,6 +150,7 @@ export class WorkerPoolMinifier implements IModuleMinifier {
           message: IModuleMinificationResult
         ): void => {
           worker.off('message', cb);
+          worker.off('error', onError);
           const workerCallbacks: IModuleMinificationCallback[] | undefined = this.#activeRequests.get(
             message.hash
           )!;
@@ -149,19 +164,11 @@ export class WorkerPoolMinifier implements IModuleMinifier {
         };
 
         worker.on('message', cb);
+        // The pool only rejects requests that wait for a worker, not the one that a crashed worker was processing
+        worker.once('error', onError);
         worker.postMessage(request);
       })
-      .catch((error: Error) => {
-        const errorCallbacks: IModuleMinificationCallback[] = this.#activeRequests.get(hash)!;
-        for (const errorCallback of errorCallbacks) {
-          errorCallback({
-            hash,
-            error,
-            code: undefined,
-            map: undefined
-          });
-        }
-      });
+      .catch(onError);
   }
 
   /**
