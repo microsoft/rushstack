@@ -334,6 +334,9 @@ export abstract class BaseInstallManager {
             // A full update must resolve from scratch, even if the hook restored cached lockfiles.
             FileSystem.deleteFile(subspace.getTempShrinkwrapFilename());
             this.#deleteInstalledPnpmLockfile(subspace);
+          } else if (hasShrinkwrap) {
+            // A hook may restore cached lockfiles, but the package manager must use the requested one.
+            await this.#restageTempShrinkwrapAsync(subspace);
           }
         } finally {
           await this.#clearFlagsAsync(commonTempInstallFlag);

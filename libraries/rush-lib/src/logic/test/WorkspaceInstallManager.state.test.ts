@@ -118,73 +118,84 @@ describe('WorkspaceInstallManager install state', () => {
     return { ...fixture, flag };
   }
 
-  it.each([
-    'fresh install',
-    'variant switch',
-    'variant switch with cached lockfiles',
-    'variant switch with hard-linked cached lockfiles',
-    'variant switch with hard-linked current lockfiles'
-  ])('exposes the requested lockfiles to beforeInstall and PNPM on a PNPM 12 %s', async (scenario) => {
-    const { config, subspace } = await prepareVariantSwitchAsync();
-    const wanted: string = subspace.getTempShrinkwrapFilename();
-    const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
-    const cacheFolder: string = `${subspace.getSubspaceTempFolderPath()}/lockfile-cache`;
-    const linked: boolean = scenario.includes('hard-linked');
-    const getCachedContent = (file: string): string =>
-      scenario.endsWith('current lockfiles') ? installedInjectedLockfile : `cached ${path.basename(file)}`;
-    if (scenario === 'fresh install') {
-      await FileSystem.deleteFileAsync(wanted);
-      await FileSystem.deleteFileAsync(preinstall);
-    } else {
-      await JsonFile.saveAsync(
-        { nodeLinker: 'isolated', virtualStoreDir: '.pnpm', virtualStoreDirMaxLength: 60 },
-        `${subspace.getSubspaceTempFolderPath()}/node_modules/.modules.yaml`
-      );
-    }
-    const beforeInstallAsync = jest.fn(async () => {
-      expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
-      expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
-      expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
-      if (scenario.endsWith('lockfiles')) {
-        // A cache restore must not replace the requested variant's lockfile, or be changed through a link.
-        for (const file of [wanted, preinstall]) {
-          if (linked) {
-            const cached: string = `${cacheFolder}/${path.basename(file)}`;
-            await FileSystem.writeFileAsync(cached, getCachedContent(file), { ensureFolderExists: true });
-            await FileSystem.deleteFileAsync(file);
-            await FileSystem.createHardLinkAsync({ linkTargetPath: cached, newLinkPath: file });
-          } else {
-            await FileSystem.writeFileAsync(file, getCachedContent(file));
+  // PNPM 9 installs without a preflight, so the lockfiles are staged on a different path.
+  it.each(
+    ['9.15.9', '12.24.0'].flatMap((pnpmVersion) =>
+      [
+        'fresh install',
+        'variant switch',
+        'variant switch with cached lockfiles',
+        'variant switch with hard-linked cached lockfiles',
+        'variant switch with hard-linked current lockfiles'
+      ].map((scenario) => [pnpmVersion, scenario])
+    )
+  )(
+    'exposes the requested lockfiles to beforeInstall and PNPM on a PNPM %s %s',
+    async (pnpmVersion, scenario) => {
+      const { config, subspace } = await prepareVariantSwitchAsync(pnpmVersion);
+      const wanted: string = subspace.getTempShrinkwrapFilename();
+      const preinstall: string = subspace.getTempShrinkwrapPreinstallFilePath();
+      const cacheFolder: string = `${subspace.getSubspaceTempFolderPath()}/lockfile-cache`;
+      const linked: boolean = scenario.includes('hard-linked');
+      const getCachedContent = (file: string): string =>
+        scenario.endsWith('current lockfiles') ? installedInjectedLockfile : `cached ${path.basename(file)}`;
+      if (scenario === 'fresh install') {
+        await FileSystem.deleteFileAsync(wanted);
+        await FileSystem.deleteFileAsync(preinstall);
+      } else {
+        await JsonFile.saveAsync(
+          { nodeLinker: 'isolated', virtualStoreDir: '.pnpm', virtualStoreDirMaxLength: 60 },
+          `${subspace.getSubspaceTempFolderPath()}/node_modules/.modules.yaml`
+        );
+      }
+      const beforeInstallAsync = jest.fn(async () => {
+        expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
+        expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
+        // Only a preflight keeps the previous variant until validation accepts the requested one.
+        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({
+          variant: pnpmVersion === '9.15.9' ? 'canary' : null
+        });
+        if (scenario.endsWith('lockfiles')) {
+          // A cache restore must not replace the requested variant's lockfile, or be changed through a link.
+          for (const file of [wanted, preinstall]) {
+            if (linked) {
+              const cached: string = `${cacheFolder}/${path.basename(file)}`;
+              await FileSystem.writeFileAsync(cached, getCachedContent(file), { ensureFolderExists: true });
+              await FileSystem.deleteFileAsync(file);
+              await FileSystem.createHardLinkAsync({ linkTargetPath: cached, newLinkPath: file });
+            } else {
+              await FileSystem.writeFileAsync(file, getCachedContent(file));
+            }
           }
         }
-      }
-    });
-    const afterInstallAsync = jest.fn();
-    const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+      });
+      const afterInstallAsync = jest.fn();
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
+        expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
+      });
+      await createInstallManager(config, subspace, 'canary', {
+        allowShrinkwrapUpdates: false,
+        beforeInstallAsync,
+        afterInstallAsync
+      }).doInstallAsync();
+      expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
+      expect(afterInstallAsync).toHaveBeenCalledTimes(1);
+      expect(install).toHaveBeenCalled();
+      expect(configQuery).not.toHaveBeenCalledWith(
+        expect.objectContaining({ command: config.packageManagerToolFilename })
+      );
       expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
-      expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
-    });
-    await createInstallManager(config, subspace, 'canary', {
-      allowShrinkwrapUpdates: false,
-      beforeInstallAsync,
-      afterInstallAsync
-    }).doInstallAsync();
-    expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
-    expect(afterInstallAsync).toHaveBeenCalledTimes(1);
-    expect(install).toHaveBeenCalled();
-    expect(configQuery).not.toHaveBeenCalledWith(
-      expect.objectContaining({ command: config.packageManagerToolFilename })
-    );
-    expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
-    expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: 'canary' });
-    if (linked) {
-      for (const file of [wanted, preinstall]) {
-        const cached: string = `${cacheFolder}/${path.basename(file)}`;
-        expect(await FileSystem.readFileAsync(cached)).toBe(getCachedContent(file));
-        expect((await FileSystem.getStatisticsAsync(cached)).nlink).toBe(1);
+      expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: 'canary' });
+      if (linked) {
+        for (const file of [wanted, preinstall]) {
+          const cached: string = `${cacheFolder}/${path.basename(file)}`;
+          expect(await FileSystem.readFileAsync(cached)).toBe(getCachedContent(file));
+          expect((await FileSystem.getStatisticsAsync(cached)).nlink).toBe(1);
+        }
       }
     }
-  });
+  );
 
   it.each(['10.27.0', '12.24.0'])(
     'invalidates cached success flags restored by beforeInstall if PNPM %s fails',
@@ -1505,6 +1516,31 @@ exports.readPackage = pkg => {
         }).doInstallAsync();
         expect(install).toHaveBeenCalledTimes(1);
         expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
+      }
+    );
+
+    it.each(['11.29.0', '12.24.0'])(
+      'checks the hook with the ignoreScripts setting that Rush passes to PNPM %s',
+      async (pnpmVersion) => {
+        const { config, subspace } = await prepareConfigHookAsync(pnpmVersion, undefined, {
+          ignoreScripts: true
+        });
+        await FileSystem.writeFileAsync(
+          subspace.getPnpmfilePath(),
+          `exports.hooks = { readPackage(pkg) {
+  if (pkg.name === 'a' && process.env.PNPM_CONFIG_IGNORE_SCRIPTS === 'true') pkg.dependencies.b = 'link:../b';
+  return pkg;
+} };`
+        );
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        await expect(
+          createInstallManager(config, subspace, undefined, {
+            allowShrinkwrapUpdates: false
+          }).doInstallAsync()
+        ).rejects.toThrow(AlreadyReportedError);
+        expect(install).not.toHaveBeenCalled();
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('"a" links to the Rush project "b"'));
       }
     );
 

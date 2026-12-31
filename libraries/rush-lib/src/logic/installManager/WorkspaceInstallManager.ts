@@ -658,12 +658,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         // Like PNPM, run the hooks from the workspace with its configuration environment.
         {
           cwd: workspaceFolder,
-          env: getPnpmConfigEnvironment(
-            InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, {
-              suppressOutput: true,
-              npmrcFolder: workspaceFolder
-            }),
-            InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
+          env: this.#getHookEnvironment(
+            await getPnpmWorkspaceInstallEnvironmentAsync(this.rushConfiguration, subspace, {
+              ...this.options,
+              suppressOutput: true
+            })
           )
         }
       );
@@ -1067,7 +1066,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       try {
         return (await PnpmfileConfiguration.definesUpdateConfigHookAsync(filename, pnpmVersion, {
           cwd: workingDirectory,
-          env: environment
+          env: this.#getHookEnvironment(environment)
         }))
           ? 'its pnpmfile defines one'
           : undefined;
@@ -1499,6 +1498,21 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // eslint-disable-next-line no-console
     console.log('');
+  }
+
+  /**
+   * A hook can depend on any variable, so Rush runs it with the environment of the PNPM child process,
+   * including the settings that Rush adds for the installation.
+   */
+  #getHookEnvironment(packageManagerEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = getPnpmConfigEnvironment(
+      { ...packageManagerEnv },
+      InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
+    );
+    if (ConsoleTerminalProvider.supportsColor) {
+      env.FORCE_COLOR = '1';
+    }
+    return env;
   }
 
   async #isConfigDependencyMissingAsync(
