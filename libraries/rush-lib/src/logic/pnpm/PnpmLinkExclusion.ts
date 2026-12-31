@@ -17,7 +17,7 @@ import { Utilities } from '../../utilities/Utilities';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
-import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
+import { getEffectivePnpmOptions, type IPnpmPatchSettings } from './EffectivePnpmOptions';
 
 // JS PNPM compares the scalar strictly, but filters links by its truthiness.
 // eslint-disable-next-line @rushstack/no-new-null
@@ -32,9 +32,64 @@ class UnresolvedVariableError extends Error {}
 
 interface IIncludedSetting {
   value?: unknown;
+  source?: string;
   // The setting comes from a config dependency, which may not be installed yet.
   unknown: boolean;
   hooks: boolean;
+}
+
+function isPatchMap(value: unknown): value is Record<string, string> {
+  return isMapping(value) && Object.values(value).every((file) => typeof file === 'string');
+}
+
+/** PNPM 12 ignores malformed environment overrides, but an explicit empty map clears all patches. */
+function getPatchOverride(value: string | undefined): Record<string, string> | undefined {
+  if (value?.trim()) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch (error) {
+      if (error instanceof SyntaxError) return undefined;
+      throw error;
+    }
+    if (isPatchMap(parsed)) return parsed;
+  }
+}
+
+export async function getExternalPnpmPatchSettingsAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  npmrcText: string
+): Promise<IPnpmPatchSettings> {
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  if (semver.major(version) < 12) return { unknown: false };
+  const folder: string = subspace.getSubspaceTempFolderPath();
+  const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, folder, npmrcText);
+  const overrides: Record<string, string> | undefined = getPatchOverride(
+    env.PNPM_CONFIG_PATCHED_DEPENDENCIES
+  );
+  if (overrides) return { overrides, unknown: false };
+  const included: IIncludedSetting = await readIncludedSettingAsync(
+    getWorkspaceSettings(rushConfiguration, subspace),
+    folder,
+    version,
+    env,
+    'patchedDependencies'
+  );
+  if (included.value != null && included.source) {
+    if (!isPatchMap(included.value)) {
+      throw new Error(`Expected "patchedDependencies" in ${included.source} to map packages to patch files.`);
+    }
+    // PNPM resolves included patch files from the directory of the YAML file, not the workspace.
+    const base: string = path.dirname(path.resolve(getRealFolder(folder), included.source));
+    return {
+      overrides: Object.fromEntries(
+        Object.entries(included.value).map(([key, file]) => [key, path.resolve(base, file)])
+      ),
+      unknown: included.unknown
+    };
+  }
+  return { unknown: included.unknown };
 }
 
 /**
@@ -543,7 +598,7 @@ export async function readIncludedSettingAsync(
   cwd: string,
   version: string,
   env: NodeJS.ProcessEnv,
-  name: typeof settingName | 'ignorePnpmfile' | 'ignoreScripts'
+  name: typeof settingName | 'ignorePnpmfile' | 'ignoreScripts' | 'patchedDependencies'
 ): Promise<IIncludedSetting> {
   const result: IIncludedSetting = { unknown: false, hooks: false };
   if (!workspace.include || semver.lt(version, '12.15.0')) {
@@ -579,7 +634,9 @@ export async function readIncludedSettingAsync(
       }
       if (owns && (!all || Object.hasOwn(settings, name))) {
         claim();
-        result.value = getYamlSetting(settings, version, env, name);
+        result.source = source;
+        result.value =
+          name === 'patchedDependencies' ? settings[name] : getYamlSetting(settings, version, env, name);
       }
     } else if (
       PackageName.isValidName(source) &&

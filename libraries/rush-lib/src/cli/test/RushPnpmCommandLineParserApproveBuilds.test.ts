@@ -3,7 +3,7 @@
 
 /* eslint max-lines: off */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 
 import { FileSystem, JsonFile, PosixModeBits } from '@rushstack/node-core-library';
@@ -1310,15 +1310,14 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         expect(
           await runPnpmAsync(context, 0, async () => {
             await writePackageJsonPnpmAsync(decisions);
-            const rename: typeof fs.promises.rename = fs.promises.rename;
+            const link = fs.linkSync;
             let decisionSaves: number = 0;
-            // pnpm-config.json is saved to a temporary file that replaces it
-            jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-              await rename(from, to);
+            jest.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+              link(from, to);
               if (String(to).endsWith('pnpm-config.json') && ++decisionSaves === savesBeforeStop) {
                 atStop = {
-                  journal: await FileSystem.readFileAsync(journal),
-                  config: await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)
+                  journal: FileSystem.readFile(journal),
+                  config: FileSystem.readFile(PNPM_CONFIG_FILENAME)
                 };
               }
             });

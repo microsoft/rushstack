@@ -63,11 +63,11 @@ import {
   checkPatchOverrides,
   checkPnpm10PatchRemovalAsync,
   deletePatchFilesAsync,
+  getChangedProtectedPatchKeysAsync,
   getPatchFileHash,
   getPatchFileKey,
   getPnpmPatchRefreshFlag,
   getReferencedPatchFiles,
-  haveProtectedPatchFilesChangedAsync,
   invalidateInstallationAsync,
   type IRushPnpmRollback,
   keepIncludedPatchFilesAsync,
@@ -87,6 +87,7 @@ import {
   setRushPnpmLockOwner,
   tryReadFileAsync,
   wereBuildDecisionsSaved,
+  withPhasedPackLockAsync,
   withRushPnpmLockAsync,
   writeFileAtomicallyAsync,
   writePatchFilesAsync
@@ -564,7 +565,7 @@ export class RushPnpmCommandLineParser {
       // regenerates the files in which PNPM records its answers to "approve-builds". Hold the same lock
       // through both PNPM and any Rush update triggered by synchronizing its changes.
       const folder: string = this.#rushConfiguration.commonTempFolder;
-      const isPack: boolean = this.#pnpmArgs[0] === 'pack';
+      const isPack: boolean = (this.#commandName ?? this.#pnpmArgs[0]) === 'pack';
       const endTurn: (() => void) | undefined = isPack ? await takePhasedCommandTurnAsync(folder) : undefined;
       try {
         const { lock } = await acquireRepositoryLockAsync({
@@ -575,7 +576,7 @@ export class RushPnpmCommandLineParser {
         if (!lock) {
           // Phased commands already hold this repository's lock while packing projects in parallel.
           if (isPack && (await hasActivePhasedCommandAsync(folder))) {
-            await this.#executeAsync();
+            await withPhasedPackLockAsync(folder, (token) => this.#executeAsync(token));
             return;
           }
           throw new Error('Another Rush command is already running in this repository.');
@@ -1181,7 +1182,7 @@ export class RushPnpmCommandLineParser {
     }
   }
 
-  async #executeAsync(): Promise<void> {
+  async #executeAsync(packToken?: string): Promise<void> {
     const rushConfiguration: RushConfiguration = this.#rushConfiguration;
     const workspaceFolder: string = this.#subspace.getSubspaceTempFolderPath();
     const version: string = rushConfiguration.packageManagerToolVersion;
@@ -1305,9 +1306,9 @@ export class RushPnpmCommandLineParser {
         'before PNPM could start'
       );
     }
-    if (this.#holdsInstallLock) {
+    if (this.#holdsInstallLock || packToken) {
       // A Rush command that PNPM runs, such as through "exec", must not wait for this process to finish.
-      setRushPnpmLockOwner(environment, rushConfiguration.commonTempFolder);
+      setRushPnpmLockOwner(environment, rushConfiguration.commonTempFolder, packToken);
     }
     // A failed PNPM command can also have modified node_modules, for example by running build scripts.
     this.#mayHaveChangedOutputs = true;
@@ -1400,15 +1401,16 @@ export class RushPnpmCommandLineParser {
           subspaceTempFolder
         );
         const variant: string | undefined = process.env[EnvironmentVariableNames.RUSH_VARIANT];
+        const changedDirectPatches: Set<string> = await getChangedProtectedPatchKeysAsync(
+          subspaceTempFolder,
+          this.#rollback?.protectedPatchFiles,
+          patchedDependencies
+        );
         if (
           before &&
           Objects.areDeepEqual(previous, patchedDependencies) &&
           Objects.areDeepEqual(before.patchFiles, patchFiles) &&
-          // A mapping can refer to a file outside the generated folder, which PNPM may also write.
-          !(
-            commandName === 'patch-commit' &&
-            (await haveProtectedPatchFilesChangedAsync(this.#rollback?.protectedPatchFiles))
-          )
+          !changedDirectPatches.size
         ) {
           // Retrying a commit whose lockfile refresh did not finish produces the same patch.
           if (
@@ -1486,7 +1488,10 @@ export class RushPnpmCommandLineParser {
         const affected: Map<string, string | undefined> = new Map(changes);
         for (const [name, file] of Object.entries(patchedDependencies ?? {})) {
           const generatedFile: string | undefined = getGeneratedPatchFile(file);
-          if (!affected.has(name) && generatedFile !== undefined && publishingKeys.has(generatedFile)) {
+          if (
+            changedDirectPatches.has(name) ||
+            (generatedFile !== undefined && publishingKeys.has(generatedFile))
+          ) {
             affected.set(name, file);
           }
         }
@@ -1495,9 +1500,11 @@ export class RushPnpmCommandLineParser {
           configFile: string | undefined,
           editedFiles: readonly string[] = []
         ): void => {
-          const conflicts: string[] = [...affected].flatMap(([name, file]) =>
-            saved?.[name] !== base?.[name] && saved?.[name] !== file ? [name] : []
-          );
+          const conflicts: string[] = [...affected].flatMap(([name, file]) => {
+            const latest: string | undefined = saved && Object.hasOwn(saved, name) ? saved[name] : undefined;
+            const original: string | undefined = base && Object.hasOwn(base, name) ? base[name] : undefined;
+            return latest !== original && latest !== file ? [name] : [];
+          });
           if (conflicts.length) {
             throw new Error(
               `The patches of ${conflicts.map((name) => `"${name}"`).join(', ')} changed in ` +

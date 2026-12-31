@@ -12,6 +12,13 @@ import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
  */
 export type PnpmCatalogs = Record<string, Record<string, string>>;
 
+export interface IPnpmPatchSettings {
+  /** A PNPM 12 override, including an explicit empty map. */
+  readonly overrides?: Record<string, string>;
+  /** A hook or a configuration dependency can supply settings that Rush cannot read. */
+  readonly unknown: boolean;
+}
+
 export interface IEffectivePnpmOptions {
   readonly pnpmOptions: PnpmOptionsConfiguration;
   /**
@@ -84,8 +91,8 @@ export function getEffectivePatchedDependencies(
 }
 
 /**
- * PNPM 12.15 and later can take "patchedDependencies" from an included file or configuration dependency, which
- * Rush does not read. Their mappings can refer to any patch file, including the committed ones.
+ * During recovery any included configuration may refer to committed patches, even if its local files
+ * have changed or are no longer available for validation.
  */
 export function mayIncludePatchedDependencies(
   { pnpmWorkspaceSettings }: Pick<PnpmOptionsConfiguration, 'pnpmWorkspaceSettings'>,
@@ -101,15 +108,6 @@ export function mayIncludePatchedDependencies(
       (keys) => keys === '*' || (Array.isArray(keys) && keys.includes('patchedDependencies'))
     )
   );
-}
-
-/**
- * PNPM 12 replaces the configured "patchedDependencies" with those of this environment variable, which Rush does not
- * read. The environment must be normalized like the one that Rush passes to PNPM.
- */
-export function hasPatchedDependenciesOverride(env: NodeJS.ProcessEnv, pnpmMajor: number): boolean {
-  // PNPM treats an empty value as unset and ignores one that is not JSON.
-  return pnpmMajor >= 12 && !!env.PNPM_CONFIG_PATCHED_DEPENDENCIES?.trim();
 }
 
 /** PNPM 11 replaces the two legacy build lists with per-package decisions. */
@@ -165,10 +163,10 @@ export function mergePnpmCatalogs(
   existingCatalogs: PnpmCatalogs | undefined,
   catalogsToAdd: PnpmCatalogs | undefined
 ): PnpmCatalogs | undefined {
-  const result: PnpmCatalogs = {};
+  const result: PnpmCatalogs = Object.create(null);
   for (const catalogs of [existingCatalogs, catalogsToAdd]) {
     for (const [catalogName, packages] of Object.entries(catalogs ?? {})) {
-      const mergedPackages: Record<string, string> = (result[catalogName] ??= {});
+      const mergedPackages: Record<string, string> = (result[catalogName] ??= Object.create(null));
       // Not object spread, which would copy heft-config-file's annotation symbols
       for (const [packageName, version] of Object.entries(packages)) {
         mergedPackages[packageName] = version;

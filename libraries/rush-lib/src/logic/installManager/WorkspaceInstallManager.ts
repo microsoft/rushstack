@@ -55,7 +55,7 @@ import {
 } from '../pnpm/PnpmShrinkwrapFile';
 import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
 import {
-  getPnpmConfigEnvironment,
+  getExternalPnpmPatchSettingsAsync,
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
   type IPnpmInstallSettings,
@@ -89,7 +89,6 @@ import {
   getEffectivePatchedDependencies,
   getEffectivePnpmCatalogs,
   getEffectivePnpmOptions,
-  hasPatchedDependenciesOverride,
   mayIncludePatchedDependencies,
   type PnpmCatalogs
 } from '../pnpm/EffectivePnpmOptions';
@@ -183,8 +182,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   // The subspaces in which an interrupted command may have changed the installation without changing any file
   // that a skip checks.
   readonly #recoveredSubspaces: Set<Subspace> = new Set();
-  // The subspaces whose PNPM settings hooks, configuration dependencies or environment variables can change.
-  readonly #subspacesWithChangingSettings: Set<Subspace> = new Set();
+  #needsPatchValidation: boolean = false;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -242,10 +240,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     ) {
       this.#recoveredSubspaces.add(subspace);
     }
-  }
-
-  protected override packageManagerSettingsMayChange(subspace: Subspace): boolean {
-    return this.#subspacesWithChangingSettings.has(subspace);
   }
 
   /**
@@ -332,20 +326,30 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText ?? '',
       this._terminal
     );
-    // PNPM 12 can also take the patches from the environment.
-    const patchesOverridden: boolean = hasPatchedDependenciesOverride(
-      getPnpmConfigEnvironment(
-        InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, { suppressOutput: true }),
-        InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
-      ),
-      pnpmMajor
+    const { overrides: patchOverrides, unknown: unknownPatches } = await getExternalPnpmPatchSettingsAsync(
+      this.rushConfiguration,
+      subspace,
+      npmrcText ?? ''
     );
-    const settingsMayChange: boolean =
-      (!!shrinkwrapFile || allowShrinkwrapUpdates) && (linkExclusion === undefined || patchesOverridden);
-    if (settingsMayChange) {
-      this.#subspacesWithChangingSettings.add(subspace);
-    } else {
-      this.#subspacesWithChangingSettings.delete(subspace);
+    this.pnpmPatchSettings = {
+      overrides: patchOverrides,
+      unknown: unknownPatches || linkExclusion === undefined
+    };
+    // An override can also disappear between runs. A hook alone, without any patch inputs or
+    // locked patches, should not prevent an otherwise valid skip.
+    this.#needsPatchValidation =
+      unknownPatches ||
+      (pnpmMajor >= 12 &&
+        linkExclusion === undefined &&
+        !!(
+          patchOverrides ||
+          pnpmOptions.globalPatchedDependencies ||
+          shrinkwrapFile?.hasPatchedDependencies()
+        ));
+    if (this.#needsPatchValidation && this.options.checkOnly) {
+      throw new Error(
+        'Rush cannot check the patches supplied by the PNPM configuration. Run "rush install" instead.'
+      );
     }
     const patchRefresh: FlagFile = getPnpmPatchRefreshFlag(subspace.getSubspaceTempFolderPath(), variant);
     this.#pendingPatchRefresh = (await FileSystem.existsAsync(patchRefresh.path)) ? patchRefresh : undefined;
@@ -358,9 +362,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             subspace.getSubspaceTempFolderPath(),
             pnpmMajor,
             pnpmOptions,
-            settingsMayChange
+            this.pnpmPatchSettings
           )
-        : undefined) ?? !!this.#pendingPatchRefresh;
+        : undefined) ??
+      (!!this.#pendingPatchRefresh || (this.#needsPatchValidation && allowShrinkwrapUpdates));
     if (patchesChanged) {
       shrinkwrapWarnings.push('The lockfile still needs to be refreshed after a PNPM patch change.');
       shrinkwrapIsUpToDate = false;
@@ -1196,6 +1201,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       return false;
     }
     if (
+      this.#needsPatchValidation ||
       this.#recoveredSubspaces.has(subspace) ||
       !(await super.canSkipInstallAsync(lastModifiedDate, subspace, variant))
     ) {

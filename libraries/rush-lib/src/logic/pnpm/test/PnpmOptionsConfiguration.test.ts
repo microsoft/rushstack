@@ -17,6 +17,16 @@ describe(PnpmOptionsConfiguration.name, () => {
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
   });
 
+  it('does not treat an interrupted publication as an absent pnpm-config.json', () => {
+    const filename = `${TEST_TEMP_FOLDER}/pnpm-config.json`;
+    const backup = `${TEST_TEMP_FOLDER}/.pnpm-config.json.rush-pnpm-backup/original`;
+    JsonFile.save({ globalAllowBuilds: { existing: false } }, backup, { ensureFolderExists: true });
+    expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, fakeCommonTempFolder)).toThrow(
+      /interrupted.*rush-pnpm-backup/
+    );
+    expect(JsonFile.load(backup)).toEqual({ globalAllowBuilds: { existing: false } });
+  });
+
   it('throw error if pnpm-config.json does not exist', () => {
     expect(() => {
       PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
@@ -551,6 +561,24 @@ describe(PnpmOptionsConfiguration.name, () => {
         expect(getTemporaryFiles()).toEqual([]);
       });
 
+      it('preserves a save between the final check and displacement', async () => {
+        await JsonFile.saveAsync({ [setting]: before }, configPath, { ensureFolderExists: true });
+        const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(configPath, fakeCommonTempFolder);
+        const edited = { [setting]: before, globalAllowBuilds: { existing: false } };
+        const rename = fs.renameSync;
+        const spy = jest.spyOn(fs, 'renameSync').mockImplementationOnce((from, to) => {
+          JsonFile.save(edited, configPath);
+          rename(from, to);
+        });
+        try {
+          await expect(saveAsync(options, after)).rejects.toThrow(/changed while it was being saved/);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(JsonFile.load(configPath)).toEqual(edited);
+        expect(FileSystem.readFolderItemNames(path.dirname(configPath))).toEqual(['pnpm-config.json']);
+      });
+
       it('saves the loaded object that the caller changed, but not over a later change of the file', async () => {
         await JsonFile.saveAsync({ [setting]: before }, configPath, { ensureFolderExists: true });
         const options: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
@@ -840,6 +868,25 @@ describe(PnpmOptionsConfiguration.name, () => {
       expect(pnpmConfiguration.pnpmWorkspaceSettings).toBeUndefined();
     });
 
+    it('keeps a denial saved at the moment Rush displaces the configuration', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
+      const edited = { globalAllowBuilds: { existing: false } };
+      const rename = fs.renameSync;
+      const spy = jest.spyOn(fs, 'renameSync').mockImplementationOnce((from, to) => {
+        JsonFile.save(edited, testConfigPath);
+        rename(from, to);
+      });
+      try {
+        await expect(pnpmConfiguration.updateGlobalAllowBuildsAsync({ existing: true })).rejects.toThrow(
+          /changed/
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(JsonFile.load(testConfigPath)).toEqual(edited);
+      expect(pnpmConfiguration.globalAllowBuilds).toBeUndefined();
+    });
+
     it('rejects approval preflight if the folder denies staging a copy despite allowing access', async () => {
       const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
       const before = await FileSystem.readFileAsync(testConfigPath);
@@ -875,6 +922,20 @@ describe(PnpmOptionsConfiguration.name, () => {
       } finally {
         remove.mockRestore();
       }
+    });
+
+    it('refuses approval before prompting on a filesystem without hard links', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
+      const link = jest.spyOn(fs, 'linkSync').mockImplementationOnce(() => {
+        throw new Error('ENOTSUP');
+      });
+      try {
+        await expect(pnpmConfiguration._checkCanSaveAsync()).rejects.toThrow('ENOTSUP');
+      } finally {
+        link.mockRestore();
+      }
+      expect(JsonFile.load(testConfigPath)).toEqual({ useWorkspaces: true });
+      expect(FileSystem.readFolderItemNames(TEST_TEMP_FOLDER)).toEqual([path.basename(testConfigPath)]);
     });
 
     it('reports persistent failure to remove the preflight copy', async () => {
@@ -989,7 +1050,9 @@ describe(PnpmOptionsConfiguration.name, () => {
       });
       const saveError = new Error('ENOSPC: disk full');
       const cleanupError = new Error('EPERM: still in use');
-      const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValueOnce(saveError);
+      const rename = jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+        throw saveError;
+      });
       const remove = jest.spyOn(FileSystem, 'deleteFileAsync').mockRejectedValue(cleanupError);
       try {
         const save = pnpmConfiguration.updateGlobalAllowBuildsAsync({ old: false, probe: true });

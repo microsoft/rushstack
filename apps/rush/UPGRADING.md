@@ -220,6 +220,9 @@ parallel across projects while that command is active, including from persistent
 are reused between runs and from the operations of a daemon's execution lease, even for a command that
 is safe to run alongside other Rush commands. When run from the command line, such a command doesn't hold
 the lock, so `rush-pnpm pack` in its operations waits for the packs of its other operations instead.
+These rules also apply when PNPM resolves a prefix such as `pm`, `with current` or `recursive` to `pack`.
+Automatic installs wait until the last parallel pack and its lifecycle scripts finish. A pack that
+starts during an automatic install stops instead of reading packages that can change underneath it.
 Rush keeps the lock through any follow-up update and reports a failure
 if that update fails even if PNPM succeeded. Automatic installs of commands that run alongside other
 Rush commands (`safeForSimultaneousRushProcesses`) wait for `rush-pnpm`, other installs and purges.
@@ -266,7 +269,8 @@ deleting it. An abrupt exit while writing a committed patch can leave a `.tmp` f
 does not delete because it cannot tell that file apart from an unrelated one. `rush install --check-only`
 leaves recovery pending, but the retry uses the inputs it regenerated, so it keeps settings changed in
 the meantime, such as a denied build. If an automatic install without the repository lock encounters a pending
-command, let that command finish and run `rush install` before retrying. If Rush cannot read
+command, let that command finish and run `rush install` before retrying. Builds also reject a pending
+command in a selected subspace, even if its previous link flag still exists. If Rush cannot read
 `rush-pnpm-rollback.json` in the subspace temp folder, it stops rather than discarding the file.
 `rush purge` and `--purge` also stop while that file exists in the common temp folder or any subspace
 temp folder, because purging would delete it; run `rush install` or `rush update` first. If the current
@@ -279,15 +283,18 @@ denials. Undecided packages stay pending. If the follow-up install fails after s
 keeps the latest pending list. Review newly reported packages or fix the error and run `rush update`.
 
 Patch commands update only changed files and mappings. Rush saves new patch files before the mappings
-that refer to them and deletes removed files only afterward, so a failed or interrupted command never
-leaves a mapping without its file. Rush writes each patch file completely or not at all, and keeps a
-file that another mapping still uses, including mappings that refer to a committed file directly. If
+that refer to them and deletes removed files only afterward. Rush writes each patch file completely or
+not at all, and keeps a file that another mapping still uses, including mappings that refer to a committed file directly. If
 PNPM deletes such a file while Rush then refuses the change or the command fails, Rush restores it.
-Rush only restores missing files, and keeps patch files edited in the meantime. Restoring a file requires
-hard links; on a file system without them, Rush stops and asks you to restore the file, for example from Git.
+Rush only restores missing files, and keeps patch files edited in the meantime. Restoring and replacing
+committed patches and saving `pnpm-config.json` require hard links. Rush moves the original into a
+temporary `.<filename>.rush-pnpm-backup` folder beside the file and checks the version it actually moved.
+If the process stops during publication or another save prevents restoration, wait for any active command
+to finish, compare `original` in that folder with the current file, restore any missing edits and remove
+the backup folder before retrying.
 Rush saves the mappings on top of `pnpm-config.json` as it is when the patch files are written. If
 another edit changed the mapping of the same patch, or the committed patch file that Rush would replace or add,
-while PNPM was running, Rush stops without changing either; run the command again. This also applies
+while PNPM was running, Rush stops and keeps the edit; run the command again. This also applies
 when a commit only changes a patch's contents, and to an edit saved while Rush writes the patch files. Rush
 keeps and reports a removed patch file that was edited while the command was running. `rush-pnpm patch-commit` does not support `--patches-dir`,
 because Rush saves patches in the subspace's `pnpm-patches` folder. Rush also checks where PNPM saved each
@@ -317,10 +324,13 @@ Move the reported folder outside the Rush temp folder to keep your edits, then r
 
 On PNPM 9 and newer, `rush install --check-only` compares each selected lockfile's patch hashes with
 the configured patches, including in a fresh checkout. For PNPM 9 and 10 this includes patch mappings
-from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. It skips this comparison on PNPM 12 while
-the `PNPM_CONFIG_PATCHED_DEPENDENCIES` environment variable replaces the configured patches. On PNPM 12, if `include` in
-`pnpmWorkspaceSettings` can supply `patchedDependencies`, Rush cannot check those patches and instead
-refreshes the lockfile after a patch command. Run `rush update` for each affected variant.
+from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. On PNPM 12, Rush checks a valid
+`PNPM_CONFIG_PATCHED_DEPENDENCIES` JSON map instead of the configured patches, including an empty map
+that clears them. Invalid overrides are ignored. On PNPM 12.15 and newer, Rush also checks
+`patchedDependencies` from local YAML includes relative to the included file. If a configuration
+dependency or hook prevents Rush from verifying configured or recorded patches, `--check-only` reports that
+it cannot verify them and a regular install or update runs PNPM instead of skipping it.
+Run `rush update` for each affected variant.
 If the follow-up install fails, retry the patch commit or run `rush update`. The retry compares your
 edits with the saved patch, so you can also revert the change. Retrying an unchanged patch refreshes the
 lockfile only if PNPM writes the patch again. Help requests and commands that PNPM rejects without

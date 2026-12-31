@@ -39,7 +39,7 @@ import { Autoinstaller } from '../../logic/Autoinstaller';
 import { ProjectChangeAnalyzer } from '../../logic/ProjectChangeAnalyzer';
 import type { IOperationGraphRequestResult } from '../../logic/operations/IOperationGraph';
 import { OperationStatus } from '../../logic/operations/OperationStatus';
-import { RUSH_PNPM_LOCK_NAME } from '../../logic/pnpm/RushPnpmSyncState';
+import { RUSH_PNPM_LOCK_NAME, RUSH_PNPM_ROLLBACK_FILENAME } from '../../logic/pnpm/RushPnpmSyncState';
 import type { IRepositoryLockWait } from '../../logic/RepositoryLockWait';
 import type { ITelemetryData } from '../../logic/Telemetry';
 import type { RushCommandLineParser as RushCommandLineParserType } from '../RushCommandLineParser';
@@ -233,6 +233,27 @@ describe('RushCommandLineParser', () => {
         await parser.executeAsync(['build', '--only', 'b']);
         expect(spawnMock).toHaveBeenCalledTimes(1);
         cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/b`);
+      });
+
+      it('rejects a pending rush-pnpm journal even when the last link flag is valid', async () => {
+        const { RushCommandLineParser } = await import('../RushCommandLineParser');
+        const parser = new RushCommandLineParser({ cwd: repoPath });
+        const spawnMock = setSpawnMock();
+        const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+          JsonFile.save({ files: {} }, `${repoPath}/common/temp/default/${RUSH_PNPM_ROLLBACK_FILENAME}`);
+          await parser.executeAsync(['build', '--only', 'b']);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(exitSpy).toHaveBeenCalledWith(1);
+          expect(spawnMock).not.toHaveBeenCalled();
+          const message = errorSpy.mock.calls.flat().join(' ').replace(/\s+/g, ' ');
+          expect(message).toContain('rush-pnpm');
+          expect(message).toContain('rush install --subspace default');
+        } finally {
+          exitSpy.mockRestore();
+          errorSpy.mockRestore();
+        }
       });
 
       it('checks each engine request, not all the projects in the shared graph', async () => {

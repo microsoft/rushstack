@@ -47,6 +47,7 @@ import {
   getEffectivePatchedDependencies,
   getEffectivePnpmCatalogs,
   getEffectivePnpmOptions,
+  type IPnpmPatchSettings,
   mayIncludePatchedDependencies,
   type PnpmCatalogs
 } from './EffectivePnpmOptions';
@@ -927,9 +928,12 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return false;
   }
 
+  public hasPatchedDependencies(): boolean {
+    return Object.keys(this.#shrinkwrapJson.patchedDependencies ?? {}).length > 0;
+  }
+
   /**
-   * @param settingsMayChange - Whether PNPM hooks, configuration dependencies or environment variables can change
-   * PNPM's settings, which Rush then cannot determine.
+   * @param patchSettings - Patch sources resolved for this installation.
    * @returns Whether the lockfile records other patches than those configured, or `undefined` if PNPM can take
    * the patches from settings that Rush does not read.
    */
@@ -937,12 +941,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     tempFolder: string,
     pnpmMajor: number,
     pnpmOptions: PnpmOptionsConfiguration,
-    settingsMayChange: boolean = false
+    patchSettings?: IPnpmPatchSettings
   ): boolean | undefined {
-    if (settingsMayChange || mayIncludePatchedDependencies(pnpmOptions, pnpmMajor)) {
+    if (patchSettings?.unknown ?? mayIncludePatchedDependencies(pnpmOptions, pnpmMajor)) {
       return undefined;
     }
-    const configured: Record<string, string> = getEffectivePatchedDependencies(pnpmOptions, pnpmMajor) ?? {};
+    const configured: Record<string, string> =
+      patchSettings?.overrides ?? getEffectivePatchedDependencies(pnpmOptions, pnpmMajor) ?? {};
     // The v9 lockfile types describe PNPM 9 and 10. PNPM 11+ stores just the hash.
     const locked: Record<string, PatchFile | string> = this.#shrinkwrapJson.patchedDependencies ?? {};
     if (Object.keys(configured).length !== Object.keys(locked).length) return true;
@@ -974,7 +979,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
     terminal: ITerminal,
-    settingsMayChange?: boolean
+    patchSettings?: IPnpmPatchSettings
   ): void {
     const pnpmOptions: PnpmOptionsConfiguration = getEffectivePnpmOptions(
       subspace,
@@ -992,7 +997,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     if (
       rushConfiguration.pnpmOptions.useWorkspaces &&
       pnpmMajor >= 9 &&
-      this.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions, settingsMayChange)
+      this.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions, patchSettings)
     ) {
       throw new Error(
         `PNPM left outdated patches in "${subspace.getTempShrinkwrapFilename()}". ` +

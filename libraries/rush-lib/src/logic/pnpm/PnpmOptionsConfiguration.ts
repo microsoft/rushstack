@@ -24,6 +24,11 @@ import {
 } from '../base/BasePackageManagerOptionsConfiguration';
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import schemaJson from '../../schemas/pnpm-config.schema.json';
+import {
+  checkMissingPnpmConfig,
+  checkPnpmFilePublication,
+  trySavePnpmConfigFile
+} from './PnpmFilePublication';
 
 const BUILD_POLICY_GUIDANCE: string =
   'For PNPM 10.x, use "globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them. ' +
@@ -617,19 +622,6 @@ function getFileSyncedSetting(
   }
   // Without any entries of its own, the file keeps inheriting the whole map.
   return Object.keys(value).length > 0 ? { value, merges: true } : { value: undefined };
-}
-
-// Whether the configuration still refers to the staged target, for example through the same link, and the target still
-// has the contents that the edit is based on.
-function isUnchangedSaveTarget(filename: string, target: string, previousJson: string): boolean {
-  try {
-    return (
-      Path.isEqual(fs.realpathSync.native(filename), target) && FileSystem.readFile(target) === previousJson
-    );
-  } catch (error) {
-    if (FileSystem.isNotExistError(error)) return false;
-    throw error;
-  }
 }
 
 // Deleting the staged copy can fail as well, for example while another process has it open. Report both problems.
@@ -1346,10 +1338,13 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       new NonProjectConfigurationFile({
         jsonSchemaObject: schemaJson
       });
-    const pnpmConfigJson: IPnpmOptionsJson = pnpmOptionsConfigFile.loadConfigurationFile(
-      terminal,
-      jsonFilePath
-    );
+    let pnpmConfigJson: IPnpmOptionsJson;
+    try {
+      pnpmConfigJson = pnpmOptionsConfigFile.loadConfigurationFile(terminal, jsonFilePath);
+    } catch (error) {
+      if (FileSystem.isNotExistError(error)) checkMissingPnpmConfig(jsonFilePath);
+      throw error;
+    }
     pnpmConfigJson.$schema = pnpmOptionsConfigFile.getSchemaPropertyOriginalValue(pnpmConfigJson);
     return new PnpmOptionsConfiguration(pnpmConfigJson || {}, commonTempFolder, jsonFilePath);
   }
@@ -1466,13 +1461,12 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       }
 
       FileSystem.writeFile(temporary, updateJsonText(previousJson, content));
-      // Nothing can yield between this check and the replacement.
-      if (!isUnchangedSaveTarget(filename, target, previousJson)) {
+      if (!trySavePnpmConfigFile(filename, target, previousJson, temporary)) {
         throw new Error(
           `Cannot save ${filename} because it changed while it was being saved. Run the command again.`
         );
       }
-      fs.renameSync(temporary, target);
+      FileSystem.deleteFile(temporary);
     } catch (error) {
       deleteStagedFileAfterError(temporary, error);
     }
@@ -1590,8 +1584,12 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    */
   public async _checkCanSaveAsync(): Promise<void> {
     // access(W_OK) does not check Windows ACLs. Exercise the same exclusive creation as the save.
-    const { temporary } = await this.#stageBuildFileAsync();
-    await deleteStagedBuildFileAsync(temporary);
+    const { temporary, target } = await this.#stageBuildFileAsync();
+    try {
+      checkPnpmFilePublication(target, temporary);
+    } finally {
+      await deleteStagedBuildFileAsync(temporary);
+    }
   }
 
   async #stageBuildFileAsync(): Promise<{ target: string; temporary: string }> {
@@ -1804,12 +1802,11 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       // The copy may already include an intervening edit. Compare against the input used to build the edit.
       if (
         (content.extends && this._getBuildSettingsChangedOnDisk().length > 0) ||
-        !Path.isEqual(fs.realpathSync.native(filename), target) ||
-        FileSystem.readFile(target) !== previousJson
+        !trySavePnpmConfigFile(filename, target, previousJson, temporary)
       ) {
         throw new Error(`Cannot save ${filename} because it changed while Rush was preparing the update.`);
       }
-      await fs.promises.rename(temporary, target);
+      await deleteStagedBuildFileAsync(temporary);
     } catch (error) {
       try {
         await deleteStagedBuildFileAsync(temporary);

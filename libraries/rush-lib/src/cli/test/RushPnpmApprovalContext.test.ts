@@ -2,7 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import { execFileSync } from 'node:child_process';
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 
 import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
@@ -1164,13 +1164,12 @@ describe('rush-pnpm approve-builds repository inputs', () => {
   );
 
   it('checks again between the two PNPM 10 saves and reports only the outstanding denial', async () => {
-    const rename = fs.promises.rename;
+    const link = fs.linkSync;
     const { owner, error, doRushUpdateAsync } = await approveAsync(() => {
       let changed: boolean = false;
-      jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-        await rename(from, to);
-        // The rollback journal records the intent before the first save
-        if (!changed && !String(to).includes('rush-pnpm-rollback.json')) {
+      jest.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+        link(from, to);
+        if (!changed && String(to).endsWith('pnpm-config.json')) {
           changed = true;
           fs.appendFileSync(rushFile, '\n');
         }

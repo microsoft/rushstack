@@ -30,6 +30,7 @@ import {
   type PnpmCatalogs
 } from './EffectivePnpmOptions';
 import { formatPnpmCatalogSpecifier } from './PnpmCatalogReference';
+import { checkForInterruptedPnpmSave, tryPublishPnpmFile } from './PnpmFilePublication';
 import { normalizePatchedDependencies, type PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import { PNPM_WORKSPACE_YAML_FORMAT } from './PnpmYamlCommon';
 
@@ -60,6 +61,9 @@ export const RUSH_PNPM_LOCK_OWNER_FILENAME: string = 'rush-pnpm.owner';
 // Identifies the Rush processes that hold the lock, in this or another repository, to the processes they start.
 const RUSH_PNPM_LOCK_OWNER: string = '_RUSH_PNPM_LOCK_OWNER';
 
+// LockFile includes the process ID in the filename on Linux and macOS, but not on Windows.
+const PACK_LOCK_FILE: RegExp = /^(rush-pnpm-pack-[a-f0-9]{32})(?:#\d+)?\.lock$/;
+
 // The tokens of the `rush-pnpm` locks that this process holds, by folder identity.
 const _rushPnpmLockTokens: Map<string, string> = new Map();
 
@@ -85,11 +89,10 @@ export interface IRushPnpmRollback {
 }
 
 /**
- * Readers see either the previous contents or the new contents, never a partial write.
+ * Publish complete contents, never a partial write.
  *
  * @param shouldReplace - Receives the current contents, if any, after the new contents are staged, which can take
  * long enough for an editor to save the file. The file is replaced only if it returns true, and it can throw to stop.
- * Nothing that this process awaits runs between the check and the replacement, but another process still can.
  */
 export async function writeFileAtomicallyAsync(
   file: string,
@@ -102,7 +105,15 @@ export async function writeFileAtomicallyAsync(
   await (await open(temporary, 'wx')).close();
   try {
     await FileSystem.writeFileAsync(temporary, contents);
-    if (shouldReplace && !shouldReplace(_tryReadFile(file))) {
+    if (shouldReplace) {
+      const current: string | undefined = _tryReadFile(file);
+      if (shouldReplace(current)) {
+        if (current === undefined) {
+          await link(temporary, file);
+        } else if (!tryPublishPnpmFile(file, current, temporary)) {
+          _throwPatchFileChanged(path.dirname(file), path.basename(file));
+        }
+      }
       await FileSystem.deleteFileAsync(temporary);
       return;
     }
@@ -193,9 +204,13 @@ function _readRushPnpmLockOwners(environment: NodeJS.ProcessEnv): [number, strin
  * Lets a Rush command that this process starts recognize the lock that this process holds. Each Rush process
  * in a chain of nested commands, possibly in different repositories, adds itself to the owners it inherited.
  */
-export function setRushPnpmLockOwner(environment: NodeJS.ProcessEnv, folder: string): void {
+export function setRushPnpmLockOwner(
+  environment: NodeJS.ProcessEnv,
+  folder: string,
+  packToken?: string
+): void {
   const identity: string = _getFolderIdentity(folder);
-  const token: string | undefined = _rushPnpmLockTokens.get(identity);
+  const token: string | undefined = packToken ?? _rushPnpmLockTokens.get(identity);
   if (token === undefined) {
     throw new InternalError(`This process does not hold the "${RUSH_PNPM_LOCK_NAME}" lock in ${folder}`);
   }
@@ -243,8 +258,12 @@ export function isRushPnpmLockHeldByParent(folder: string, environment: NodeJS.P
     if (pid === process.pid || _getFolderIdentity(owned) !== identity) return false;
     // A process that outlived the hold during which it started, or that started during an earlier hold,
     // inherited another token. Its parent does not wait for it.
-    if (currentToken === null) currentToken = _tryReadRushPnpmLockToken(folder);
-    if (token !== currentToken) return false;
+    if (/^rush-pnpm-pack-[a-f0-9]{32}$/.test(token)) {
+      if (!FileSystem.exists(LockFile.getLockFilePath(folder, token, pid))) return false;
+    } else {
+      if (currentToken === null) currentToken = _tryReadRushPnpmLockToken(folder);
+      if (token !== currentToken) return false;
+    }
     try {
       // The holder may also have ended without releasing the lock.
       process.kill(pid, 0);
@@ -255,6 +274,45 @@ export function isRushPnpmLockHeldByParent(folder: string, environment: NodeJS.P
   });
 }
 
+/** Register a reader while holding the install lock. Only registration, not packing, serializes siblings. */
+export async function withPhasedPackLockAsync(
+  folder: string,
+  action: (token: string) => Promise<void>
+): Promise<void> {
+  const token: string = `rush-pnpm-pack-${randomBytes(16).toString('hex')}`;
+  const registration: LockFile = await LockFile.acquireAsync(folder, 'rush-pnpm-pack-entry');
+  let reader: LockFile | undefined;
+  try {
+    try {
+      const lock: LockFile | undefined = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME);
+      if (!lock) throw new Error('Another Rush command is installing dependencies in this repository.');
+      try {
+        reader = LockFile.tryAcquire(folder, token);
+        if (!reader) throw new Error('Cannot register rush-pnpm pack.');
+      } finally {
+        lock.release();
+      }
+    } finally {
+      registration.release();
+    }
+    await action(token);
+  } finally {
+    reader?.release();
+  }
+}
+
+/** Called under the install lock. A terminated pack can leave a lock file, but not a live reader. */
+function _getActivePack(folder: string): string | undefined {
+  for (const file of FileSystem.readFolderItemNames(folder)) {
+    const name: string | undefined = PACK_LOCK_FILE.exec(file)?.[1];
+    if (name) {
+      const abandoned: LockFile | undefined = LockFile.tryAcquire(folder, name);
+      if (!abandoned) return name;
+      abandoned.release();
+    }
+  }
+}
+
 /** Only an automatic install without the repository lock may wait for the install lock. */
 export async function withRushPnpmLockAsync(
   folder: string,
@@ -262,7 +320,18 @@ export async function withRushPnpmLockAsync(
   waitTerminal?: ITerminal
 ): Promise<void> {
   let lock: LockFile | undefined = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME);
-  if (!lock) {
+  for (;;) {
+    let pack: string | undefined;
+    if (lock) {
+      try {
+        pack = _getActivePack(folder);
+      } catch (error) {
+        lock.release();
+        throw error;
+      }
+      if (!pack) break;
+      lock.release();
+    }
     if (!waitTerminal) {
       throw new Error(
         'Another Rush command is installing dependencies in this repository. Wait for it to finish.'
@@ -275,6 +344,10 @@ export async function withRushPnpmLockAsync(
       );
     }
     waitTerminal.writeLine('Waiting for another Rush command to finish installing dependencies...');
+    if (pack) {
+      // Let sibling packs register while we wait. Check again under the lock before starting the install.
+      (await LockFile.acquireAsync(folder, pack)).release();
+    }
     lock = await LockFile.acquireAsync(folder, RUSH_PNPM_LOCK_NAME);
   }
   try {
@@ -373,7 +446,7 @@ export async function restoreProtectedPatchFilesAsync(
       restoredForIncludes.push(file);
     }
   }
-  if (variants && (await haveProtectedPatchFilesChangedAsync(protectedFiles))) {
+  if (variants && (await _getChangedProtectedFilesAsync(protectedFiles)).size) {
     await markPnpmPatchRefreshPendingAsync(tempFolder, variants);
   }
   return restoredForIncludes;
@@ -411,14 +484,30 @@ export function reportIncludedPatchFiles(terminal: ITerminal, files: string[]): 
   }
 }
 
-/** Whether PNPM, or another process, changed a patch file that a mapping refers to outside the generated folder. */
-export async function haveProtectedPatchFilesChangedAsync(
+async function _getChangedProtectedFilesAsync(
   protectedFiles: Record<string, string> | undefined
-): Promise<boolean> {
+): Promise<Set<string>> {
+  const changed: Set<string> = new Set();
   for (const [file, contents] of Object.entries(protectedFiles ?? {})) {
-    if ((await tryReadFileAsync(file)) !== contents) return true;
+    if ((await tryReadFileAsync(file)) !== contents) changed.add(_getPathKey(file));
   }
-  return false;
+  return changed;
+}
+
+/** A direct mapping can keep its path even though PNPM rewrote its patch. */
+export async function getChangedProtectedPatchKeysAsync(
+  folder: string,
+  protectedFiles: Record<string, string> | undefined,
+  mappings: Record<string, string> | undefined
+): Promise<Set<string>> {
+  const changed: Set<string> = await _getChangedProtectedFilesAsync(protectedFiles);
+  const keys: Set<string> = new Set();
+  if (changed.size) {
+    for (const [key, file] of Object.entries(mappings ?? {})) {
+      if (changed.has(_getPathKey(path.resolve(folder, file)))) keys.add(key);
+    }
+  }
+  return keys;
 }
 
 /** Identifies a patch file by its path relative to the generated or committed patches folder. */
@@ -477,9 +566,7 @@ export async function discardUnpublishedPatchFilesAsync(
       if (contents === undefined) continue;
       // A file without the contents that Rush recorded was edited after the interruption.
       const hash: string | undefined = rollback.publishingPatchFileHashes?.[name];
-      if (hash !== undefined && getPatchFileHash(contents) === hash) {
-        await FileSystem.deleteFileAsync(file);
-      } else {
+      if (hash === undefined || getPatchFileHash(contents) !== hash || !tryPublishPnpmFile(file, contents)) {
         kept.push(name);
       }
     }
@@ -518,6 +605,9 @@ export async function recoverInterruptedPatchFilesAsync(
   includesPatches: boolean,
   variants?: Iterable<string>
 ): Promise<void> {
+  for (const name of interrupted.publishingPatchFiles ?? []) {
+    checkForInterruptedPnpmSave(path.join(committedFolder, name));
+  }
   const referenced: Set<string> = getReferencedPatchFiles(tempFolder, committedFolder, patchedDependencies);
   if (includesPatches) {
     // Rewritten files are never discarded.
@@ -620,12 +710,17 @@ export async function deletePatchFilesAsync(
       if (existing) {
         const contents: string | undefined = await tryReadFileAsync(file);
         if (contents === undefined) continue;
-        if (contents !== (Object.hasOwn(existing, name) ? existing[name] : undefined)) {
+        if (
+          !Object.hasOwn(existing, name) ||
+          contents !== existing[name] ||
+          !tryPublishPnpmFile(file, contents)
+        ) {
           kept.push(name);
-          continue;
         }
+      } else {
+        // Generated files are owned by Rush, not user edits.
+        await FileSystem.deleteFileAsync(file);
       }
-      await FileSystem.deleteFileAsync(file);
     }
   }
   return kept;
@@ -913,7 +1008,7 @@ export function applyWorkspaceCatalogChanges(
   after: PnpmCatalogs | undefined,
   shared: boolean
 ): PnpmCatalogs | undefined {
-  const result: PnpmCatalogs = mergePnpmCatalogs(undefined, current) ?? {};
+  const result: PnpmCatalogs = mergePnpmCatalogs(undefined, current) ?? Object.create(null);
   const conflicts: string[] = [];
   const apply = (name: string, pkg: string, version: string | undefined): void => {
     const previous: string | undefined = _getCatalogEntry(before, name, pkg);
@@ -927,9 +1022,7 @@ export function applyWorkspaceCatalogChanges(
     } else if (version === undefined) {
       delete result[name][pkg];
     } else {
-      const entries: Record<string, string> = Object.prototype.hasOwnProperty.call(result, name)
-        ? result[name]
-        : (result[name] = {});
+      const entries: Record<string, string> = (result[name] ??= Object.create(null));
       entries[pkg] = version;
     }
   };

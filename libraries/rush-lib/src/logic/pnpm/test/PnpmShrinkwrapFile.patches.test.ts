@@ -25,7 +25,7 @@ describe(PnpmShrinkwrapFile.name, () => {
             { pnpmWorkspaceSettings: include ? { include } : undefined },
             os.tmpdir()
           ),
-          settingsMayChange
+          settingsMayChange === undefined ? undefined : { unknown: settingsMayChange }
         );
       expect(check(12)).toBe(true);
       expect(check(12, { '@scope/config': ['patchedDependencies'] })).toBeUndefined();

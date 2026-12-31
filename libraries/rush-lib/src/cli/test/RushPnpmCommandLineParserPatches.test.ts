@@ -699,6 +699,55 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     }
   });
 
+  it.each(['removed', 'remapped', 'unrelated'])(
+    'checks a content-only direct patch commit against a concurrent %s mapping',
+    async (edit) => {
+      await setPnpmVersionAsync('11.29.0');
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-commit');
+      const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+      const file = `${TEST_TEMP_FOLDER}/common/pnpm-patches/a.patch`;
+      const mappings = { 'a@1.0.0': '../pnpm-patches/a.patch', 'b@1.0.0': '../pnpm-patches/b.patch' };
+      const config = await JsonFile.loadAsync(pnpmConfigFilename);
+      await JsonFile.saveAsync({ ...config, globalPatchedDependencies: mappings }, pnpmConfigFilename);
+      await FileSystem.appendToFileAsync(
+        `${temp}/pnpm-workspace.yaml`,
+        `\npatchedDependencies: ${JSON.stringify(mappings)}\n`
+      );
+      await FileSystem.writeFileAsync(file, 'old', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(`${TEST_TEMP_FOLDER}/common/pnpm-patches/b.patch`, 'other');
+      const saved = {
+        ...config,
+        globalPatchedDependencies:
+          edit === 'removed'
+            ? { 'b@1.0.0': mappings['b@1.0.0'] }
+            : { ...mappings, [edit === 'unrelated' ? 'b@1.0.0' : 'a@1.0.0']: 'patches/new.patch' }
+      };
+      const execute: jest.Mock = jest.fn(async () => {
+        await FileSystem.writeFileAsync(file, 'new');
+        await JsonFile.saveAsync(saved, pnpmConfigFilename);
+        return { exitCode: 0, signal: null };
+      });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const doRushUpdateAsync = jest.fn();
+      const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+      const originalExitCode = process.exitCode;
+      try {
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [
+          'edit'
+        ]);
+        expect(process.exitCode).toBe(edit === 'unrelated' ? 0 : 1);
+        if (edit !== 'unrelated')
+          expect(error.mock.calls.flat().join(' ')).toContain('The patches of "a@1.0.0" changed');
+        expect(doRushUpdateAsync).toHaveBeenCalledTimes(edit === 'unrelated' ? 1 : 0);
+        expect(await JsonFile.loadAsync(pnpmConfigFilename)).toEqual(saved);
+        expect(await FileSystem.readFileAsync(file)).toBe('new');
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
   it('marks the lockfiles for a refresh when PNPM rewrites a direct patch and then fails', async () => {
     await setPnpmVersionAsync('11.29.0');
     const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-commit');

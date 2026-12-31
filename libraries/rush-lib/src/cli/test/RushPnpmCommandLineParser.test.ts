@@ -19,7 +19,8 @@ import {
 import type { IOperationGraph } from '../../logic/operations/IOperationGraph';
 import {
   isRushPnpmLockHeldByParent,
-  publishRegeneratedInputsAsync
+  publishRegeneratedInputsAsync,
+  withRushPnpmLockAsync
 } from '../../logic/pnpm/RushPnpmSyncState';
 import { Utilities, type IExecuteCommandOptions } from '../../utilities/Utilities';
 
@@ -583,52 +584,109 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   });
 
-  it('makes the packs of a command that runs alongside others wait for each other', async () => {
+  it('allows sibling packs in parallel but excludes automatic installs through the last lifecycle script', async () => {
+    await setPnpmVersionAsync('11.29.0');
     const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'pack');
     const folder = parserOptions.rushConfiguration.commonTempFolder;
     const originalExitCode = process.exitCode;
-    const execute = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
-    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
     const env: NodeJS.ProcessEnv = { ...process.env };
-    setPhasedCommandTurnEnvironment(Object.create(null), env);
     jest.replaceProperty(process, 'env', env);
-    const turnName: string = `rush-pack-turn-${env._RUSH_PHASED_COMMAND_TURN_ID}`;
-    // Another operation of the same command is packing.
-    const turn = LockFile.tryAcquire(folder, turnName)!;
-    const sibling = LockFile.tryAcquire(folder, 'rush')!;
+    const graph: IOperationGraph = Object.create(null);
+    const held = LockFile.tryAcquire(folder, 'rush')!;
+    const end = await beginPhasedExecutionAsync(graph, folder);
+    setPhasedCommandEnvironment(graph, folder, env);
+    const [blocked, finish] = Async.getSignal();
+    const [entered, enter] = Async.getSignal();
+    const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const install = jest.fn(async () => {});
+    const run = (commandName: string, ...args: string[]): Promise<void> =>
+      RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, commandName }, args);
     try {
-      const pack: Promise<void> = RushPnpmCommandLineParser._runForTestingAsync(parserOptions, [
-        '--pack-destination',
-        'dist'
-      ]);
-      await Async.sleepAsync(300);
-      expect(execute).not.toHaveBeenCalled();
-      sibling.release();
-      turn.release();
-      await pack;
-      expect(process.exitCode).toBe(0);
-      expect(execute).toHaveBeenCalledTimes(1);
-      expect(execute.mock.calls[0][0].environment._RUSH_PHASED_COMMAND_TURN_ID).toBeUndefined();
-      LockFile.tryAcquire(folder, turnName)!.release();
-
-      // It doesn't wait for other Rush commands.
-      const other = LockFile.tryAcquire(folder, 'rush')!;
-      try {
-        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions);
+      await withRushPnpmLockAsync(folder, async () => {
+        await run('recursive', 'pack');
         expect(process.exitCode).toBe(1);
-      } finally {
-        other.release();
-      }
+        expect(execute).not.toHaveBeenCalled();
+      });
+      execute.mockImplementationOnce(async () => {
+        enter();
+        await blocked;
+        return { exitCode: 0, signal: null };
+      });
+      const first = run('pack');
+      await Promise.race([entered, first]);
       expect(execute).toHaveBeenCalledTimes(1);
-      LockFile.tryAcquire(folder, turnName)!.release();
+      const waiting = withRushPnpmLockAsync(folder, install, parserOptions.terminal);
+      await run('pm', 'pack');
+      await run('with', 'current', 'pack');
+      await run('recursive', 'pack');
+      expect(execute).toHaveBeenCalledTimes(4);
+      expect(execute.mock.calls[0][0].environment?._RUSH_PNPM_LOCK_OWNER).toContain('rush-pnpm-pack-');
+      expect(install).not.toHaveBeenCalled();
+      finish();
+      await Promise.all([first, waiting]);
+      expect(install).toHaveBeenCalledTimes(1);
     } finally {
-      for (const lock of [sibling, turn]) {
-        if (!lock.isReleased) lock.release();
-      }
+      finish();
+      end();
+      held.release();
       jest.restoreAllMocks();
       process.exitCode = originalExitCode;
     }
   });
+
+  it.each(['pack', 'pm pack', 'with current pack', 'recursive pack'])(
+    'makes %s wait for sibling packs in a command that runs alongside others',
+    async (command) => {
+      await setPnpmVersionAsync('11.29.0');
+      const [name, ...args] = command.split(' ');
+      const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, name);
+      const folder = parserOptions.rushConfiguration.commonTempFolder;
+      const originalExitCode = process.exitCode;
+      const execute = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      setPhasedCommandTurnEnvironment(Object.create(null), env);
+      jest.replaceProperty(process, 'env', env);
+      const turnName: string = `rush-pack-turn-${env._RUSH_PHASED_COMMAND_TURN_ID}`;
+      // Another operation of the same command is packing.
+      const turn = LockFile.tryAcquire(folder, turnName)!;
+      const sibling = LockFile.tryAcquire(folder, 'rush')!;
+      try {
+        const pack: Promise<void> = RushPnpmCommandLineParser._runForTestingAsync(parserOptions, [
+          ...args,
+          '--pack-destination',
+          'dist'
+        ]);
+        await Async.sleepAsync(300);
+        expect(execute).not.toHaveBeenCalled();
+        sibling.release();
+        turn.release();
+        await pack;
+        expect(process.exitCode).toBe(0);
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(execute.mock.calls[0][0].environment._RUSH_PHASED_COMMAND_TURN_ID).toBeUndefined();
+        LockFile.tryAcquire(folder, turnName)!.release();
+
+        // It doesn't wait for other Rush commands.
+        const other = LockFile.tryAcquire(folder, 'rush')!;
+        try {
+          await RushPnpmCommandLineParser._runForTestingAsync(parserOptions);
+          expect(process.exitCode).toBe(1);
+        } finally {
+          other.release();
+        }
+        expect(execute).toHaveBeenCalledTimes(1);
+        LockFile.tryAcquire(folder, turnName)!.release();
+      } finally {
+        for (const lock of [sibling, turn]) {
+          if (!lock.isReleased) lock.release();
+        }
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
 
   it('refuses while another Rush command is installing dependencies', async () => {
     const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'approve-builds');

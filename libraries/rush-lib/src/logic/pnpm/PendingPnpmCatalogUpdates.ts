@@ -94,7 +94,7 @@ export class PendingPnpmCatalogUpdates {
     }
 
     if (!Object.prototype.hasOwnProperty.call(pending.catalogs, catalogName)) {
-      pending.catalogs[catalogName] = {};
+      pending.catalogs[catalogName] = Object.create(null);
     }
 
     pending.catalogs[catalogName][packageName] = version;
@@ -175,7 +175,7 @@ export class PendingPnpmCatalogUpdates {
       pending = {
         pnpmOptions,
         pnpmConfigFilePath,
-        catalogs: catalogsCopy && catalogsCopy !== globalCatalogs ? catalogsCopy : {},
+        catalogs: catalogsCopy && catalogsCopy !== globalCatalogs ? catalogsCopy : Object.create(null),
         updates: new Map()
       };
       this.#pendingByPnpmConfigFilePath.set(pnpmConfigFilePath, pending);

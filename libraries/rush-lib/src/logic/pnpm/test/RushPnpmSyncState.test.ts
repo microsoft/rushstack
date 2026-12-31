@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 import { symlink } from 'node:fs/promises';
 
@@ -22,6 +22,7 @@ import {
   isRushPnpmLockHeldByParent,
   publishRegeneratedInputsAsync,
   readProtectedPatchFilesAsync,
+  recoverInterruptedPatchFilesAsync,
   recoverPendingBuildsBeforeInstallAsync,
   restorePendingBuildsBeforeInstallAsync,
   restoreProtectedPatchFilesAsync,
@@ -30,6 +31,7 @@ import {
   setRushPnpmLockOwner,
   wereBuildDecisionsSaved,
   withRushPnpmLockAsync,
+  withPhasedPackLockAsync,
   writeFileAtomicallyAsync,
   writeFileIfAbsentAsync,
   writePatchFilesAsync
@@ -365,6 +367,80 @@ describe(writePatchFilesAsync.name, () => {
     expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual(['changed.patch']);
   });
 
+  it.each(['replace', 'retire', 'recover'])(
+    'preserves an edit made at displacement during %s',
+    async (action) => {
+      const name = 'changed.patch';
+      const file = `${TEMP_FOLDER}/${name}`;
+      const before = { [name]: 'old' };
+      FileSystem.writeFile(file, 'old');
+      const rename = fs.renameSync;
+      const spy = jest.spyOn(fs, 'renameSync').mockImplementationOnce((from, to) => {
+        FileSystem.writeFile(file, 'USER');
+        rename(from, to);
+      });
+      try {
+        if (action === 'replace') {
+          await expect(writePatchFilesAsync(TEMP_FOLDER, before, { [name]: 'new' }, before)).rejects.toThrow(
+            'changed'
+          );
+        } else if (action === 'retire') {
+          expect(await deletePatchFilesAsync(TEMP_FOLDER, before, {}, undefined, before)).toEqual([name]);
+        } else {
+          expect(
+            await discardUnpublishedPatchFilesAsync(
+              TEMP_FOLDER,
+              {
+                files: {},
+                publishingPatchFiles: [name],
+                publishingPatchFileHashes: { [name]: getPatchFileHash('old') }
+              },
+              new Set()
+            )
+          ).toEqual([name]);
+        }
+      } finally {
+        spy.mockRestore();
+      }
+      expect(FileSystem.readFile(file)).toBe('USER');
+      expect(FileSystem.readFolderItemNames(TEMP_FOLDER)).toEqual([name]);
+    }
+  );
+
+  it('retains both editor saves if the target is recreated before a displaced edit can be restored', async () => {
+    const file = `${TEMP_FOLDER}/a.patch`;
+    FileSystem.writeFile(file, 'old');
+    const rename = fs.renameSync;
+    let backup: string | undefined;
+    const spy = jest.spyOn(fs, 'renameSync').mockImplementationOnce((from, to) => {
+      FileSystem.writeFile(file, 'first');
+      rename(from, to);
+      backup = String(to);
+      FileSystem.writeFile(file, 'second');
+    });
+    try {
+      await expect(writeFileAtomicallyAsync(file, 'new', () => true)).rejects.toThrow(
+        'kept the displaced file'
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(FileSystem.readFile(file)).toBe('second');
+    expect(FileSystem.readFile(backup!)).toBe('first');
+    await expect(
+      recoverInterruptedPatchFilesAsync(
+        new Terminal(new StringBufferTerminalProvider()),
+        `${TEMP_FOLDER}/temp`,
+        TEMP_FOLDER,
+        { files: {}, publishingPatchFiles: ['a.patch'] },
+        undefined,
+        false
+      )
+    ).rejects.toThrow(/interrupted.*rush-pnpm-backup/);
+    expect(FileSystem.readFile(file)).toBe('second');
+    expect(FileSystem.readFile(backup!)).toBe('first');
+  });
+
   it('never replaces an existing file that an editor saves after the early check', async () => {
     await FileSystem.writeFileAsync(`${TEMP_FOLDER}/changed.patch`, 'old');
     const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
@@ -695,6 +771,29 @@ describe(withRushPnpmLockAsync.name, () => {
     expect(await FileSystem.existsAsync(ownerFile)).toBe(false);
   });
 
+  it('releases a failed pack and rejects a nested install instead of waiting for its parent', async () => {
+    const action = jest.fn(async () => {});
+    const terminal = new Terminal(new StringBufferTerminalProvider());
+    await expect(
+      withPhasedPackLockAsync(folder, async (token) => {
+        // Simulate a live parent. Unix lock file paths include its PID.
+        const parent = LockFile.getLockFilePath(folder, token, process.ppid);
+        if (process.platform !== 'win32') FileSystem.writeFile(parent, '');
+        process.env._RUSH_PNPM_LOCK_OWNER = JSON.stringify([[process.ppid, folder, token]]);
+        try {
+          await expect(withRushPnpmLockAsync(folder, action, terminal)).rejects.toThrow('that started it');
+        } finally {
+          if (process.platform !== 'win32') FileSystem.deleteFile(parent);
+        }
+        throw new Error('pack failed');
+      })
+    ).rejects.toThrow('pack failed');
+    expect(action).not.toHaveBeenCalled();
+    expect(isRushPnpmLockHeldByParent(folder, process.env)).toBe(false);
+    await withRushPnpmLockAsync(folder, action);
+    expect(action).toHaveBeenCalledTimes(1);
+  });
+
   it('waits for the lock if its parent started it during an earlier hold', async () => {
     process.env._RUSH_PNPM_LOCK_OWNER = JSON.stringify([[process.ppid, folder, 'earlier']]);
     let held: LockFile | undefined = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
@@ -899,5 +998,18 @@ describe(applyWorkspaceCatalogChanges.name, () => {
     const result: PnpmCatalogs | undefined = applyWorkspaceCatalogChanges({}, {}, constructorCatalog, false);
     expect(result).toEqual(constructorCatalog);
     expect(Object.prototype.hasOwnProperty.call(Object, 'ms')).toBe(false);
+  });
+
+  it('preserves an existing constructor catalog and inserts reserved names as own keys', () => {
+    const existing = JSON.parse('{"constructor":{"ms":"2.1.3"}}');
+    const additions = JSON.parse('{"__proto__":{"__proto__":"1.0.0"}}');
+    const result = applyWorkspaceCatalogChanges(
+      { ...existing, ...before },
+      before,
+      { ...after, ...additions },
+      false
+    );
+    expect(JSON.parse(JSON.stringify(result))).toEqual({ ...existing, ...after, ...additions });
+    expect(Object.hasOwn(Object, 'ms')).toBe(false);
   });
 });

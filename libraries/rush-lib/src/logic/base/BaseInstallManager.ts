@@ -56,7 +56,7 @@ import type { IInstallManagerOptions } from './BaseInstallManagerTypes';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import type { PnpmResolutionMode } from '../pnpm/PnpmOptionsConfiguration';
 import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfiguration';
-import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
+import { getEffectivePnpmOptions, type IPnpmPatchSettings } from '../pnpm/EffectivePnpmOptions';
 import type { Subspace } from '../../api/Subspace';
 import { ProjectImpactGraphGenerator } from '../ProjectImpactGraphGenerator';
 import { FlagFile } from '../../api/FlagFile';
@@ -113,6 +113,8 @@ export abstract class BaseInstallManager {
   protected readonly installRecycler: AsyncRecycler;
   protected readonly options: IInstallManagerOptions;
   protected pnpmConfigDependenciesHash: string | undefined;
+  /** Use the same inputs to check the committed lockfile and the one PNPM writes. */
+  protected pnpmPatchSettings: IPnpmPatchSettings | undefined;
   // Mapping of subspaceName -> LastInstallFlag
   protected readonly subspaceInstallFlags: Map<string, LastInstallFlag>;
 
@@ -511,14 +513,6 @@ export abstract class BaseInstallManager {
    */
   protected async restoreInterruptedCommandStateAsync(subspace: Subspace): Promise<void> {
     // Only workspace installs restore an interrupted command's state.
-  }
-
-  /**
-   * Whether hooks or configuration that Rush does not read can change the settings of the package manager, which
-   * a shrinkwrap file that it generated may then record.
-   */
-  protected packageManagerSettingsMayChange(subspace: Subspace): boolean {
-    return false;
   }
 
   /** Reports why the shrinkwrap file does not match the workspace. */
@@ -1465,7 +1459,7 @@ ${gitLfsHookHandling}
       this.rushConfiguration,
       subspace,
       this._terminal,
-      this.packageManagerSettingsMayChange(subspace)
+      this.pnpmPatchSettings
     );
     Utilities.syncFile(tempShrinkwrapFilePath, shrinkwrapFilePath);
   }

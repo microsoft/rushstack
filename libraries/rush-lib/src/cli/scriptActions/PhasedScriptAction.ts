@@ -6,7 +6,7 @@ import * as path from 'node:path';
 
 import type { AsyncSeriesHook } from 'tapable';
 
-import { AlreadyReportedError, EnvironmentMap, Sort } from '@rushstack/node-core-library';
+import { AlreadyReportedError, EnvironmentMap, FileSystem, Sort } from '@rushstack/node-core-library';
 import {
   type ITerminal,
   Terminal,
@@ -45,6 +45,7 @@ import type { IOperationGraphOptions, IOperationGraphTelemetry } from '../../log
 import { OperationGraph } from '../../logic/operations/OperationGraph';
 import type { IPhasedCommandTelemetryFields } from '../../logic/operations/PhasedCommandTelemetry';
 import { RushConstants } from '../../logic/RushConstants';
+import { RUSH_PNPM_ROLLBACK_FILENAME } from '../../logic/pnpm/RushPnpmSyncState';
 import {
   beginPhasedExecutionAsync,
   setPhasedCommandEnvironment,
@@ -1448,6 +1449,20 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             RushConstants.lastLinkFlagFilename,
             {}
           );
+          // A terminated command may have modified node_modules without reaching its flag cleanup.
+          if (
+            await FileSystem.existsAsync(
+              `${subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`
+            )
+          ) {
+            const selection: string = this.rushConfiguration.subspacesFeatureEnabled
+              ? ` --subspace ${subspace.subspaceName}`
+              : '';
+            throw new Error(
+              `A "rush-pnpm" command is in progress or was interrupted. ` +
+                `Wait for it to finish and run "rush install${selection}" before building.`
+            );
+          }
           if (!(await lastLinkFlag.isValidAsync())) {
             if (this.rushConfiguration.subspacesFeatureEnabled) {
               throw new Error(

@@ -19,6 +19,7 @@ import {
 } from '../installManager/WorkspaceInstallManager';
 import { PurgeManager } from '../PurgeManager';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
+import { getPatchFileHash } from '../pnpm/RushPnpmSyncState';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { Utilities } from '../../utilities/Utilities';
@@ -1091,7 +1092,6 @@ describe(WorkspaceInstallManager.name, () => {
     it.each([
       { source: 'none', pnpmVersion: '12.24.0', deferred: false },
       { source: 'an updateConfig hook', pnpmVersion: '12.24.0', deferred: true },
-      { source: 'the environment', pnpmVersion: '12.24.0', deferred: true },
       // Only PNPM 12 takes patches from the environment.
       { source: 'the environment', pnpmVersion: '11.29.0', deferred: false }
     ])(
@@ -1132,6 +1132,149 @@ describe(WorkspaceInstallManager.name, () => {
         expect(shrinkwrapIsUpToDate).toBe(deferred);
       }
     );
+
+    it.each([
+      { source: 'environment', override: '{"foo@1.0.1":"env.patch"}', file: 'env.patch' },
+      { source: 'local include', override: undefined, file: 'shared/included.patch' },
+      { source: 'environment over include', override: '{"foo@1.0.1":"env.patch"}', file: 'env.patch' },
+      ...['', ' ', 'garbage', '[]', 'null', 'true', '"path"', '{"foo":42}', '{"foo":"x","bar":false}'].map(
+        (override) => ({ source: `ignored ${override}`, override, file: 'shared/included.patch' })
+      )
+    ])(
+      'checks external patch hashes from $source without a refresh marker',
+      async ({ source, override, file }) => {
+        if (override !== undefined) process.env.pnpm_config_patched_dependencies = override;
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          workspaceSettings:
+            source === 'environment' ? {} : { include: { './shared/settings.yaml': ['patchedDependencies'] } }
+        });
+        const subspace = config.defaultSubspace;
+        const folder = subspace.getSubspaceTempFolderPath();
+        await FileSystem.writeFileAsync(
+          `${folder}/shared/settings.yaml`,
+          'patchedDependencies:\n  foo@1.0.1: included.patch\n',
+          { ensureFolderExists: true }
+        );
+        await subspace.getRepoState().refreshStateAsync(config, subspace);
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
+          `${getShrinkwrapText('catalog:')}\npatchedDependencies:\n  foo@1.0.1: ${getPatchFileHash('initial')}\n`,
+          { subspaceHasNoProjects: false }
+        );
+        for (const [contents, allowShrinkwrapUpdates] of [
+          ['initial', false],
+          ['changed', false],
+          ['changed', true]
+        ] as const) {
+          await FileSystem.writeFileAsync(`${folder}/${file}`, contents);
+          const manager = createInstallManager(config, subspace, undefined, {
+            allowShrinkwrapUpdates,
+            checkOnly: !allowShrinkwrapUpdates
+          });
+          const { shrinkwrapIsUpToDate, shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(
+            subspace,
+            lockfile,
+            ''
+          );
+          expect(shrinkwrapWarnings).toEqual(
+            contents === 'initial'
+              ? []
+              : ['The lockfile still needs to be refreshed after a PNPM patch change.']
+          );
+          expect(shrinkwrapIsUpToDate).toBe(contents === 'initial');
+        }
+      }
+    );
+
+    it('does not skip validation when a patch override disappears but a hook still controls settings', async () => {
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = `${tempFolderPath}/settings.cjs`;
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.30.1' });
+      const subspace = config.defaultSubspace;
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      jest.spyOn(Utilities, 'isFileTimestampCurrentAsync').mockResolvedValue(true);
+      for (const patches of ['', 'patchedDependencies: { foo: old }\n']) {
+        const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
+          getShrinkwrapText('catalog:') + patches,
+          {
+            subspaceHasNoProjects: false
+          }
+        );
+        const manager = createInstallManager(config, subspace, undefined, { allowShrinkwrapUpdates: false });
+        await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
+        expect(await manager.canSkipInstallForTestAsync(subspace)).toBe(!patches);
+      }
+    });
+
+    it('refuses to save PNPM output missing the environment patch', async () => {
+      process.env.PNPM_CONFIG_PATCHED_DEPENDENCIES = '{"foo@1.0.0":"env.patch"}';
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.30.1' });
+      const subspace = config.defaultSubspace;
+      const committed = subspace.getCommittedShrinkwrapFilePath();
+      const stale = getShrinkwrapText('catalog:');
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      await FileSystem.writeFileAsync(committed, stale);
+      await FileSystem.writeFileAsync(`${subspace.getSubspaceTempFolderPath()}/env.patch`, 'new');
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), `${stale}\n# PNPM output\n`);
+      });
+      await expect(createInstallManager(config).doInstallAsync()).rejects.toThrow(
+        'PNPM left outdated patches'
+      );
+      expect(install).toHaveBeenCalled();
+      expect(await FileSystem.readFileAsync(committed)).toBe(stale);
+    });
+
+    it('requires PNPM validation of patches from a configuration dependency even on a warm install', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.30.1',
+        workspaceSettings: {
+          configDependencies: { cfg: '1.0.0' },
+          include: { cfg: ['patchedDependencies'] }
+        }
+      });
+      const subspace = config.defaultSubspace;
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(getShrinkwrapText('catalog:'), {
+        subspaceHasNoProjects: false
+      });
+      const manager = createInstallManager(config, subspace, undefined, { allowShrinkwrapUpdates: false });
+      const check = createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false,
+        checkOnly: true
+      });
+      await expect(check.prepareCommonTempForTestAsync(subspace, lockfile, '')).rejects.toThrow(
+        'cannot check the patches'
+      );
+      expect(configQuery).not.toHaveBeenCalled();
+      jest.spyOn(Utilities, 'isFileTimestampCurrentAsync').mockResolvedValue(true);
+      await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
+      expect(await manager.canSkipInstallForTestAsync(subspace)).toBe(false);
+      const update = await createInstallManager(config).prepareCommonTempForTestAsync(subspace, lockfile, '');
+      expect(update.shrinkwrapIsUpToDate).toBe(false);
+      expect(update.shrinkwrapWarnings).toContain(
+        'The lockfile still needs to be refreshed after a PNPM patch change.'
+      );
+    });
+
+    it('respects a valid empty environment map that clears included patches', async () => {
+      process.env.PNPM_CONFIG_PATCHED_DEPENDENCIES = '{}';
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.30.1',
+        workspaceSettings: { include: { './shared.yaml': ['patchedDependencies'] } }
+      });
+      const subspace = config.defaultSubspace;
+      await FileSystem.writeFileAsync(
+        `${subspace.getSubspaceTempFolderPath()}/shared.yaml`,
+        'patchedDependencies: {foo: other.patch}\n'
+      );
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(getShrinkwrapText('catalog:'), {
+        subspaceHasNoProjects: false
+      });
+      const result = await createInstallManager(config).prepareCommonTempForTestAsync(subspace, lockfile, '');
+      expect(result.shrinkwrapIsUpToDate).toBe(true);
+    });
 
     const otherImporters = {
       '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
