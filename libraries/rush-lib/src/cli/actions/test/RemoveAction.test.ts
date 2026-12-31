@@ -17,6 +17,7 @@ describe(RemoveAction.name, () => {
   describe('basic "rush remove" tests', () => {
     let doRushRemoveMock: jest.SpyInstance;
     let removeDependencyMock: jest.SpyInstance;
+    let lockSpy: jest.SpiedFunction<typeof LockFile.tryAcquire>;
     let oldExitCode: number | string | undefined;
     let oldArgs: string[];
 
@@ -27,14 +28,20 @@ describe(RemoveAction.name, () => {
 
       jest.spyOn(process, 'exit').mockImplementation();
 
-      // Suppress "Another Rush command is already running" error
-      jest.spyOn(LockFile, 'tryAcquire').mockImplementation(() => ({}) as LockFile);
+      // Rush keeps the repository lock until exit, but the updater acquires and releases its own lock.
+      const tryAcquire = LockFile.tryAcquire.bind(LockFile);
+      lockSpy = jest
+        .spyOn(LockFile, 'tryAcquire')
+        .mockImplementation((folder, name) =>
+          name === 'rush' ? ({} as LockFile) : tryAcquire(folder, name)
+        );
 
       oldExitCode = process.exitCode;
       oldArgs = process.argv;
     });
 
     afterEach(() => {
+      lockSpy.mockRestore();
       jest.clearAllMocks();
       process.exitCode = oldExitCode;
       process.argv = oldArgs;
@@ -59,6 +66,7 @@ describe(RemoveAction.name, () => {
         process.argv = ['pretend-this-is-node.exe', 'pretend-this-is-rush', 'remove', '-p', 'assert', '-s'];
 
         await expect(parser.executeAsync()).resolves.toEqual(true);
+        expect(process.exitCode).toBe(0);
         expect(removeDependencyMock).toHaveBeenCalledTimes(2);
         const packageName: string = removeDependencyMock.mock.calls[0][0];
         expect(packageName).toEqual('assert');
