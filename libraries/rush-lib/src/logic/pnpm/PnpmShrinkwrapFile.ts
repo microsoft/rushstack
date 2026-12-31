@@ -572,8 +572,9 @@ export async function createPnpmProjectTransformerAsync(
       globalPnpmfilePath,
       hookProcess
     );
-    if (updateConfig) {
-      // PNPM runs this hook after Rush checks its settings, so it could change how PNPM writes the lockfile.
+    if (updateConfig && semver.gte(rushConfiguration.packageManagerToolVersion, '10.8.0')) {
+      // Since PNPM 10.8, this hook runs after Rush checks the settings, so it could change how PNPM writes the
+      // lockfile.
       throw new Error(
         `The global pnpmfile "${globalPnpmfilePath}" defines an "updateConfig" hook, which Rush does not support.`
       );

@@ -1319,10 +1319,16 @@ describe('WorkspaceInstallManager install state', () => {
       );
     });
 
-    it.each(['install', 'update'])(
-      'rejects an updateConfig hook found after PNPM installs the configuration dependencies: %s',
-      async (command) => {
-        const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
+    it.each([
+      ['install', '12.24.0'],
+      ['update', '12.24.0'],
+      // PNPM added this hook in 10.8.
+      ['install', '10.7.0']
+    ])(
+      'rejects an updateConfig hook found after PNPM installs the configuration dependencies: %s (PNPM %s)',
+      async (command, pnpmVersion) => {
+        const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync(pnpmVersion);
+        const supported: boolean = pnpmVersion !== '10.7.0';
         const update: boolean = command === 'update';
         const committed: string = getShrinkwrapText('catalog:');
         const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
@@ -1341,14 +1347,17 @@ describe('WorkspaceInstallManager install state', () => {
           ) {
             return { ...(await transform.apply(this, args)), updateConfig: true };
           });
-        await expect(
-          createInstallManager(config, subspace, undefined, {
-            allowShrinkwrapUpdates: update,
-            fullUpgrade: update
-          }).doInstallAsync()
-        ).rejects.toThrow('defines an "updateConfig" hook');
+        const result: Promise<void> = createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: update,
+          fullUpgrade: update
+        }).doInstallAsync();
+        if (supported) {
+          await expect(result).rejects.toThrow('defines an "updateConfig" hook');
+        } else {
+          await result;
+        }
         expect(install).toHaveBeenCalledTimes(1);
-        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(!supported);
         expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(committed);
       }
     );
