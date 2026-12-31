@@ -487,6 +487,16 @@ function _writePackageChanges(
     prereleaseToken,
     projectsToExclude
   );
+  // Update the package's optional dependencies.
+  _updateDependencies(
+    packageJson.name,
+    packageJson.optionalDependencies,
+    allChanges,
+    allPackages,
+    rushConfiguration,
+    prereleaseToken,
+    projectsToExclude
+  );
   // Update the package's peer dependencies.
   _updateDependencies(
     packageJson.name,
@@ -779,6 +789,18 @@ function _updateDownstreamDependencies(
           _updateDownstreamDependency(
             packageJson.name,
             packageJson.devDependencies,
+            change,
+            allChanges,
+            allPackages,
+            rushConfiguration,
+            prereleaseToken,
+            projectsToExclude
+          ) || hasChanges;
+
+        hasChanges =
+          _updateDownstreamDependency(
+            packageJson.name,
+            packageJson.optionalDependencies,
             change,
             allChanges,
             allPackages,

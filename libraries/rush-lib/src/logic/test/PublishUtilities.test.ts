@@ -635,6 +635,28 @@ describe(PublishUtilities.sortChangeRequests.name, () => {
   });
 });
 
+describe('Optional dependencies', () => {
+  it('updates and republishes a package whose optional dependency was bumped', async () => {
+    const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+      `${__dirname}/packages/rush.json`
+    );
+    const allPackages: ReadonlyMap<string, RushConfigurationProject> = rushConfiguration.projectsByName;
+    const { packageJson } = allPackages.get('h')!;
+    packageJson.optionalDependencies = packageJson.dependencies;
+    delete packageJson.dependencies;
+
+    const allChanges: IChangeRequests = await PublishUtilities.findChangeRequestsAsync(
+      allPackages,
+      rushConfiguration,
+      createChangeFiles(`${__dirname}/rootMajorChange`)
+    );
+    PublishUtilities.updatePackages(allChanges, allPackages, rushConfiguration, false);
+
+    expect(packageJson.version).toEqual('1.0.1');
+    expect(packageJson.optionalDependencies).toEqual({ a: '~2.0.0' });
+  });
+});
+
 describe(PublishUtilities.isRangeDependency.name, () => {
   it('can test ranges', () => {
     expect(PublishUtilities.isRangeDependency('>=1.0.0 <2.0.0')).toEqual(true);
