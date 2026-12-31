@@ -251,10 +251,15 @@ export function parseGitDiffIndex(output: string): Map<string, IFileDiffStatus> 
  * - `indexOnly`: only the index differs from HEAD. Git uses the object in the index for the working tree, and
  *   doesn't read the file if sparse checkout leaves it out or if the index marks it "assume unchanged" or
  *   "skip worktree", so the file may not be on disk.
- * - `workingTree`: the working tree differs from the index, or the path is untracked or unmerged.
+ * - `workingTree`: the working tree differs from the index, or the path is untracked.
+ * - `unmerged`: the path has a merge conflict. The status letters don't say what is in the working tree, so
+ *   {@link resolveUnmergedPaths} looks there.
  * @internal
  */
-export type GitStatusKind = 'deleted' | 'indexOnly' | 'workingTree';
+export type GitStatusKind = 'deleted' | 'indexOnly' | 'workingTree' | 'unmerged';
+
+// The "XY" status codes of unmerged paths: https://git-scm.com/docs/git-status#_short_format
+const UNMERGED_STATUS_CODES: ReadonlySet<string> = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 
 /**
  * Parses the output of `git status -z -u` to extract the set of files that have changed since HEAD.
@@ -279,7 +284,12 @@ export function parseGitStatus(output: string): Map<string, GitStatusKind> {
     // charAt(startOfLine) is the index status, charAt(startOfLine + 1) is the working tree status
     const workingTreeStatus: string = output.charAt(startOfLine + 1);
     let kind: GitStatusKind;
-    if (workingTreeStatus === 'D' || (workingTreeStatus === ' ' && output.charAt(startOfLine) === 'D')) {
+    if (UNMERGED_STATUS_CODES.has(output.slice(startOfLine, startOfLine + 2))) {
+      kind = 'unmerged';
+    } else if (
+      workingTreeStatus === 'D' ||
+      (workingTreeStatus === ' ' && output.charAt(startOfLine) === 'D')
+    ) {
       // Deleted in working tree, or not modified in working tree and deleted in index
       kind = 'deleted';
     } else if (workingTreeStatus === ' ') {
@@ -560,6 +570,28 @@ export interface ILocallyModifiedFiles {
 }
 
 /**
+ * Replaces the `unmerged` entries of {@link parseGitStatus} according to what is in the working tree: a file or
+ * symbolic link is `workingTree`, a missing path is `deleted`, and a folder, which is a submodule that
+ * `git hash-object` can't hash, is `indexOnly`.
+ * @internal
+ */
+export function resolveUnmergedPaths(
+  locallyModified: Map<string, GitStatusKind>,
+  rootDirectory: string
+): Map<string, GitStatusKind> {
+  for (const [filePath, kind] of locallyModified) {
+    if (kind === 'unmerged') {
+      const stats: fs.Stats | undefined = fs.lstatSync(path.resolve(rootDirectory, filePath), {
+        throwIfNoEntry: false
+      });
+      locallyModified.set(filePath, !stats ? 'deleted' : stats.isDirectory() ? 'indexOnly' : 'workingTree');
+    }
+  }
+
+  return locallyModified;
+}
+
+/**
  * Splits the locally modified files that `git status` reports into those to hash and those to remove from the
  * state of the repository: the deleted files and the files that the index records as symbolic links. A path whose
  * working tree column is blank is in neither list, so that it keeps the object that the index records for it.
@@ -677,7 +709,7 @@ export async function getDetailedRepoStateAsync(
     gitPath,
     STANDARD_GIT_OPTIONS.concat(getGitStatusArgs(filterPath)),
     rootDirectory
-  ).then(parseGitStatus);
+  ).then((output: string) => resolveUnmergedPaths(parseGitStatus(output), rootDirectory));
 
   // Every path to hash, in order, and the hashes of the symbolic links that "git hash-object" can't follow
   const pathsToHash: string[] = [];
