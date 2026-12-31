@@ -298,7 +298,10 @@ export interface IOperationGraph {
   /**
    * Executes a single iteration of the operations.
    * @param options - Options for this execution iteration.
-   * @returns A promise that resolves to true if the iteration has work to be done, or false if the iteration was empty and therefore not scheduled.
+   * @returns A promise that resolves to true if an iteration with work to be done is scheduled, or false if the iteration
+   * was empty and therefore not scheduled. If the graph takes the inputs snapshot, and another call that started later
+   * has already planned an iteration from a newer one, then this call does not schedule its own iteration. It resolves
+   * to true if an iteration is still waiting to execute, or false if not.
    */
   scheduleIterationAsync(options: IOperationGraphIterationOptions): Promise<boolean>;
 
