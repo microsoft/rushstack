@@ -103,9 +103,10 @@ export class NormalizeNewlinesTextRewriter extends TextRewriter {
 
     if (state.incompleteLine) {
       state.incompleteLine = false;
-      return this.newline;
-    } else {
-      return '';
+      if (this.ensureNewlineAtEnd) {
+        return this.newline;
+      }
     }
+    return '';
   }
 }

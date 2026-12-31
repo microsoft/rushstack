@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/terminal",
+      "comment": "Fix an issue where `NormalizeNewlinesTextRewriter` and `TextRewriterTransform` appended a newline to an incomplete last line even if `ensureNewlineAtEnd` was not enabled.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/terminal"
+}
