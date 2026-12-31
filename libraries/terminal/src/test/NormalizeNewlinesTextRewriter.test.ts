@@ -41,5 +41,26 @@ describe(NormalizeNewlinesTextRewriter.name, () => {
     testCase('\nX\n\r');
     testCase('\rX\r');
     testCase('\r \n');
+    testCase('X');
+    testCase('X\r\nY');
   });
+
+  it.each([
+    { ensureNewlineAtEnd: undefined, input: 'X\r\nY', expected: 'X\nY' },
+    { ensureNewlineAtEnd: false, input: 'X\r\nY', expected: 'X\nY' },
+    { ensureNewlineAtEnd: true, input: 'X\r\nY', expected: 'X\nY\n' },
+    { ensureNewlineAtEnd: true, input: 'X\r\n', expected: 'X\n' },
+    { ensureNewlineAtEnd: true, input: '', expected: '' }
+  ])(
+    'should convert $input to $expected if ensureNewlineAtEnd is $ensureNewlineAtEnd',
+    ({ ensureNewlineAtEnd, input, expected }) => {
+      const matcher: NormalizeNewlinesTextRewriter = new NormalizeNewlinesTextRewriter({
+        newlineKind: NewlineKind.Lf,
+        ensureNewlineAtEnd
+      });
+      const state: TextRewriterState = matcher.initialize();
+
+      expect(matcher.process(state, input) + matcher.close(state)).toEqual(expected);
+    }
+  );
 });
