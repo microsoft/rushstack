@@ -107,7 +107,9 @@ export async function processLocalizedAssetCachedAsync(
     await cacheItem.storePromise(output);
   }
 
-  const { localizedFiles, processedAssets } = output;
+  const { processedAssets } = output;
+  // The true hash step writes the renamed files into this object, so the cached one must not be shared.
+  const localizedFiles: Record<string, string> = { ...output.localizedFiles };
 
   (chunk as ILocalizedWebpackChunk).localizedFiles = localizedFiles;
 
