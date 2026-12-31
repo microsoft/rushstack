@@ -33,6 +33,7 @@ import {
   type ILocallyModifiedFiles,
   parseGitLsTree,
   parseGitStatus,
+  resolveUnmergedPaths,
   spawnGitAsync,
   STANDARD_GIT_OPTIONS,
   tryGetSymbolicLinkHashAsync
@@ -363,7 +364,10 @@ export class RepoStateCache {
       throw new Error(`The copy of the Git index at "${privateIndex.path}" was modified by another process`);
     }
 
-    const locallyModified: Map<string, GitStatusKind> = parseGitStatus(statusOutput);
+    const locallyModified: Map<string, GitStatusKind> = resolveUnmergedPaths(
+      parseGitStatus(statusOutput),
+      this.#rootDirectory
+    );
     const attributesFingerprint: string = this.#getFingerprint(
       getAttributesFilePaths(
         this.#rootDirectory,

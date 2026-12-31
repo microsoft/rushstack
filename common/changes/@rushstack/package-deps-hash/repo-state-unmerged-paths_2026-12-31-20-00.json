@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/package-deps-hash",
+      "comment": "Fix computing the repo state during a merge conflict: an unmerged submodule or an unmerged file that was deleted from disk no longer makes `git hash-object` fail, and a file that the other branch deleted is no longer left out.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/package-deps-hash"
+}

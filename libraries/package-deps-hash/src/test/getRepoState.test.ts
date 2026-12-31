@@ -93,7 +93,7 @@ describe(parseGitStatus.name, () => {
       ['B.ts', 'deleted'],
       ['C.ts', 'workingTree'],
       ['D.ts', 'workingTree'],
-      ['E.ts', 'workingTree']
+      ['E.ts', 'unmerged']
     ]);
   });
 });

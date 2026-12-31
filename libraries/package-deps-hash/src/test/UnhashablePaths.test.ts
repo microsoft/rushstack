@@ -211,6 +211,79 @@ describe('paths that "git hash-object" cannot hash', () => {
     await expectStagedObjectsAsync('a.txt');
   });
 
+  // Leaves a merge stopped on conflicts, after "changeOurs" and "changeTheirs" are committed to two branches
+  function mergeWithConflicts(changeOurs: () => void, changeTheirs: () => void): void {
+    const ours: string = runGit('rev-parse', '--abbrev-ref', 'HEAD').trim();
+    runGit('checkout', '--quiet', '-b', 'theirs');
+    changeTheirs();
+    commit();
+    runGit('checkout', '--quiet', ours);
+    changeOurs();
+    commit();
+    expect(() => runGit('merge', '--quiet', 'theirs')).toThrow();
+  }
+
+  it('skips a submodule that has a merge conflict', async () => {
+    const sourcePath: string = path.join(testFolderPath, 'source');
+    runGit('clone', '--quiet', '--', repoPath, sourcePath);
+    runGit('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', sourcePath, 'lib');
+    commit();
+    // Each branch records a different commit for the submodule
+    function commitInSubmodule(message: string): void {
+      const author: string[] = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
+      runGit(
+        '-C',
+        'lib',
+        ...author,
+        '-c',
+        'commit.gpgSign=false',
+        'commit',
+        '--quiet',
+        '--allow-empty',
+        '-m',
+        message
+      );
+    }
+    mergeWithConflicts(
+      () => {
+        runGit('-C', 'lib', 'checkout', '--quiet', 'HEAD~1');
+        commitInSubmodule('ours');
+      },
+      () => commitInSubmodule('theirs')
+    );
+    expect(runGit('status', '--porcelain', '--ignore-submodules')).toBe('UU lib\n');
+
+    const { files, hasUncommittedChanges } = await getRepoState.getDetailedRepoStateAsync(repoPath);
+    expect(files.get('a.txt')).toEqual(getStagedObject('a.txt'));
+    expect(files.has('lib')).toBe(false);
+    expect(hasUncommittedChanges).toBe(true);
+  });
+
+  it('hashes a file that is still on disk after the merged branch deleted it', async () => {
+    mergeWithConflicts(
+      () => writeFile('a.txt', 'ours\n'),
+      () => fs.unlinkSync(path.join(repoPath, 'a.txt'))
+    );
+    expect(runGit('status', '--porcelain')).toBe('UD a.txt\n');
+    writeFile('a.txt', 'edited during the merge\n');
+
+    const { files } = await getStateAsync();
+    expect(files.get('a.txt')).toEqual(runGit('hash-object', '--', 'a.txt').trim());
+  });
+
+  it('removes an unmerged file that was deleted from the working tree', async () => {
+    mergeWithConflicts(
+      () => writeFile('a.txt', 'ours\n'),
+      () => writeFile('a.txt', 'theirs\n')
+    );
+    fs.unlinkSync(path.join(repoPath, 'a.txt'));
+    expect(runGit('status', '--porcelain')).toBe('UU a.txt\n');
+
+    const { files, hasUncommittedChanges } = await getStateAsync();
+    expect(files.has('a.txt')).toBe(false);
+    expect(hasUncommittedChanges).toBe(true);
+  });
+
   it('uses the staged object of a staged file that is on disk', async () => {
     writeFile('a.txt', 'staged\n');
     writeFile('b.txt', 'added\n');
