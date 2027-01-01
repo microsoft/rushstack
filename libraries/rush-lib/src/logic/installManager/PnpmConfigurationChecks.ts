@@ -106,6 +106,21 @@ export function tryGetRealPath(folder: string): string {
   }
 }
 
+/** Whether a path is in the folder where PNPM installs one of these configuration dependencies. */
+export function isInConfigDependency(
+  subspace: Subspace,
+  configDependencies: Record<string, unknown>,
+  target: string
+): boolean {
+  const folder: string = path.join(
+    tryGetRealPath(subspace.getSubspaceTempFolderPath()),
+    RushConstants.nodeModulesFolderName,
+    '.pnpm-config'
+  );
+  const realTarget: string = tryGetRealPathOfAncestor(path.resolve(target));
+  return Object.keys(configDependencies).some((name) => Path.isUnder(realTarget, path.join(folder, name)));
+}
+
 export async function readWorkspaceSettingsAsync(
   workspaceFilename: string
 ): Promise<Record<string, unknown>> {

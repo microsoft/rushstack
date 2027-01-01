@@ -66,6 +66,7 @@ import {
   getConfigDependencyStateAsync,
   getUpdateConfigHookSourcesAsync,
   isConfigDependencyMissingAsync,
+  isInConfigDependency,
   isMissingConfigImport,
   readWorkspaceSettingsAsync,
   tryGetRealPath
@@ -697,11 +698,28 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const checkExcludedLinks: boolean = pnpmMajor >= 12 && excludeLinksFromLockfile;
     const getCatalogVersion = ({ name, version }: PackageJsonDependency): string | undefined =>
       tryResolvePnpmCatalogReference(name, version, catalogs)?.resolvedVersion;
+    // PNPM 12 can install a manifest link on disk even when it omits the importer entry.
+    const isFallbackLink = (dependency: PackageJsonDependency): boolean => {
+      const catalogVersion: string | undefined = getCatalogVersion(dependency);
+      return (
+        (catalogVersion ?? dependency.version).startsWith('link:') &&
+        pnpmMajor >= 12 &&
+        dependency.dependencyType !== DependencyType.Peer &&
+        (catalogVersion === undefined || semver.gte(pnpmVersion, '12.23.0'))
+      );
+    };
     const loadsPnpmfilesAsync = async (): Promise<boolean> =>
       !installSettings.ignorePnpmfile &&
       (!!(installSettings.globalPnpmfile && (await FileSystem.existsAsync(installSettings.globalPnpmfile))) ||
         (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))));
     const loadsPnpmfiles: boolean = await loadsPnpmfilesAsync();
+    // PNPM installs the configuration dependencies before it loads a global pnpmfile inside one of them.
+    const pendingGlobalPnpmfile: boolean =
+      !installSettings.ignorePnpmfile &&
+      !!installSettings.globalPnpmfile &&
+      !!installSettings.configDependencies &&
+      !(await FileSystem.existsAsync(installSettings.globalPnpmfile)) &&
+      isInConfigDependency(subspace, installSettings.configDependencies, installSettings.globalPnpmfile);
     // Rush's own global pnpmfile only loads the subspace pnpmfile and links projects in other subspaces.
     const rushGlobalPnpmfile: string = path.join(
       subspace.getSubspaceTempFolderPath(),
@@ -714,9 +732,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         (await FileSystem.existsAsync(installSettings.globalPnpmfile))) ||
         (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))));
     // A local or global pnpmfile can load its hooks from a configuration dependency.
-    const configDependencies: Record<string, unknown> | undefined = loadsPnpmfiles
-      ? installSettings.configDependencies
-      : undefined;
+    const configDependencies: Record<string, unknown> | undefined =
+      loadsPnpmfiles || pendingGlobalPnpmfile ? installSettings.configDependencies : undefined;
     // Apply the pnpmfiles to each project, then check its links and compare it with the shrinkwrap.
     const checkTransformedProjectsAsync = async (
       links?: PnpmDirectLinks
@@ -762,12 +779,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           rushProject.projectFolder,
           new Set(
             [...editor.dependencyList, ...editor.devDependencyList]
-              // Without autoInstallPeers, PNPM doesn't link a peer unless an override makes it a dependency.
-              .filter(
-                (dependency) =>
-                  autoInstallPeers ||
-                  overrides.getDependencyType(dependency, resolveOverride(dependency)) !== DependencyType.Peer
-              )
+              .filter((dependency) => {
+                const type: DependencyType | undefined = overrides.getDependencyType(
+                  dependency,
+                  resolveOverride(dependency)
+                );
+                // A "-" override removes the dependency, except for a link that PNPM 12 installs anyway.
+                // Without autoInstallPeers, PNPM doesn't link a peer unless an override makes it a dependency.
+                return type === undefined
+                  ? isFallbackLink(dependency)
+                  : autoInstallPeers || type !== DependencyType.Peer;
+              })
               .map(({ name }) => name)
           )
         );
@@ -835,12 +857,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           if (!declaredLink && !override?.startsWith('link:')) {
             continue;
           }
-          // PNPM 12 can install a manifest link on disk even when it omits the importer entry.
-          const fallbackLink: boolean =
-            declaredLink &&
-            pnpmMajor >= 12 &&
-            dependencyType !== DependencyType.Peer &&
-            (catalogVersion === undefined || semver.gte(pnpmVersion, '12.23.0'));
+          const fallbackLink: boolean = isFallbackLink(dependency);
           const primary: PackageJsonDependency | undefined =
             dependencyType === DependencyType.Dev ? editor.tryGetDependency(name) : undefined;
           if (primary) {
@@ -927,7 +944,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       : 'current';
     this.#configDependencyShrinkwrap = shrinkwrapFile;
     let projects: ITransformedProjectsCheck | undefined;
-    if (configDependencyState !== 'outdated') {
+    // Rush can't know the hooks of a global pnpmfile until PNPM installs the package that contains it.
+    if (
+      configDependencyState === 'current' ||
+      (configDependencyState === 'missing' && !pendingGlobalPnpmfile)
+    ) {
       try {
         projects = await checkTransformedProjectsAsync();
       } catch (error) {
@@ -1668,6 +1689,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
               this.rushConfiguration,
               subspace,
               check.dependencyNames,
+              this.options.pnpmFilterArgumentValues.length
+                ? new Set([...this.options.selectedProjects].map(({ projectFolder }) => projectFolder))
+                : undefined,
               this._terminal
             )
           : undefined;

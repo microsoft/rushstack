@@ -1345,7 +1345,11 @@ describe(WorkspaceInstallManager.name, () => {
       // PNPM replaces an installed package that the request no longer matches, before it loads the hook.
       ['update', '12.24.0', false, 'outdated'],
       ['update', '11.29.0', false, 'outdated'],
-      ['check-only', '12.24.0', true, 'outdated']
+      ['check-only', '12.24.0', true, 'outdated'],
+      // PNPM installs the configuration dependencies before it loads a global pnpmfile from one of them.
+      ['update', '12.24.0', false, 'inside'],
+      ['update', '11.29.0', false, 'inside'],
+      ['check-only', '12.24.0', true, 'inside']
     ])(
       'checks a global pnpmfile that loads a missing or outdated configuration dependency after the installation: %s (PNPM %s, check-only=%s, %s)',
       async (command, pnpmVersion, checkOnly, format) => {
@@ -1354,20 +1358,25 @@ describe(WorkspaceInstallManager.name, () => {
           workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
         });
         const configPackage = `${config.defaultSubspace.getSubspaceTempFolderPath()}/node_modules/.pnpm-config/cfg`;
-        const hook = `${tempFolderPath}/bootstrap.${format === 'mjs' ? 'mjs' : 'cjs'}`;
+        const hook =
+          format === 'inside'
+            ? `${configPackage}/pnpmfile.cjs`
+            : `${tempFolderPath}/bootstrap.${format === 'mjs' ? 'mjs' : 'cjs'}`;
         if (format === 'outdated') {
           await JsonFile.saveAsync({ name: 'cfg', version: '0.9.0' }, `${configPackage}/package.json`, {
             ensureFolderExists: true
           });
         }
-        await FileSystem.writeFileAsync(
-          hook,
-          format === 'outdated'
-            ? `if (require(${JSON.stringify(`${configPackage}/package.json`)}).version !== '1.0.0') throw new Error('old cfg');\nexports.hooks = {};`
-            : format === 'cjs'
-              ? `require(${JSON.stringify(configPackage)});\nexports.hooks = {};`
-              : `import ${JSON.stringify(pathToFileURL(`${configPackage}/index.js`).href)};\nexport const hooks = {};`
-        );
+        if (format !== 'inside') {
+          await FileSystem.writeFileAsync(
+            hook,
+            format === 'outdated'
+              ? `if (require(${JSON.stringify(`${configPackage}/package.json`)}).version !== '1.0.0') throw new Error('old cfg');\nexports.hooks = {};`
+              : format === 'cjs'
+                ? `require(${JSON.stringify(configPackage)});\nexports.hooks = {};`
+                : `import ${JSON.stringify(pathToFileURL(`${configPackage}/index.js`).href)};\nexport const hooks = {};`
+          );
+        }
         process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
         mockPnpmConfig({ globalPnpmfile: hook });
         const result = createInstallManager(config, undefined, undefined, {

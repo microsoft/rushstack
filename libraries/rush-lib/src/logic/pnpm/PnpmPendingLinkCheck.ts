@@ -56,6 +56,8 @@ export class PnpmPendingLinkCheck {
 /**
  * After an installation that didn't finish, removes each project's links to Rush projects that neither its
  * transformed manifest nor the wanted lockfile declares. Only a hook that no longer runs can have added them.
+ * @param installedProjectFolders - If specified, the projects that a filtered installation installed. PNPM
+ * doesn't repair the other projects, so a later installation checks them.
  * @returns undefined if Rush checked every link. Otherwise, the entries that Rush could not read or remove,
  * which the next installation checks again even if nothing else changed.
  */
@@ -63,6 +65,7 @@ export async function removeUndeclaredProjectLinksAfterInstallAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   dependencyNames: ReadonlyMap<string, ReadonlySet<string>>,
+  installedProjectFolders: ReadonlySet<string> | undefined,
   terminal: ITerminal
 ): Promise<string | undefined> {
   const wanted: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
@@ -72,6 +75,9 @@ export async function removeUndeclaredProjectLinksAfterInstallAsync(
   const workspace: string = subspace.getSubspaceTempFolderPath();
   const declarations: Map<string, Set<string>> = new Map();
   for (const [projectFolder, declared] of dependencyNames) {
+    if (installedProjectFolders && !installedProjectFolders.has(projectFolder)) {
+      continue;
+    }
     const importer: IPnpmShrinkwrapImporterYaml | undefined = wanted?.getImporter(
       wanted.getImporterKeyByPath(workspace, projectFolder)
     );
@@ -109,7 +115,7 @@ export async function removeUndeclaredProjectLinksAfterInstallAsync(
         failed.map(({ path: entry, reason }) => `  ${entry} (${reason})`).join('\n')
     );
   }
-  return redirected.length || failed.length
+  return redirected.length || failed.length || declarations.size < dependencyNames.size
     ? failed.map(({ path: entry, reason }) => `${entry} (${reason})\n`).join('')
     : undefined;
 }
