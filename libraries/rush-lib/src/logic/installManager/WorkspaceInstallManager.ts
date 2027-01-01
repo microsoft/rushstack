@@ -76,6 +76,7 @@ import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifie
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
+import { type ILastInstallFlagJson, LastInstallFlag } from '../../api/LastInstallFlag';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import {
   checkExternalVirtualStoreLayoutAsync,
@@ -186,6 +187,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #linkCheck: PnpmPendingLinkCheck | undefined;
   #loadsUserPnpmfilesAsync: (() => Promise<boolean>) | undefined;
   #configDependencyShrinkwrap: PnpmShrinkwrapFile | undefined;
+  #configDependencyFlag: Partial<ILastInstallFlagJson> | undefined;
   #checkProjectsAfterInstallAsync:
     | ((links?: PnpmDirectLinks) => Promise<ITransformedProjectsCheck>)
     | undefined;
@@ -939,10 +941,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // A pnpmfile need not import every configuration dependency. Try it even on a clean checkout,
     // but never validate against a known stale implementation.
     this.pnpmConfigDependenciesHash = configDependencies ? shrinkwrapFile?.environmentIntegrity : undefined;
+    // Read the flag that records the installed configuration graph before BaseInstallManager moves it.
+    this.#configDependencyFlag = await new LastInstallFlag(tempFolder).tryLoadStateAsync();
     const configDependencyState: ConfigDependencyState = configDependencies
       ? await getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile, {
           ...this.options,
-          pnpmVersion
+          pnpmVersion,
+          installFlag: this.#configDependencyFlag
         })
       : 'current';
     this.#configDependencyShrinkwrap = shrinkwrapFile;
@@ -1107,6 +1112,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       validation ??= {};
       validation.validateSettingsAsync = async (restoredFlag) => {
         await this.#checkPnpmfilesAfterHookAsync();
+        // Unless the hook restored an install flag, the previous one describes the installation.
+        this.#configDependencyFlag = restoredFlag ?? this.#configDependencyFlag;
         const environment: NodeJS.ProcessEnv = recheckLockfileSettings
           ? await this.#validateEffectiveLockfileSettingsAsync(
               subspace,
@@ -1242,7 +1249,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           subspace,
           deferredConfigDependencies,
           this.#configDependencyShrinkwrap,
-          { ...this.options, pnpmVersion }
+          { ...this.options, pnpmVersion, installFlag: this.#configDependencyFlag }
         )) === 'outdated'
       ) {
         // The pnpmfile could load a configuration package that PNPM is about to replace.
