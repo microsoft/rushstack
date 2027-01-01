@@ -72,7 +72,7 @@ $ npm install --save-dev @rushstack/eslint-config
 
 ### 2. Choose one profile
 
-The ruleset currently supports three different "profile" strings, which select lint rules applicable for
+The ruleset currently supports four different "profile" strings, which select lint rules applicable for
 your project:
 
 - `@rushstack/eslint-config/profile/node` - This profile enables lint rules intended for a general Node.js project,
@@ -89,6 +89,16 @@ your project:
 - `@rushstack/eslint-config/profile/web-app` - This profile enables lint rules intended for a web application, for
   example security rules that are relevant to web browser APIs such as DOM.
   _Also use this profile if you are creating a library that can be consumed by both Node.js and web applications._
+
+- `@rushstack/eslint-config/flat/profile/javascript` - This profile enables lint rules intended for a project that is
+  written in plain JavaScript without a **tsconfig.json** file.  It is only available for the **eslint.config.js**
+  format:
+
+  ```js
+  const javascriptProfile = require('@rushstack/eslint-config/flat/profile/javascript');
+
+  module.exports = [...javascriptProfile];
+  ```
 
 After choosing a profile, create an **.eslintrc.js** config file that provides the NodeJS `__dirname` context
 for TypeScript. Add your profile string in the `extends` field, as shown below:
