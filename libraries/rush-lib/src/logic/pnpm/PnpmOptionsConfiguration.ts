@@ -84,12 +84,21 @@ const checkedBuildFiles: WeakMap<PnpmOptionsConfiguration, IBuildFileOwner> = ne
 export function pinBuildFile(
   options: PnpmOptionsConfiguration,
   filename: string,
-  initial: boolean
+  initial: boolean,
+  repositoryFolder: string
 ): IBuildFileOwner {
   const target: string = fs.realpathSync.native(filename);
   const owner: fs.BigIntStats = fs.statSync(target, { bigint: true });
   const pinned: IBuildFileOwner | undefined = initial ? undefined : checkedBuildFiles.get(options);
   if (!pinned) {
+    // Saving replaces the resolved file, and Rush can only check which subspaces of this repository use it.
+    // A hard link needs no check, because the replacement is no longer linked.
+    if (!Path.isUnder(target, fs.realpathSync.native(repositoryFolder))) {
+      throw new Error(
+        `Build approvals are blocked because ${filename} resolves to ${target}, outside this repository, ` +
+          'where other repositories could share its build policy. Use a pnpm-config.json file in this repository.'
+      );
+    }
     checkedBuildFiles.set(options, { target, owner });
   } else if (
     !Path.isEqual(target, pinned.target) ||
@@ -1602,7 +1611,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       throw firstError ?? new Error(`Cannot save ${filename} because it has no valid content.`);
     }
 
-    await this.#saveBuildFileAsync(previousJson, verified.content);
+    await this.#saveBuildFileAsync(previousJson, verified.content, current);
 
     this.#commitBuildSettings(updates);
     const saved: Record<string, unknown> | undefined = verified.settings.#pnpmWorkspaceSettings;
@@ -1621,16 +1630,30 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   }
 
   async #saveBuildSettingsAsync(updates: IBuildSettingsUpdate): Promise<void> {
-    const previousJson: string = FileSystem.readFile(this.#getJsonFilenameOrThrow());
-    const content: JsonObject = this.#getVerifiedFileContent(JsonFile.parseString(previousJson), updates);
-    await this.#saveBuildFileAsync(previousJson, content);
+    const filename: string = this.#getJsonFilenameOrThrow();
+    const previousJson: string = FileSystem.readFile(filename);
+    const current: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+      filename,
+      this.#commonTempFolder
+    );
+    const content: JsonObject = this.#getVerifiedFileContent(
+      JsonFile.parseString(previousJson),
+      updates,
+      current
+    );
+    await this.#saveBuildFileAsync(previousJson, content, current);
 
     this.#commitBuildSettings(updates);
   }
 
   // Edit a copy so that a failed write cannot truncate the configuration (including earlier decisions).
   // Resolve links before renaming, and use a hidden file that Rush accepts in common/config/rush.
-  async #saveBuildFileAsync(previousJson: string, content: JsonObject): Promise<void> {
+  // The baseline is the configuration that was loaded to prepare the new content.
+  async #saveBuildFileAsync(
+    previousJson: string,
+    content: JsonObject,
+    baseline: PnpmOptionsConfiguration
+  ): Promise<void> {
     const filename: string = this.#getJsonFilenameOrThrow();
     const { target, temporary } = await this.#stageBuildFileAsync();
     try {
@@ -1641,7 +1664,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       if (
         (owner &&
           (owner.dev !== current.dev || owner.ino !== current.ino || owner.nlink !== current.nlink)) ||
-        (content.extends && this._getBuildSettingsChangedOnDisk().length > 0) ||
+        (content.extends && baseline._getBuildSettingsChangedOnDisk().length > 0) ||
         !Path.isEqual(fs.realpathSync.native(filename), target) ||
         FileSystem.readFile(target) !== previousJson
       ) {
@@ -1710,12 +1733,16 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
 
   // Returns the content of the file after the updates, after it was checked that the file still loads and that
   // its settings, merged with the files that it extends, are the ones that were requested and nothing else.
-  #getVerifiedFileContent(fileJson: JsonObject, updates: IBuildSettingsUpdate): JsonObject {
+  #getVerifiedFileContent(
+    fileJson: JsonObject,
+    updates: IBuildSettingsUpdate,
+    current: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+      this.#getJsonFilenameOrThrow(),
+      this.#commonTempFolder
+    )
+  ): JsonObject {
     const content: JsonObject = this.#getFileContent(fileJson, updates);
-    const current: IEffectiveSettings = getEffectiveSettings(
-      PnpmOptionsConfiguration.loadFromJsonFileOrThrow(this.#getJsonFilenameOrThrow(), this.#commonTempFolder)
-    );
-    this.#verifyFileContent(content, { ...current, ...updates });
+    this.#verifyFileContent(content, { ...getEffectiveSettings(current), ...updates });
     return content;
   }
 

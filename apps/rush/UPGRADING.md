@@ -41,7 +41,8 @@ the new field.
    `extends` unchanged. If the child has no `globalAllowBuilds` of its own, Rush saves only the new
    decisions with `"$globalAllowBuilds.inheritanceType": "merge"` so later parent revocations apply.
    Use a separate file, not the common fallback or a symbolic or hard link to
-   a shared file. Rush also checks whether the common configuration or another subspace inherits
+   a shared file. Rush blocks approvals if the file resolves to a path outside the repository.
+   Rush also checks whether the common configuration or another subspace inherits
    the affected settings through `extends`. If Rush cannot determine who inherits the policy, it
    blocks approvals and identifies the configuration to fix.
    Rush checks `rush.json` and `subspaces.json` for changes from the start of configuration loading
