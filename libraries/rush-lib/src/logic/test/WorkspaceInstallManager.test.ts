@@ -8,6 +8,7 @@ import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/En
 import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
+import { getCommonTempFlag } from '../../api/LastInstallFlag';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
@@ -755,6 +756,42 @@ importers:
       await subspace.getRepoState().refreshStateAsync(config, subspace);
       return config;
     }
+
+    it.each([{ checkOnly: false }, { checkOnly: true }])(
+      'makes every subspace install again before a single-subspace install resets the variant (checkOnly: $checkOnly)',
+      async ({ checkOnly }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('10.27.0');
+        const subspace: Subspace = config.defaultSubspace;
+        await FileSystem.writeFileAsync(
+          subspace.getCommittedShrinkwrapFilePath(),
+          getShrinkwrapText('18.3.1')
+        );
+        for (const s of config.subspaces) {
+          await FileSystem.ensureFolderAsync(s.getSubspaceTempFolderPath());
+          // Older Rush versions wrote subspace flags without the variant.
+          await getCommonTempFlag(config, s).createAsync();
+        }
+        // The last named variant was installed, then removed from rush.json.
+        await JsonFile.saveAsync({ variant: 'canary' }, config.currentVariantJsonFilePath);
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+
+        // Like "rush add" or "rush build --install", which install one subspace and update current-variants.json.
+        const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          checkOnly
+        });
+        const { variantIsUpToDate } = await manager.prepareForTestAsync(subspace);
+
+        expect(config.subspaces.length).toBeGreaterThan(1);
+        for (const s of config.subspaces) {
+          expect(FileSystem.exists(getCommonTempFlag(config, s).path)).toBe(checkOnly);
+        }
+        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({
+          variant: checkOnly ? 'canary' : null
+        });
+        expect(variantIsUpToDate).toBe(false);
+      }
+    );
 
     it.each([
       ['10.27.0', 'link:../vendor/react', true],
