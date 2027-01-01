@@ -264,6 +264,23 @@ importers:
 `;
 }
 
+/** The leading document that PNPM 11+ writes for the configuration dependencies of a lockfile. */
+export function getConfigDependencyDocument(name: string, version: string = '1.0.0'): string {
+  return `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      '${name}': { specifier: ${version}, version: ${version} }
+packages:
+  '${name}@${version}':
+    resolution: { integrity: sha512-YQ== }
+snapshots:
+  '${name}@${version}': {}
+---
+`;
+}
+
 // Only the consumer's catalog appears in the lockfile. The global shim rewrites workspace:* to file:.
 export const injectedLockfile: string = `lockfileVersion: '9.0'
 catalogs: { default: { lodash: { specifier: ^3.10.1, version: 3.10.1 } } }

@@ -735,6 +735,23 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     const stopwatch: Stopwatch = Stopwatch.start(0);
 
     const { defaultSubspace, subspacesFeatureEnabled } = this.rushConfiguration;
+    const isWatch: boolean = this.#watchParameter?.value || this.#alwaysWatch;
+    const generateFullGraph: boolean = !!onEngine || (isWatch && this.#includeAllProjectsInWatchGraph);
+    const includePhaseDeps: boolean = this.#includePhaseDeps?.value ?? false;
+    const phaseSelection: ReadonlySet<IPhase> = isWatch
+      ? this.#watchPhases
+      : includePhaseDeps
+        ? this.#originalPhases
+        : this.#initialPhases;
+    const getBuildProjects = (
+      selection: ReadonlySet<RushConfigurationProject>
+    ): ReadonlySet<RushConfigurationProject> =>
+      includePhaseDeps
+        ? PhasedOperationPlugin.getProjectsWithPhaseDependencies(
+            generateFullGraph ? this.rushConfiguration.projects : selection,
+            phaseSelection
+          )
+        : selection;
     if (this.#alwaysInstall || this.#installParameter?.value) {
       await measureAsyncFn(`${PERF_PREFIX}:install`, async () => {
         const { doBasicInstallAsync } = await import(
@@ -747,6 +764,27 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           this.rushConfiguration,
           true
         );
+        let subspaces: ReadonlySet<Subspace>;
+        if (subspacesFeatureEnabled) {
+          if (
+            this.rushConfiguration.subspacesConfiguration?.preventSelectingAllSubspaces &&
+            !this.#selectionParameters.didUserSelectAnything()
+          ) {
+            throw new Error(
+              'The "preventSelectingAllSubspaces" setting requires a project selection for automatic installation.'
+            );
+          }
+          // Like "rush install", don't load rigged ignore globs until after the install. The build
+          // applies them below when it evaluates the final selection.
+          const projects: Set<RushConfigurationProject> =
+            await this.#selectionParameters.getSelectedProjectsAsync(this.#terminal, generateFullGraph, {
+              includeExternalDependencies: true,
+              enableFiltering: false
+            });
+          subspaces = this.rushConfiguration.getSubspacesForProjects(getBuildProjects(projects));
+        } else {
+          subspaces = new Set([defaultSubspace]);
+        }
         await doBasicInstallAsync({
           terminal: this.#terminal,
           // Engine preparation holds the repository lock, as other commands that aren't run alongside others do.
@@ -762,8 +800,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             : undefined,
           afterInstallAsync: (subspace: Subspace) =>
             this.rushSession.hooks.afterInstall.promise(this, subspace, variant),
-          // Eventually we may want to allow a subspace to be selected here
-          subspace: defaultSubspace
+          subspaces
         });
       });
     }
@@ -870,8 +907,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       });
     }
 
-    const isWatch: boolean = this.#watchParameter?.value || this.#alwaysWatch;
-    const generateFullGraph: boolean = !!onEngine || (isWatch && this.#includeAllProjectsInWatchGraph);
     let transferredEngine: boolean = false;
     let ownedGraph: OperationGraph | undefined;
     let endPhasedExecution: (() => void) | undefined;
@@ -898,6 +933,11 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           Colorize.yellow(`The command line selection parameters did not match any projects.`)
         );
         return;
+      }
+
+      if (subspacesFeatureEnabled && !onEngine) {
+        // A missing rig would otherwise mask the install command needed to restore it.
+        await this.#validateInstallStateAsync(getBuildProjects(projectSelection));
       }
 
       await measureAsyncFn(`${PERF_PREFIX}:applySituationalPlugins`, async () => {
@@ -1026,8 +1066,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         : undefined;
       abortSignal?.throwIfAborted();
 
-      const includePhaseDeps: boolean = this.#includePhaseDeps?.value ?? false;
-
       const createOperationsContext: ICreateOperationsContext = {
         buildCacheConfiguration,
         cobuildConfiguration,
@@ -1040,11 +1078,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         isWatch,
         rushConfiguration: this.rushConfiguration,
         parallelism,
-        phaseSelection: isWatch
-          ? this.#watchPhases
-          : includePhaseDeps
-            ? this.#originalPhases
-            : this.#initialPhases,
+        phaseSelection,
         projectSelection,
         generateFullGraph,
         projectConfigurations

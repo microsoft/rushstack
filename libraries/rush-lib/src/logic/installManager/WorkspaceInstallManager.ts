@@ -53,14 +53,14 @@ import {
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import {
   type ConfigDependencyState,
+  getConfigDependencyFolder,
   getConfigDependencyPatches,
   getConfigDependencyStateAsync,
   isConfigDependencyMissingAsync,
-  isInConfigDependency,
   isMissingConfigImport,
-  readWorkspaceSettingsAsync
+  readWorkspaceSettingsAsync,
+  validateEffectiveLockfileSettingsAsync
 } from './PnpmConfigurationChecks';
-import { validateEffectiveLockfileSettingsAsync } from './PnpmEffectiveLockfileSettings';
 import {
   checkTransformedProjectsAsync,
   type ITransformedProjectsCheck
@@ -186,13 +186,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #configDependencyHooks: boolean = false;
   #linkCheck: PnpmPendingLinkCheck | undefined;
   #loadsUserPnpmfilesAsync: (() => Promise<boolean>) | undefined;
-  #configDependencyShrinkwrap: PnpmShrinkwrapFile | undefined;
-  #configDependencyFlag: Partial<ILastInstallFlagJson> | undefined;
   #checkProjectsAfterInstallAsync:
     | ((environment: NodeJS.ProcessEnv) => Promise<ITransformedProjectsCheck>)
     | undefined;
   #needsConfigDependencyInstall: boolean = false;
-  #mayAddConfigDependencyDocument: boolean = false;
   #pendingPatchRefresh: FlagFile | undefined;
   // The subspaces in which an interrupted command may have changed the installation without changing any file
   // that a skip checks.
@@ -352,11 +349,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
     }
     const initialWarnings: Set<string> = new Set(getWarningLines(installSettingsWarnings));
-    const { linkExclusion, unverifiedHooks } = await getPnpmLinkSettingsAsync(
+    // Only the uncertainty about hooks matters here. The transformed projects check resolves the link exclusion.
+    const { unverifiedHooks } = await getPnpmLinkSettingsAsync(
       this.rushConfiguration,
       subspace,
       npmrcText ?? '',
-      this._terminal,
+      undefined,
       installSettings
     );
     const { overrides: patchOverrides, unknown: unknownPatches } = await getExternalPnpmPatchSettingsAsync(
@@ -367,7 +365,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     this.pnpmPatchSettings = { overrides: patchOverrides, unknown: unknownPatches || unverifiedHooks };
     const folder: string = subspace.getSubspaceTempFolderPath();
     // Read the flag that records the installed configuration graph before BaseInstallManager moves it.
-    this.#configDependencyFlag = await new LastInstallFlag(folder).tryLoadStateAsync();
+    const configDependencyFlag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
+      folder
+    ).tryLoadStateAsync();
     const patches: Record<string, string> | undefined =
       patchOverrides ?? getEffectivePatchedDependencies(pnpmOptions, pnpmMajor);
     const configPatches: Map<string, string> = getConfigDependencyPatches(
@@ -380,7 +380,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         ? await getConfigDependencyStateAsync(subspace, installSettings.configDependencies, shrinkwrapFile, {
             ...this.options,
             pnpmVersion,
-            installFlag: this.#configDependencyFlag
+            installFlag: configDependencyFlag
           })
         : 'current';
     const deferredFiles: Set<string> = new Set(
@@ -787,12 +787,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       await publishRegeneratedInputsAsync(subspace.getSubspaceTempFolderPath(), writeInputsAsync);
     }
 
-    if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
-      shrinkwrapWarnings.push('The excludeLinksFromLockfile setting does not match the current shrinkwrap.');
-      shrinkwrapIsUpToDate = false;
-    }
-    const excludeLinksFromLockfile: boolean =
-      shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
     const esmPnpmfile: string = `${tempFolder}/${ESM_PNPMFILE_FILENAME}`;
     if (pnpmMajor >= 11 && (await FileSystem.existsAsync(esmPnpmfile))) {
       // Rush never writes this file, and PNPM would load it instead of Rush's shim.
@@ -816,30 +810,34 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         ? globalPnpmfile
         : undefined;
     // A global readPackage hook can change only transitive edges. Save those changes on update too.
-    const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(userPnpmfile, pnpmfileInputDigests.files);
+    const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(
+      userPnpmfile,
+      pnpmfileInputDigests.files,
+      shrinkwrapFile?.hash
+    );
     if (refreshPnpmfile && (allowShrinkwrapUpdates || this.options.checkOnly)) {
       if (this.options.checkOnly) {
         shrinkwrapWarnings.push('The dependencies were not resolved with the current global pnpmfile.');
       }
       shrinkwrapIsUpToDate = false;
     }
+    this.pnpmInstallSettings = installSettings;
     const configDependencyGraphChange: 'modified' | 'retargeted' | undefined =
       installSettings.configDependenciesKnown
-        ? shrinkwrapFile?.getConfigDependencyGraphChange(installSettings.configDependencies)
+        ? shrinkwrapFile?.getConfigDependencyGraphChange(installSettings.configDependencies, pnpmVersion)
         : undefined;
     if (configDependencyGraphChange) {
-      // PNPM 11 resolves the new graph, but Rush would otherwise not save the lockfile.
       shrinkwrapWarnings.push('The configDependencies setting does not match the current shrinkwrap.');
       shrinkwrapIsUpToDate = false;
+      if (!allowShrinkwrapUpdates) {
+        // An install cannot repair this graph. Report the required update before loading stale hooks.
+        return {
+          shrinkwrapIsUpToDate,
+          shrinkwrapWarnings,
+          recommendFullUpdate: recommendFullUpdate || configDependencyGraphChange === 'retargeted'
+        };
+      }
     }
-    // PNPM 11 can keep a lockfile without the configuration document, but it adds the document when
-    // it installs new configuration dependencies. Only the installation shows whether it did.
-    this.#mayAddConfigDependencyDocument =
-      !!allowShrinkwrapUpdates &&
-      pnpmMajor === 11 &&
-      !!shrinkwrapFile &&
-      !shrinkwrapFile.environmentIntegrity &&
-      !!installSettings.configDependencies;
     // A "beforeInstall" plugin hook can change the pnpmfiles after Rush checks the dependencies that they add.
     this.#checkValidatedPnpmfilesAsync = () =>
       checkPnpmfileInputsAsync(
@@ -860,7 +858,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const hasLinkOverrides: boolean = configuredOverrideEntries.some(([, value]) =>
       value.startsWith('link:')
     );
-    const checkExcludedLinks: boolean = pnpmMajor >= 12 && excludeLinksFromLockfile;
     // Rush's own global pnpmfile only loads the subspace pnpmfile and links projects in other subspaces.
     const loadsPnpmfilesAsync = async (userOnly: boolean = false): Promise<boolean> =>
       !ignorePnpmfile &&
@@ -871,17 +868,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     this.#loadsUserPnpmfilesAsync = () => loadsPnpmfilesAsync(true);
     const loadsPnpmfiles: boolean = await loadsPnpmfilesAsync();
     // PNPM installs the configuration dependencies before it loads a global pnpmfile inside one of them.
-    const pendingGlobalPnpmfile: string | undefined =
+    const pendingGlobalHookFolder: string | undefined =
       !ignorePnpmfile &&
       globalPnpmfile &&
       installSettings.configDependencies &&
-      !(await FileSystem.existsAsync(globalPnpmfile)) &&
-      isInConfigDependency(subspace, installSettings.configDependencies, globalPnpmfile)
-        ? globalPnpmfile
+      !(await FileSystem.existsAsync(globalPnpmfile))
+        ? getConfigDependencyFolder(subspace, installSettings.configDependencies, globalPnpmfile)
         : undefined;
     // A local or global pnpmfile can load its hooks from a configuration dependency.
     const configDependencies: Record<string, unknown> | undefined =
-      loadsPnpmfiles || pendingGlobalPnpmfile ? installSettings.configDependencies : undefined;
+      loadsPnpmfiles || pendingGlobalHookFolder ? installSettings.configDependencies : undefined;
     // Apply the pnpmfiles to each project, then check its links and compare it with the shrinkwrap.
     const checkProjectsAsync = (
       environment?: NodeJS.ProcessEnv,
@@ -899,10 +895,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           catalogs,
           overrides,
           hasLinkOverrides,
-          checkExcludedLinks,
           autoInstallPeers,
-          excludeLinksFromLockfile,
           shrinkwrapFile,
+          terminal: this._terminal,
+          npmrcText: npmrcText ?? '',
+          globalInspected:
+            !!userPnpmfile &&
+            (pnpmfileInputDigests.files.get(userPnpmfile) !== 'missing' || semver.lt(pnpmVersion, '10.13.0')),
           loadsPnpmfilesAsync
         },
         environment,
@@ -917,16 +916,21 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         ? await getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile, {
             ...this.options,
             pnpmVersion,
-            installFlag: this.#configDependencyFlag
+            installFlag: configDependencyFlag
           })
         : configPatchState;
-    this.#configDependencyShrinkwrap = shrinkwrapFile;
     let projects: ITransformedProjectsCheck | undefined;
-    // Rush can't know the hooks of a global pnpmfile until PNPM installs the package that contains it.
+    // On a fresh checkout, check the importers without bootstrapping the global hook. A missing
+    // hook in an installed package is different: the installation must be repaired first.
+    const canCheckBeforeBootstrap: boolean =
+      !!pendingGlobalHookFolder &&
+      this.options.checkOnly &&
+      !configDependencyFlag &&
+      !(await FileSystem.existsAsync(pendingGlobalHookFolder));
+    // Patches from a configuration dependency don't affect the hooks of the projects.
     if (
       !configDependencies ||
-      configDependencyState === 'current' ||
-      (configDependencyState === 'missing' && !pendingGlobalPnpmfile)
+      ((!pendingGlobalHookFolder || canCheckBeforeBootstrap) && configDependencyState !== 'outdated')
     ) {
       try {
         projects = await checkProjectsAsync();
@@ -985,12 +989,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (configDependencyGraphChange === 'retargeted') {
       // PNPM checks a pinned integrity against the resolution that the lockfile records.
       recommendFullUpdate = true;
-      if (allowShrinkwrapUpdates) {
-        shrinkwrapWarnings.push(
-          'A configDependencies entry pins an integrity that the shrinkwrap does not record. ' +
-            'If PNPM rejects it, run "rush update --full".'
-        );
-      }
+      shrinkwrapWarnings.push(
+        'A configDependencies entry pins an integrity that the shrinkwrap does not record. ' +
+          'If PNPM rejects it, run "rush update --full".'
+      );
     }
 
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
@@ -1048,16 +1050,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     this.#validatedInstallAsync = undefined;
     let validation: IInstallValidation | undefined;
     let recheckLockfileSettings: boolean = false;
-    const validateEffectiveSettingsAsync = (): Promise<NodeJS.ProcessEnv> =>
-      validateEffectiveLockfileSettingsAsync({
-        rushConfiguration: this.rushConfiguration,
-        subspace,
-        installOptions: this.options,
-        loadsPnpmfiles: !installSettings.ignorePnpmfile,
-        deferredConfigDependencies: configDependencies,
-        configDependencyShrinkwrap: this.#configDependencyShrinkwrap,
-        configDependencyFlag: this.#configDependencyFlag
-      });
+    const validateEffectiveSettingsAsync = (installFlag = configDependencyFlag): Promise<NodeJS.ProcessEnv> =>
+      validateEffectiveLockfileSettingsAsync(
+        this.rushConfiguration,
+        this.options,
+        shrinkwrapFile,
+        installFlag,
+        !installSettings.ignorePnpmfile,
+        configDependencies
+      );
     if (
       allowShrinkwrapUpdates &&
       pnpmMajor >= 9 &&
@@ -1097,9 +1098,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       validation.validateSettingsAsync = async (restoredFlag) => {
         await this.#checkPnpmfilesAfterHookAsync();
         // Unless the hook restored an install flag, the previous one describes the installation.
-        this.#configDependencyFlag = restoredFlag ?? this.#configDependencyFlag;
         const environment: NodeJS.ProcessEnv = recheckLockfileSettings
-          ? await validateEffectiveSettingsAsync()
+          ? await validateEffectiveSettingsAsync(restoredFlag)
           : await this.#getInstallEnvironmentAsync(subspace);
         if (checkExternalStore) {
           const workingDirectory: string = subspace.getSubspaceTempFolderPath();
@@ -1187,14 +1187,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (this.#projectsChangedDuringInstall) {
       shrinkwrapIsUpToDate = false;
     }
-    if (shrinkwrapIsUpToDate && this.#mayAddConfigDependencyDocument) {
-      const installed: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
-        subspace.getTempShrinkwrapFilename(),
-        { subspaceHasNoProjects: subspace.getProjects().length === 0 }
-      );
-      // "rush update" saves the configuration document if PNPM added it.
-      shrinkwrapIsUpToDate = !installed?.environmentIntegrity;
-    }
     return await super.saveShrinkwrapAfterInstallAsync(subspace, variant, shrinkwrapIsUpToDate);
   }
 
@@ -1203,13 +1195,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     subspace: Subspace,
     variant: string | undefined
   ): Promise<boolean> {
-    // A missing package under .pnpm-config need not change the node_modules timestamp. An earlier
-    // "rush install" can't save the configuration document that PNPM 11 added, so "rush update" must run.
-    if (
-      this.#needsConfigDependencyInstall ||
-      this.#mayAddConfigDependencyDocument ||
-      this.#linkCheck?.previous?.retry
-    ) {
+    // A missing package under .pnpm-config need not change the node_modules timestamp.
+    if (this.#needsConfigDependencyInstall || this.#linkCheck?.previous?.retry) {
       return false;
     }
     if (

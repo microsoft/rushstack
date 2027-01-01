@@ -18,6 +18,7 @@ import {
   createFixtureRepoAsync,
   createInstallManager,
   createVariantSwitchAsync,
+  getConfigDependencyDocument,
   getShrinkwrapText,
   installedInjectedLockfile,
   setupWorkspaceTestAsync,
@@ -692,7 +693,8 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     const hash = pnpmVersion.startsWith('9.') ? '46lhja5dudj25ymuv7xmv4h4by' : patchHash;
     const record = legacy ? `{ hash: ${hash}, path: ${file} }` : hash;
     const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
-      `${getShrinkwrapText('catalog:')}\npatchedDependencies:\n  foo@1.0.0: ${record}\n`,
+      (source === 'link-only include' ? getConfigDependencyDocument('cfg') : '') +
+        `${getShrinkwrapText('catalog:')}\npatchedDependencies:\n  foo@1.0.0: ${record}\n`,
       { subspaceHasNoProjects: false }
     );
     for (const [contents, checkOnly, allowShrinkwrapUpdates] of [
@@ -755,7 +757,9 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
       subspace.getPnpmOptions()!.updateGlobalPatchedDependencies({ 'foo@1.0.0': file });
       await subspace.getRepoState().refreshStateAsync(config, subspace);
       const committed = subspace.getCommittedShrinkwrapFilePath();
-      const lockfile = `${getShrinkwrapText('catalog:')}\npatchedDependencies:\n  foo@1.0.0: ${patchHash}\n`;
+      const lockfile =
+        getConfigDependencyDocument('@scope/cfg') +
+        `${getShrinkwrapText('catalog:')}\npatchedDependencies:\n  foo@1.0.0: ${patchHash}\n`;
       await FileSystem.writeFileAsync(committed, lockfile);
       jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
       const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {

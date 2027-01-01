@@ -1105,13 +1105,12 @@ describe('WorkspaceInstallManager install state', () => {
       locked: '{}',
       stale: true
     },
-    // A lockfile without the configuration document isn't compared.
     {
       pnpmVersion: '11.29.0',
       change: 'no document',
       requested: { cfg: '1.0.0' },
       locked: undefined,
-      stale: false
+      stale: true
     },
     {
       pnpmVersion: '12.24.0',
@@ -1261,17 +1260,23 @@ describe('WorkspaceInstallManager install state', () => {
   );
 
   it.each([
-    { command: 'update', added: true, saved: true },
-    { command: 'update', added: false, saved: false },
-    { command: 'install', added: true, saved: false }
+    { command: 'update', added: true, saved: true, included: false },
+    { command: 'update', added: false, saved: false, included: false },
+    { command: 'install', added: true, saved: false, included: false },
+    { command: 'update', added: true, saved: true, included: true },
+    { command: 'update', added: false, saved: false, included: true }
   ])(
-    'saves the configuration document PNPM 11 adds to a lockfile without one ($command, added: $added)',
-    async ({ command, added, saved }) => {
+    'requires a configuration document before accepting the lockfile ($command, added: $added, included: $included)',
+    async ({ command, added, saved, included }) => {
+      const settings = { configDependencies: { cfg: '1.0.0' } };
       const config: RushConfiguration = await prepareFixtureRepoAsync({
-        pnpmVersion: '11.29.0',
-        workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
+        pnpmVersion: included ? '12.24.0' : '11.29.0',
+        workspaceSettings: included ? { include: { './shared.yaml': ['configDependencies'] } } : settings
       });
       const subspace: Subspace = config.defaultSubspace;
+      if (included) {
+        await JsonFile.saveAsync(settings, `${subspace.getSubspaceTempFolderPath()}/shared.yaml`);
+      }
       const { packageJsonEditor } = config.getProjectByName('a')!;
       packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
       await packageJsonEditor.saveIfModifiedAsync();
@@ -1287,17 +1292,28 @@ describe('WorkspaceInstallManager install state', () => {
         }
       });
 
-      await createInstallManager(config, subspace, undefined, {
+      const result = createInstallManager(config, subspace, undefined, {
         allowShrinkwrapUpdates: command === 'update'
       }).doInstallAsync();
-      expect(install).toHaveBeenCalledTimes(1);
+      if (command === 'install') {
+        await expect(result).rejects.toThrow(AlreadyReportedError);
+        expect(install).not.toHaveBeenCalled();
+      } else {
+        if (added) {
+          await result;
+        } else {
+          await expect(result).rejects.toThrow('outdated configDependencies');
+        }
+        expect(install).toHaveBeenCalledTimes(1);
+      }
       expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(
         saved ? installed : committed
       );
+      expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(saved);
     }
   );
 
-  it('saves the configuration document after a warm install, then skips the next update', async () => {
+  it('saves the configuration document after an update, then skips unchanged installs and updates', async () => {
     const config: RushConfiguration = await prepareFixtureRepoAsync({
       pnpmVersion: '11.29.0',
       workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
@@ -1325,18 +1341,17 @@ describe('WorkspaceInstallManager install state', () => {
     const readCommittedAsync = (): Promise<string> =>
       FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath());
 
-    await runAsync(false);
-    await runAsync(false);
-    expect(install).toHaveBeenCalledTimes(1);
+    await expect(runAsync(false)).rejects.toThrow(AlreadyReportedError);
+    expect(install).not.toHaveBeenCalled();
     expect(await readCommittedAsync()).toBe(committed);
 
-    // The warm installation is current, but only PNPM can add the document to the lockfile again.
     await runAsync(true);
-    expect(install).toHaveBeenCalledTimes(2);
+    expect(install).toHaveBeenCalledTimes(1);
     expect(await readCommittedAsync()).toBe(installed);
 
+    await runAsync(false);
     await runAsync(true);
-    expect(install).toHaveBeenCalledTimes(2);
+    expect(install).toHaveBeenCalledTimes(1);
     expect(await readCommittedAsync()).toBe(installed);
   });
 });

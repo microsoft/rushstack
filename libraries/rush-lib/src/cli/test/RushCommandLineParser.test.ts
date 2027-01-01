@@ -36,6 +36,8 @@ import type { CommandLineAction } from '@rushstack/ts-command-line';
 import { PhasedCommandEngine } from '../../api/PhasedCommandEngine';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { Autoinstaller } from '../../logic/Autoinstaller';
+import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
+import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
 import { ProjectChangeAnalyzer } from '../../logic/ProjectChangeAnalyzer';
 import type { IOperationGraphRequestResult } from '../../logic/operations/IOperationGraph';
 import { OperationStatus } from '../../logic/operations/OperationStatus';
@@ -208,12 +210,19 @@ describe('RushCommandLineParser', () => {
       });
 
       it.each([
-        ['--only a', 'tools'],
-        ['--to b', 'tools'],
-        ['--only b --include-phase-deps', 'tools'],
-        ['--only a', 'default'],
-        ['--only b --include-phase-deps', 'default']
-      ])('requires reinstall for %s in %s when the project is not installed', async (selection, subspace) => {
+        ['--only a', 'tools', false],
+        ['--only a', 'tools', true],
+        ['--to b', 'tools', false],
+        ['--only b --include-phase-deps', 'tools', false],
+        ['--only b --include-phase-deps', 'tools', true],
+        ['--only a', 'default', false],
+        ['--only b --include-phase-deps', 'default', false]
+      ])('requires reinstall for %s in %s (missing rig: %s)', async (selection, subspace, missingRig) => {
+        if (missingRig) {
+          JsonFile.save({ rigPackageName: 'fixture-rig' }, `${repoPath}/a/config/rig.json`, {
+            ensureFolderExists: true
+          });
+        }
         if (subspace === 'default') {
           const rushJson: { projects: { subspaceName?: string }[] } = JsonFile.load(`${repoPath}/rush.json`);
           delete rushJson.projects[0].subspaceName;
@@ -239,6 +248,92 @@ describe('RushCommandLineParser', () => {
           errorSpy.mockRestore();
         }
       });
+
+      it.each([
+        { selection: '--only a', alwaysInstall: false, subspaces: ['tools'] },
+        { selection: '--only a', alwaysInstall: true, subspaces: ['tools'] },
+        { selection: '--to-version-policy sdk', alwaysInstall: false, subspaces: ['tools'] },
+        { selection: '--only b', alwaysInstall: false, subspaces: ['default'] },
+        {
+          selection: '--only b --include-phase-deps',
+          alwaysInstall: true,
+          subspaces: ['default'],
+          upstream: false
+        },
+        { selection: '--only b --include-phase-deps', alwaysInstall: false, subspaces: ['default', 'tools'] }
+      ])(
+        'installs the selected subspaces for $selection (alwaysInstall: $alwaysInstall)',
+        async ({ selection, alwaysInstall, subspaces, upstream = true }) => {
+          const phase = '_phase:compile';
+          if (selection === '--to-version-policy sdk') {
+            const rushJson = JsonFile.load(`${repoPath}/rush.json`);
+            rushJson.projects[0].versionPolicyName = 'sdk';
+            JsonFile.save(rushJson, `${repoPath}/rush.json`);
+            JsonFile.save(
+              [{ definitionName: 'individualVersion', policyName: 'sdk' }],
+              `${repoPath}/common/config/rush/version-policies.json`
+            );
+          }
+          JsonFile.save(
+            {
+              phases: [{ name: phase, dependencies: { upstream: upstream ? [phase] : [] } }],
+              commands: [
+                {
+                  name: 'build',
+                  commandKind: 'phased',
+                  summary: 'Compile',
+                  phases: [phase],
+                  installOptions: { alwaysInstall }
+                }
+              ]
+            },
+            `${repoPath}/common/config/rush/command-line.json`
+          );
+          for (const project of ['a', 'b']) {
+            const filename = `${repoPath}/${project}/package.json`;
+            const manifest = JsonFile.load(filename);
+            manifest.scripts[phase] = manifest.scripts.build;
+            JsonFile.save(manifest, filename);
+          }
+          const { RushCommandLineParser } = await import('../RushCommandLineParser');
+          const parser = new RushCommandLineParser({ cwd: repoPath });
+          const spawnMock = setSpawnMock();
+          const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+          const installs = jest
+            .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
+            .mockImplementation(async (...args) => {
+              const manager = new WorkspaceInstallManager(...args);
+              const { subspace } = args[3];
+              manager.doInstallAsync = async () => {
+                const folder = subspace.getSubspaceTempFolderPath();
+                JsonFile.save({}, `${folder}/last-link.flag`, { ensureFolderExists: true });
+                JsonFile.save({ variant: null }, `${folder}/last-install.flag`);
+              };
+              return manager;
+            });
+          try {
+            await parser.executeAsync([
+              'build',
+              ...(alwaysInstall ? [] : ['--install']),
+              ...selection.split(' ')
+            ]);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            const options = installs.mock.calls.map((call) => call[3]);
+            expect(options.map(({ subspace }) => subspace.subspaceName)).toEqual(subspaces);
+            expect(options.filter((o) => !o.skipVariantUpdate)).toEqual([options[options.length - 1]]);
+            if (selection === '--to-version-policy sdk') {
+              expect(parser.selectedAction?.getStringListParameter('--to').values).toEqual([
+                'version-policy:sdk'
+              ]);
+            }
+            expect(exitSpy).not.toHaveBeenCalled();
+            expect(spawnMock).toHaveBeenCalledTimes(subspaces.length);
+          } finally {
+            installs.mockRestore();
+            exitSpy.mockRestore();
+          }
+        }
+      );
 
       it('does not require a subspace used only by a disabled dependency', async () => {
         const { RushCommandLineParser } = await import('../RushCommandLineParser');

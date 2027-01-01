@@ -35,6 +35,7 @@ describe(doBasicInstallAsync.name, () => {
     const subspace: Subspace = {
       subspaceName: 'default',
       getPnpmOptions: () => undefined,
+      getProjects: () => [],
       // Like a subspace, keep the file of the first variant that is requested.
       getCommonVersions: (variant?: string) =>
         (commonVersions ??= CommonVersionsConfiguration.loadFromFile(
@@ -97,7 +98,7 @@ describe(doBasicInstallAsync.name, () => {
         isUnlocked,
         terminal: new Terminal(provider),
         variant: undefined,
-        subspace
+        subspaces: new Set([subspace])
       });
 
     const held: LockFile = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
@@ -178,7 +179,7 @@ describe(doBasicInstallAsync.name, () => {
         terminal: new Terminal(new StringBufferTerminalProvider()),
         variant,
         usesInstalledVariant,
-        subspace: loaded.subspaces[0]
+        subspaces: new Set([loaded.subspaces[0]])
       });
     await expect(install(true, undefined)).rejects.toThrow('installed a different variant');
     expect(doInstallAsync).not.toHaveBeenCalled();
@@ -207,7 +208,7 @@ describe(doBasicInstallAsync.name, () => {
         isUnlocked: true,
         terminal: new Terminal(new StringBufferTerminalProvider()),
         variant,
-        subspace: loaded.subspaces[0]
+        subspaces: new Set([loaded.subspaces[0]])
       });
     };
     const changed: string = 'The Rush configuration changed after this command started';
@@ -331,7 +332,7 @@ describe(doBasicInstallAsync.name, () => {
       isUnlocked,
       terminal: new Terminal(new StringBufferTerminalProvider()),
       variant: undefined,
-      subspace: configuration.subspaces[0]
+      subspaces: new Set([configuration.subspaces[0]])
     });
     expect(doInstallAsync).toHaveBeenCalledTimes(1);
     expect(process.env._RUSH_PNPM_LOCK_OWNER).toBe(original);
@@ -359,7 +360,7 @@ describe(doBasicInstallAsync.name, () => {
           isUnlocked: true,
           terminal: new Terminal(new StringBufferTerminalProvider()),
           variant: undefined,
-          subspace: { subspaceName: 'default' } as Subspace
+          subspaces: new Set([{ subspaceName: 'default' } as Subspace])
         })
       ).rejects.toThrow('while the Rush command that started it is running');
       expect(getInstallManagerAsync).not.toHaveBeenCalled();

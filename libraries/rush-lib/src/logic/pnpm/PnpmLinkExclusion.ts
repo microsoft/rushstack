@@ -161,7 +161,7 @@ export async function getExternalPnpmPatchSettingsAsync(
  * setting, for example because an updateConfig hook or a config dependency may change it.
  * PNPM itself then verifies the recorded setting during installation.
  * Standalone importer checks have no prepared .npmrc and can fall back to the recorded setting.
- * @param beforeHooks - Capture the input to configuration hooks, even if their output is unknown.
+ * @param options - Whether the worker ruled out a global updateConfig hook, or to capture inputs before hooks.
  */
 export async function getPnpmLinkSettingsAsync(
   rushConfiguration: RushConfiguration,
@@ -169,7 +169,7 @@ export async function getPnpmLinkSettingsAsync(
   npmrcText?: string,
   terminal?: ITerminal,
   installSettings?: IPnpmInstallSettings,
-  beforeHooks: boolean = false
+  options: { beforeHooks?: boolean; globalInspected?: boolean } = {}
 ): Promise<{ linkExclusion: PnpmLinkExclusion | undefined; unverifiedHooks: boolean }> {
   const version: string = rushConfiguration.packageManagerToolVersion;
   const major: number = semver.major(version);
@@ -236,9 +236,7 @@ export async function getPnpmLinkSettingsAsync(
   const hookSettings: Settings = installSettings?.configDependencies
     ? { ...workspace, configDependencies: installSettings.configDependencies }
     : workspace;
-  const hasHooks = (skipGlobal: boolean): boolean =>
-    included.hooks === 'other' ||
-    (!skipGlobal && included.hooks === 'global') ||
+  const checkConfigHooks = (globalInspected: boolean): boolean =>
     hasConfigHooks(
       rushConfiguration,
       hookSettings,
@@ -247,17 +245,28 @@ export async function getPnpmLinkSettingsAsync(
       workingDirectory,
       env,
       workingDirectory,
-      skipGlobal,
+      globalInspected,
       includedConfigDependencies
     );
+  const hasHooks = (globalInspected: boolean): boolean =>
+    included.hooks === 'other' ||
+    (!globalInspected && included.hooks === 'global') ||
+    checkConfigHooks(globalInspected);
   const hooks: boolean = semver.gte(version, '10.8.0') && hasHooks(false);
   const checkedGlobal: string | undefined = installSettings?.globalPnpmfile;
   const unverifiedHooks: boolean =
     hooks &&
     !installSettings?.ignorePnpmfile &&
     (!checkedGlobal || !(await FileSystem.existsAsync(checkedGlobal)) || hasHooks(true));
-  if ((hooks && !beforeHooks) || (included.unknown && override === undefined)) {
+  // Read everything first, so that invalid configuration is still reported.
+  if (included.unknown && override === undefined) {
     return { linkExclusion: undefined, unverifiedHooks };
+  }
+  if (!options.beforeHooks && semver.gte(version, '10.8.0')) {
+    // The prepared install has already ruled out included project hooks replacing Rush's shim.
+    if (options.globalInspected ? checkConfigHooks(true) : hooks) {
+      return { linkExclusion: undefined, unverifiedHooks };
+    }
   }
   if (value == null || typeof value === 'boolean' || typeof value === 'string' || typeof value === 'number') {
     return { linkExclusion: value, unverifiedHooks };
@@ -574,9 +583,8 @@ export function getRealFolder(folder: string): string {
   }
 }
 
-export function isPnpmfileSetting(key: string, skipGlobal: boolean = false): boolean {
-  const normalized: string = key.replace(/[-_]/g, '').toLowerCase();
-  return skipGlobal ? normalized === 'pnpmfile' : pnpmfileSettings.has(normalized);
+export function isPnpmfileSetting(key: string): boolean {
+  return pnpmfileSettings.has(key.replace(/[-_]/g, '').toLowerCase());
 }
 
 /** Only Rush's generated shims are known not to have an updateConfig hook (PNPM 10.8+). */
@@ -614,17 +622,17 @@ export function hasConfigHooks(
   cwd: string,
   env: NodeJS.ProcessEnv,
   commandCwd: string = cwd,
-  skipGlobal: boolean = false,
+  globalInspected: boolean = false,
   includedConfigDependencies?: unknown
 ): boolean {
   const version: string = rushConfiguration.packageManagerToolVersion;
   // Rust PNPM resolves relative environment and global pnpmfile paths from the command directory.
   const externalBase: string = semver.major(version) >= 12 ? commandCwd : cwd;
+  const isHook = (key: string): boolean =>
+    isPnpmfileSetting(key) && !(globalInspected && /^global/i.test(key));
   const hasUserPnpmfile = (settings: Settings, base: string, expandKeys: boolean = false): boolean =>
     Object.keys(settings).some(
-      (key) =>
-        isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key, skipGlobal) &&
-        isUserPnpmfile(settings[key], cwd, base)
+      (key) => isHook(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key], cwd, base)
     );
 
   const configDependencies: Settings | undefined = getConfigDependencies(
@@ -641,7 +649,7 @@ export function hasConfigHooks(
     Object.keys(env).some(
       (name) =>
         /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) &&
-        !(skipGlobal && /_global_/i.test(name)) &&
+        !(globalInspected && /_global_/i.test(name)) &&
         isUserPnpmfile(env[name], cwd, externalBase)
     ) ||
     (semver.gte(version, '10.13.0') &&

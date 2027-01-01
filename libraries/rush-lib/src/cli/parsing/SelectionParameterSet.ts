@@ -270,12 +270,17 @@ export class SelectionParameterSet {
           new GitChangedProjectSelectorParser(this.#rushConfiguration, { ...gitOptions })
         )
       : this.#selectorParserByScope;
-    // Hack out the old version-policy parameters
-    for (const value of this.#fromVersionPolicy.values) {
-      (this.#fromProject.values as string[]).push(`version-policy:${value}`);
-    }
-    for (const value of this.#toVersionPolicy.values) {
-      (this.#toProject.values as string[]).push(`version-policy:${value}`);
+    // An automatic install and the subsequent build evaluate the same parameters.
+    for (const [policies, projects] of [
+      [this.#fromVersionPolicy, this.#fromProject],
+      [this.#toVersionPolicy, this.#toProject]
+    ]) {
+      for (const value of policies.values) {
+        const selector: string = `version-policy:${value}`;
+        if (!projects.values.includes(selector)) {
+          (projects.values as string[]).push(selector);
+        }
+      }
     }
 
     const selectors: CommandLineStringListParameter[] = [

@@ -28,7 +28,7 @@ export interface IRunInstallOptions {
   variant: string | undefined;
   /** The variant is the one that was installed when the command started, rather than one that it requested. */
   usesInstalledVariant?: boolean;
-  subspace: Subspace;
+  subspaces: ReadonlySet<Subspace>;
 }
 
 export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<void> {
@@ -101,7 +101,7 @@ async function _doBasicInstallAsync(options: IRunInstallOptions): Promise<void> 
     terminal,
     beforeInstallAsync,
     afterInstallAsync,
-    subspace
+    subspaces
   } = options;
 
   if (options.isUnlocked) {
@@ -109,15 +109,17 @@ async function _doBasicInstallAsync(options: IRunInstallOptions): Promise<void> 
     const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       rushConfiguration.rushJsonFile
     );
-    // A subspace loads common-versions.json only once, possibly for another variant, so compare the
-    // settings that the install will use with what that file has now.
-    const commonVersions: CommonVersionsConfiguration = subspace.getCommonVersions(variant);
-    if (
-      _getInstallInputs(current) !== _getInstallInputs(rushConfiguration) ||
-      _getCommonVersionsInputs(
-        await CommonVersionsConfiguration.loadFromFileAsync(commonVersions.filePath, current)
-      ) !== _getCommonVersionsInputs(commonVersions)
-    ) {
+    let changed: boolean = _getInstallInputs(current) !== _getInstallInputs(rushConfiguration);
+    for (const subspace of subspaces) {
+      // A subspace loads common-versions.json only once, possibly for another variant, so compare the
+      // settings that the install will use with what that file has now.
+      const commonVersions: CommonVersionsConfiguration = subspace.getCommonVersions(variant);
+      changed ||=
+        _getCommonVersionsInputs(
+          await CommonVersionsConfiguration.loadFromFileAsync(commonVersions.filePath, current)
+        ) !== _getCommonVersionsInputs(commonVersions);
+    }
+    if (changed) {
       throw new Error(
         'The Rush configuration changed after this command started, for example because "rush-pnpm"' +
           ' saved new settings. Run the command again.'
@@ -131,43 +133,45 @@ async function _doBasicInstallAsync(options: IRunInstallOptions): Promise<void> 
     }
   }
 
-  VersionMismatchFinder.ensureConsistentVersions(rushConfiguration, terminal, {
-    variant,
-    subspace
-  });
+  for (const subspace of subspaces) {
+    VersionMismatchFinder.ensureConsistentVersions(rushConfiguration, terminal, { variant, subspace });
+  }
   SetupChecks.validate(rushConfiguration);
 
   const purgeManager: typeof PurgeManager.prototype = new PurgeManager(rushConfiguration, rushGlobalFolder);
 
-  const installManager: BaseInstallManager = await InstallManagerFactory.getInstallManagerAsync(
-    rushConfiguration,
-    rushGlobalFolder,
-    purgeManager,
-    {
-      debug: isDebug,
-      rushPnpmContext: options.isUnlocked ? 'unlocked' : undefined,
-      allowShrinkwrapUpdates: false,
-      checkOnly: false,
-      bypassPolicy: false,
-      noLink: false,
-      fullUpgrade: false,
-      recheckShrinkwrap: false,
-      offline: false,
-      collectLogFile: false,
-      pnpmFilterArgumentValues: [],
-      selectedProjects: new Set(rushConfiguration.projects),
-      maxInstallAttempts: 1,
-      networkConcurrency: undefined,
-      subspace,
-      terminal,
-      variant,
-      afterInstallAsync,
-      beforeInstallAsync
-    }
-  );
-
   try {
-    await installManager.doInstallAsync();
+    let remainingSubspaces: number = subspaces.size;
+    for (const subspace of subspaces) {
+      const installManager: BaseInstallManager = await InstallManagerFactory.getInstallManagerAsync(
+        rushConfiguration,
+        rushGlobalFolder,
+        purgeManager,
+        {
+          debug: isDebug,
+          rushPnpmContext: options.isUnlocked ? 'unlocked' : undefined,
+          allowShrinkwrapUpdates: false,
+          checkOnly: false,
+          bypassPolicy: false,
+          noLink: false,
+          fullUpgrade: false,
+          recheckShrinkwrap: false,
+          offline: false,
+          collectLogFile: false,
+          pnpmFilterArgumentValues: [],
+          selectedProjects: new Set(subspace.getProjects()),
+          maxInstallAttempts: 1,
+          networkConcurrency: undefined,
+          subspace,
+          terminal,
+          variant,
+          skipVariantUpdate: --remainingSubspaces > 0,
+          afterInstallAsync,
+          beforeInstallAsync
+        }
+      );
+      await installManager.doInstallAsync();
+    }
   } finally {
     await purgeManager.startDeleteAllAsync();
   }

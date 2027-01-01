@@ -14,13 +14,18 @@ import {
   Objects,
   Path
 } from '@rushstack/node-core-library';
+import { ConsoleTerminalProvider } from '@rushstack/terminal';
 
 import type { ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { Utilities } from '../../utilities/Utilities';
 import { RushConstants } from '../RushConstants';
+import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
+import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
+import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import {
+  getPnpmConfigEnvironment,
   getRealFolder,
   isPnpmfileSetting,
   isPnpmPlugin,
@@ -126,12 +131,12 @@ export function isMissingConfigImport(
   return false;
 }
 
-/** Whether a path is in the folder where PNPM installs one of these configuration dependencies. */
-export function isInConfigDependency(
+/** Returns the installation folder of the configuration dependency containing the given path. */
+export function getConfigDependencyFolder(
   subspace: Subspace,
   configDependencies: Record<string, unknown>,
   target: string
-): boolean {
+): string | undefined {
   const tempFolder: string = subspace.getSubspaceTempFolderPath();
   const getFolder = (root: string, name: string): string =>
     path.join(root, RushConstants.nodeModulesFolderName, '.pnpm-config', name);
@@ -139,12 +144,17 @@ export function isInConfigDependency(
   const resolvedTarget: string = path.resolve(target);
   const realTarget: string = getRealFolder(resolvedTarget);
   // PNPM 12 links each configuration dependency to its global virtual store.
-  return Object.keys(configDependencies).some(
-    (name) =>
-      Path.isUnder(resolvedTarget, getFolder(tempFolder, name)) ||
+  for (const name of Object.keys(configDependencies)) {
+    const folder: string = getFolder(tempFolder, name);
+    if (
+      Path.isUnder(resolvedTarget, folder) ||
       Path.isUnder(realTarget, getFolder(realTempFolder, name)) ||
-      Path.isUnder(realTarget, getRealFolder(getFolder(tempFolder, name)))
-  );
+      Path.isUnder(realTarget, getRealFolder(folder))
+    ) {
+      return folder;
+    }
+  }
+  return undefined;
 }
 
 export async function readWorkspaceSettingsAsync(
@@ -170,7 +180,7 @@ export async function readWorkspaceSettingsAsync(
  * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
  * installation will use. The effective configuration is not printed, since it can contain credentials.
  */
-export async function checkPnpmLockfileSettingsAsync(
+async function checkPnpmLockfileSettingsAsync(
   rushConfiguration: RushConfiguration,
   workingDirectory: string,
   environment: NodeJS.ProcessEnv,
@@ -358,7 +368,10 @@ export async function getConfigDependencyStateAsync(
   { pnpmVersion, allowShrinkwrapUpdates, fullUpgrade, installFlag }: IConfigDependencyStateOptions
 ): Promise<ConfigDependencyState> {
   // A changed specifier (including a dist-tag) can replace an otherwise matching installed resolution.
-  if (allowShrinkwrapUpdates && shrinkwrapFile?.getConfigDependencyGraphChange(configDependencies)) {
+  if (
+    allowShrinkwrapUpdates &&
+    shrinkwrapFile?.hasOutdatedConfigDependencies(configDependencies, pnpmVersion)
+  ) {
     return 'outdated';
   }
   const folder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm-config`;
@@ -413,4 +426,99 @@ export async function getConfigDependencyStateAsync(
     return 'outdated';
   }
   return missing ? 'missing' : 'current';
+}
+
+/**
+ * A hook can depend on any variable, so Rush runs it with the environment of the PNPM child process,
+ * including the settings that Rush adds for the installation.
+ */
+export function getHookEnvironment(
+  rushConfiguration: RushConfiguration,
+  packageManagerEnv: NodeJS.ProcessEnv
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = getPnpmConfigEnvironment(
+    { ...packageManagerEnv },
+    InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
+  );
+  if (ConsoleTerminalProvider.supportsColor) {
+    env.FORCE_COLOR = '1';
+  }
+  return env;
+}
+
+/**
+ * This check must not change the installation: if it fails before a beforeInstall hook runs, Rush keeps the
+ * previous installation flag.
+ * @param loadsPnpmfiles - Whether PNPM loads pnpmfiles, so that Rush may load them to inspect their hooks
+ * @param deferredConfigDependencies - If specified, a global pnpmfile that imports one of these configuration
+ * dependencies before PNPM installs it is checked after the installation instead. While PNPM is about to
+ * replace one of them, the global pnpmfile is only checked after the installation.
+ */
+export async function validateEffectiveLockfileSettingsAsync(
+  rushConfiguration: RushConfiguration,
+  options: IInstallManagerOptions,
+  shrinkwrapFile: PnpmShrinkwrapFile | undefined,
+  installFlag: Partial<ILastInstallFlagJson> | undefined,
+  loadsPnpmfiles: boolean,
+  deferredConfigDependencies?: Record<string, unknown>
+): Promise<NodeJS.ProcessEnv> {
+  const { subspace } = options;
+  const workingDirectory: string = subspace.getSubspaceTempFolderPath();
+  const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
+    `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
+  );
+  const environment: NodeJS.ProcessEnv = await getPnpmWorkspaceInstallEnvironmentAsync(
+    rushConfiguration,
+    subspace,
+    options,
+    workspaceSettings
+  );
+  const pnpmVersion: string = rushConfiguration.packageManagerToolVersion;
+  // Undefined if the pnpmfile has no "updateConfig" hook, or if Rush checks it after the installation.
+  const checkedPnpmfiles: Map<string, Promise<string | undefined>> = new Map();
+  const loadGlobalPnpmfileAsync = async (filename: string): Promise<string | undefined> => {
+    // Check the installed packages now, since a beforeInstall plugin can restore an older one.
+    if (
+      deferredConfigDependencies &&
+      (await getConfigDependencyStateAsync(subspace, deferredConfigDependencies, shrinkwrapFile, {
+        ...options,
+        pnpmVersion,
+        installFlag
+      })) === 'outdated'
+    ) {
+      // The pnpmfile could load a configuration package that PNPM is about to replace.
+      return undefined;
+    }
+    try {
+      return (await PnpmfileConfiguration.definesUpdateConfigHookAsync(filename, pnpmVersion, {
+        cwd: workingDirectory,
+        env: getHookEnvironment(rushConfiguration, environment)
+      }))
+        ? 'its pnpmfile defines one'
+        : undefined;
+    } catch (error) {
+      if (deferredConfigDependencies && isMissingConfigImport(error, subspace, deferredConfigDependencies)) {
+        // The check after the installation loads it before Rush accepts the installation.
+        return undefined;
+      }
+      return `Rush cannot load its pnpmfile: ${(error as Error).message}`;
+    }
+  };
+  const checkGlobalPnpmfileAsync = (filename: string): Promise<string | undefined> => {
+    let result: Promise<string | undefined> | undefined = checkedPnpmfiles.get(filename);
+    if (!result) {
+      result = loadGlobalPnpmfileAsync(filename);
+      checkedPnpmfiles.set(filename, result);
+    }
+    return result;
+  };
+  await checkPnpmLockfileSettingsAsync(
+    rushConfiguration,
+    workingDirectory,
+    environment,
+    workspaceSettings,
+    // Don't load a pnpmfile that PNPM ignores, since it may require a config dependency that isn't installed.
+    loadsPnpmfiles ? checkGlobalPnpmfileAsync : undefined
+  );
+  return environment;
 }

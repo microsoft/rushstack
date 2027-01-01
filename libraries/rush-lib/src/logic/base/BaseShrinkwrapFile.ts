@@ -8,6 +8,7 @@ import { Colorize, type ITerminal } from '@rushstack/terminal';
 import { RushConstants } from '../RushConstants';
 import { type DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
 import type { IShrinkwrapFilePolicyValidatorOptions } from '../policy/ShrinkwrapFilePolicy';
+import type { IPnpmInstallSettings } from '../pnpm/PnpmLinkExclusion';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import { PackageNameParsers } from '../../api/PackageNameParsers';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
@@ -34,6 +35,7 @@ export abstract class BaseShrinkwrapFile {
   /**
    * Determine whether `pnpm-lock.yaml` complies with the rules specified in `common/config/rush/pnpm-config.schema.json`.
    *
+   * @param pnpmInstallSettings - The effective install settings that Rush checked before the installation.
    * @param patchSettings - Patch sources resolved for this installation.
    * @virtual
    */
@@ -42,6 +44,7 @@ export abstract class BaseShrinkwrapFile {
     subspace: Subspace,
     terminal: ITerminal,
     variant?: string,
+    pnpmInstallSettings?: IPnpmInstallSettings,
     patchSettings?: IPnpmPatchSettings
   ): void {}
 

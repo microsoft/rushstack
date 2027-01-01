@@ -4,7 +4,7 @@
 import * as semver from 'semver';
 
 import { AlreadyReportedError } from '@rushstack/node-core-library';
-import { Colorize } from '@rushstack/terminal';
+import { Colorize, type ITerminal } from '@rushstack/terminal';
 
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import { type DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
@@ -22,6 +22,7 @@ import { tryResolvePnpmCatalogReference } from '../pnpm/PnpmCatalogReference';
 import type { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import {
   getPnpmConfigEnvironment,
+  getPnpmLinkSettingsAsync,
   getRealFolder,
   type IPnpmInstallSettings
 } from '../pnpm/PnpmLinkExclusion';
@@ -30,7 +31,7 @@ import { createPnpmProjectTransformerAsync, type TransformPnpmProject } from '..
 import { getPnpmLinkTarget, type PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifier';
 import { InstallHelpers } from './InstallHelpers';
-import { getPnpmHookEnvironment } from './PnpmEffectiveLockfileSettings';
+import { getHookEnvironment } from './PnpmConfigurationChecks';
 
 export interface ITransformedProjectsCheck {
   warnings: string[];
@@ -52,10 +53,12 @@ export interface ITransformedProjectsCheckContext {
   catalogs: PnpmCatalogs | undefined;
   overrides: PnpmOverrides;
   hasLinkOverrides: boolean;
-  checkExcludedLinks: boolean;
   autoInstallPeers: boolean;
-  excludeLinksFromLockfile: boolean;
   shrinkwrapFile: PnpmShrinkwrapFile | undefined;
+  terminal: ITerminal;
+  npmrcText: string;
+  /** Whether the transformer inspects the global pnpmfile's hooks, so that no other probe is needed. */
+  globalInspected: boolean;
   loadsPnpmfilesAsync: () => Promise<boolean>;
 }
 
@@ -78,10 +81,11 @@ export async function checkTransformedProjectsAsync(
     catalogs,
     overrides,
     hasLinkOverrides,
-    checkExcludedLinks,
     autoInstallPeers,
-    excludeLinksFromLockfile,
     shrinkwrapFile,
+    terminal,
+    npmrcText,
+    globalInspected,
     loadsPnpmfilesAsync
   } = context;
   const pnpmMajor: number = semver.major(pnpmVersion);
@@ -114,7 +118,7 @@ export async function checkTransformedProjectsAsync(
       cwd: tempFolder,
       // Only a hook needs the environment, which can't be computed if PNPM's build policy rejects it.
       env: (await loadsPnpmfilesAsync())
-        ? getPnpmHookEnvironment(
+        ? getHookEnvironment(
             rushConfiguration,
             environment ??
               (await getPnpmWorkspaceInstallEnvironmentAsync(rushConfiguration, subspace, {
@@ -131,6 +135,22 @@ export async function checkTransformedProjectsAsync(
           )
     }
   );
+  // The transformer already inspected the global hook with PNPM's environment. Never run
+  // another probe against a stale or not-yet-installed configuration package.
+  const { linkExclusion } = await getPnpmLinkSettingsAsync(
+    rushConfiguration,
+    subspace,
+    npmrcText,
+    terminal,
+    installSettings,
+    { globalInspected }
+  );
+  if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
+    result.warnings.push('The excludeLinksFromLockfile setting does not match the current shrinkwrap.');
+  }
+  const excludeLinksFromLockfile: boolean =
+    shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
+  const checkExcludedLinks: boolean = pnpmMajor >= 12 && excludeLinksFromLockfile;
   let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
   let invalidProjectLink: boolean = false;
   for (const rushProject of subspace.getProjects()) {
