@@ -80,6 +80,44 @@ describe(getPnpmCommandIndex.name, () => {
     }
   });
 
+  // PNPM 11.0.0-alpha.8 added -y. Before, PNPM reads a cluster with "y" as one unknown boolean option that also
+  // takes a following "true" or "false", so Rush can't tell which command follows.
+  it.each(['9.15.9', '10.34.10'])('refuses clusters with "y" before "pack" on PNPM %s', (version) => {
+    for (const command of [
+      'm -ys true pack',
+      'm -yq false pack',
+      'm -yd true pack',
+      'recursive -wys true pack',
+      'm -yrs true pack',
+      'm --ys true pack',
+      'm -yC x pack'
+    ]) {
+      expect(() => getPnpmCommandIndex(command.split(' '), version)).toThrow(
+        'Cannot determine how to check "pack"'
+      );
+    }
+    // A lone -y is also a boolean that reads "true", not a shorthand.
+    expect(getPnpmCommandIndex('m -y true pack'.split(' '), version)).toBe(3);
+  });
+
+  it.each(['11.0.0', '11.29.1'])('treats "y" as a shorthand before "pack" on PNPM %s', (version) => {
+    for (const command of ['m -yw true pack', 'm -yr false pack', 'm -yC x pack', 'm -y true pack']) {
+      const args: string[] = command.split(' ');
+      expect(getPnpmCommandIndex(args, version)).toBe(args.indexOf('pack'));
+    }
+    // A cluster that ends in -s, -d or -q takes a log level, so "true" or "false" is the command.
+    for (const command of [
+      'm -ys true pack',
+      'm -yq false pack',
+      'm -yd true pack',
+      'recursive -wys true pack',
+      'm -yrs true pack',
+      'm --ys true pack'
+    ]) {
+      expect(getPnpmCommandIndex(command.split(' '), version)).toBe(2);
+    }
+  });
+
   it('leaves "true" as the command after a flag on PNPM 12, which treats it as a script name', () => {
     for (const command of ['m -w true pack', 'm -r false pack', 'm -wr true pack']) {
       expect(getPnpmCommandIndex(command.split(' '), '12.30.1')).toBe(2);

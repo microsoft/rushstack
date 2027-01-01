@@ -68,9 +68,12 @@ export interface IPnpmWorkspaceOption {
   flags?: string;
 }
 
-// JS PNPM also clusters flags after multiple dashes. In Rust PNPM's pack CLI, -h, -r, -w and
-// -y take no value; -C and -F consume the rest of the cluster or the following argument.
-const JS_SHORT_FLAGS: RegExp = /^-+([sdLrqhH?vflpgSDPEOwiy]*)([CF]?)$/;
+// JS PNPM also clusters flags after multiple dashes. PNPM expands a cluster only if every letter is a
+// shorthand of that version; otherwise it reads the whole cluster as one unknown boolean option. "y" became
+// a shorthand in PNPM 11.0.0-alpha.8, and no other letter differs between 8.x and 11.x. In Rust PNPM's pack CLI,
+// -h, -r, -w and -y take no value; -C and -F consume the rest of the cluster or the following argument.
+const JS_SHORT_FLAGS: RegExp = /^-+([sdLrqhH?vflpgSDPEOwi]*)([CF]?)$/;
+const JS_SHORT_FLAGS_WITH_YES: RegExp = /^-+([sdLrqhH?vflpgSDPEOwiy]*)([CF]?)$/;
 const RUST_SHORT_FLAGS: RegExp = /^-([hrwy]*)(?:([CF])(.*))?$/;
 export const JS_EMPTY_STRING_OPTIONS: ReadonlySet<string> = new Set([
   '--reporter',
@@ -101,7 +104,9 @@ function getPnpmWorkspaceOption(arg: string, major: number): IPnpmWorkspaceOptio
     if (major <= 10 && name === 'config.prefix' && value !== undefined) return { name, value };
   }
   const cluster: RegExpExecArray | null =
-    major >= 12 ? RUST_SHORT_FLAGS.exec(arg) : JS_SHORT_FLAGS.exec(option);
+    major >= 12
+      ? RUST_SHORT_FLAGS.exec(arg)
+      : (major >= 11 ? JS_SHORT_FLAGS_WITH_YES : JS_SHORT_FLAGS).exec(option);
   if (cluster?.[2]) {
     return {
       name: cluster[2] === 'C' ? 'dir' : 'filter',
