@@ -258,12 +258,15 @@ export function getCommonTempFlag(
   return new LastInstallFlag(subspace.getSubspaceTempFolderPath(), currentState);
 }
 
+const configurationsWithClearedFlags: WeakSet<RushConfiguration> = new WeakSet();
+
 /**
  * Subspace install flags record the variant only while named variants exist, and older Rush versions
  * didn't record it at all. After the last named variant is removed, only current-variants.json shows
- * that a subspace may still have a variant installed, and an install that selects only some subspaces
- * resets that file. So before installing, clear every subspace's flag, selected or not, so that each
- * subspace installs again.
+ * that a subspace may still have a variant installed, and any install can reset that file without
+ * installing the other subspaces. So before the first install that follows, clear every subspace's
+ * flag so that each subspace installs again. This runs once per Rush configuration, so it keeps the
+ * flags of subspaces that the same command has already installed.
  *
  * @internal
  */
@@ -271,6 +274,7 @@ export async function clearSubspaceInstallFlagsAfterVariantRemovalAsync(
   rushConfiguration: RushConfiguration
 ): Promise<void> {
   if (
+    configurationsWithClearedFlags.has(rushConfiguration) ||
     !rushConfiguration.subspacesFeatureEnabled ||
     rushConfiguration.variants.size > 0 ||
     (await rushConfiguration.getCurrentlyInstalledVariantAsync()) === undefined
@@ -278,6 +282,7 @@ export async function clearSubspaceInstallFlagsAfterVariantRemovalAsync(
     return;
   }
 
+  configurationsWithClearedFlags.add(rushConfiguration);
   await Async.forEachAsync(rushConfiguration.subspaces, async (subspace: Subspace) => {
     await getCommonTempFlag(rushConfiguration, subspace).clearAsync();
   });
