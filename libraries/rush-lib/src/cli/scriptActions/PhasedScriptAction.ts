@@ -76,7 +76,7 @@ import { CobuildConfiguration } from '../../api/CobuildConfiguration';
 import { CacheableOperationPlugin } from '../../logic/operations/CacheableOperationPlugin';
 import { DeferredCacheEntryWrites } from '../../logic/buildCache/DeferredCacheEntryWrites';
 import type { IInputsSnapshot, GetInputsSnapshotAsyncFn } from '../../logic/incremental/InputsSnapshot';
-import { RushProjectConfiguration } from '../../api/RushProjectConfiguration';
+import { hasProjectConfigurationFile, RushProjectConfiguration } from '../../api/RushProjectConfiguration';
 import { LegacySkipInvalidationPlugin, LegacySkipPlugin } from '../../logic/operations/LegacySkipPlugin';
 import { ValidateOperationsPlugin } from '../../logic/operations/ValidateOperationsPlugin';
 import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhaseOperationPlugin';
@@ -746,6 +746,12 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             phaseSelection
           )
         : selection;
+    const getConfigurationProjects = (
+      selection: ReadonlySet<RushConfigurationProject>
+    ): Set<RushConfigurationProject> =>
+      generateFullGraph
+        ? new Set(this.rushConfiguration.projects)
+        : Selection.expandAllDependencies(selection);
     if (this.#alwaysInstall || this.#installParameter?.value) {
       await measureAsyncFn(`${PERF_PREFIX}:install`, async () => {
         const { doBasicInstallAsync } = await import(
@@ -775,10 +781,21 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
               includeExternalDependencies: true,
               enableFiltering: false
             });
-          // A full watch graph loads every project's rig, even when no operations are initially enabled.
-          subspaces = this.rushConfiguration.getSubspacesForProjects(
-            generateFullGraph ? this.rushConfiguration.projects : getBuildProjects(projects)
+          // A full watch graph can later enable any project.
+          const installSubspaces: Set<Subspace> = new Set(
+            this.rushConfiguration.getSubspacesForProjects(
+              generateFullGraph ? this.rushConfiguration.projects : getBuildProjects(projects)
+            )
           );
+          if (!generateFullGraph) {
+            // Disabled dependencies can still supply a rig or extended configuration for input hashing.
+            for (const project of getConfigurationProjects(projects)) {
+              if (!installSubspaces.has(project.subspace) && hasProjectConfigurationFile(project)) {
+                installSubspaces.add(project.subspace);
+              }
+            }
+          }
+          subspaces = installSubspaces;
         } else {
           subspaces = new Set([defaultSubspace]);
         }
@@ -1038,9 +1055,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       });
 
       abortSignal?.throwIfAborted();
-      const relevantProjects: Set<RushConfigurationProject> = generateFullGraph
-        ? new Set(this.rushConfiguration.projects)
-        : Selection.expandAllDependencies(projectSelection);
+      const relevantProjects: Set<RushConfigurationProject> = getConfigurationProjects(projectSelection);
 
       const projectConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration> = this
         ._runsBeforeInstall

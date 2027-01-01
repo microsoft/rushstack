@@ -95,9 +95,15 @@ describe(PnpmLinkManager.name, () => {
       installed: { dependencies: { lib: '1.0.0' } },
       linked: true
     },
+    {
+      change: 'replaced with a registry version not yet installed',
+      staged: { dependencies: { lib: '2.0.0' } },
+      installed: { rushDependencies: { lib: '1.0.0' } },
+      linked: true
+    },
     { change: 'removed', staged: {}, installed: { rushDependencies: { lib: '1.0.0' } }, linked: false }
   ])(
-    'links local projects from the staged manifest when one is $change',
+    'recreates local links after a dependency is $change in the staged manifest',
     async ({ staged, installed, linked }) => {
       // A successful check-only run stages local links, which PNPM doesn't install.
       await linkAppAsync(staged, installed);
@@ -109,4 +115,11 @@ describe(PnpmLinkManager.name, () => {
       }
     }
   );
+
+  it('requires an update if the installed local project no longer exists', async () => {
+    await expect(
+      linkAppAsync({ dependencies: { gone: '2.0.0' } }, { rushDependencies: { gone: '1.0.0' } })
+    ).rejects.toThrow('rush update');
+    expect(await FileSystem.existsAsync(path.join(temp, 'last-link.flag'))).toBe(false);
+  });
 });

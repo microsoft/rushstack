@@ -88,10 +88,10 @@ export function isMissingConfigImport(
         return FileSystem.isNotExistError(manifestError);
       }
       // A broken relative import inside an installed package is a hook error, not a bootstrap request.
-      // PNPM can repair a missing optional child without replacing its parent's package.json.
+      // A partial restore can omit a bundled dependency or an optional child but keep the manifest.
       if (
         !requestedPath &&
-        Object.keys(manifest.optionalDependencies ?? {}).some(
+        Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).some(
           (child) => request === child || request.startsWith(`${child}/`)
         )
       ) {

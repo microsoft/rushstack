@@ -253,6 +253,10 @@ replaces the restored files rather than writing through links to the plugin's ca
 needs the current lockfile or a full update keeps the previous preinstall lockfile visible to a plugin,
 Rush gives it a private copy.
 
+Without PNPM workspaces, if a diagnostic run stages a registry package in place of a local dependency,
+`rush link` keeps linking the local project until PNPM installs the replacement. If the project no longer
+exists, run `rush update` before linking.
+
 PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check, resolution-only run
 or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both
 the install and link flags if PNPM could have changed these configuration packages or if Rush started
@@ -260,7 +264,8 @@ removing links or running a `beforeInstall` plugin. Run `rush install` before ru
 building again in these cases. Builds check the link flag and require an install flag matching the
 repository's installed variant in each selected subspace. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
-install the selected subspaces before loading project configurations from rig packages. In watch mode
+install the selected subspaces and those of dependencies with `config/rig.json` or `config/rush-project.json`.
+Rush needs those configurations to hash inputs even when `--only` skips building the dependencies. In watch mode
 with `includeAllProjectsInWatchGraph`, they install every project's subspace so Rush can load all rigs,
 even when no projects are initially selected.
 The daemon checks each request under the repository lock

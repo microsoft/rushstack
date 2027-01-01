@@ -180,7 +180,8 @@ async function runTransformWorkerAsync(
     }
     return output;
   } finally {
-    child.kill();
+    // The hook can intercept SIGTERM and keep the worker's IPC channel open.
+    child.kill('SIGKILL');
   }
 }
 

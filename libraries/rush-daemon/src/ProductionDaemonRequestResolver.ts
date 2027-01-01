@@ -474,6 +474,11 @@ export class ProductionDaemonRequestResolver implements IDaemonRequestResolver {
                 if (error instanceof PhasedCommandEngineConfigurationChangedError) {
                   throw new WorkspaceEngineRecreationRequiredError();
                 }
+                // A rig can disappear while the request waits for the repository lock. As at engine
+                // creation, let in-process Rush load just the configurations this request needs.
+                if (error instanceof PhasedCommandEngineProjectConfigurationError) {
+                  throw createProjectConfigurationFallback(error);
+                }
                 throw error;
               }
               if (snapshot && !this.#validateGraphInputsAsync) checkInputsCompatibility(snapshot);

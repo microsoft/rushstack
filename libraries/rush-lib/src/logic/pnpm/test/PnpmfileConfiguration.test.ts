@@ -1,6 +1,9 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+
 import { FileSystem, type IPackageJson, JsonFile, type JsonObject } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../../../api/RushConfiguration';
@@ -96,6 +99,27 @@ describe(PnpmfileConfiguration.name, () => {
       expect(result).toEqual({ packages: [{ name: 'app', version: '1.0.0' }], updateConfig: expected });
     }
   );
+
+  it('terminates the disposable worker even if the pnpmfile intercepts SIGTERM', async () => {
+    const filename: string = `${__dirname}/temp/PnpmfileWorker/signal.cjs`;
+    await FileSystem.writeFileAsync(filename, "process.on('SIGTERM', () => process.exit(1));", {
+      ensureFolderExists: true
+    });
+    const kill = jest.spyOn(ChildProcess.prototype, 'kill');
+    try {
+      await expect(
+        PnpmfileConfiguration.definesUpdateConfigHookAsync(filename, '12.30.1', {
+          cwd: __dirname,
+          env: process.env
+        })
+      ).resolves.toBe(false);
+      const worker: ChildProcess = kill.mock.contexts[0];
+      if (worker.exitCode === null && worker.signalCode === null) await once(worker, 'exit');
+      expect(worker.signalCode).toBe('SIGKILL');
+    } finally {
+      kill.mockRestore();
+    }
+  });
 
   describe('with PNPM catalogs', () => {
     const catalogRushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
