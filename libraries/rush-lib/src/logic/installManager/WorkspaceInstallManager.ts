@@ -86,6 +86,7 @@ import {
   removeUndeclaredProjectLinksAfterInstallAsync
 } from '../pnpm/PnpmPendingLinkCheck';
 import {
+  getPatchEditsItemsToKeep,
   getPnpmPatchRefreshFlag,
   PNPM_PATCH_EDITS_FOLDER_NAME,
   publishRegeneratedInputsAsync,
@@ -1399,9 +1400,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             ` the Rush temp folder, or delete them, then run the command again.`
         );
       }
+      // A link to edits inside the folder needs its target kept too. Check before moving anything.
+      const kept: string[] = getPatchEditsItemsToKeep(folder);
       Utilities.createFolderWithRetry(this.installRecycler.recyclerFolder);
       Utilities.retryUntilTimeout(
-        () => this.installRecycler.moveAllItemsInFolder(folder, [PNPM_PATCH_EDITS_FOLDER_NAME]),
+        () => this.installRecycler.moveAllItemsInFolder(folder, kept),
         7 * 1000,
         (e) =>
           new Error(

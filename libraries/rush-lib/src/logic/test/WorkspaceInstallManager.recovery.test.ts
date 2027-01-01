@@ -397,6 +397,29 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     }
   );
 
+  it('keeps what a link to patch edits points to inside node_modules through a clean install', async () => {
+    const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
+    const modules: string = `${subspace.getSubspaceTempFolderPath()}/node_modules`;
+    const saved: string = `${modules}/saved-edits`;
+    const installed: string = `${modules}/installed.txt`;
+    await FileSystem.writeFileAsync(`${saved}/b/index.js`, 'edit', { ensureFolderExists: true });
+    await FileSystem.writeFileAsync(installed, 'installed');
+    await FileSystem.createSymbolicLinkJunctionAsync({
+      linkTargetPath: saved,
+      newLinkPath: `${modules}/.pnpm_patches`
+    });
+    await FileSystem.deleteFileAsync(flag.path);
+    jest.spyOn(Utilities, 'executeCommandAsync').mockRejectedValue(new Error('install failed'));
+
+    await expect(createInstallManager(config, subspace, 'canary').doInstallAsync()).rejects.toThrow(
+      'install failed'
+    );
+
+    expect(await FileSystem.readFileAsync(`${modules}/.pnpm_patches/b/index.js`)).toBe('edit');
+    expect(await FileSystem.readFileAsync(`${saved}/b/index.js`)).toBe('edit');
+    expect(await FileSystem.existsAsync(installed)).toBe(false);
+  });
+
   it.each([
     { source: 'none', pnpmVersion: '12.24.0', deferred: false },
     { source: 'an updateConfig hook', pnpmVersion: '12.24.0', deferred: true },

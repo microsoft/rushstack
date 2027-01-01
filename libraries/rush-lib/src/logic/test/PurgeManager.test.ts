@@ -268,6 +268,48 @@ describe(PurgeManager.name, () => {
   });
 
   it.each([
+    { where: 'inside', targetPath: 'node_modules/saved-edits', keptItem: 'saved-edits' },
+    { where: 'deep inside', targetPath: 'node_modules/saved/edits/a', keptItem: 'saved' },
+    { where: 'outside', targetPath: 'outside-edits', keptItem: undefined }
+  ])('keeps what a link to edits $where node_modules points to', async ({ targetPath, keptItem }) => {
+    await withPurgeFixtureAsync(async ({ folder, commonTempFolder, createManager }) => {
+      const nodeModules: string = path.join(commonTempFolder, 'node_modules');
+      const target: string = path.join(
+        targetPath.startsWith('node_modules') ? commonTempFolder : folder,
+        targetPath
+      );
+      const edit: string = path.join(target, 'a@1.0.0/index.js');
+      const obsolete: string = path.join(nodeModules, '.modules.yaml');
+      writeFiles([edit, obsolete]);
+      fs.symlinkSync(target, path.join(nodeModules, '.pnpm_patches'), 'junction');
+
+      createManager().purgeNormal();
+
+      expect(fs.readFileSync(path.join(nodeModules, '.pnpm_patches/a@1.0.0/index.js'), 'utf8')).toBe(
+        'contents'
+      );
+      expect(fs.readFileSync(edit, 'utf8')).toBe('contents');
+      expect(fs.existsSync(obsolete)).toBe(false);
+      if (keptItem) expect(fs.existsSync(path.join(nodeModules, keptItem))).toBe(true);
+    });
+  });
+
+  it('rejects edits that are a link to their node_modules folder before purging anything', async () => {
+    await withPurgeFixtureAsync(async ({ commonTempFolder, createManager }) => {
+      const nodeModules: string = path.join(commonTempFolder, 'node_modules');
+      const obsolete: string = path.join(commonTempFolder, 'obsolete.txt');
+      const installed: string = path.join(nodeModules, 'installed.txt');
+      writeFiles([obsolete, installed]);
+      fs.symlinkSync(nodeModules, path.join(nodeModules, '.pnpm_patches'), 'junction');
+
+      expect(() => createManager().checkNoInterruptedCommands()).toThrow('unfinished "pnpm patch" edits');
+      expect(() => createManager().purgeNormal()).toThrow('unfinished "pnpm patch" edits');
+      expect(fs.existsSync(obsolete)).toBe(true);
+      expect(fs.existsSync(installed)).toBe(true);
+    });
+  });
+
+  it.each([
     ['linked', 'rush-pnpm-rollback.json', 'was interrupted before saving its changes'],
     ['linked', '.pnpm-patch-refresh.flag', 'has not been applied to: .pnpm-patch-refresh.flag'],
     ['linked', 'node_modules/.pnpm_patches/a@1.0.0/index.js', 'unfinished "pnpm patch" edits'],

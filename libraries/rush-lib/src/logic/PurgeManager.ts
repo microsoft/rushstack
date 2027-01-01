@@ -11,6 +11,7 @@ import type { RushConfiguration } from '../api/RushConfiguration';
 import { RushConstants } from './RushConstants';
 import type { RushGlobalFolder } from '../api/RushGlobalFolder';
 import {
+  getPatchEditsItemsToKeep,
   PNPM_PATCH_EDITS_FOLDER_NAME,
   PNPM_PATCH_REFRESH_FLAG_NAME,
   RUSH_PNPM_LOCK_NAME,
@@ -103,9 +104,10 @@ export class PurgeManager {
     for (const [folder, names] of purgedFolders) {
       this.commonTempFolderRecycler.moveAllItemsInFolder(folder, names);
       if (itemsToKeep.get(folder)?.includes(RushConstants.nodeModulesFolderName)) {
+        const nodeModules: string = path.join(folder, RushConstants.nodeModulesFolderName);
         this.commonTempFolderRecycler.moveAllItemsInFolder(
-          path.join(folder, RushConstants.nodeModulesFolderName),
-          [PNPM_PATCH_EDITS_FOLDER_NAME]
+          nodeModules,
+          getPatchEditsItemsToKeep(nodeModules)
         );
       }
     }
@@ -152,6 +154,8 @@ export class PurgeManager {
             ` the Rush temp folder, or delete them, then purge again.`
         );
       }
+      // Refuse before purging anything.
+      if (hasEdits && !isLink) getPatchEditsItemsToKeep(nodeModules);
 
       const flags: string[] = FileSystem.readFolderItems(folder)
         .filter(
