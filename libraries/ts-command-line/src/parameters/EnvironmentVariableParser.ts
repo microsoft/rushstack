@@ -8,6 +8,18 @@
  * @internal
  */
 export class EnvironmentVariableParser {
+  public static parseInteger(envVarName: string, value: string): number {
+    const trimmed: string = value.trim();
+    const parsed: number = Number(trimmed);
+    if (!/^[+-]?\d+$/.test(trimmed) || !Number.isInteger(parsed)) {
+      throw new Error(
+        `Invalid value "${value}" for the environment variable` +
+          ` ${envVarName}.  It must be an integer value.`
+      );
+    }
+    return parsed;
+  }
+
   public static parseAsList(envVarName: string): string[] | undefined {
     const environmentValue: string | undefined = process.env[envVarName];
 

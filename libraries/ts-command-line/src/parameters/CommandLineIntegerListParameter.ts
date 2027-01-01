@@ -45,14 +45,7 @@ export class CommandLineIntegerListParameter extends CommandLineParameterWithArg
       if (values) {
         const parsedValues: number[] = [];
         for (const value of values) {
-          const parsed: number = parseInt(value, 10);
-          if (isNaN(parsed) || value.indexOf('.') >= 0) {
-            throw new Error(
-              `Invalid value "${value}" for the environment variable` +
-                ` ${this.environmentVariable}.  It must be an integer value.`
-            );
-          }
-          parsedValues.push(parsed);
+          parsedValues.push(EnvironmentVariableParser.parseInteger(this.environmentVariable, value));
         }
         this.#values = parsedValues;
         return;
