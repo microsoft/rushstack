@@ -197,6 +197,25 @@ describe(restoreProtectedPatchFilesAsync.name, () => {
     expect(await FileSystem.readFileAsync(shared)).toBe('shared');
     expect(await FileSystem.readFileAsync(edited)).toBe('USER-EDIT');
   });
+
+  it('restores the file that a link to it leaves dangling when another mapping removed it', async () => {
+    const temp: string = `${TEMP_FOLDER}/common/temp`;
+    const target: string = path.resolve(committed, 'x.patch');
+    const alias: string = path.resolve(TEMP_FOLDER, 'common/x-alias.patch');
+    await FileSystem.writeFileAsync(target, 'shared', { ensureFolderExists: true });
+    await symlink(target, alias, 'file');
+    const mappings: Record<string, string> = { a: '../pnpm-patches/x.patch', b: '../x-alias.patch' };
+    const protectedFiles: Record<string, string> | undefined = await readProtectedPatchFilesAsync(
+      temp,
+      mappings
+    );
+
+    // PNPM deleted the file of the removed direct mapping, which left the link of the other one dangling.
+    await FileSystem.deleteFileAsync(target);
+    await restoreProtectedPatchFilesAsync(temp, committed, protectedFiles, { b: mappings.b });
+    expect(await FileSystem.readFileAsync(target)).toBe('shared');
+    expect(await FileSystem.readFileAsync(alias)).toBe('shared');
+  });
 });
 
 describe(writeFileAtomicallyAsync.name, () => {
@@ -232,6 +251,42 @@ describe(writeFileAtomicallyAsync.name, () => {
     expect(await FileSystem.readFileAsync(file)).toBe('USER');
     expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual(['a@1.0.0.patch']);
   });
+
+  // Windows has no permission bits that control who can read a file.
+  (process.platform === 'win32' ? it.skip : it).each([
+    { existing: true, check: true },
+    { existing: true, check: false },
+    { existing: false, check: true }
+  ])(
+    'gives the file the permissions of the one it replaces, and stages it with no wider ones ($existing, $check)',
+    async ({ existing, check }) => {
+      // eslint-disable-next-line no-bitwise
+      const getPermissions = (file: string): number => fs.statSync(file).mode & 0o777;
+      const file: string = `${TEMP_FOLDER}/a@1.0.0.patch`;
+      if (existing) {
+        await FileSystem.writeFileAsync(file, 'OLD');
+        fs.chmodSync(file, 0o600);
+      }
+      const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
+      const stagedPermissions: number[] = [];
+      jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (staged, contents, options) => {
+        await writeFileAsync(staged, contents, options);
+        stagedPermissions.push(getPermissions(staged));
+      });
+      const umask: number = process.umask(0o022);
+      try {
+        await writeFileAtomicallyAsync(file, 'NEW', check ? () => true : undefined);
+      } finally {
+        process.umask(umask);
+        jest.restoreAllMocks();
+      }
+      // A new file has the permissions that any file that Rush writes has.
+      const expected: number = existing ? 0o600 : 0o644;
+      expect(stagedPermissions).toEqual([expected]);
+      expect(getPermissions(file)).toBe(expected);
+      expect(await FileSystem.readFileAsync(file)).toBe('NEW');
+    }
+  );
 });
 
 describe(publishRegeneratedInputsAsync.name, () => {
@@ -621,7 +676,8 @@ describe(restorePendingBuildsBeforeInstallAsync.name, () => {
         patchFiles: {},
         publishingPatchFiles: ['a.patch', 'b.patch'],
         publishingPatchFileHashes: { 'a.patch': getPatchFileHash('A'), 'b.patch': getPatchFileHash('B') },
-        protectedPatchFiles: { [c]: 'C' }
+        protectedPatchFiles: { [c]: 'C' },
+        patchMappingsSaved: true
       };
       await JsonFile.saveAsync(record, `${TEMP_FOLDER}/rush-pnpm-rollback.json`);
       const subspace: Subspace = {
@@ -654,6 +710,37 @@ describe(restorePendingBuildsBeforeInstallAsync.name, () => {
       }
     }
   );
+
+  it('restores every protected patch file that a command deleted before it saved its mappings', async () => {
+    const committed: string = `${TEMP_FOLDER}/pnpm-patches`;
+    const used: string = path.resolve(committed, 'used.patch');
+    const orphaned: string = path.resolve(committed, 'orphaned.patch');
+    await FileSystem.ensureFolderAsync(committed);
+    const record: IRushPnpmRollback = {
+      files: { 'pnpm-workspace.yaml': '' },
+      patchFiles: {},
+      protectedPatchFiles: { [used]: 'USED', [orphaned]: 'ORPHANED' }
+    };
+    await JsonFile.saveAsync(record, `${TEMP_FOLDER}/rush-pnpm-rollback.json`);
+    const subspace: Subspace = {
+      getSubspaceTempFolderPath: () => TEMP_FOLDER,
+      getSubspacePnpmPatchesFolderPath: () => committed
+    } as unknown as Subspace;
+    const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    // PNPM deleted both files, and another process has since changed the mapping of one of them.
+    await restorePendingBuildsBeforeInstallAsync(
+      subspace,
+      PnpmOptionsConfiguration.loadFromJsonObject({}, TEMP_FOLDER),
+      { 'a@1.0.0': 'pnpm-patches/used.patch' },
+      [],
+      new Terminal(provider)
+    );
+    expect(await FileSystem.readFileAsync(used)).toBe('USED');
+    expect(await FileSystem.readFileAsync(orphaned)).toBe('ORPHANED');
+    const warnings: string = provider.getWarningOutput({ normalizeSpecialCharacters: false });
+    expect(warnings).toContain(`Rush restored "${orphaned}"`);
+    expect(warnings).not.toContain(used);
+  });
 });
 
 describe(recoverPendingBuildsBeforeInstallAsync.name, () => {
@@ -1078,10 +1165,10 @@ describe(getReferencedPatchFiles.name, () => {
       getReferencedPatchFiles(`${TEMP_FOLDER}/common/temp`, committed, { 'b@1.0.0': mapping });
 
     expect(referenced('../x-alias.patch')).toEqual(new Set(['x.patch']));
-    // A link to a deleted file has nothing to resolve, so the file is recognized by its own path.
+    // A deleted file is still recognized by its own path, and by a link that it leaves dangling.
     await FileSystem.deleteFileAsync(path.join(committed, 'x.patch'));
     expect(referenced('../pnpm-patches/x.patch')).toEqual(new Set(['x.patch']));
-    expect(referenced('../x-alias.patch')).toEqual(new Set());
+    expect(referenced('../x-alias.patch')).toEqual(new Set(['x.patch']));
   });
 });
 

@@ -469,7 +469,11 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       return { exitCode: 0, signal: null };
     });
     jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
-    const doRushUpdateAsync = jest.fn();
+    let journal: { patchMappingsSaved?: boolean } | undefined;
+    const doRushUpdateAsync = jest.fn(async () => {
+      // The record stays until the command finishes, and tells that the removal of the patches was saved.
+      journal = await JsonFile.loadAsync(`${temp}/rush-pnpm-rollback.json`);
+    });
     const originalExitCode = process.exitCode;
     try {
       await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [
@@ -480,6 +484,49 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalPatchedDependencies).toBeUndefined();
       expect(await FileSystem.existsAsync(committed)).toBe(false);
       expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+      expect(journal?.patchMappingsSaved).toBe(true);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it('restores the direct patch that PNPM deleted if its mapping changed while PNPM was running', async () => {
+    await setPnpmVersionAsync('9.15.9');
+    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-remove');
+    const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+    const committed = path.resolve(TEST_TEMP_FOLDER, 'common/pnpm-patches/x.patch');
+    const mappings = { 'a@1.0.0': '../pnpm-patches/x.patch' };
+    const config = await JsonFile.loadAsync(pnpmConfigFilename);
+    await JsonFile.saveAsync({ ...config, globalPatchedDependencies: mappings }, pnpmConfigFilename);
+    await JsonFile.saveAsync({ pnpm: { patchedDependencies: mappings } }, `${temp}/package.json`);
+    await FileSystem.writeFileAsync(committed, 'shared', { ensureFolderExists: true });
+    // PNPM removes the patch and deletes its file, while someone else maps the dependency to another patch.
+    const execute: jest.Mock = jest.fn(async () => {
+      await JsonFile.saveAsync({ pnpm: {} }, `${temp}/package.json`);
+      await FileSystem.deleteFileAsync(committed);
+      await JsonFile.saveAsync(
+        { ...config, globalPatchedDependencies: { 'a@1.0.0': 'patches/other.patch' } },
+        pnpmConfigFilename
+      );
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+    const warning = jest.spyOn(parserOptions.terminal, 'writeWarningLine');
+    const doRushUpdateAsync = jest.fn();
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [
+        'a@1.0.0'
+      ]);
+      expect(process.exitCode).toBe(1);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('while "rush-pnpm" was running'));
+      // No saved mapping refers to the file any more, but the command did not save its own, so Rush keeps it.
+      expect(await FileSystem.readFileAsync(committed)).toBe('shared');
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining(`Rush restored "${committed}"`));
+      expect(await FileSystem.existsAsync(`${temp}/rush-pnpm-rollback.json`)).toBe(false);
+      expect(doRushUpdateAsync).not.toHaveBeenCalled();
     } finally {
       jest.restoreAllMocks();
       process.exitCode = originalExitCode;

@@ -82,10 +82,13 @@ export function checkPnpmFilePublication(
   staged: string,
   allowHardLink: boolean = false
 ): void {
-  const folder: string = getBackupFolder(target);
   checkForInterruptedPnpmSave(target);
   if (!allowHardLink) checkNotHardLinked(target);
-  fs.mkdirSync(folder);
+  // Not the backup folder itself, which another process that loads the unchanged file, for example an automatic
+  // install, would take for an unfinished save.
+  const folder: string = fs.mkdtempSync(
+    path.join(path.dirname(target), `.${path.basename(target)}.rush-pnpm-probe-`)
+  );
   try {
     checkHardLinks(folder, staged);
   } finally {

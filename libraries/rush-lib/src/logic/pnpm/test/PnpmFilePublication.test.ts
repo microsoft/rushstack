@@ -95,6 +95,21 @@ describe('PNPM configuration publication', () => {
     expect(FileSystem.exists(path.join(folder, '.pnpm-config.json.rush-pnpm-backup'))).toBe(false);
   });
 
+  it('does not make a load of the unchanged configuration report an unfinished save during the check', () => {
+    JsonFile.save({}, filename);
+    const staged = path.join(folder, 'staged.json');
+    FileSystem.writeFile(staged, '{}');
+    const link = fs.linkSync;
+    const spy = jest.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+      // For example an automatic install in another process, while the check exercises the hard link.
+      expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).not.toThrow();
+      link(from, to);
+    });
+    checkPnpmFilePublication(filename, staged, true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(FileSystem.readFolderItemNames(folder).sort()).toEqual(['pnpm-config.json', 'staged.json']);
+  });
+
   it('checks for an unresolved backup next to the target of a linked configuration', () => {
     const target = path.resolve(folder, 'shared/pnpm-config.json');
     JsonFile.save({}, target, { ensureFolderExists: true });

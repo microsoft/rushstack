@@ -3,8 +3,8 @@
 
 import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
-import { link, open, rename } from 'node:fs/promises';
+import { lstatSync, readlinkSync, realpathSync, type Stats } from 'node:fs';
+import { chmod, link, open, rename } from 'node:fs/promises';
 
 import * as semver from 'semver';
 
@@ -50,7 +50,7 @@ export function getPatchEditsLinkTarget(nodeModulesFolder: string): string | und
   return FileSystem.getLinkStatistics(edits).isSymbolicLink() ? realpathSync.native(edits) : undefined;
 }
 
-const MAX_PATCH_EDITS_LINK_HOPS: number = 40;
+const MAX_LINK_HOPS: number = 40;
 
 /**
  * The links that the one named `.pnpm_patches` goes through to reach the edits, as they are located in the file
@@ -80,7 +80,7 @@ export function getPatchEditsLinkChain(nodeModulesFolder: string): string[] {
     } else if (name !== '.') {
       const candidate: string = path.join(resolved, name);
       if (lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        if (++hops > MAX_PATCH_EDITS_LINK_HOPS) {
+        if (++hops > MAX_LINK_HOPS) {
           throw new Error(`Too many links lead from "${edits}" to the unfinished "pnpm patch" edits.`);
         }
         links.push(candidate);
@@ -172,6 +172,9 @@ export interface IRushPnpmRollback {
   // Committed patch files that existed before and are being rewritten. A mapping saved concurrently
   // may no longer refer to them, but they are never discarded.
   changedPatchFiles?: string[];
+  // Whether the command is done saving its patch mappings. Until then, recovery restores every protected file
+  // that PNPM deleted, since the mappings may have been changed by someone else and not by this command.
+  patchMappingsSaved?: boolean;
   // Decisions being saved, to distinguish an interrupted save from an interrupted install.
   allowBuilds?: Record<string, boolean>;
   onlyBuiltDependencies?: string[];
@@ -192,9 +195,13 @@ export async function writeFileAtomicallyAsync(
   await FileSystem.ensureFolderAsync(path.dirname(file));
   // Other files in the folder, including patch files that a mapping refers to, can have any name.
   const temporary: string = `${file}.${randomBytes(8).toString('hex')}.tmp`;
-  await (await open(temporary, 'wx')).close();
+  // A replacement gets the permissions of its file, but nobody else can read its contents while it is staged, since
+  // the file may be private. A new file gets the default permissions.
+  const permissions: number | undefined = _tryGetPermissions(file);
+  await (await open(temporary, 'wx', permissions === undefined ? undefined : 0o600)).close();
   try {
     await FileSystem.writeFileAsync(temporary, contents);
+    if (permissions !== undefined) await chmod(temporary, permissions);
     if (shouldReplace) {
       const current: string | undefined = _tryReadFile(file);
       if (shouldReplace(current)) {
@@ -212,6 +219,14 @@ export async function writeFileAtomicallyAsync(
     await FileSystem.deleteFileAsync(temporary);
     throw error;
   }
+}
+
+// On Windows, the permission bits only tell whether the file is read-only.
+function _tryGetPermissions(file: string): number | undefined {
+  if (process.platform === 'win32') return undefined;
+  const stats: Stats | undefined = lstatSync(file, { throwIfNoEntry: false });
+  // eslint-disable-next-line no-bitwise
+  return stats?.isFile() ? stats.mode & 0o777 : undefined;
 }
 
 function _tryReadFile(file: string): string | undefined {
@@ -497,14 +512,22 @@ export async function withRushPnpmLockAsync(
 }
 
 // A mapping can reach a patch file through another folder path, such as a junction to the patches folder,
-// or through a link to the file itself. The file itself may have been deleted.
+// or through a link to the file itself. The file itself may have been deleted, which leaves a link to it
+// dangling, but the link still names it.
 function _getPathKey(file: string): string {
-  const resolved: string = path.resolve(file);
-  try {
-    const real: string = realpathSync.native(resolved);
-    return process.platform === 'win32' ? real.toLowerCase() : real;
-  } catch {
-    // A missing file, or a link to one, is compared by the folder it is in.
+  let resolved: string = path.resolve(file);
+  for (let hops: number = 0; hops <= MAX_LINK_HOPS; hops++) {
+    try {
+      const real: string = realpathSync.native(resolved);
+      return process.platform === 'win32' ? real.toLowerCase() : real;
+    } catch {
+      // A missing file is compared by the folder it is in, and a dangling link by the file it points to.
+    }
+    try {
+      resolved = path.resolve(_getFolderIdentity(path.dirname(resolved)), readlinkSync(resolved));
+    } catch {
+      break;
+    }
   }
   const name: string = path.basename(resolved);
   return path.join(
@@ -539,9 +562,10 @@ export async function readProtectedPatchFilesAsync(
  *
  * @param variants - If specified, a protected file that changed, which is kept, marks the lockfiles of the default
  * variant and these variants for a patch refresh. PNPM 8 lockfiles cannot show their patches to be outdated.
- * @param includesPatches - Whether PNPM can also take mappings from an included configuration, which can refer to
- * any of the files. Then every deleted file is restored.
- * @returns The files that were restored only because an included configuration may refer to them.
+ * @param restoreUnreferenced - Whether to restore every deleted file, also those that no saved mapping refers to.
+ * PNPM can take mappings from an included configuration, which can refer to any of the files, and a command that
+ * has not saved its mappings cannot have removed them on purpose.
+ * @returns The files that were restored although no saved mapping refers to them.
  */
 export async function restoreProtectedPatchFilesAsync(
   tempFolder: string,
@@ -549,7 +573,7 @@ export async function restoreProtectedPatchFilesAsync(
   protectedFiles: Record<string, string> | undefined,
   patchedDependencies: Record<string, string> | undefined,
   variants?: Iterable<string>,
-  includesPatches: boolean = false
+  restoreUnreferenced: boolean = false
 ): Promise<string[]> {
   if (!protectedFiles) return [];
   const generated: string = path.join(tempFolder, RushConstants.pnpmPatchesFolderName);
@@ -562,19 +586,19 @@ export async function restoreProtectedPatchFilesAsync(
       )
     );
   }
-  const restoredForIncludes: string[] = [];
+  const restoredUnreferenced: string[] = [];
   for (const [file, contents] of Object.entries(protectedFiles)) {
     if (referenced.has(_getPathKey(file))) {
       // A file that exists, including one created meanwhile, may contain newer edits.
       await writeFileIfAbsentAsync(file, contents);
-    } else if (includesPatches && (await writeFileIfAbsentAsync(file, contents))) {
-      restoredForIncludes.push(file);
+    } else if (restoreUnreferenced && (await writeFileIfAbsentAsync(file, contents))) {
+      restoredUnreferenced.push(file);
     }
   }
   if (variants && (await _getChangedProtectedFilesAsync(protectedFiles)).size) {
     await markPnpmPatchRefreshPendingAsync(tempFolder, variants);
   }
-  return restoredForIncludes;
+  return restoredUnreferenced;
 }
 
 /**
@@ -605,6 +629,16 @@ export function reportIncludedPatchFiles(terminal: ITerminal, files: string[]): 
     terminal.writeWarningLine(
       `Rush kept ${files.map((file) => `"${file}"`).join(', ')}, which an included PNPM configuration may refer ` +
         'to. Delete them if they are not needed.'
+    );
+  }
+}
+
+/** Reports the patch files that Rush restored because PNPM deleted them in a command that saved no mappings. */
+function _reportRestoredPatchFiles(terminal: ITerminal, files: string[]): void {
+  if (files.length) {
+    terminal.writeWarningLine(
+      `Rush restored ${files.map((file) => `"${file}"`).join(', ')}, which PNPM deleted during a "rush-pnpm" ` +
+        'command that did not finish. No saved patch mapping refers to them. Delete them if they are not needed.'
     );
   }
 }
@@ -739,7 +773,9 @@ export function reportKeptPatchFiles(
 
 /**
  * Discards the files of an interrupted publication that no saved mapping refers to, and restores the protected files
- * that PNPM deleted while a saved mapping still refers to them.
+ * that PNPM deleted while a saved mapping still refers to them. A command that did not finish saving its mappings
+ * may have had them changed by someone else, so it restores every deleted file, and reports those that no saved
+ * mapping refers to.
  *
  * @param includesPatches - Whether an included PNPM configuration may refer to any of the files, so that Rush must
  * keep and restore them all.
@@ -767,17 +803,19 @@ export async function recoverInterruptedPatchFilesAsync(
   }
   const kept: string[] = await discardUnpublishedPatchFilesAsync(committedFolder, interrupted, referenced);
   reportKeptPatchFiles(terminal, committedFolder, kept);
-  reportIncludedPatchFiles(
-    terminal,
-    await restoreProtectedPatchFilesAsync(
-      tempFolder,
-      committedFolder,
-      interrupted.protectedPatchFiles,
-      patchedDependencies,
-      variants,
-      includesPatches
-    )
+  const restored: string[] = await restoreProtectedPatchFilesAsync(
+    tempFolder,
+    committedFolder,
+    interrupted.protectedPatchFiles,
+    patchedDependencies,
+    variants,
+    includesPatches || !interrupted.patchMappingsSaved
   );
+  if (interrupted.patchMappingsSaved) {
+    reportIncludedPatchFiles(terminal, restored);
+  } else {
+    _reportRestoredPatchFiles(terminal, restored);
+  }
 }
 
 export async function restoreRushPnpmRollbackAsync(

@@ -1347,6 +1347,8 @@ export class RushPnpmCommandLineParser {
           latest.updateGlobalPatchedDependencies(Object.keys(updated).length ? updated : undefined);
         }
         this.#unsavedPatchFiles = undefined;
+        // From here on, a protected file that no saved mapping refers to was removed on purpose.
+        if (this.#rollback) await this.#saveRollbackAsync({ ...this.#rollback, patchMappingsSaved: true });
         // Another mapping may share a removed patch file.
         const saved: Record<string, string> | undefined = getEffectivePatchedDependencies(latest, pnpmMajor);
         const referenced: Set<string> = this.#getReferencedPatchFiles(saved);
