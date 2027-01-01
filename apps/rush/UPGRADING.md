@@ -183,6 +183,22 @@ for each affected named variant. Include subspaces that inject a project using t
 if their own catalog definitions did not change. The injected project's catalog references are resolved
 before PNPM writes the consumer's lockfile.
 
+With subspaces, a `rush update` that selects only some of a subspace's projects stops before running PNPM
+if PNPM would leave the lockfile out of date for the other projects. Before PNPM 12, this happens when one
+of them uses a changed catalog entry, including through a peer dependency that the `autoInstallPeers` setting
+in `pnpm-config.json` installs or a reference that only its lockfile records. It also happens when one of them
+has injected dependencies and the `package.json` files of those dependencies, or the catalogs of other
+subspaces that they use, changed. Before PNPM 11.28.6, it also happens for a catalog entry that only
+unselected projects use, because those versions remove it from the lockfile. If an earlier update already
+removed such an entry, any catalog change stops the update, because Rush can't tell whether that entry
+changed. Run `rush update --subspace <name>` or `rush update` without selecting projects instead, adding
+`--variant <name>` for a named variant. Those updates don't always record a removed entry again;
+`rush update --full --subspace <name>` does, but it also upgrades the other dependencies of the subspace.
+
+When PNPM 10 or 11 installs a copy of an injected project from the same subspace, it doesn't update that
+copy if only a catalog entry that the injected project uses changed, even if `rush update` selects every
+project. Run `rush update --full` to update the copy, or use PNPM 12.
+
 If your repository uses **both installation variants and injected dependencies**, run `rush update`
 for the default installation and `rush update --variant <name>` for each named variant once after
 upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older versions stored
@@ -211,6 +227,13 @@ environment variable, in a separate process, and allows one without an `updateCo
 global pnpmfile when `ignorePnpmfile` is set, so the update stops. On PNPM 10.13 and newer, it
 also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
 `configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
+
+Change pnpmfiles before running `rush install` or `rush update`. Rush checks the dependencies that the global
+and workspace pnpmfiles add, and stops if a `beforeInstall` plugin changes one of those pnpmfiles, or a setting
+that selects a pnpmfile, afterward. The plugin may still change other settings, such as credentials. On PNPM 11
+and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary workspace folder, since PNPM would load it instead
+of Rush's pnpmfile. `rush deploy` applies the global pnpmfile before the workspace pnpmfile, as PNPM does,
+including asynchronous `readPackage` hooks.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

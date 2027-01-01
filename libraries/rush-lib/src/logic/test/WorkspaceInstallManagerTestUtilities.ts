@@ -22,6 +22,10 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
     return super.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText);
   }
+
+  public installForTestAsync(subspace: Subspace): Promise<void> {
+    return super.installAsync(false, subspace);
+  }
 }
 
 /**
