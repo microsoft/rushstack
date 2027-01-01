@@ -33,6 +33,23 @@ export function checkMissingPnpmConfig(filename: string): void {
   }
 }
 
+/**
+ * A publication that conflicts with an editor's save can leave a valid published file next to a backup that holds
+ * the edit, possibly a denial. Don't apply the published file before that is reconciled. Linked files keep the
+ * backup next to their target.
+ */
+export function checkForUnresolvedPnpmConfigBackup(filename: string): void {
+  checkForInterruptedPnpmSave(filename);
+  let target: string;
+  try {
+    target = fs.realpathSync.native(filename);
+  } catch {
+    // The load reports a file that is missing or unreadable.
+    return;
+  }
+  checkForInterruptedPnpmSave(target);
+}
+
 /** Verify the configuration still refers to the file we staged, including through a symlink. */
 export function trySavePnpmConfigFile(
   filename: string,

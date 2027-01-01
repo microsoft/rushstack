@@ -25,6 +25,7 @@ import {
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import schemaJson from '../../schemas/pnpm-config.schema.json';
 import {
+  checkForUnresolvedPnpmConfigBackup,
   checkMissingPnpmConfig,
   checkPnpmFilePublication,
   trySavePnpmConfigFile
@@ -1183,6 +1184,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       });
     let pnpmConfigJson: IPnpmOptionsJson;
     try {
+      checkForUnresolvedPnpmConfigBackup(jsonFilePath);
       pnpmConfigJson = pnpmOptionsConfigFile.loadConfigurationFile(terminal, jsonFilePath);
     } catch (error) {
       if (FileSystem.isNotExistError(error)) checkMissingPnpmConfig(jsonFilePath);

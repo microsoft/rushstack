@@ -51,14 +51,16 @@ describe('PNPM configuration publication', () => {
       }
       expect(JsonFile.load(filename)).toEqual(published);
       expect(FileSystem.readFile(original)).toBe(edited);
+      // The published file is valid, but the edit that the backup holds is unresolved. No command may
+      // apply the published file before it is reconciled, for example to ignore a denial.
+      const unresolved = /interrupted.*pnpm-config.json.rush-pnpm-backup.*original.*remove/i;
+      expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(unresolved);
       const save = (): Promise<void> =>
         PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder).updateGlobalAllowBuildsAsync({
           added: true,
           next: false
         });
-      await expect(save()).rejects.toThrow(
-        /interrupted.*pnpm-config.json.rush-pnpm-backup.*original.*remove/i
-      );
+      expect(save).toThrow(unresolved);
       expect(JsonFile.load(filename)).toEqual(published);
       expect(FileSystem.readFile(original)).toBe(edited);
       JsonFile.save({ ...published, ...JsonFile.load(original) }, filename);
@@ -71,6 +73,24 @@ describe('PNPM configuration publication', () => {
       });
     }
   );
+
+  it('checks for an unresolved backup next to the target of a linked configuration', () => {
+    const target = path.resolve(folder, 'shared/pnpm-config.json');
+    JsonFile.save({}, target, { ensureFolderExists: true });
+    JsonFile.save({}, filename);
+    const backup = path.join(folder, 'shared/.pnpm-config.json.rush-pnpm-backup/original');
+    JsonFile.save({ globalAllowBuilds: { denied: false } }, backup, { ensureFolderExists: true });
+    // A link, unlike a junction of the folder, puts the backup next to the target instead of the link.
+    const realpath = fs.realpathSync.native;
+    jest
+      .spyOn(fs.realpathSync, 'native')
+      .mockImplementation((file, options) =>
+        path.resolve(file.toString()) === filename ? target : realpath(file, options)
+      );
+    expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(
+      /interrupted.*shared.*pnpm-config.json.rush-pnpm-backup.*original.*remove/i
+    );
+  });
 
   it.each(['catalog', 'patch'])(
     'does not pin an inherited %s that changed during an unrelated addition',
