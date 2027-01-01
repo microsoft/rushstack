@@ -301,10 +301,11 @@ override selectors that differ only by surrounding whitespace must have the same
 records only one of them. After reordering competing overrides, run `rush update --full` because
 PNPM can reuse transitive resolutions from the previous order during an incremental update.
 
-For packages under a subspace's PNPM install folder, `rush deploy` applies the global pnpmfile before that
-subspace's workspace pnpmfile and preferred versions, including asynchronous `readPackage` hooks. The extractor
-does not apply these transforms to projects outside that folder. With `omitPnpmWorkaroundLinks` enabled,
-`rush deploy` skips loading pnpmfiles entirely.
+`rush deploy` reads a subspace's PNPM settings and loads its hooks only when extracting a package from
+that subspace's PNPM install folder. It applies the global pnpmfile before the workspace pnpmfile and
+preferred versions, including asynchronous `readPackage` hooks. The extractor does not apply these transforms
+to projects outside that folder. With `omitPnpmWorkaroundLinks` enabled, `rush deploy` skips loading
+pnpmfiles entirely.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
