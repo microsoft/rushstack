@@ -27,6 +27,11 @@ const LOAD_SCRIPT: string = [
 ].join('\n');
 
 describe('loadPnpmfileAsync', () => {
+  const canRequireEsm: boolean =
+    spawnSync(process.execPath, ['-p', 'process.features.require_module'], {
+      encoding: 'utf8'
+    }).stdout.trim() === 'true';
+
   beforeAll(async () => {
     await FileSystem.ensureEmptyFolderAsync(tempFolderPath);
     for (const [name, text] of Object.entries(files)) {
@@ -35,9 +40,9 @@ describe('loadPnpmfileAsync', () => {
   });
 
   it.each([
-    ['10.27.0', 'both.mjs', 'named'],
-    ['10.27.0', 'default.mjs', 'none'],
-    ['10.27.0', 'default-await.mjs', 'ERR_REQUIRE_ASYNC_MODULE'],
+    ['10.27.0', 'both.mjs', canRequireEsm ? 'named' : 'ERR_REQUIRE_ESM'],
+    ['10.27.0', 'default.mjs', canRequireEsm ? 'none' : 'ERR_REQUIRE_ESM'],
+    ['10.27.0', 'default-await.mjs', canRequireEsm ? 'ERR_REQUIRE_ASYNC_MODULE' : 'ERR_REQUIRE_ESM'],
     ['11.29.1', 'default-await.mjs', 'none'],
     ['11.29.1', 'named-await.mjs', 'named'],
     ['12.1.0', 'default.mjs', 'none'],

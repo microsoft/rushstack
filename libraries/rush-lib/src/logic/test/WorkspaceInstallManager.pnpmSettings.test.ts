@@ -61,10 +61,10 @@ describe(WorkspaceInstallManager.name, () => {
     const prepareFixtureRepoAsync = (options: IFixtureRepoOptions): Promise<RushConfiguration> =>
       createFixtureRepoAsync(tempFolderPath, options);
 
-    const loadLockfileAsync = (lockfile: object): Promise<PnpmShrinkwrapFile> =>
-      PnpmShrinkwrapFile.loadFromStringAsync(JSON.stringify({ lockfileVersion: '9.0', ...lockfile }), {
-        subspaceHasNoProjects: false
-      });
+    const loadLockfileAsync = (lockfile: object, prefix: string = ''): Promise<PnpmShrinkwrapFile> => {
+      const text = prefix + JSON.stringify({ lockfileVersion: '9.0', ...lockfile });
+      return PnpmShrinkwrapFile.loadFromStringAsync(text, { subspaceHasNoProjects: false });
+    };
     const linkImporters = {
       '.': {},
       '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
@@ -239,7 +239,7 @@ describe(WorkspaceInstallManager.name, () => {
       } else if (source === 'padded') {
         process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = ' true\r\n';
       } else if (source === 'config-include' || source === 'config-include-env') {
-        workspaceSettings.configDependencies = { 'shared-config': '1.0.0+sha512-YQ==' };
+        workspaceSettings.configDependencies = { 'shared-config': '1.0.0' };
         workspaceSettings.include = { 'shared-config': ['excludeLinksFromLockfile'] };
         if (source === 'config-include-env') {
           process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'false';
@@ -295,11 +295,13 @@ describe(WorkspaceInstallManager.name, () => {
       const manager = createInstallManager(configuration, subspace, undefined, {
         allowShrinkwrapUpdates: false
       });
+      const prefix = source.startsWith('config-include')
+        ? "lockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies:\n" +
+          '      shared-config: {specifier: 1.0.0, version: 1.0.0}\n---\n'
+        : '';
       for (const recorded of new Set([expected, false, true, undefined])) {
-        const lockfile = await loadLockfileAsync({
-          settings: { excludeLinksFromLockfile: recorded },
-          importers: linkImporters
-        });
+        const settings = { excludeLinksFromLockfile: recorded };
+        const lockfile = await loadLockfileAsync({ settings, importers: linkImporters }, prefix);
         // Rush leaves settings that hooks or config dependencies may change to PNPM's own check.
         const stale = expected !== undefined && recorded !== undefined && recorded !== expected;
         await expect(manager.prepareCommonTempForTestAsync(subspace, lockfile, npmrcText)).resolves.toEqual({

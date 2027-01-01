@@ -11,7 +11,6 @@ import {
   FileConstants,
   AlreadyReportedError,
   Async,
-  Executable,
   type IDependenciesMetaTable,
   Import,
   InternalError,
@@ -67,6 +66,7 @@ import {
   isPnpmfileSetting,
   isPnpmPlugin,
   isUserPnpmfile,
+  mayDefineUpdateConfigHookAsync,
   resolvePnpmfilePath,
   usesNpmrcAutoInstallPeers,
   type IPnpmInstallSettings,
@@ -375,6 +375,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const { workspaceFile, configuredOverrides, configuredOverrideEntries, configuredPackageExtensions } =
       pnpmSettings;
 
+    if (
+      shrinkwrapFile?.hasOutdatedConfigDependencies(
+        workspaceFile.additionalSettings?.configDependencies,
+        pnpmVersion
+      )
+    ) {
+      shrinkwrapWarnings.push('The configDependencies setting does not match the current shrinkwrap.');
+      shrinkwrapIsUpToDate = false;
+    }
+
     // For pnpm package manager, we need to handle dependenciesMeta changes in package.json. See more: https://pnpm.io/package_json#dependenciesmeta
     // If dependenciesMeta settings is different between package.json and pnpm-lock.yaml, then shrinkwrapIsUpToDate return false.
     // Build a object for dependenciesMeta settings in projects' package.json
@@ -639,18 +649,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
 
-    const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
-      this.rushConfiguration,
-      subspace,
-      npmrcText ?? '',
-      this._terminal
-    );
-    if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
-      shrinkwrapWarnings.push('The excludeLinksFromLockfile setting does not match the current shrinkwrap.');
-      shrinkwrapIsUpToDate = false;
-    }
-    const excludeLinksFromLockfile: boolean =
-      shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
     const installSettingsWarnings: StringBufferTerminalProvider = new StringBufferTerminalProvider();
     let installSettings: IPnpmInstallSettings;
     try {
@@ -689,8 +687,30 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       globalPnpmfile && !ignorePnpmfile && isUserPnpmfile(globalPnpmfile, tempFolder)
         ? globalPnpmfile
         : undefined;
+    const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+      this.rushConfiguration,
+      subspace,
+      npmrcText ?? '',
+      this._terminal,
+      { globalPnpmfile: userPnpmfile }
+    );
+    if (this.options.checkOnly && userPnpmfile && linkExclusion === undefined) {
+      shrinkwrapWarnings.push(
+        'Rush cannot verify excludeLinksFromLockfile with the current global pnpmfile.'
+      );
+      shrinkwrapIsUpToDate = false;
+    } else if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
+      shrinkwrapWarnings.push('The excludeLinksFromLockfile setting does not match the current shrinkwrap.');
+      shrinkwrapIsUpToDate = false;
+    }
+    const excludeLinksFromLockfile: boolean =
+      shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
     // A global readPackage hook can change only transitive edges. Save those changes on update too.
-    const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(userPnpmfile, pnpmfileInputDigests.files);
+    const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(
+      userPnpmfile,
+      pnpmfileInputDigests.files,
+      shrinkwrapFile?.hash
+    );
     if (refreshPnpmfile && (allowShrinkwrapUpdates || this.options.checkOnly)) {
       if (this.options.checkOnly) {
         shrinkwrapWarnings.push('The dependencies were not resolved with the current global pnpmfile.');
@@ -1749,44 +1769,6 @@ async function hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string
   );
 }
 
-// Like PNPM, import an ES module that can't be required. PNPM 12 also reads the hooks of its default export.
-// Exits with 0 only if the pnpmfile loads without an "updateConfig" hook.
-const UPDATE_CONFIG_HOOK_PROBE: string = [
-  'const file = require.resolve(process.argv[1]);',
-  'const report = (m) => process.exit([m?.hooks, m?.default?.hooks].some((h) => h?.updateConfig !== undefined) ? 2 : 0);',
-  'try { report(require(file)); } catch (e) {',
-  "  if (e?.code !== 'ERR_REQUIRE_ESM' && e?.code !== 'ERR_REQUIRE_ASYNC_MODULE') process.exit(1);",
-  "  import(require('node:url').pathToFileURL(file).href).then(report, () => process.exit(1));",
-  '}'
-].join(' ');
-
-/**
- * Loads the current version of a pnpmfile in a new process with the environment that PNPM will use.
- */
-async function mayDefineUpdateConfigHookAsync(
-  filename: string,
-  pnpmVersion: string,
-  workingDirectory: string,
-  environment: NodeJS.ProcessEnv
-): Promise<boolean> {
-  // PNPM 10.13 made explicitly configured pnpmfiles mandatory. A missing import is still an error.
-  if (semver.lt(pnpmVersion, '10.13.0') && !(await FileSystem.existsAsync(filename))) {
-    return false;
-  }
-  try {
-    const { exitCode } = await Executable.waitForExitAsync(
-      Executable.spawn(process.execPath, ['-e', UPDATE_CONFIG_HOOK_PROBE, filename], {
-        currentWorkingDirectory: workingDirectory,
-        environment,
-        stdio: 'ignore'
-      })
-    );
-    return exitCode !== 0;
-  } catch {
-    return true;
-  }
-}
-
 interface IPnpmfileInputDigests {
   /** Digests of settings that affect dependency validation, by description */
   settings: Map<string, string>;
@@ -1842,7 +1824,7 @@ async function getPnpmfileInputDigestsAsync(
     subspace,
     npmrcText ?? '',
     undefined,
-    true
+    { beforeHooks: true }
   );
   addSetting('the effective "excludeLinksFromLockfile" setting', exclusion);
   // Check the generated files that PNPM reads. Unrelated settings, such as credentials, can change.
