@@ -9,7 +9,7 @@ import { trueCasePathSync } from 'true-case-path';
 
 import { Executable, AlreadyReportedError, Path, Async } from '@rushstack/node-core-library';
 import { Colorize, type ITerminal } from '@rushstack/terminal';
-import { ensureGitMinimumVersion } from '@rushstack/package-deps-hash';
+import { ensureGitMinimumVersion, getRepoRoot } from '@rushstack/package-deps-hash';
 import { getCleanGitEnvironment } from '@rushstack/package-deps-hash/lib/getRepoState';
 
 import { Utilities } from '../utilities/Utilities';
@@ -445,10 +445,24 @@ export class Git {
       '--porcelain=2',
       '--null',
       '--ignored=no',
-      ...(expandUntrackedDirectories ? ['--untracked-files=all'] : [])
+      ...(expandUntrackedDirectories ? ['--untracked-files=all', '--ignore-submodules=none'] : [])
     ]);
 
     return parseGitStatus(output);
+  }
+
+  public async getGitlinkPathsAsync(): Promise<string[]> {
+    const gitPath: string = this.getGitPathOrThrow();
+    const root: string = getRepoRoot(this.#rushConfiguration.rushJsonFolder, gitPath);
+    const output: string = await this._executeGitCommandAndCaptureOutputAsync(
+      gitPath,
+      ['ls-files', '--stage', '-z'],
+      root
+    );
+    return output
+      .split('\0')
+      .filter((record) => record.startsWith('160000 '))
+      .map((record) => record.slice(record.indexOf('\t') + 1));
   }
 
   /**

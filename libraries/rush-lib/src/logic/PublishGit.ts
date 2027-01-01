@@ -54,7 +54,7 @@ function assertNotSubmoduleInput(
   if (
     'isInSubmodule' in entry &&
     entry.isInSubmodule &&
-    ownedFiles.some((filePath) => Path.isUnder(filePath, absolute))
+    ownedFiles.some((filePath) => Path.isUnderOrEqual(filePath, absolute))
   ) {
     throw new Error(
       `Cannot automatically commit version changes inside Git submodule "${entry.path}". ` +
@@ -123,6 +123,46 @@ export class PublishGit {
       resolveVersionPath(filePath)
     ]);
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
+    const physicalRoot: string = resolveVersionPath(gitRoot);
+    for (const filePath of managed) {
+      if (!Path.isUnderOrEqual(resolveVersionPath(filePath), physicalRoot)) {
+        throw new Error(`Cannot automatically commit release input "${filePath}" outside the Git worktree.`);
+      }
+    }
+    const directoryInputs: string[] = [
+      configuration.rushJsonFolder,
+      configuration.commonRushConfigFolder,
+      configuration.changesFolder,
+      ...configuration.projects.map(({ projectFolder }) => projectFolder),
+      ...[...configuration.subspaces].flatMap((subspace) => [
+        subspace.getSubspaceConfigFolderPath(),
+        subspace.getSubspacePnpmPatchesFolderPath()
+      ])
+    ];
+    const directoryEntries: Set<string> = new Set();
+    for (const input of [...directoryInputs, ...[...managed].map((filePath) => path.dirname(filePath))]) {
+      if (!Path.isUnderOrEqual(resolveVersionPath(input), physicalRoot)) {
+        throw new Error(`Cannot automatically commit release directory "${input}" outside the Git worktree.`);
+      }
+      let folder: string = path.resolve(input);
+      while (!Path.isEqual(folder, path.dirname(folder))) {
+        directoryEntries.add(resolveVersionPath(folder, true));
+        folder = path.dirname(folder);
+      }
+    }
+    const guardedInputs: string[] = [
+      ...normalizedManaged,
+      ...directoryInputs.map((folder) => resolveVersionPath(folder))
+    ];
+    for (const gitlink of await git.getGitlinkPathsAsync()) {
+      const absolute: string = resolveVersionPath(`${gitRoot}/${gitlink}`);
+      if (guardedInputs.some((input) => Path.isUnderOrEqual(input, absolute))) {
+        throw new Error(
+          `Cannot automatically commit version changes inside Git submodule "${gitlink}". ` +
+            'Commit release changes from the submodule repository instead.'
+        );
+      }
+    }
     for (const entry of await git.getGitStatusAsync(true)) {
       const filePath: string = entry.path;
       const absolute: string = resolveVersionPath(
@@ -138,6 +178,7 @@ export class PublishGit {
       }
       if (
         normalizedManaged.some((managedPath) => Path.isEqual(managedPath, absolute)) ||
+        [...directoryEntries].some((directory) => Path.isEqual(directory, absolute)) ||
         configFolders.some(
           (folder) =>
             Path.isUnder(absolute, folder) &&
@@ -146,8 +187,8 @@ export class PublishGit {
                 Path.isUnderOrEqual(projectFolder, folder) && Path.isUnder(absolute, projectFolder)
             )
         ) ||
-        patchFolders.some((folder) => Path.isUnder(absolute, folder)) ||
-        Path.isUnder(absolute, resolveVersionPath(configuration.changesFolder))
+        patchFolders.some((folder) => Path.isUnderOrEqual(absolute, folder)) ||
+        Path.isUnderOrEqual(absolute, resolveVersionPath(configuration.changesFolder))
       ) {
         throw new Error(
           `Cannot automatically commit version changes with pre-existing edits to "${filePath}". ` +

@@ -364,7 +364,7 @@ describe('Generated version files', () => {
     }
   );
 
-  it('rejects dirty submodule release inputs instead of silently omitting generated files', async () => {
+  it.each(['dirty', 'all'])('rejects clean and dirty submodule inputs despite ignore=%s', async (ignore) => {
     const projectFolder: string = path.dirname(packagePath);
     runGit('rm', '--cached', '-r', '--', projectFolder);
     runGit('-C', projectFolder, 'init', '--initial-branch', 'main');
@@ -372,6 +372,17 @@ describe('Generated version files', () => {
     runGit('-C', projectFolder, 'commit', '-m', 'Module files');
     runGit('add', '--', projectFolder);
     runGit('commit', '-m', 'Register module');
+    const modulePath: string = path.relative(root, projectFolder).split(path.sep).join('/');
+    await fs.writeFile(
+      `${root}/.gitmodules`,
+      `[submodule "release"]\n\tpath = ${modulePath}\n\tignore = ${ignore}\n`
+    );
+    runGit('add', '.gitmodules');
+    runGit('commit', '-m', 'Submodule ignore');
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'Git submodule'
+    );
+    expect(await fs.readFile(packagePath, 'utf8')).toBe('{}\n');
     await fs.writeFile(packagePath, '{"version":"1.0.1"}\n');
 
     await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
@@ -381,6 +392,106 @@ describe('Generated version files', () => {
       PublishGit.getGeneratedChangesAsync(git, configuration, new Set([packagePath]))
     ).rejects.toThrow('Git submodule');
   });
+
+  it.each(['changes', 'patches'])(
+    'rejects a clean submodule exactly at the %s input directory',
+    async (kind) => {
+      const folder: string =
+        kind === 'changes'
+          ? configuration.changesFolder
+          : `${configuration.rushJsonFolder}/common/pnpm-patches`;
+      await fs.mkdir(folder, { recursive: true });
+      await fs.writeFile(`${folder}/input.txt`, 'before\n');
+      runGit('add', '.');
+      runGit('commit', '-m', 'Release input');
+      runGit('rm', '--cached', '-r', '--', folder);
+      runGit('-C', folder, 'init', '--initial-branch', 'main');
+      runGit('-C', folder, 'add', '.');
+      runGit('-C', folder, 'commit', '-m', 'Input module');
+      runGit('add', '--', folder);
+      runGit('commit', '-m', 'Register input module');
+      const moduleConfiguration: RushConfiguration = {
+        ...configuration,
+        subspaces: [
+          {
+            getSubspaceConfigFolderPath: () => configuration.commonRushConfigFolder,
+            getSubspacePnpmPatchesFolderPath: () => `${configuration.rushJsonFolder}/common/pnpm-patches`,
+            getCommittedShrinkwrapFilePath: () => `${configuration.commonRushConfigFolder}/pnpm-lock.yaml`,
+            getRepoStateFilePath: () => `${configuration.commonRushConfigFolder}/repo-state.json`,
+            getPnpmConfigFilePath: () => `${configuration.commonRushConfigFolder}/pnpm-config.json`,
+            getCommonVersionsFilePath: () => `${configuration.commonRushConfigFolder}/common-versions.json`,
+            getPnpmfilePath: () => `${configuration.commonRushConfigFolder}/.pnpmfile.cjs`
+          }
+        ]
+      } as unknown as RushConfiguration;
+      await expect(
+        PublishGit.assertCleanVersionInputsAsync(new Git(moduleConfiguration), moduleConfiguration)
+      ).rejects.toThrow('Git submodule');
+      expect(await fs.readFile(`${folder}/input.txt`, 'utf8')).toBe('before\n');
+    }
+  );
+
+  it.each(['project', 'parent'])(
+    'rejects a retargeted tracked %s directory link before writes',
+    async (kind) => {
+      const projectFolder: string = path.dirname(packagePath);
+      const originalTarget: string = kind === 'project' ? projectFolder : path.dirname(projectFolder);
+      const alias: string = `${root}/release-link`;
+      const replacement: string = `${root}/replacement`;
+      const relativeProject: string = kind === 'project' ? '' : `/${path.basename(projectFolder)}`;
+      await fs.mkdir(`${replacement}${relativeProject}`, { recursive: true });
+      await fs.writeFile(`${replacement}${relativeProject}/package.json`, '{}\n');
+      await fs.symlink(originalTarget, alias, 'dir');
+      runGit('add', '.');
+      runGit('commit', '-m', 'Release directory link');
+      const linked: RushConfiguration = {
+        ...configuration,
+        projects: [{ projectFolder: `${alias}${relativeProject}` }]
+      } as unknown as RushConfiguration;
+      await expect(
+        PublishGit.assertCleanVersionInputsAsync(new Git(linked), linked)
+      ).resolves.toBeUndefined();
+      await fs.unlink(alias);
+      await fs.symlink(replacement, alias, 'dir');
+      await expect(PublishGit.assertCleanVersionInputsAsync(new Git(linked), linked)).rejects.toThrow(
+        'pre-existing edits'
+      );
+      expect(await fs.readFile(`${replacement}${relativeProject}/package.json`, 'utf8')).toBe('{}\n');
+    }
+  );
+
+  it.each(['manifest', 'policy', 'project'])(
+    'rejects a release %s resolving outside the worktree before writes',
+    async (kind) => {
+      const outside: string = await fs.mkdtemp(`${os.tmpdir()}/rush-outside-release-`);
+      try {
+        await fs.writeFile(`${outside}/package.json`, '{}\n');
+        let external: RushConfiguration = configuration;
+        if (kind === 'project') {
+          const alias: string = `${root}/outside-project`;
+          await fs.symlink(outside, alias, process.platform === 'win32' ? 'junction' : 'dir');
+          external = {
+            ...configuration,
+            projects: [{ projectFolder: alias }]
+          } as unknown as RushConfiguration;
+        } else {
+          const filePath: string =
+            kind === 'manifest' ? packagePath : configuration.versionPolicyConfigurationFilePath;
+          await fs.mkdir(path.dirname(filePath), { recursive: true });
+          if (kind === 'manifest') {
+            await fs.unlink(filePath);
+          }
+          await fs.symlink(`${outside}/package.json`, filePath);
+        }
+        await expect(PublishGit.assertCleanVersionInputsAsync(new Git(external), external)).rejects.toThrow(
+          'outside the Git worktree'
+        );
+        expect(await fs.readFile(`${outside}/package.json`, 'utf8')).toBe('{}\n');
+      } finally {
+        await fs.rm(outside, { recursive: true, force: true });
+      }
+    }
+  );
 
   (process.platform === 'win32' ? it.skip : it)(
     'keeps literal POSIX backslashes distinct from separators',
