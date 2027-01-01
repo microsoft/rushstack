@@ -274,13 +274,6 @@ export abstract class BaseInstallManager {
         }
       }
 
-      if (finishPreparationAsync) {
-        // A plugin can change the package manager configuration. Recheck it before replacing any
-        // lockfiles, switching the installed variant, or clearing the previous install marker.
-        await this.options.beforeInstallAsync?.(subspace);
-        await finishPreparationAsync();
-      }
-
       if (!resolutionOnly) {
         // Delete the successful install file to indicate the install transaction has started
         await commonTempInstallFlag.clearAsync();
@@ -291,9 +284,13 @@ export abstract class BaseInstallManager {
       }
 
       // Give plugins an opportunity to act before invoking the installation process
-      if (!finishPreparationAsync && this.options.beforeInstallAsync !== undefined) {
+      if (this.options.beforeInstallAsync !== undefined) {
         await this.options.beforeInstallAsync(subspace);
       }
+
+      // A plugin can change the package manager configuration. Recheck it before replacing any
+      // lockfiles or switching the installed variant.
+      await finishPreparationAsync?.();
 
       await Promise.all([
         // Perform the actual install

@@ -56,7 +56,7 @@ export interface ICommonPackageJsonPnpmSection {
 }
 
 interface ICommonPackageJson extends IPackageJson {
-  pnpm?: ICommonPackageJsonPnpmSection;
+  pnpm?: ICommonPackageJsonPnpmSection & { configDependencies?: unknown };
 }
 
 /**
@@ -154,6 +154,28 @@ export class InstallHelpers {
       onlyIfChanged: true,
       ignoreUndefinedValues: true
     });
+  }
+
+  /** Read the generated manifest again, since a beforeInstall plugin can edit it. */
+  public static async readCommonPackageJsonAsync(filename: string): Promise<Partial<ICommonPackageJson>> {
+    try {
+      return await JsonFile.loadAsync(filename);
+    } catch (error) {
+      if (FileSystem.isNotExistError(error)) {
+        return {};
+      }
+      // Do not include excerpts of the PNPM configuration in the error.
+      throw new Error(`Unable to read the PNPM settings from ${filename}.`);
+    }
+  }
+
+  public static async hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string): Promise<boolean> {
+    const { pnpm } = await InstallHelpers.readCommonPackageJsonAsync(packageJsonFilename);
+    const configDependencies: unknown = pnpm?.configDependencies;
+    return (
+      !!configDependencies &&
+      (typeof configDependencies !== 'object' || Object.keys(configDependencies).length > 0)
+    );
   }
 
   /**
