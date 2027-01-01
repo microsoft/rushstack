@@ -15,7 +15,7 @@ import {
 } from './PnpmDirectLinks';
 import { type IPnpmShrinkwrapImporterYaml, PnpmShrinkwrapFile } from './PnpmShrinkwrapFile';
 
-interface IPendingLinkCheck {
+export interface IPendingLinkCheck {
   added: string[];
   interrupted: boolean;
   retry: boolean;
@@ -39,8 +39,11 @@ export class PnpmPendingLinkCheck {
     let previous: IPendingLinkCheck | undefined;
     try {
       const contents: string = await FileSystem.readFileAsync(filePath);
-      // An empty legacy marker is not proof of link ownership.
-      previous = contents ? JSON.parse(contents) : { added: [], interrupted: true, retry: false };
+      // Legacy markers were empty or listed absolute paths with I/O errors, one per line.
+      previous =
+        !contents || (path.isAbsolute(contents) && contents.endsWith(')\n'))
+          ? { added: [], interrupted: true, retry: !!contents }
+          : JSON.parse(contents);
       if (
         !Array.isArray(previous?.added) ||
         !previous.added.every((identity) => typeof identity === 'string') ||
@@ -90,7 +93,9 @@ export class PnpmPendingLinkCheck {
               added.add(identity);
             }
           }
-          await saveLinkStateAsync(this.filePath, { ...previous, added: [...added], interrupted: false });
+          // A retry's baseline already includes links from an earlier interruption. Only a completed
+          // check can clear that interruption, not the snapshot of this PNPM invocation.
+          await saveLinkStateAsync(this.filePath, { ...previous, added: [...added] });
         } catch (captureError) {
           // Never hide PNPM's original error.
           terminal.writeWarningLine(
@@ -101,11 +106,11 @@ export class PnpmPendingLinkCheck {
     }
   }
 
-  public async finishAsync(retry: boolean | undefined): Promise<void> {
-    if (retry === undefined) {
+  public async finishAsync(remaining: IPendingLinkCheck | undefined): Promise<void> {
+    if (!remaining) {
       await FileSystem.deleteFileAsync(this.filePath);
     } else {
-      await saveLinkStateAsync(this.filePath, { ...this.previous, interrupted: false, retry });
+      await saveLinkStateAsync(this.filePath, remaining);
     }
   }
 }
@@ -115,8 +120,7 @@ export class PnpmPendingLinkCheck {
  * transformed manifest nor the wanted lockfile declares, if the failed install created them.
  * @param installedProjectFolders - The projects that PNPM installed. A filtered installation
  * doesn't repair the other projects, so a later installation checks them.
- * @returns undefined if Rush checked every link. Otherwise, whether an I/O failure warrants running PNPM
- * on the next installation even if nothing else changed.
+ * @returns The state to retain for the next installation, or undefined if Rush checked every link.
  */
 export async function removeUndeclaredProjectLinksAfterInstallAsync(
   rushConfiguration: RushConfiguration,
@@ -125,7 +129,7 @@ export async function removeUndeclaredProjectLinksAfterInstallAsync(
   dependencyNames: ReadonlyMap<string, ReadonlySet<string>>,
   installedProjectFolders: ReadonlySet<string>,
   terminal: ITerminal
-): Promise<boolean | undefined> {
+): Promise<IPendingLinkCheck | undefined> {
   const wanted: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
     subspace.getTempShrinkwrapFilename(),
     { subspaceHasNoProjects: dependencyNames.size === 0 }
@@ -182,7 +186,13 @@ export async function removeUndeclaredProjectLinksAfterInstallAsync(
         failed.map(({ path: entry, reason }) => `  ${entry} (${reason})`).join('\n')
     );
   }
-  return redirected.length || failed.length || declarations.size < dependencyNames.size
-    ? failed.length > 0
-    : undefined;
+  const skippedProjects: boolean = declarations.size < dependencyNames.size;
+  if (redirected.length || failed.length || skippedProjects) {
+    return {
+      added: previous.added,
+      interrupted: previous.interrupted && skippedProjects,
+      retry: failed.length > 0
+    };
+  }
+  return undefined;
 }

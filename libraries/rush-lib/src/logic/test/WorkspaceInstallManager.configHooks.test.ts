@@ -316,9 +316,16 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
     });
 
-    it.each(['interrupted', 'truncated', 'invalid'])(
-      'reports unverified links when the marker is %s',
-      async (kind) => {
+    it.each([
+      ['interrupted', 'failed'],
+      ['interrupted', 'filtered'],
+      ['interrupted', 'none'],
+      ['legacy errors', 'none'],
+      ['truncated', 'none'],
+      ['invalid', 'none']
+    ])(
+      'reports unverified links when the marker is %s and the intervening retry is %s',
+      async (kind, retry) => {
         const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
         const a: string = config.getProjectByName('a')!.projectFolder;
         const link: string = path.join(a, 'node_modules', 'manual');
@@ -343,6 +350,8 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
             terminal
           );
           await FileSystem.copyFileAsync({ sourcePath: `${marker}.in-progress`, destinationPath: marker });
+        } else if (kind === 'legacy errors') {
+          await FileSystem.writeFileAsync(marker, `${link} (EPERM)\n`);
         } else {
           await FileSystem.writeFileAsync(marker, kind === 'truncated' ? '{' : '{"added":true}');
         }
@@ -351,18 +360,34 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
           linkTargetPath: config.getProjectByName('b')!.projectFolder,
           newLinkPath: link
         });
-        jest
+        const install = jest
           .spyOn(Utilities, 'executeCommandWithRetryAsync')
           .mockImplementation(installConfigDependencyAsync);
-        await createInstallManager(config, subspace, undefined, {
-          allowShrinkwrapUpdates: false,
-          terminal
-        }).doInstallAsync();
+        const options = { allowShrinkwrapUpdates: false, terminal };
+        if (retry === 'failed') {
+          install.mockRejectedValueOnce(new Error('retry failed'));
+          await expect(
+            createInstallManager(config, subspace, undefined, options).doInstallAsync()
+          ).rejects.toThrow('retry failed');
+        } else if (retry === 'filtered') {
+          await createInstallManager(config, subspace, undefined, {
+            ...options,
+            pnpmFilterArgumentValues: ['c'],
+            selectedProjects: new Set([config.getProjectByName('c')!])
+          }).doInstallAsync();
+        }
+        if (retry !== 'none') {
+          expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: true, added: [] });
+          expect(terminalProvider.getWarningOutput()).not.toContain(link);
+        }
+        await createInstallManager(config, subspace, undefined, options).doInstallAsync();
         expect(await FileSystem.existsAsync(link)).toBe(true);
         const warnings = terminalProvider.getWarningOutput();
         expect(warnings).toContain(link);
-        if (kind !== 'interrupted') {
+        if (kind === 'truncated' || kind === 'invalid') {
           expect(warnings).toContain(marker);
+        } else {
+          expect(warnings).not.toContain('could not parse');
         }
         expect(await FileSystem.existsAsync(marker)).toBe(false);
       }
@@ -574,7 +599,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
           linkTargetPath: config.getProjectByName(target)!.projectFolder,
           newLinkPath: link
         });
-        await recordFailedInstallAsync(subspace);
+        await recordFailedInstallAsync(subspace, !!redirect);
         const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
         await createInstallManager(config, subspace, undefined, {
           allowShrinkwrapUpdates: false,
@@ -586,6 +611,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         expect(await FileSystem.existsAsync(`${ownerFolder}/node_modules`)).toBe(true);
         expect(await FileSystem.existsAsync(marker)).toBe(!!redirect);
         if (redirect) {
+          expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: false });
           expect(terminalProvider.getWarningOutput()).toContain(path.join('node_modules', name));
         } else {
           expect(terminalProvider.getWarningOutput()).toBe('');
@@ -748,7 +774,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
           newLinkPath: link
         });
       }
-      await recordFailedInstallAsync(subspace, true);
+      await recordFailedInstallAsync(subspace);
       await createInstallManager(config, subspace, undefined, {
         allowShrinkwrapUpdates: false,
         pnpmFilterArgumentValues: ['c'],

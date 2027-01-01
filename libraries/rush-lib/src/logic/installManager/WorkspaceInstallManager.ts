@@ -86,6 +86,7 @@ import {
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import {
+  type IPendingLinkCheck,
   PnpmPendingLinkCheck,
   removeUndeclaredProjectLinksAfterInstallAsync
 } from '../pnpm/PnpmPendingLinkCheck';
@@ -1693,7 +1694,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders);
     }
     if (linkCheck && check) {
-      const retry: boolean | undefined = linkCheck.previous
+      const remaining: IPendingLinkCheck | undefined = linkCheck.previous
         ? await removeUndeclaredProjectLinksAfterInstallAsync(
             this.rushConfiguration,
             subspace,
@@ -1703,7 +1704,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             this._terminal
           )
         : undefined;
-      await linkCheck.finishAsync(retry);
+      await linkCheck.finishAsync(remaining);
     }
 
     // eslint-disable-next-line no-console
