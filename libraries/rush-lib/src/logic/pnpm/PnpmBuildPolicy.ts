@@ -293,7 +293,7 @@ export function checkBuildDenials(version: string, workspace: Settings, generate
         if (granted === true && InstallHelpers.doBuildSelectorsOverlap(approval, denial, version)) {
           throw new Error(
             `The generated build approval for "${approval}" conflicts with the configured denial for "${denial}". ` +
-              'Check the beforeInstall hook and run "rush update".'
+              'Check for stale workspace settings or changes from a beforeInstall hook, then run "rush update".'
           );
         }
       }

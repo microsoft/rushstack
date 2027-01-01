@@ -1098,7 +1098,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       process.argv.splice(4, 1, 'rebuild');
       await (await initializeAsync()).executeAsync();
       expect(process.exitCode).toBe(1);
-      expect(errors()).toMatch(/probe.*denial.*rush update/);
+      expect(errors()).toMatch(/probe.*denial.*stale workspace.*rush update/);
       expect(runPnpm).not.toHaveBeenCalled();
     });
 
