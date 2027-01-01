@@ -1358,7 +1358,10 @@ describe(WorkspaceInstallManager.name, () => {
       // PNPM installs the configuration dependencies before it loads a global pnpmfile from one of them.
       ['update', '12.24.0', false, 'inside'],
       ['update', '11.29.0', false, 'inside'],
-      ['check-only', '12.24.0', true, 'inside']
+      ['check-only', '12.24.0', true, 'inside'],
+      // PNPM 12 links the package to its global virtual store. An older version may lack the pnpmfile.
+      ['update', '12.24.0', false, 'inside-linked'],
+      ['check-only', '12.24.0', true, 'inside-linked']
     ])(
       'checks a global pnpmfile that loads a missing or outdated configuration dependency after the installation: %s (PNPM %s, check-only=%s, %s)',
       async (command, pnpmVersion, checkOnly, format) => {
@@ -1368,7 +1371,7 @@ describe(WorkspaceInstallManager.name, () => {
         });
         const configPackage = `${config.defaultSubspace.getSubspaceTempFolderPath()}/node_modules/.pnpm-config/cfg`;
         const hook =
-          format === 'inside'
+          format === 'inside' || format === 'inside-linked'
             ? `${configPackage}/pnpmfile.cjs`
             : `${tempFolderPath}/bootstrap.${format === 'mjs' ? 'mjs' : 'cjs'}`;
         if (format === 'outdated') {
@@ -1376,7 +1379,17 @@ describe(WorkspaceInstallManager.name, () => {
             ensureFolderExists: true
           });
         }
-        if (format !== 'inside') {
+        if (format === 'inside-linked') {
+          const storeFolder = `${tempFolderPath}/global-store/cfg`;
+          await JsonFile.saveAsync({ name: 'cfg', version: '0.9.0' }, `${storeFolder}/package.json`, {
+            ensureFolderExists: true
+          });
+          await FileSystem.ensureFolderAsync(path.dirname(configPackage));
+          await FileSystem.createSymbolicLinkJunctionAsync({
+            linkTargetPath: storeFolder,
+            newLinkPath: configPackage
+          });
+        } else if (format !== 'inside') {
           await FileSystem.writeFileAsync(
             hook,
             format === 'outdated'

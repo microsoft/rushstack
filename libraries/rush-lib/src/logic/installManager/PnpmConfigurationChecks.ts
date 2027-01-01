@@ -112,13 +112,19 @@ export function isInConfigDependency(
   configDependencies: Record<string, unknown>,
   target: string
 ): boolean {
-  const folder: string = path.join(
-    tryGetRealPath(subspace.getSubspaceTempFolderPath()),
-    RushConstants.nodeModulesFolderName,
-    '.pnpm-config'
+  const tempFolder: string = subspace.getSubspaceTempFolderPath();
+  const getFolder = (root: string, name: string): string =>
+    path.join(root, RushConstants.nodeModulesFolderName, '.pnpm-config', name);
+  const realTempFolder: string = tryGetRealPath(tempFolder);
+  const resolvedTarget: string = path.resolve(target);
+  const realTarget: string = tryGetRealPathOfAncestor(resolvedTarget);
+  // PNPM 12 links each configuration dependency to its global virtual store.
+  return Object.keys(configDependencies).some(
+    (name) =>
+      Path.isUnder(resolvedTarget, getFolder(tempFolder, name)) ||
+      Path.isUnder(realTarget, getFolder(realTempFolder, name)) ||
+      Path.isUnder(realTarget, tryGetRealPath(getFolder(tempFolder, name)))
   );
-  const realTarget: string = tryGetRealPathOfAncestor(path.resolve(target));
-  return Object.keys(configDependencies).some((name) => Path.isUnder(realTarget, path.join(folder, name)));
 }
 
 export async function readWorkspaceSettingsAsync(

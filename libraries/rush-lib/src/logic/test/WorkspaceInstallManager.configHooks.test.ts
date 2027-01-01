@@ -560,26 +560,46 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
       }
     );
 
-    it('checks a global pnpmfile inside a configuration dependency after PNPM installs the dependency', async () => {
-      const { config, subspace, configDependencyFolder, installConfigDependencyAsync } =
-        await prepareConfigHookAsync('12.24.0');
-      // A clean checkout has neither the configuration package nor the global pnpmfile inside it.
-      await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
-      const globalPnpmfile: string = `${configDependencyFolder}/pnpmfile.cjs`;
-      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = globalPnpmfile;
-      process.env.CONFIG_HOOK = 'link';
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        await installConfigDependencyAsync();
-        await FileSystem.writeFileAsync(globalPnpmfile, "module.exports = { hooks: require('./index.js') };");
-      });
-      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      await expect(
-        createInstallManager(config, subspace, undefined, { allowShrinkwrapUpdates: false }).doInstallAsync()
-      ).rejects.toThrow(AlreadyReportedError);
-      expect(install).toHaveBeenCalledTimes(1);
-      expect(log).toHaveBeenCalledWith(expect.stringContaining('"a" links to the Rush project "b"'));
-      expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
-    });
+    it.each(['missing', 'linked to an older version'] as const)(
+      'checks a global pnpmfile inside a configuration dependency after PNPM installs the dependency (%s)',
+      async (installed) => {
+        const { config, subspace, configDependencyFolder, installConfigDependencyAsync } =
+          await prepareConfigHookAsync('12.24.0');
+        // A clean checkout has neither the configuration package nor the global pnpmfile inside it.
+        await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
+        if (installed !== 'missing') {
+          // PNPM 12 links the package to its global virtual store. An older version may lack the pnpmfile.
+          const storeFolder: string = `${tempFolderPath}/global-store/hook-config`;
+          await JsonFile.saveAsync({ name: 'hook-config', version: '0.9.0' }, `${storeFolder}/package.json`, {
+            ensureFolderExists: true
+          });
+          await FileSystem.ensureFolderAsync(path.dirname(configDependencyFolder));
+          await FileSystem.createSymbolicLinkJunctionAsync({
+            linkTargetPath: storeFolder,
+            newLinkPath: configDependencyFolder
+          });
+        }
+        const globalPnpmfile: string = `${configDependencyFolder}/pnpmfile.cjs`;
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = globalPnpmfile;
+        process.env.CONFIG_HOOK = 'link';
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          await installConfigDependencyAsync();
+          await FileSystem.writeFileAsync(
+            globalPnpmfile,
+            "module.exports = { hooks: require('./index.js') };"
+          );
+        });
+        const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        await expect(
+          createInstallManager(config, subspace, undefined, {
+            allowShrinkwrapUpdates: false
+          }).doInstallAsync()
+        ).rejects.toThrow(AlreadyReportedError);
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('"a" links to the Rush project "b"'));
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
+      }
+    );
 
     it('treats a dependency that a "-" override removes as undeclared', async () => {
       const prepared = await prepareConfigHookAsync('12.24.0');
