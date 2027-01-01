@@ -35,7 +35,6 @@ import {
   type PackageJsonDependencyMeta
 } from '../../api/PackageJsonEditor';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
-import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -56,9 +55,9 @@ import {
   getPnpmConfigEnvironment,
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
+  getRealFolder,
   type IPnpmInstallSettings,
-  type PnpmLinkExclusion,
-  readIncludedSettingAsync
+  type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import {
@@ -68,10 +67,9 @@ import {
   isConfigDependencyMissingAsync,
   isInConfigDependency,
   isMissingConfigImport,
-  readWorkspaceSettingsAsync,
-  tryGetRealPath
+  readWorkspaceSettingsAsync
 } from './PnpmConfigurationChecks';
-import { PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
+import { hasReorderedOverrides, PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifier';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
@@ -542,15 +540,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       shrinkwrapIsUpToDate = false;
     }
 
-    // Check if the configured overrides match the shrinkwrap
-    const overridesAreEqual: boolean = Objects.areDeepEqual<Record<string, string>>(
-      configuredOverrides,
-      shrinkwrapFile?.overrides ? Object.fromEntries(shrinkwrapFile?.overrides) : {}
-    );
-
-    if (!overridesAreEqual) {
+    const recorded: ReadonlyMap<string, string> | undefined = shrinkwrapFile?.overrides;
+    if (!Objects.areDeepEqual(configuredOverrides, recorded ? Object.fromEntries(recorded) : {})) {
       shrinkwrapWarnings.push("The overrides settings doesn't match the current shrinkwrap.");
       shrinkwrapIsUpToDate = false;
+    } else if (recorded && hasReorderedOverrides(configuredOverrides, recorded, pnpmVersion)) {
+      // PNPM can reuse transitive resolutions from the old order, even on a non-frozen update.
+      const message: string = 'The order of competing PNPM overrides changed.';
+      if (allowShrinkwrapUpdates) {
+        throw new Error(`${message} Run "rush update --full" to resolve transitive dependencies again.`);
+      }
+      shrinkwrapWarnings.push(message);
+      shrinkwrapIsUpToDate = false;
+      recommendFullUpdate = true;
     }
 
     // Check if packageExtensionsChecksum matches the configured packageExtensions' hash
@@ -661,6 +663,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       installSettings,
       npmrcText
     );
+    // A global readPackage hook can change only transitive edges. Save those changes on update too.
+    if ((await this.trackPnpmfileAsync(pnpmfileInputDigests.globalPnpmfileHash)) && allowShrinkwrapUpdates) {
+      shrinkwrapIsUpToDate = false;
+    }
     const configDependencyGraphChange: 'modified' | 'retargeted' | undefined =
       installSettings.configDependenciesKnown
         ? shrinkwrapFile?.getConfigDependencyGraphChange(installSettings.configDependencies)
@@ -805,10 +811,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         ): void => {
           const target: string = getPnpmLinkTarget(rushProject, link, fromWorkspace);
           projectsByRealFolder ??= new Map(
-            this.rushConfiguration.projects.map((project) => [tryGetRealPath(project.projectFolder), project])
+            this.rushConfiguration.projects.map((project) => [getRealFolder(project.projectFolder), project])
           );
           const linkedProject: RushConfigurationProject | undefined = projectsByRealFolder.get(
-            tryGetRealPath(target)
+            getRealFolder(target)
           );
           if (!linkedProject) {
             return;
@@ -1009,7 +1015,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         shrinkwrapWarnings.push(...projects.warnings);
         shrinkwrapIsUpToDate = false;
       }
-      recommendFullUpdate = projects.recommendFullUpdate;
+      if (projects.recommendFullUpdate) {
+        recommendFullUpdate = true;
+      }
     }
     if (recommendFullUpdate && allowShrinkwrapUpdates) {
       shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
@@ -1314,24 +1322,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       'the effective PNPM configuration (including environment variables)',
       sources
     );
-    const { pnpmfileFilename } = this.rushConfiguration.packageManagerWrapper as PnpmPackageManager;
-    // PNPM 12.15 and later also load plugins from configuration dependencies that a local file provides.
-    const { value: includedConfigDependencies } = await readIncludedSettingAsync(
-      workspaceSettings,
-      workingDirectory,
-      pnpmVersion,
-      environment,
-      'configDependencies'
-    );
     const hookSources: string[] = await getUpdateConfigHookSourcesAsync(
       pnpmVersion,
       settings,
-      {
-        ...workspaceSettings,
-        configDependencies: includedConfigDependencies ?? workspaceSettings.configDependencies
-      },
+      workspaceSettings,
       workingDirectory,
-      [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename],
       environment,
       // Don't load a pnpmfile that PNPM ignores, since it may require a config dependency that isn't installed.
       loadsPnpmfiles ? checkGlobalPnpmfileAsync : undefined

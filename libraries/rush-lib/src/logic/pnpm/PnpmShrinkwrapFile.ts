@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import crypto from 'node:crypto';
@@ -49,6 +48,7 @@ import { tryGetPnpmCatalogVersion, tryResolvePnpmCatalogReference } from './Pnpm
 import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
+  getRealFolder,
   type IPnpmInstallSettings,
   type PnpmLinkExclusion
 } from './PnpmLinkExclusion';
@@ -324,7 +324,7 @@ export function normalizePnpmVersionSpecifier(versionSpecifier: IPnpmVersionSpec
 }
 
 function getPnpmRealPath(folder: string, pnpmVersion: string): string {
-  const physical: string = realpathSync.native(folder);
+  const physical: string = getRealFolder(folder);
   // From 12.19 PNPM restores the mapped drive letter but keeps resolved junctions and folder casing.
   if (
     process.platform === 'win32' &&
@@ -333,7 +333,7 @@ function getPnpmRealPath(folder: string, pnpmVersion: string): string {
     semver.gte(pnpmVersion, '12.19.0')
   ) {
     const driveRoot: string = path.parse(folder).root.toUpperCase();
-    const share: string = realpathSync.native(driveRoot);
+    const share: string = getRealFolder(driveRoot);
     return Path.isUnderOrEqual(physical, share)
       ? path.join(driveRoot, path.relative(share, physical))
       : folder;

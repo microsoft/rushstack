@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { AlreadyReportedError, FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
@@ -19,6 +20,7 @@ import {
   cleanupWorkspaceTestAsync,
   configResult,
   createInstallManager,
+  getConfigListArgs,
   getShrinkwrapText,
   createFixtureRepoAsync,
   setupWorkspaceTestAsync
@@ -731,6 +733,98 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
       }
     );
+
+    it.each([
+      ['update', '12.24.0', false, 'cjs'],
+      ['update', '11.29.0', false, 'cjs'],
+      ['check-only', '12.24.0', true, 'cjs'],
+      // An ES module reports a missing import without a require stack.
+      ['update', '12.24.0', false, 'mjs'],
+      ['update', '11.29.0', false, 'mjs'],
+      ['check-only', '12.24.0', true, 'mjs'],
+      // PNPM replaces an installed package that the request no longer matches, before it loads the hook.
+      ['update', '12.24.0', false, 'outdated'],
+      ['update', '11.29.0', false, 'outdated'],
+      ['check-only', '12.24.0', true, 'outdated'],
+      // PNPM installs the configuration dependencies before it loads a global pnpmfile from one of them.
+      ['update', '12.24.0', false, 'inside'],
+      ['update', '11.29.0', false, 'inside'],
+      ['check-only', '12.24.0', true, 'inside'],
+      // PNPM 12 links the package to its global virtual store. An older version may lack the pnpmfile.
+      ['update', '12.24.0', false, 'inside-linked'],
+      ['check-only', '12.24.0', true, 'inside-linked']
+    ])(
+      'checks a global pnpmfile that loads a missing or outdated configuration dependency after the installation: %s (PNPM %s, check-only=%s, %s)',
+      async (command, pnpmVersion, checkOnly, format) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
+        });
+        const configPackage = `${config.defaultSubspace.getSubspaceTempFolderPath()}/node_modules/.pnpm-config/cfg`;
+        const hook =
+          format === 'inside' || format === 'inside-linked'
+            ? `${configPackage}/pnpmfile.cjs`
+            : `${tempFolderPath}/bootstrap.${format === 'mjs' ? 'mjs' : 'cjs'}`;
+        if (format === 'outdated') {
+          await JsonFile.saveAsync({ name: 'cfg', version: '0.9.0' }, `${configPackage}/package.json`, {
+            ensureFolderExists: true
+          });
+        }
+        if (format === 'inside-linked') {
+          const storeFolder = `${tempFolderPath}/global-store/cfg`;
+          await JsonFile.saveAsync({ name: 'cfg', version: '0.9.0' }, `${storeFolder}/package.json`, {
+            ensureFolderExists: true
+          });
+          await FileSystem.ensureFolderAsync(path.dirname(configPackage));
+          await FileSystem.createSymbolicLinkJunctionAsync({
+            linkTargetPath: storeFolder,
+            newLinkPath: configPackage
+          });
+        } else if (format !== 'inside') {
+          await FileSystem.writeFileAsync(
+            hook,
+            format === 'outdated'
+              ? `if (require(${JSON.stringify(`${configPackage}/package.json`)}).version !== '1.0.0') throw new Error('old cfg');\nexports.hooks = {};`
+              : format === 'cjs'
+                ? `require(${JSON.stringify(configPackage)});\nexports.hooks = {};`
+                : `import ${JSON.stringify(pathToFileURL(`${configPackage}/index.js`).href)};\nexport const hooks = {};`
+          );
+        }
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        configQuery.mockResolvedValue(configResult({ globalPnpmfile: hook }));
+        const result = createInstallManager(config, undefined, undefined, {
+          checkOnly
+        }).prepareCommonTempForTestAsync(config.defaultSubspace);
+        if (checkOnly) {
+          await expect(result).rejects.toThrow('Run "rush install" first.');
+        } else {
+          // The check after PNPM installs the configuration dependency loads the hook before saving.
+          await expect(result).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+          // PNPM 11 would load the hook to report its settings.
+          const configArgs: string[][] = configQuery.mock.calls.map(([{ args }]) => args);
+          expect(configArgs).toContainEqual(getConfigListArgs(pnpmVersion));
+        }
+      }
+    );
+
+    it.each([
+      ['rejects', {}],
+      ['allows an environment override for', { PNPM_CONFIG_GLOBAL_PNPMFILE: 'global.cjs' }],
+      ['allows ignored hooks for', { PNPM_CONFIG_IGNORE_PNPMFILE: 'true' }]
+    ])('%s a globalPnpmfile that a configuration dependency can include', async (outcome, env) => {
+      Object.assign(process.env, env);
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        workspaceSettings: { configDependencies: { cfg: '1.0.0' }, include: { cfg: ['globalPnpmfile'] } }
+      });
+      Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
+      const result = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
+      if (outcome === 'rejects') {
+        await expect(result).rejects.toThrow('can set "globalPnpmfile", which Rush cannot read');
+      } else {
+        await expect(result).resolves.toBeDefined();
+      }
+    });
 
     it('checks the global pnpmfile of a current configuration package again after the beforeInstall hook', async () => {
       const { config, subspace, configDependencyFolder } = await prepareConfigHookAsync('12.24.0', '1.0.0', {

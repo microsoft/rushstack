@@ -948,6 +948,35 @@ describe(WorkspaceInstallManager.name, () => {
       expect(configQuery).toHaveBeenCalledTimes(2);
     });
 
+    // PNPM 11 and newer let an inherited environment variable override the workspace file, which a
+    // "beforeInstall" hook can change after Rush loaded the settings.
+    it.each([
+      ['12.24.0', {}, true, 'false', 'true'],
+      ['11.29.0', { ignoreScripts: true }, false, undefined, undefined]
+    ] as const)(
+      'applies the PNPM %s script suppression of the workspace after a beforeInstall hook (configured %j, hook %s)',
+      async (pnpmVersion, workspaceSettings, ignoreScripts, override, expected) => {
+        if (override !== undefined) process.env.PNPM_CONFIG_IGNORE_SCRIPTS = override;
+        const config = await prepareFixtureRepoAsync({ pnpmVersion, workspaceSettings });
+        const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+        const install = jest
+          .spyOn(Utilities, 'executeCommandWithRetryAsync')
+          .mockRejectedValue(new Error('PNPM ran'));
+        const beforeInstallAsync = jest.fn(async () => {
+          const settings = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+          await FileSystem.writeFileAsync(file, yaml.dump({ ...settings, ignoreScripts }));
+        });
+        const manager = createInstallManager(config, config.defaultSubspace, undefined, {
+          beforeInstallAsync
+        });
+        await expect(manager.doInstallAsync()).rejects.toThrow('PNPM ran');
+        expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(install.mock.calls[0][0].environment?.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
     async function validateAfterBuildHookAsync(
       config: RushConfiguration,
       beforeInstallAsync: () => Promise<void>
@@ -1007,6 +1036,60 @@ describe(WorkspaceInstallManager.name, () => {
       );
       expect(configQuery).toHaveBeenCalledTimes(2);
     });
+
+    it.each([
+      ['dangerously-allow-all-builds=true', /dangerouslyAllowAllBuilds/],
+      ['only-built-dependencies[]=probe', /only-built-dependencies.*probe/]
+    ] as const)(
+      'checks PNPM 10 fallback %s after a hook removes the configured map',
+      async (setting, error) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+        const subspace = config.defaultSubspace;
+        await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+        const file = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        FileSystem.writeFile(`${tempFolderPath}/.npmrc`, `${setting}\n`);
+        await expect(
+          validateAfterBuildHookAsync(config, async () => {
+            const settings = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+            delete settings.allowBuilds;
+            await FileSystem.writeFileAsync(file, yaml.dump(settings));
+          })
+        ).rejects.toThrow(error);
+        expect(configQuery).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it.each([
+      ['workspace', []],
+      ['manifest', ['other']],
+      ['generated denial', []],
+      ['generated denial', ['other']]
+    ] as const)(
+      'checks PNPM 10 denylist mode in the %s after a hook (%j)',
+      async (source, neverBuiltDependencies) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+        const subspace = config.defaultSubspace;
+        if (source !== 'generated denial') {
+          await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ 'probe@1.0.0': false });
+        }
+        const folder = subspace.getSubspaceTempFolderPath();
+        await expect(
+          validateAfterBuildHookAsync(config, async () => {
+            const file = `${folder}/pnpm-workspace.yaml`;
+            const settings = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+            delete settings.allowBuilds;
+            if (source === 'manifest') {
+              const pkg = `${folder}/package.json`;
+              await JsonFile.saveAsync({ ...JsonFile.load(pkg), pnpm: { neverBuiltDependencies } }, pkg);
+            } else {
+              settings.neverBuiltDependencies = neverBuiltDependencies;
+              if (source === 'generated denial') settings.ignoredBuiltDependencies = ['probe'];
+            }
+            await FileSystem.writeFileAsync(file, yaml.dump(settings));
+          })
+        ).rejects.toThrow(/neverBuiltDependencies.*probe/);
+      }
+    );
 
     it.each(['10.12.1', '10.19.0'])(
       'checks versioned legacy approvals only when PNPM %s supports them',
@@ -1114,6 +1197,64 @@ describe(WorkspaceInstallManager.name, () => {
       await subspace.getRepoState().refreshStateAsync(config, subspace);
       return config;
     }
+
+    it('reruns PNPM when only the active global pnpmfile path or contents change', async () => {
+      const config = await prepareRepoWithoutCatalogsAsync('11.29.1');
+      jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+        usePnpmFrozenLockfileForRushInstall: true,
+        usePnpmPreferFrozenLockfileForRushUpdate: true
+      });
+      const subspace = config.defaultSubspace;
+      await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), getShrinkwrapText('18.3.1'));
+      const hook = `${tempFolderPath}/global.cjs`;
+      const other = `${tempFolderPath}/other.cjs`;
+      const source = (version: string): string =>
+        `exports.hooks = {readPackage(p) { if (p.name === 'transitive') p.dependencies.x = '${version}'; return p; }};`;
+      await FileSystem.writeFileAsync(hook, source('1.0.1'));
+      await FileSystem.writeFileAsync(other, source('1.0.2'));
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      jest.spyOn(Utilities, 'isFileTimestampCurrentAsync').mockResolvedValue(true);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      const updateAsync = async (expectedCalls: number): Promise<void> => {
+        await createInstallManager(config).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(expectedCalls);
+      };
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      await updateAsync(1);
+      expect(install.mock.calls[0][0].args).toContain('--prefer-frozen-lockfile');
+      await updateAsync(1);
+      const flag = getCommonTempFlag(config, subspace);
+      const initialHash = (await flag.tryLoadStateAsync())?.pnpmfileHash;
+      expect(initialHash).toBeDefined();
+      await FileSystem.writeFileAsync(hook, source('1.0.2'));
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(3);
+      expect(install.mock.calls[1][0].args).toEqual(
+        expect.arrayContaining(['--frozen-lockfile', '--lockfile-only'])
+      );
+      expect(install.mock.calls[2][0].args).toContain('--frozen-lockfile');
+      expect(install.mock.calls[2][0].args).not.toContain('--lockfile-only');
+      expect((await flag.tryLoadStateAsync())?.pnpmfileHash).toBe(initialHash);
+      await updateAsync(4);
+      expect(install.mock.calls[3][0].args).toEqual(
+        expect.arrayContaining(['--no-prefer-frozen-lockfile', '--config.optimistic-repeat-install=false'])
+      );
+      expect((await flag.tryLoadStateAsync())?.pnpmfileHash).not.toBe(initialHash);
+      await updateAsync(4);
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = other;
+      await updateAsync(5);
+      process.env.PNPM_CONFIG_IGNORE_PNPMFILE = 'true';
+      await updateAsync(6);
+      await FileSystem.writeFileAsync(other, source('1.0.3'));
+      await updateAsync(6);
+      delete process.env.PNPM_CONFIG_IGNORE_PNPMFILE;
+      await updateAsync(7);
+      delete process.env.PNPM_CONFIG_GLOBAL_PNPMFILE;
+      await updateAsync(8);
+      await updateAsync(8);
+    });
 
     it.each(['install', 'check-only', 'refused'])(
       'clears all legacy subspace flags only when publishing the default variant after variant removal (%s)',

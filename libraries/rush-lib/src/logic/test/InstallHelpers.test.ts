@@ -471,6 +471,40 @@ describe(InstallHelpers.name, () => {
       ).rejects.toThrow(/interpolated build.*pnpm-config\.json/i);
     });
 
+    it.each([
+      ['11.29.1', 'probe', { allowBuilds: { probe: true } }],
+      ['11.29.1', 'probe', { allowBuilds: { 'probe@1.0.0': true } }],
+      ['12.8.0', 'probe@1.0.0', { allowBuilds: { probe: true } }],
+      ['12.17.0', 'probe', { permissions: { probe: { build: true } } }],
+      ['12.24.0', 'probe', { permissions: { rules: { probe: { build: true } } } }]
+    ] as const)(
+      'rejects a generated PNPM %s grant replacing a denial for %s (%j)',
+      async (version, key, generated) => {
+        await expect(
+          getChildEnvironmentAsync(version, { globalAllowBuilds: { [key]: false } }, generated)
+        ).rejects.toThrow(/probe.*denial.*rush update/);
+      }
+    );
+
+    it('rechecks a configured permission denial when the generated policy uses only allowBuilds', async () => {
+      await expect(
+        getChildEnvironmentAsync(
+          '12.24.0',
+          { pnpmWorkspaceSettings: { permissions: { rules: { probe: { build: false } } } } },
+          { allowBuilds: { probe: true } }
+        )
+      ).rejects.toThrow(/probe.*denial.*rush update/);
+    });
+
+    it.each([
+      { allowBuilds: { 'probe@2.0.0': true } },
+      { allowBuilds: { probe: true, 'probe@1.0.0': false } },
+      { allowBuilds: { probe: false, 'probe@1.0.0': true } },
+      { allowBuilds: { probe: true }, permissions: { probe: { build: false } } }
+    ])('preserves disjoint or still-denied generated PNPM 12 grants: %j', async (generated) => {
+      await getChildEnvironmentAsync('12.24.0', { globalAllowBuilds: { 'probe@1.0.0': false } }, generated);
+    });
+
     it.each(['11.0.5', '11.0.6'])(
       'passes the ignoreScripts spelling that PNPM %s reads through child environment filtering',
       async (pnpmVersion) => {
@@ -993,6 +1027,24 @@ describe(InstallHelpers.name, () => {
         expect(warnings).not.toContain('globalAllowBuilds');
       }
     );
+
+    it.each(['11.29.1', '12.24.0'])('loads old rush init approvals on PNPM %s', (version) => {
+      const { resolved, warnings } = resolveWithBuildSettings(version, {
+        globalNeverBuiltDependencies: [],
+        globalAllowBuilds: { probe: true, other: false }
+      });
+      expect(resolved.workspaceFile.allowBuilds).toEqual({ probe: true, other: false });
+      expect(warnings).not.toContain('globalNeverBuiltDependencies');
+    });
+
+    it('does not emit an empty PNPM 10 denylist alongside globalAllowBuilds', () => {
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', {
+          globalNeverBuiltDependencies: [],
+          globalAllowBuilds: { probe: false }
+        })
+      ).toThrow(/globalNeverBuiltDependencies.*globalAllowBuilds/);
+    });
 
     it('rejects globalAllowBuilds without useWorkspaces, where Rush does not generate pnpm-workspace.yaml', () => {
       // Rush writes "globalAllowBuilds" only to pnpm-workspace.yaml.

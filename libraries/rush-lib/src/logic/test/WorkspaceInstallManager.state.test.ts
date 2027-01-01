@@ -1220,6 +1220,7 @@ describe('WorkspaceInstallManager install state', () => {
         stale
           ? {
               shrinkwrapIsUpToDate: false,
+              recommendFullUpdate: retargeted,
               shrinkwrapWarnings: [
                 'The configDependencies setting does not match the current shrinkwrap.',
                 ...(retargeted

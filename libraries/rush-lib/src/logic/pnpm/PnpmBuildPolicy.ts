@@ -115,31 +115,20 @@ function checkPnpmConfigDir(env: NodeJS.ProcessEnv, cwd: string): void {
   }
 }
 
-function getWorkspaceBuildSettings(
-  options: PnpmOptionsConfiguration,
-  version: string,
-  generated?: Settings
-): Settings {
+function getWorkspaceBuildSettings(options: PnpmOptionsConfiguration, version: string): Settings {
   if (semver.major(version) >= 11) {
-    if (generated) return generated;
     const allowBuilds: Record<string, boolean> | undefined = getEffectiveAllowBuilds(options);
     return { ...options.pnpmWorkspaceSettings, ...(allowBuilds && { allowBuilds }) };
   }
-  // PNPM 10 layers the YAML over package.json. A hook can remove a YAML setting that masked .npmrc
-  // without removing the manifest's lists. Keep checking denials from both sources.
   const extra: Settings = getPnpmManifestSettings(options);
-  const ignoredBuiltDependencies: unknown[] = getPnpm10IgnoredBuilds(options);
-  if (Array.isArray(generated?.ignoredBuiltDependencies)) {
-    ignoredBuiltDependencies.push(...generated.ignoredBuiltDependencies);
-  }
   return {
     configDependencies: extra.configDependencies,
     onlyBuiltDependenciesFile: extra.onlyBuiltDependenciesFile,
     onlyBuiltDependencies: options.globalOnlyBuiltDependencies ?? extra.onlyBuiltDependencies,
     neverBuiltDependencies: options.globalNeverBuiltDependencies ?? extra.neverBuiltDependencies,
-    ...(generated ?? options.pnpmWorkspaceSettings),
-    allowBuilds: (generated ? generated.allowBuilds : options.globalAllowBuilds) ?? extra.allowBuilds,
-    ignoredBuiltDependencies
+    ...options.pnpmWorkspaceSettings,
+    allowBuilds: options.globalAllowBuilds ?? extra.allowBuilds,
+    ignoredBuiltDependencies: getPnpm10IgnoredBuilds(options)
   };
 }
 
@@ -188,7 +177,7 @@ async function checkPnpm10GeneratedBuildsAsync(
   configured: Settings,
   generated: Settings,
   { version, workspaceFolder }: IPnpmConfigFileOptions
-): Promise<void> {
+): Promise<{ settings: Settings; denials: Set<string> }> {
   const { pnpm } = await InstallHelpers.readCommonPackageJsonAsync(
     path.join(workspaceFolder, FileConstants.PackageJson)
   );
@@ -219,6 +208,20 @@ async function checkPnpm10GeneratedBuildsAsync(
   collect(generated, true);
   collect(manifest, true);
   InstallHelpers.checkPnpm10BuildConflicts(approvals, [...denials], RushConstants.pnpmConfigFilename);
+  // Use the files that remain after the hook, not the original manifest lists, for .npmrc precedence.
+  const settings: Settings = { ...manifest, ...generated };
+  const { neverBuiltDependencies } = settings;
+  if (Array.isArray(neverBuiltDependencies)) {
+    // Even [] prevents PNPM from defaulting onlyBuiltDependencies to an empty allowlist.
+    for (const denial of denials) {
+      if (!neverBuiltDependencies.includes(parseBuildSelector(denial).name)) {
+        throw new Error(
+          `PNPM 10's generated "neverBuiltDependencies" list does not block "${denial}". ` +
+            'Restore the package name in the denylist or remove the generated setting and run "rush update".'
+        );
+      }
+    }
+  }
   // A file may itself be installed by PNPM. Don't introduce a file/denial combination in a hook.
   if (
     denials.size &&
@@ -234,17 +237,13 @@ async function checkPnpm10GeneratedBuildsAsync(
         'Remove the generated setting and specify the approvals in pnpm-config.json.'
     );
   }
+  return { settings, denials };
 }
 
-/**
- * Reject conflicting approvals and report whether the blanket grant can override a denial.
- * PNPM 12.12 respects denials except that it still compares `pkg@lab:1.0.0` only with the qualified
- * selector. PNPM 12.23 also checks `pkg@1.0.0`, including when the grant names the registry explicitly.
- */
-export function checkBuildDenials(version: string, workspace: Settings): boolean {
-  const { allowBuilds, permissions, neverBuiltDependencies, ignoredBuiltDependencies } = workspace;
-  const decisions: [string, unknown][] =
-    semver.gte(version, '10.26.0') && Objects.isRecord(allowBuilds) ? Object.entries(allowBuilds) : [];
+function getBuildDecisions(version: string, { allowBuilds, permissions }: Settings): Map<string, unknown> {
+  const decisions: Map<string, unknown> = new Map(
+    semver.gte(version, '10.26.0') && Objects.isRecord(allowBuilds) ? Object.entries(allowBuilds) : []
+  );
   if (semver.gte(version, '12.11.0') && Objects.isRecord(permissions)) {
     // Starting in 12.24 a nonempty map of package entries denotes a section. A flat package
     // named "rules" can still have its own build decision, or be empty alongside other packages.
@@ -265,11 +264,53 @@ export function checkBuildDenials(version: string, workspace: Settings): boolean
             'Remove the conflicting build permission and run "rush update".'
         );
       }
-      decisions.push([selector, entry.build]);
+      if (typeof entry.build === 'boolean') decisions.set(selector, entry.build);
     }
   }
+  return decisions;
+}
+
+/** Reject conflicting approvals and report whether a blanket grant can override a denial. */
+export function checkBuildDenials(version: string, workspace: Settings, generated?: Settings): boolean {
+  const decisions: Map<string, unknown> = getBuildDecisions(version, workspace);
+  const configuredRisk: boolean = checkBlanketGrant(version, workspace, decisions);
+  if (!generated) return configuredRisk;
+
+  const active: Map<string, unknown> = getBuildDecisions(version, generated);
+  const generatedRisk: boolean = checkBlanketGrant(version, generated, active);
+  let missingDenial: boolean = false;
+  if (semver.major(version) >= 11) {
+    for (const [denial, allowed] of decisions) {
+      // Leave intact version exceptions to PNPM. A replaced or removed denial no longer protects them.
+      if (
+        allowed !== false ||
+        active.get(denial) === false ||
+        active.get(parseBuildSelector(denial).name) === false
+      )
+        continue;
+      missingDenial = true;
+      for (const [approval, granted] of active) {
+        if (granted === true && InstallHelpers.doBuildSelectorsOverlap(approval, denial, version)) {
+          throw new Error(
+            `The generated build approval for "${approval}" conflicts with the configured denial for "${denial}". ` +
+              'Check for stale workspace settings or changes from a beforeInstall hook, then run "rush update".'
+          );
+        }
+      }
+    }
+  }
+  return configuredRisk || generatedRisk || missingDenial;
+}
+
+// PNPM 12.12 respects denials except that it still compares `pkg@lab:1.0.0` only with the qualified
+// selector. PNPM 12.23 also checks `pkg@1.0.0`, including when the grant names the registry explicitly.
+function checkBlanketGrant(
+  version: string,
+  { neverBuiltDependencies, ignoredBuiltDependencies }: Settings,
+  decisions: ReadonlyMap<string, unknown>
+): boolean {
   if (semver.gte(version, '12.23.0')) return false;
-  const hasDenials: boolean = decisions.some(([, allowed]) => allowed === false);
+  const hasDenials: boolean = Array.from(decisions.values()).includes(false);
   if (semver.major(version) === 12 && hasDenials) {
     const deniedVersions: Map<string, string> = new Map();
     const namedGrants: Map<string, string> = new Map();
@@ -378,9 +419,12 @@ export async function checkPnpmBuildGrantsAsync(
     files
   );
   const { settings: workspace } = configured;
-  const { settings: active, unknownGrant } = generated
-    ? await resolveBuildIncludesAsync(getWorkspaceBuildSettings(pnpmOptions, version, generated), files)
+  const resolved: IResolvedBuildSettings = generated
+    ? await resolveBuildIncludesAsync(generated, files)
     : configured;
+  const { unknownGrant } = resolved;
+  let active: Settings = resolved.settings;
+  let fallbackDenials: Set<string> = new Set(getStringArray(workspace.ignoredBuiltDependencies));
   // JS PNPM reparses an attached option-like value, e.g. `--reporter=--dangerously` or `--reporter=-C=...`.
   const tokens: readonly string[] | undefined =
     major < 12 ? args?.flatMap((arg) => arg.split(/=(?=-)/)) : args;
@@ -391,7 +435,11 @@ export async function checkPnpmBuildGrantsAsync(
     );
   }
   if (major === 10 && generated && semver.gte(version, '10.6.0')) {
-    await checkPnpm10GeneratedBuildsAsync(workspace, generated, files);
+    ({ settings: active, denials: fallbackDenials } = await checkPnpm10GeneratedBuildsAsync(
+      workspace,
+      generated,
+      files
+    ));
   }
   if (
     tokens &&
@@ -421,7 +469,7 @@ export async function checkPnpmBuildGrantsAsync(
     workspace.onlyBuiltDependencies ||
     workspace.neverBuiltDependencies ||
     workspace.onlyBuiltDependenciesFile ||
-    (Array.isArray(active.ignoredBuiltDependencies) && active.ignoredBuiltDependencies.length)
+    fallbackDenials.size
   ) {
     checkBuildSettingNames(version, env, workspace);
     if (generated) checkBuildSettingNames(version, env, generated);
@@ -443,39 +491,34 @@ export async function checkPnpmBuildGrantsAsync(
     }
   } else if (
     semver.gte(version, '10.6.0') &&
-    Array.isArray(active.ignoredBuiltDependencies) &&
-    active.ignoredBuiltDependencies.length &&
+    fallbackDenials.size &&
     usesPnpm10FallbackGrants(version, active)
   ) {
     const external: Settings = await readPnpmConfigFilesAsync(files);
     externalGrant = external['dangerously-allow-all-builds'];
     const grants: unknown = external['only-built-dependencies'];
     if (Array.isArray(grants)) {
-      for (const denied of active.ignoredBuiltDependencies) {
+      for (const denied of fallbackDenials) {
         if (
-          typeof denied === 'string' &&
           grants.some(
             (entry) => typeof entry === 'string' && InstallHelpers.doBuildSelectorsOverlap(entry, denied)
           )
         ) {
           throw new Error(
-            `PNPM 10 would run scripts for "${denied}" because "only-built-dependencies" in .npmrc ` +
-              'overrides "ignoredBuiltDependencies". Remove the conflicting grant and use pnpm-config.json.'
+            `PNPM 10's "only-built-dependencies" in .npmrc overrides the denial for "${denied}" ` +
+              'in the build policy or "ignoredBuiltDependencies". Remove the conflicting grant and use pnpm-config.json.'
           );
         }
       }
     }
   }
 
-  if (semver.lt(version, '10.9.0')) return;
-  const configuredRisk: boolean = checkBuildDenials(version, workspace);
-  const generatedRisk: boolean = !!generated && checkBuildDenials(version, active);
-  if (!configuredRisk && !generatedRisk) return;
+  if (semver.lt(version, '10.9.0') || !checkBuildDenials(version, workspace, generated && active)) return;
   if (unknownGrant && (unknownGrant !== 'dangerouslyAllowAllBuilds' || override !== false)) {
     throw new Error(
       `Rush cannot check "${unknownGrant}" from a config dependency in "include" before installation. ` +
         `It could override a version-specific build denial on PNPM ${version}. ` +
-        'Keep the build rules in pnpm-config.json or upgrade to PNPM 12.23 or newer.'
+        'Keep the build rules in pnpm-config.json and run "rush update".'
     );
   }
   const blanket: unknown =

@@ -87,7 +87,6 @@ describe(getUpdateConfigHookSourcesAsync.name, () => {
       { globalPnpmfile: '~/hook.cjs' },
       {},
       workingDirectory,
-      [],
       { HOME: home, USERPROFILE: home },
       checkGlobalPnpmfileAsync
     );

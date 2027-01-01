@@ -208,7 +208,7 @@ function rejectCompetingExpansions(
       (other, otherIndex) =>
         declarations[otherIndex] !== declarations[index] &&
         matchesName(other.target, target.name) &&
-        parentsCanTie(parent, other.parent)
+        namesCanTie(parent, other.parent)
     );
     if (competitor >= 0) {
       throw new Error(
@@ -219,7 +219,7 @@ function rejectCompetingExpansions(
   }
 }
 
-function parentsCanTie(a: ISelector | undefined, b: ISelector | undefined): boolean {
+function namesCanTie(a: ISelector | undefined, b: ISelector | undefined): boolean {
   if (!a || !b) {
     return !a && !b;
   }
@@ -492,6 +492,49 @@ function covers(broad: IOverride, narrow: IOverride): boolean {
   return rangeCovers(broadParent, narrowParent) && rangeCovers(broadTarget, narrowTarget);
 }
 
+function prefersNarrowerRanges(version: string): boolean {
+  return semver.gte(version, semver.gte(version, '12.0.0') ? '12.22.0' : '11.28.13');
+}
+
+// Disjoint semver ranges can both match a broad request, but tags match only by exact spelling.
+function targetsCanCompete(a: string | undefined, b: string | undefined): boolean {
+  return !a || !b || a === b || (!!semver.validRange(a) && !!semver.validRange(b));
+}
+
+/**
+ * For otherwise equal override maps, check the relative order of selectors that can compete even
+ * when no importer declares the target.
+ */
+export function hasReorderedOverrides(
+  configured: Record<string, string>,
+  recorded: ReadonlyMap<string, string>,
+  pnpmVersion: string
+): boolean {
+  const keys: string[] = Object.keys(configured);
+  const positions: Map<string, number> = new Map(Array.from(recorded.keys(), (key, index) => [key, index]));
+  if (keys.every((key, index) => positions.get(key) === index)) {
+    return false;
+  }
+  const trim: boolean = trimsSelectors(pnpmVersion);
+  const groups: boolean = supportsGroupsAndWildcards(pnpmVersion);
+  const narrower: boolean = prefersNarrowerRanges(pnpmVersion);
+  const rules: IOverride[] = keys.map((key) => parseOverride(key, configured[key], trim, groups));
+  return rules.some((a, i) =>
+    rules.some(
+      (b, j) =>
+        j < i &&
+        positions.get(keys[j])! > positions.get(keys[i])! &&
+        a.value !== b.value &&
+        a.dependencyType === b.dependencyType &&
+        namesCanTie(a.target, b.target) &&
+        namesCanTie(a.parent, b.parent) &&
+        targetsCanCompete(a.target.range, b.target.range) &&
+        (!a.parent?.range || !b.parent?.range || matchesRange(a.parent.range, b.parent.range, false)) &&
+        (!narrower || covers(a, b) === covers(b, a))
+    )
+  );
+}
+
 function prefer(matches: IOverride[], predicate: (entry: IOverride) => boolean): IOverride[] {
   if (matches.length > 1) {
     const preferred: IOverride[] = matches.filter(predicate);
@@ -560,7 +603,7 @@ export class PnpmOverrides {
     const isPnpm12: boolean = semver.gte(pnpmVersion, '12.0.0');
     const useSubset: boolean = semver.lt(pnpmVersion, '8.6.12');
     const resolveCatalogs: boolean = semver.gte(pnpmVersion, isPnpm12 ? '12.20.0' : '11.28.12');
-    const preferNarrower: boolean = semver.gte(pnpmVersion, isPnpm12 ? '12.22.0' : '11.28.13');
+    const preferNarrower: boolean = prefersNarrowerRanges(pnpmVersion);
 
     return ({ name, version, dependencyType }) => {
       let entries: IOverride[] | undefined = this.#byName.get(name);

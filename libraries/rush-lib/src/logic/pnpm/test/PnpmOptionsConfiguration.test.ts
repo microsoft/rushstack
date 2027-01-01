@@ -1148,6 +1148,33 @@ describe(PnpmOptionsConfiguration.name, () => {
         ).toEqual({ kept: false, probe: true });
       });
 
+      it('keeps a mask through removal and recreation of the entire inherited map', async () => {
+        const config = await loadChildAsync({ globalAllowBuilds: { old: true } });
+        await config.updateGlobalAllowBuildsAsync({ probe: true });
+        await JsonFile.saveAsync({}, PARENT_CONFIG_PATH);
+        const reloaded = loadChild();
+        expect(TestUtilities.stripAnnotations(reloaded.globalAllowBuilds)).toEqual({ probe: true });
+        await reloaded.updateGlobalAllowBuildsAsync({ probe: true, added: false });
+        expect(JsonFile.load(CHILD_CONFIG_PATH).globalAllowBuilds).toEqual({
+          old: null,
+          probe: true,
+          added: false
+        });
+        await JsonFile.saveAsync({ globalAllowBuilds: { old: true, other: false } }, PARENT_CONFIG_PATH);
+        expect(TestUtilities.stripAnnotations(loadChild().globalAllowBuilds)).toEqual({
+          probe: true,
+          added: false,
+          other: false
+        });
+      });
+
+      it.each([
+        { '$globalAllowBuilds.inheritanceType': 'merge', globalAllowBuilds: { old: null, probe: 'true' } },
+        { globalAllowBuilds: { probe: null } }
+      ])('still validates non-boolean decisions outside merge masks (%j)', async (settings) => {
+        await expect(loadChildAsync({}, settings)).rejects.toThrow(/probe[\s\S]*must be boolean/);
+      });
+
       it('does not validate the file that it extends on its own, only the merged settings', async () => {
         // "disallowInsecureSha1" requires "exemptPackageVersions", which only the file itself provides
         const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
