@@ -454,9 +454,12 @@ export function isUserPnpmfile(value: unknown, cwd: string, base: string = cwd):
     return !!value;
   }
   const file: string = path.resolve(base, value);
-  return ![RushConstants.pnpmfileV6Filename, RushConstants.pnpmfileGlobalFilename].some((name) =>
-    Path.isEqual(file, path.join(cwd, name))
-  );
+  // Rush writes absolute shim paths, but PNPM resolves relative settings from the physical workspace.
+  const isShim = (folder: string): boolean =>
+    [RushConstants.pnpmfileV6Filename, RushConstants.pnpmfileGlobalFilename].some((name) =>
+      Path.isEqual(file, path.join(folder, name))
+    );
+  return !isShim(cwd) && !isShim(getRealFolder(cwd));
 }
 
 export function isPnpmPlugin(name: string): boolean {
@@ -721,6 +724,11 @@ export async function readIncludedSettingAsync(
     const all: boolean = keys === '*';
     const names: unknown[] = Array.isArray(keys) ? keys : [];
     checkIncludedSettings(source, names);
+    const hook: unknown = names.find((key) => key === 'pnpmfile' || key === 'globalPnpmfile');
+    if (hook && !/^\.\.?\//.test(source)) {
+      // PNPM reports ERR_PNPM_INVALID_WORKSPACE_INCLUDE, since a config dependency can't select hooks.
+      throw new Error(`"${hook}" cannot be delegated to the config dependency "${source}".`);
+    }
     const owns: boolean = all || names.includes(name);
     // PNPM merges these maps before selecting either name from an included file.
     const pairedBuildSetting: boolean =

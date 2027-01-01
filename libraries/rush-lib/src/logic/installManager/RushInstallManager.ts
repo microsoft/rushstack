@@ -211,7 +211,7 @@ export class RushInstallManager extends BaseInstallManager {
       // Process dev dependencies last so that they override regular and peer dependencies of the same name.
       for (const dependency of [...packageJson.dependencyList, ...packageJson.devDependencyList]) {
         // A relative link in the temporary package would resolve from the tarball, not the project.
-        if (dependency.version.startsWith('link:')) {
+        if (this.rushConfiguration.isPnpm && dependency.version.startsWith('link:')) {
           throw new Error(
             `The "link:" dependency "${dependency.name}" of project "${rushProject.packageName}" ` +
               'requires PNPM workspaces. Use "workspace:" for Rush projects when workspaces are enabled.'

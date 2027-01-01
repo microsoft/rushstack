@@ -254,12 +254,19 @@ Rush checks the generated `package.json` overrides, including `resolutions` and 
 workspace folder, since PNPM would load it instead of Rush's pnpmfile. Do not replace Rush's generated
 shim using `PNPM_CONFIG_PNPMFILE` or an included `pnpmfile` setting. Put project hooks in the Rush
 configuration folder's `.pnpmfile.cjs` instead. Changing the active global pnpmfile's path or contents
-causes Rush to run PNPM again. Run `rush update` to refresh transitive dependencies even if a frozen
-`rush install` succeeded after the change.
+causes Rush to run PNPM again. On a fresh clone or after `rush purge`, the first `rush install` records
+the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
+The first `rush update` still resolves dependencies with that hook. Rush also adopts the current pnpmfile
+when upgrading from an older version that didn't record it. If the recorded pnpmfile changes, `--check-only`
+reports a stale lockfile until `rush update` resolves every project. A frozen install or, before PNPM 12,
+a filtered update can't do that. If PNPM replaces the hook while updating a config dependency, Rush records
+the installed version. Rush compares only the global pnpmfile itself, not the modules that it loads; edit
+the pnpmfile after changing them.
 
 Rush checks dependencies with the catalogs and overrides that it provides to PNPM. On PNPM 12.15 and newer,
 `pnpmWorkspaceSettings` can't `include` the `catalog`, `catalogs` or `overrides` settings; use `globalCatalogs`
-and `globalOverrides` instead. PNPM requires an explicit list of settings for a config dependency, not `'*'`.
+and `globalOverrides` instead. PNPM requires an explicit list of settings for a config dependency, not `'*'`,
+and that list can't include `pnpmfile` or `globalPnpmfile`.
 Omit `ignorePnpmfile` from that list and set it in `pnpmWorkspaceSettings` instead, unless the
 `PNPM_CONFIG_IGNORE_PNPMFILE` environment variable sets it. In an included `globalPnpmfile` path, PNPM treats
 `$` and `~` literally and resolves paths starting with either from the workspace root, not the included file.
