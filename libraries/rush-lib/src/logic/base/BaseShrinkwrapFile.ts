@@ -8,6 +8,7 @@ import { Colorize, type ITerminal } from '@rushstack/terminal';
 import { RushConstants } from '../RushConstants';
 import { type DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
 import type { IShrinkwrapFilePolicyValidatorOptions } from '../policy/ShrinkwrapFilePolicy';
+import type { IPnpmInstallSettings } from '../pnpm/PnpmLinkExclusion';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import { PackageNameParsers } from '../../api/PackageNameParsers';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
@@ -39,7 +40,8 @@ export abstract class BaseShrinkwrapFile {
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
     terminal: ITerminal,
-    variant?: string
+    variant?: string,
+    pnpmInstallSettings?: IPnpmInstallSettings
   ): void {}
 
   /**

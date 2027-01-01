@@ -87,7 +87,7 @@ export async function getPnpmfileInputDigestsAsync(
     subspace,
     npmrcText ?? '',
     undefined,
-    true
+    { beforeHooks: true }
   );
   addSetting('the effective "excludeLinksFromLockfile" setting', exclusion);
   // A local include can provide plugins and the packages that pnpmfiles load.

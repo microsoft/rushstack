@@ -708,7 +708,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     const shrinkwrapJson: IPnpmShrinkwrapYaml = documents.pop() as IPnpmShrinkwrapYaml;
     let environmentLockfile: LockfileFileV9 | undefined;
     if (documents.length > 0) {
-      // PNPM 12 can prepend a separate graph for config dependencies. Its package IDs may
+      // PNPM 11+ can prepend a separate graph for config dependencies. Its package IDs may
       // overlap the workspace's, so keep it separate for hashing and policy validation.
       environmentLockfile = documents[0] as LockfileFileV9;
       const environmentRoot: unknown = environmentLockfile?.importers?.['.'];
@@ -778,46 +778,54 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return Objects.isRecord(entry) && typeof entry.version === 'string' ? entry.version : undefined;
   }
 
+  public hasOutdatedConfigDependencies(configured: unknown, pnpmVersion: string): boolean {
+    return this.getConfigDependencyGraphChange(configured, pnpmVersion) !== undefined;
+  }
+
   /**
    * Compares the requested configuration dependencies with the lockfile's configuration document.
-   * A lockfile without that document isn't compared: PNPM 10 never writes one, and PNPM 11 adds it only
-   * when it installs new configuration dependencies.
+   * PNPM 11 and later write the document separately from the workspace importers.
    * @returns `'retargeted'` if an entry pins a "1.0.0+sha512-..." integrity, including a tarball entry's
    * integrity, that the lockfile doesn't record for its locked version. PNPM rejects it until a full update,
    * even after a version change. Returns `'modified'` for other changes; otherwise `undefined`.
    */
   public getConfigDependencyGraphChange(
-    requested: Record<string, unknown> | undefined
+    configured: unknown,
+    pnpmVersion: string
   ): 'modified' | 'retargeted' | undefined {
-    const root: unknown = this.#environmentLockfile?.importers?.['.'];
-    if (!Objects.isRecord(root) || !Objects.isRecord(root.configDependencies)) {
+    if ((!this.#environmentLockfile && configured === undefined) || semver.lt(pnpmVersion, '11.0.0')) {
       return undefined;
     }
-    const locked: Record<string, unknown> = root.configDependencies;
-    const packages: unknown = this.#environmentLockfile?.packages;
-    const entries: [string, unknown][] = Object.entries(requested ?? {});
+    const root: unknown = this.#environmentLockfile?.importers?.['.'];
+    const locked: unknown = Objects.isRecord(root) ? root.configDependencies : undefined;
+    const declared: unknown = configured ?? {};
+    if (!Objects.isRecord(declared)) {
+      return 'modified';
+    }
+    const entries: [string, unknown][] = Object.entries(declared);
+    if (!Objects.isRecord(locked)) {
+      return entries.length ? 'modified' : undefined;
+    }
+    // Earlier releases retain removed roots even on a non-frozen update.
     let change: 'modified' | undefined =
-      entries.length !== Object.keys(locked).length ? 'modified' : undefined;
+      entries.length !== Object.keys(locked).length &&
+      semver.satisfies(pnpmVersion, '>=11.28.7 <12 || >=12.15.0')
+        ? 'modified'
+        : undefined;
     for (const [name, specifier] of entries) {
       const entry: unknown = Object.hasOwn(locked, name) ? locked[name] : undefined;
-      if (!Objects.isRecord(entry)) {
-        change = 'modified';
-        continue;
-      }
       // PNPM records only the version of a "1.0.0+sha512-..." pin, including a tarball entry's integrity.
       const pin: unknown = Objects.isRecord(specifier) ? specifier.integrity : specifier;
-      if (typeof pin !== 'string') {
+      if (typeof pin !== 'string' || !Objects.isRecord(entry) || typeof entry.version !== 'string') {
+        change = 'modified';
         continue;
       }
       const [, version, integrity] = /^(.+?)\+(sha\d+-.*)$/.exec(pin) ?? [];
       if (integrity !== undefined) {
         // PNPM checks the pinned version and integrity against the locked resolution. It keeps a locked
         // entry whose specifier is a range that resolved to the pinned version.
-        const metadata: unknown =
-          Objects.isRecord(packages) && typeof entry.version === 'string'
-            ? packages[`${name}@${entry.version}`]
-            : undefined;
-        const resolution: unknown = Objects.isRecord(metadata) ? metadata.resolution : undefined;
+        const id: string = PnpmShrinkwrapFile.getLockfileV9PackageId(name, entry.version);
+        const resolution: unknown = this.#environmentLockfile?.packages?.[id]?.resolution;
         if (
           version !== entry.version ||
           !Objects.isRecord(resolution) ||
@@ -825,11 +833,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         ) {
           return 'retargeted';
         }
-      } else if (
-        !Objects.isRecord(specifier) &&
-        typeof entry.specifier === 'string' &&
-        pin !== entry.specifier
-      ) {
+      } else if (pin !== entry.specifier) {
         change = 'modified';
       }
     }
@@ -916,13 +920,30 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
     terminal: ITerminal,
-    variant?: string
+    variant?: string,
+    pnpmInstallSettings?: IPnpmInstallSettings
   ): void {
     const pnpmOptions: PnpmOptionsConfiguration = getEffectivePnpmOptions(
       subspace,
       rushConfiguration
     ).pnpmOptions;
     const { pnpmLockfilePolicies } = pnpmOptions;
+
+    // Use the same effective declarations (including local includes) as the pre-install check.
+    if (
+      pnpmInstallSettings?.configDependenciesKnown !== false &&
+      this.hasOutdatedConfigDependencies(
+        pnpmInstallSettings
+          ? pnpmInstallSettings.configDependencies
+          : pnpmOptions.pnpmWorkspaceSettings?.configDependencies,
+        rushConfiguration.packageManagerToolVersion
+      )
+    ) {
+      throw new Error(
+        `PNPM left outdated configDependencies in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
+          'save it. Check the configured versions and integrity pins, then run "rush update --full".'
+      );
+    }
 
     if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
       // Rush checks the settings that disable lockfile writes before running PNPM.

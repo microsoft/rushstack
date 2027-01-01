@@ -9,7 +9,7 @@ import type { Subspace } from '../../../api/Subspace';
 import { PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import { PnpmShrinkwrapFile } from '../PnpmShrinkwrapFile';
 
-describe(`${PnpmShrinkwrapFile.name} with PNPM 12 configuration dependencies`, () => {
+describe(`${PnpmShrinkwrapFile.name} with PNPM 11+ configuration dependencies`, () => {
   const environment: string = `---
 lockfileVersion: '9.0'
 importers:
@@ -39,6 +39,43 @@ snapshots:
     PnpmShrinkwrapFile.loadFromStringAsync(text, { subspaceHasNoProjects: false });
   const bomCrlf: string = '\uFEFF' + (environment + workspace).replace(/\n/g, '\r\n');
   const changedConfig: string = environment.replace('sha512-config', 'sha512-other') + workspace;
+
+  it('compares config dependency names and specifiers with the separate root importer', async () => {
+    const lockfile = await load(environment + workspace);
+    const config = { 'shared-config': '1.0.0' };
+    expect(lockfile.hasOutdatedConfigDependencies(config, '12.24.0')).toBe(false);
+    expect(lockfile.hasOutdatedConfigDependencies({ ...config, another: '1.0.0' }, '11.28.6')).toBe(true);
+    expect(lockfile.hasOutdatedConfigDependencies({ another: '1.0.0' }, '12.24.0')).toBe(true);
+    expect(lockfile.hasOutdatedConfigDependencies({ 'shared-config': '^1.0.0' }, '12.24.0')).toBe(true);
+    const range = await load(environment.replace('specifier: 1.0.0', 'specifier: ^1.0.0') + workspace);
+    expect(range.hasOutdatedConfigDependencies({ 'shared-config': '^1.0.0' }, '12.24.0')).toBe(false);
+  });
+
+  it.each([
+    ['11.28.6', false],
+    ['11.28.7', true],
+    ['12.14.0', false],
+    ['12.15.0', true]
+  ] as const)('detects removed config dependencies on PNPM %s: %s', async (version, stale) => {
+    const twoRoots = environment.replace(
+      'packages:',
+      '      ms: {specifier: 2.1.2, version: 2.1.2}\npackages:'
+    );
+    const lockfile = await load(twoRoots + workspace);
+    expect(lockfile.hasOutdatedConfigDependencies(undefined, version)).toBe(stale);
+    expect(lockfile.hasOutdatedConfigDependencies({ ms: '2.1.2' }, version)).toBe(stale);
+    expect(lockfile.hasOutdatedConfigDependencies({ ms: '2.1.2', another: '1.0.0' }, version)).toBe(true);
+  });
+
+  it('checks inline config dependency pins against the recorded package integrity', async () => {
+    const lockfile = await load(environment + workspace);
+    const integrity = '1.0.0+sha512-config';
+    const config = { 'shared-config': integrity };
+    const tarball = { tarball: 'https://example.invalid/shared.tgz', integrity };
+    expect(lockfile.hasOutdatedConfigDependencies(config, '12.24.0')).toBe(false);
+    expect(lockfile.hasOutdatedConfigDependencies({ 'shared-config': tarball }, '11.29.1')).toBe(false);
+    expect((await load(changedConfig)).hasOutdatedConfigDependencies(config, '12.24.0')).toBe(true);
+  });
 
   it('uses only the workspace document for importers, settings and package resolution', async () => {
     const lockfile: PnpmShrinkwrapFile = await load(bomCrlf);
