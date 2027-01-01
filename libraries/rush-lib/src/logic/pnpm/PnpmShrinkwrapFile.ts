@@ -1071,19 +1071,14 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return integrityMap;
   }
 
-  public override async isWorkspaceProjectModifiedAsync(
+  /**
+   * Returns the package.json file of a workspace project after the pnpmfile hooks change it, as PNPM reads it.
+   */
+  public async getTransformedPackageJsonAsync(
     project: RushConfigurationProject,
     subspace: Subspace,
     variant: string | undefined
-  ): Promise<boolean> {
-    const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
-    const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
-
-    const importer: IPnpmShrinkwrapImporterYaml | undefined = this.getImporter(importerKey);
-    if (!importer) {
-      return true;
-    }
-
+  ): Promise<PackageJsonEditor> {
     // First, let's transform the package.json using the pnpmfile
     const packageJson: IPackageJson = project.packageJsonEditor.saveToObject();
 
@@ -1154,10 +1149,27 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
     // Use a new PackageJsonEditor since it will classify each dependency type, making tracking the
     // found versions much simpler.
-    const { dependencyList, devDependencyList, dependencyMetaList } = PackageJsonEditor.fromObject(
+    return PackageJsonEditor.fromObject(
       this.#pnpmfileConfiguration.transform(transformedPackageJson),
       project.packageJsonEditor.filePath
     );
+  }
+
+  public override async isWorkspaceProjectModifiedAsync(
+    project: RushConfigurationProject,
+    subspace: Subspace,
+    variant: string | undefined
+  ): Promise<boolean> {
+    const workspaceRoot: string = subspace.getSubspaceTempFolderPath();
+    const importerKey: string = this.getImporterKeyByPath(workspaceRoot, project.projectFolder);
+
+    const importer: IPnpmShrinkwrapImporterYaml | undefined = this.getImporter(importerKey);
+    if (!importer) {
+      return true;
+    }
+
+    const { dependencyList, devDependencyList, dependencyMetaList } =
+      await this.getTransformedPackageJsonAsync(project, subspace, variant);
 
     const allDependencies: PackageJsonDependency[] = [...dependencyList, ...devDependencyList];
 

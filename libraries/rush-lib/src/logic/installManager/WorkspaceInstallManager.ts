@@ -608,7 +608,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
     if (allowShrinkwrapUpdates && needsUpdate) {
       // Rush saves the lockfile from this update, so refuse before PNPM changes the installation.
-      this.#validateFilteredUpdate(
+      await this.#validateFilteredUpdateAsync(
         subspace,
         shrinkwrapFile,
         catalogs,
@@ -656,13 +656,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    * catalog entries that only the other projects use. PNPM 12 updates them. Like PNPM 11, prereleases of
    * PNPM 12 are checked, which can only refuse an update unnecessarily.
    */
-  #validateFilteredUpdate(
+  async #validateFilteredUpdateAsync(
     subspace: Subspace,
     shrinkwrapFile: PnpmShrinkwrapFile | undefined,
     catalogs: PnpmCatalogs | undefined,
     catalogsChanged: boolean,
     injectedInputsChanged: boolean
-  ): void {
+  ): Promise<void> {
     const { pnpmFilterArgumentValues, selectedProjects, variant } = this.options;
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
     if (
@@ -689,7 +689,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     })[] = [];
     for (const project of subspace.getProjects()) {
       const isSelected: boolean = selectedProjects.has(project);
-      const { dependencyList, devDependencyList } = project.packageJsonEditor;
+      // PNPM resolves each manifest after the pnpmfile hooks change it. isWorkspaceProjectModifiedAsync()
+      // checks the same manifests.
+      const { dependencyList, devDependencyList } = await shrinkwrapFile.getTransformedPackageJsonAsync(
+        project,
+        subspace,
+        variant
+      );
       // Like PNPM, a regular or optional dependency replaces a dev dependency on the same package. With
       // "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the project
       // also has another kind of dependency on that package.
