@@ -3,9 +3,7 @@
 
 import * as path from 'node:path';
 
-import { escapePath as globEscape } from 'fast-glob';
-
-import { FileSystem, Sort, Path } from '@rushstack/node-core-library';
+import { FileSystem, Sort, Path, Import } from '@rushstack/node-core-library';
 
 import { BaseWorkspaceFile } from '../base/BaseWorkspaceFile';
 import { PNPM_WORKSPACE_YAML_FORMAT } from './PnpmYamlCommon';
@@ -14,6 +12,8 @@ import type {
   IPnpmPeerDependencyRules,
   PnpmTrustPolicy
 } from './PnpmOptionsConfiguration';
+
+const fastGlob: typeof import('fast-glob') = Import.lazy('fast-glob', require);
 
 /**
  * This interface represents the raw pnpm-workspace.YAML file
@@ -256,7 +256,7 @@ export class PnpmWorkspaceFile extends BaseWorkspaceFile {
 
     // Glob can't handle Windows paths
     const globPath: string = Path.convertToSlashes(packagePath);
-    this.#workspacePackages.add(globEscape(globPath));
+    this.#workspacePackages.add(fastGlob.escapePath(globPath));
   }
 
   protected override async serializeAsync(): Promise<string> {
