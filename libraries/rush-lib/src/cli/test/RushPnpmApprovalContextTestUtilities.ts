@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider } from '@rushstack/terminal';
 
@@ -8,8 +10,48 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import * as dotenv from '../../logic/dotenv';
 import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
 import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
+import { reset } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
+
+export interface IApprovalRepo {
+  folder: string;
+  rushFile: string;
+  subspacesFile: string;
+}
+
+/** Copies the fixture repo into a fresh temporary folder before each test and removes it afterwards. */
+export function useApprovalRepo(folderName: string): IApprovalRepo {
+  const fixture = path.resolve(__dirname, '../../logic/pnpm/test/repoWithInjectedSubspaceCatalogs');
+  const folder = path.resolve(__dirname, `../../../temp/${folderName}`);
+  const rushFile = `${folder}/rush.json`;
+  const originalExitCode = process.exitCode;
+
+  beforeEach(async () => {
+    // Another test file in the same Jest worker may leave process.exitCode set.
+    process.exitCode = undefined;
+    jest.replaceProperty(process, 'env', {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^p?npm_config_/i.test(key))),
+      HOME: `${folder}/home`,
+      USERPROFILE: `${folder}/home`,
+      XDG_CONFIG_HOME: `${folder}/config`,
+      PREFIX: `${folder}/prefix`
+    });
+    await FileSystem.deleteFolderAsync(folder);
+    await FileSystem.copyFilesAsync({ sourcePath: fixture, destinationPath: folder });
+    await FileSystem.ensureFolderAsync(`${folder}/home`);
+    JsonFile.save({ ...JsonFile.load(rushFile), rushVersion: '5.183.0', pnpmVersion: '10.25.0' }, rushFile);
+  });
+
+  afterEach(async () => {
+    process.exitCode = originalExitCode;
+    reset();
+    jest.restoreAllMocks();
+    await FileSystem.deleteFolderAsync(folder);
+  });
+
+  return { folder, rushFile, subspacesFile: `${folder}/common/config/rush/subspaces.json` };
+}
 
 export class PrepareOnlyInstallManager extends WorkspaceInstallManager {
   public override async doInstallAsync(): Promise<void> {

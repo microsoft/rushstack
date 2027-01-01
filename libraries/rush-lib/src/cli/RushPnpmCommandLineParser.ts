@@ -70,9 +70,7 @@ import {
   getPnpmBuildArgs,
   getPnpmCommandIndex,
   isPnpmInformationalRequest,
-  mayPrunePatchesOfPnpmCommand,
-  PNPM_OPTIONS_WITH_VALUE,
-  PNPM_SEPARATOR
+  mayPrunePatchesOfPnpmCommand
 } from './RushPnpmCommandLineArguments';
 import {
   applyWorkspaceCatalogChanges,
@@ -132,12 +130,11 @@ import {
   checkCanSaveDecisionsAsync,
   checkApprovalCommandAsync,
   checkSavedApprovalContextAsync,
-  checkCanApproveBuildsAsync,
   getRuntimeSettingsAdviceAsync,
   readUnsavedDecisionsAsync
 } from './RushPnpmApproveBuildsUtilities';
+import { BYPASS_NOTICE, checkPnpmCommandAsync, RUSH_SKIP_CHECKS_PARAMETER } from './RushPnpmUsageChecks';
 
-const RUSH_SKIP_CHECKS_PARAMETER: string = '--rush-skip-checks';
 const RUSH_PNPM_CATALOG_COMMANDS: Set<string> = new Set(['update', 'up', 'upgrade']);
 const RUSH_PNPM_SUBSPACE_CONFIG_COMMANDS: Set<string> = new Set([
   'patch-commit',
@@ -819,8 +816,6 @@ export class RushPnpmCommandLineParser {
 
     if (pnpmArgs.length === 1 && isPnpmInformationalRequest(pnpmArgs, 0, version)) return;
 
-    const BYPASS_NOTICE: string = `To bypass this check, add "${RUSH_SKIP_CHECKS_PARAMETER}" as the very first command line option.`;
-
     if (!/^[a-z]+([a-z0-9\-])*$/.test(firstArg)) {
       // We can't parse this CLI syntax
       this.#terminal.writeErrorLine(
@@ -866,239 +861,16 @@ export class RushPnpmCommandLineParser {
         addDefaultRecursiveFlagIfNeeded(commandName, pnpmArgs);
       }
 
-      // Warn about commands known not to work
-      /* eslint-disable no-fallthrough */
-      switch (commandName) {
-        // Blocked
-        case 'import': {
-          this.#terminal.writeErrorLine(
-            PrintUtilities.wrapWords(
-              `Error: The "pnpm ${commandName}" command is known to be incompatible with Rush's environment.`
-            ) + '\n'
-          );
-          this.#terminal.writeLine(Colorize.cyan(BYPASS_NOTICE));
-          throw new AlreadyReportedError();
-        }
-
-        // Show warning for install commands
-        case 'add':
-        case 'install':
-        /* synonym */
-        case 'i':
-        case 'install-test':
-        /* synonym */
-        case 'it': {
-          this.#terminal.writeErrorLine(
-            PrintUtilities.wrapWords(
-              `Error: The "pnpm ${commandName}" command is incompatible with Rush's environment.` +
-                ` Use the "rush install" or "rush update" commands instead.`
-            ) + '\n'
-          );
-          this.#terminal.writeLine(Colorize.cyan(BYPASS_NOTICE));
-          throw new AlreadyReportedError();
-        }
-
-        // Show warning
-        case 'link':
-        /* synonym */
-        case 'ln':
-        case 'remove':
-        /* synonym */
-        case 'rm':
-        case 'unlink':
-        case 'update':
-        case 'upgrade':
-        /* synonym */
-        case 'up': {
-          this.#terminal.writeWarningLine(
-            PrintUtilities.wrapWords(
-              `Warning: The "pnpm ${commandName}" command makes changes that may invalidate Rush's workspace state.`
-            ) + '\n'
-          );
-          this.#terminal.writeWarningLine(
-            `==> Consider running "rush install" or "rush update" afterwards.\n`
-          );
-          break;
-        }
-
-        // Know safe after validation
-        case 'patch': {
-          const semver: typeof import('semver') = await import('semver');
-          /**
-           * If you were to accidentally attempt to use rush-pnpm patch with a pnpmVersion < 7.4.0, pnpm patch may fallback to the system patch command.
-           * For instance, /usr/bin/patch which may just hangs forever
-           * So, erroring out the command if the pnpm version is < 7.4.0
-           */
-          if (semver.lt(this.#rushConfiguration.packageManagerToolVersion, '7.4.0')) {
-            this.#terminal.writeErrorLine(
-              PrintUtilities.wrapWords(
-                `Error: The "pnpm patch" command is added after pnpm@7.4.0.` +
-                  ` Please update "pnpmVersion" >= 7.4.0 in ${RushConstants.rushJsonFilename} file and run "rush update" to use this command.`
-              ) + '\n'
-            );
-            throw new AlreadyReportedError();
-          }
-          break;
-        }
-        case 'patch-commit': {
-          const pnpmOptionsJsonFilename: string = path.join(
-            this.#rushConfiguration.commonRushConfigFolder,
-            RushConstants.pnpmConfigFilename
-          );
-          if (this.#rushConfiguration.rushConfigurationJson.pnpmOptions) {
-            this.#terminal.writeErrorLine(
-              PrintUtilities.wrapWords(
-                `Error: The "pnpm patch-commit" command is incompatible with specifying "pnpmOptions" in ${RushConstants.rushJsonFilename} file.` +
-                  ` Please move the content of "pnpmOptions" in ${RushConstants.rushJsonFilename} file to ${pnpmOptionsJsonFilename}`
-              ) + '\n'
-            );
-            throw new AlreadyReportedError();
-          }
-          // Rush copies the patches that PNPM writes to its generated folder into the subspace's patches folder.
-          const separator: number = pnpmArgs.findIndex((arg) => PNPM_SEPARATOR.test(arg));
-          const patchesDirOption: string | undefined = (
-            separator < 0 ? pnpmArgs : pnpmArgs.slice(0, separator)
-          ).find((arg) => {
-            if (!arg.startsWith('--')) return false;
-            const name: string = arg
-              .slice(2)
-              .split('=', 1)[0]
-              .toLowerCase()
-              .replace(/^config\./, '');
-            // Older PNPM versions also accept abbreviations of long option names.
-            return name === 'patchesdir' || (name.length >= 3 && 'patches-dir'.startsWith(name));
-          });
-          if (patchesDirOption) {
-            this.#terminal.writeErrorLine(
-              PrintUtilities.wrapWords(
-                `Error: The "${patchesDirOption}" option is not supported by "rush-pnpm patch-commit".` +
-                  ` Rush saves patches in this folder: ${this.#subspace.getSubspacePnpmPatchesFolderPath()}`
-              ) + '\n'
-            );
-            throw new AlreadyReportedError();
-          }
-          break;
-        }
-        case 'patch-remove': {
-          const semver: typeof import('semver') = await import('semver');
-          /**
-           * The "patch-remove" command was introduced in pnpm version 8.5.0
-           */
-          if (semver.lt(this.#rushConfiguration.packageManagerToolVersion, '8.5.0')) {
-            this.#terminal.writeErrorLine(
-              PrintUtilities.wrapWords(
-                `Error: The "pnpm patch-remove" command is added after pnpm@8.5.0.` +
-                  ` Please update "pnpmVersion" >= 8.5.0 in ${RushConstants.rushJsonFilename} file and run "rush update" to use this command.`
-              ) + '\n'
-            );
-            throw new AlreadyReportedError();
-          }
-          if (semver.major(this.#rushConfiguration.packageManagerToolVersion) === 10) {
-            this.#pnpm10PatchRemovalTargets = new Set(_getOperands(pnpmArgs, this.#commandIndex));
-          }
-          break;
-        }
-        case 'approve':
-        case 'permissions': {
-          if (
-            (commandName === 'approve' ||
-              (pnpmArgs.includes('approve', this.#commandIndex + 1) &&
-                !['list', 'ls', 'help'].includes(pnpmArgs[this.#commandIndex + 1]))) &&
-            (await import('semver')).gte(version, '12.11.0')
-          ) {
-            throw new Error(
-              'This command writes permissions to generated files. Use "rush-pnpm approve-builds" for builds ' +
-                'or edit "pnpmWorkspaceSettings.permissions" in pnpm-config.json and run "rush update".'
-            );
-          }
-          break;
-        }
-        case 'approve-builds': {
-          checkApprovalInputs(
-            this.#approvalInputs,
-            this.#rushConfiguration.rushJsonFile,
-            'before PNPM could start'
-          );
-          const semver: typeof import('semver') = await import('semver');
-          if (semver.lt(this.#rushConfiguration.packageManagerToolVersion, '10.1.0')) {
-            this.#terminal.writeErrorLine(
-              PrintUtilities.wrapWords(
-                `Error: The "pnpm approve-builds" command is added after pnpm@10.1.0.` +
-                  ` Please update "pnpmVersion" >= 10.1.0 in ${RushConstants.rushJsonFilename} file and run "rush update" to use this command.`
-              ) + '\n'
-            );
-            throw new AlreadyReportedError();
-          }
-          const pnpmOptionsJsonFilename: string = path.join(
-            this.#rushConfiguration.commonRushConfigFolder,
-            RushConstants.pnpmConfigFilename
-          );
-          if (this.#rushConfiguration.rushConfigurationJson.pnpmOptions) {
-            this.#terminal.writeErrorLine(
-              PrintUtilities.wrapWords(
-                `Error: The "pnpm approve-builds" command is incompatible with specifying "pnpmOptions" in ${RushConstants.rushJsonFilename} file.` +
-                  ` Please move the content of "pnpmOptions" in ${RushConstants.rushJsonFilename} file to ${pnpmOptionsJsonFilename}`
-              ) + '\n'
-            );
-            throw new AlreadyReportedError();
-          }
-          // Reject before PNPM runs, because it would run the approved build scripts without Rush recording them
-          await checkCanApproveBuildsAsync(
-            this.#subspace,
-            this.#rushConfiguration,
-            semver,
-            pnpmOptionsJsonFilename
-          );
-          break;
-        }
-
-        // Recognized commands that do not require special handling here
-        case 'audit':
-        case 'bin':
-        case 'config':
-        case 'dedupe':
-        case 'exec':
-        case 'help':
-        case 'ignored-builds':
-        case 'info':
-        case 'licenses':
-        case 'list':
-        /* synonym */
-        case 'la':
-        case 'll':
-        case 'ls':
-        case 'outdated':
-        case 'pack':
-        case 'peers':
-        case 'prune':
-        case 'publish':
-        case 'rebuild':
-        /* synonym */
-        case 'rb':
-        case 'root':
-        case 'run':
-        case 'run-script':
-        case 'start':
-        case 'store':
-        case 'test':
-        /* synonym */
-        case 't':
-        case 'view':
-        case 'why': {
-          break;
-        }
-
-        // Unknown
-        default: {
-          this.#terminal.writeErrorLine(
-            PrintUtilities.wrapWords(
-              `Error: The "pnpm ${commandName}" command has not been tested with Rush's environment. It may be incompatible.`
-            ) + '\n'
-          );
-          this.#terminal.writeLine(Colorize.cyan(BYPASS_NOTICE));
-        }
-      }
-      /* eslint-enable no-fallthrough */
+      this.#pnpm10PatchRemovalTargets =
+        (await checkPnpmCommandAsync({
+          commandName,
+          pnpmArgs,
+          commandIndex: this.#commandIndex,
+          rushConfiguration: this.#rushConfiguration,
+          subspace: this.#subspace,
+          terminal: this.#terminal,
+          approvalInputs: this.#approvalInputs
+        })) ?? this.#pnpm10PatchRemovalTargets;
     }
   }
 
@@ -1956,17 +1728,4 @@ interface IPnpmSyncSettings {
   catalogs?: PnpmCatalogs;
   patchedDependencies?: Record<string, string>;
   patchFiles?: Record<string, string>;
-}
-
-function _getOperands(pnpmArgs: readonly string[], commandIndex: number): string[] {
-  const operands: string[] = [];
-  for (let i: number = commandIndex + 1; i < pnpmArgs.length; i++) {
-    const arg: string = pnpmArgs[i];
-    if (PNPM_OPTIONS_WITH_VALUE.has(arg)) {
-      i++;
-    } else if (!arg.startsWith('-')) {
-      operands.push(arg);
-    }
-  }
-  return operands;
 }
