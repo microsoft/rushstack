@@ -1508,6 +1508,109 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     }
   });
 
+  // PNPM 12.31 prunes when it resolves dependencies: remove and link, and the installation that scripts verify first.
+  it.each([
+    { prunes: true, command: 'remove', args: ['a'] },
+    { prunes: true, command: 'rm', args: ['a'] },
+    { prunes: true, command: 'uninstall', args: ['a'] },
+    { prunes: true, command: 'un', args: ['a'] },
+    { prunes: true, command: 'uni', args: ['a'] },
+    { prunes: true, command: 'recursive', args: ['remove', 'a'] },
+    { prunes: true, command: 'link', args: ['../other'] },
+    { prunes: true, command: 'ln', args: ['../other'] },
+    { prunes: true, command: 'dedupe', args: [] },
+    { prunes: true, command: 'prune', args: [] },
+    { prunes: true, command: 'exec', args: ['node', '--help'] },
+    { prunes: true, command: 'run', args: ['build'] },
+    { prunes: true, command: 'run-script', args: ['build'] },
+    { prunes: true, command: 'start', args: [] },
+    { prunes: true, command: 'test', args: [] },
+    { prunes: true, command: 'build', args: [] },
+    { prunes: false, command: 'remove', args: ['--help'] },
+    { prunes: false, command: 'list', args: [] },
+    { prunes: false, command: 'why', args: ['a'] },
+    { prunes: false, command: 'licenses', args: ['list'] },
+    { prunes: false, command: 'publish', args: [] },
+    { prunes: false, command: 'unlink', args: [] },
+    { prunes: false, command: 'pack', args: [] }
+  ])(
+    'checks whether "$command $args" may prune the patches of an include: $prunes',
+    async ({ prunes, command, args }) => {
+      await setPnpmVersionAsync('12.31.0');
+      const configFile = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+      await JsonFile.saveAsync(
+        {
+          ...(await JsonFile.loadAsync(configFile)),
+          pnpmWorkspaceSettings: { include: { './shared/patches.yaml': ['patchedDependencies'] } }
+        },
+        configFile
+      );
+      const execute: jest.Mock = jest.fn(async () => ({ exitCode: 0, signal: null }));
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, command);
+      const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+      await FileSystem.writeFileAsync(
+        `${temp}/shared/patches.yaml`,
+        'patchedDependencies:\n  unused: prune\n  rules:\n    a@1.0.0: a.patch\n',
+        { ensureFolderExists: true }
+      );
+      const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+      const originalExitCode = process.exitCode;
+      try {
+        process.exitCode = 0;
+
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, [...args]);
+
+        if (prunes) {
+          expect(process.exitCode).toBe(1);
+          expect(error).toHaveBeenCalledWith(
+            expect.stringContaining('delete patch files and edit the included file')
+          );
+          expect(execute).not.toHaveBeenCalled();
+        } else {
+          expect(process.exitCode).toBe(0);
+          expect(execute).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it('refuses to pack the generated workspace of another subspace', async () => {
+    const config = `${TEST_TEMP_FOLDER}/common/config`;
+    await JsonFile.saveAsync(
+      { ...(await JsonFile.loadAsync(`${config}/rush/pnpm-config.json`)), useWorkspaces: true },
+      `${config}/rush/pnpm-config.json`
+    );
+    await JsonFile.saveAsync(
+      { subspacesEnabled: true, subspaceNames: ['other'] },
+      `${config}/rush/subspaces.json`
+    );
+    await FileSystem.ensureFolderAsync(`${config}/subspaces/default`);
+    await FileSystem.ensureFolderAsync(`${config}/subspaces/other`);
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'pack');
+    const other = parserOptions.rushConfiguration.getSubspace('other').getSubspaceTempFolderPath();
+    await JsonFile.saveAsync({ name: 'other' }, `${other}/package.json`, { ensureFolderExists: true });
+    const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+    const execute: jest.Mock = jest.fn(async () => ({ exitCode: 0, signal: null }));
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['--dir', other]);
+
+      expect(process.exitCode).toBe(1);
+      expect(error).toHaveBeenLastCalledWith(
+        expect.stringContaining('Cannot pack the generated Rush workspace')
+      );
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
   it('checks the includes of the generated workspace that PNPM runs, not only the current configuration', async () => {
     await setPnpmVersionAsync('12.31.0');
     const execute: jest.Mock = jest.fn(async () => ({ exitCode: 0, signal: null }));

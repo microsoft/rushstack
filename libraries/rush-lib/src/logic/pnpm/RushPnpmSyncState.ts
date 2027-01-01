@@ -152,7 +152,7 @@ const RUSH_PNPM_LOCK_OWNER: string = '_RUSH_PNPM_LOCK_OWNER';
 const PACK_LOCK_FILE: RegExp = /^(rush-pnpm-pack-[a-f0-9]{32})(?:#\d+)?\.lock$/;
 
 // Serializes a pack's registration with an install's check for running packs.
-const PACK_ENTRY_LOCK_NAME: string = 'rush-pnpm-pack-entry';
+export const PACK_ENTRY_LOCK_NAME: string = 'rush-pnpm-pack-entry';
 
 // The tokens of the `rush-pnpm` locks that this process holds, by folder identity.
 const _rushPnpmLockTokens: Map<string, string> = new Map();

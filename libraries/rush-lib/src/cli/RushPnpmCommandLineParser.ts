@@ -70,6 +70,7 @@ import {
   getPnpmBuildArgs,
   getPnpmCommandIndex,
   isPnpmInformationalRequest,
+  mayPrunePatchesOfPnpmCommand,
   PNPM_OPTIONS_WITH_VALUE,
   PNPM_SEPARATOR
 } from './RushPnpmCommandLineArguments';
@@ -734,6 +735,11 @@ export class RushPnpmCommandLineParser {
           rollback.files[file] = contents;
         }
       }
+    } else if (
+      commandName &&
+      mayPrunePatchesOfPnpmCommand(commandName, this.#rushConfiguration.packageManagerToolVersion)
+    ) {
+      await this.#checkIncludedPatchesAsync();
     }
     // "approve-builds" has no settings baseline here, but its generated files still need the journal
     const tracked: boolean = !!before || commandName === 'approve-builds';
@@ -1204,7 +1210,18 @@ export class RushPnpmCommandLineParser {
     clearPhasedCommandEnvironment(environment);
     const workingDirectory: string = process.cwd();
     if (this.#commandName === 'pack') {
-      excludeRushWorkspaceFromPack(this.#pnpmArgs, this.#commandIndex, workspaceFolder, major, environment);
+      // Every subspace has a generated workspace like this one, and a local directory can name it.
+      const otherWorkspaceFolders: string[] = this.#rushConfiguration.subspaces
+        .filter((subspace) => subspace !== this.#subspace)
+        .map((subspace) => subspace.getSubspaceTempFolderPath());
+      excludeRushWorkspaceFromPack(
+        this.#pnpmArgs,
+        this.#commandIndex,
+        workspaceFolder,
+        major,
+        environment,
+        otherWorkspaceFolders
+      );
     }
     if (this.#commandName === 'approve-builds') {
       if (this.#approveBuildsBaseline) {

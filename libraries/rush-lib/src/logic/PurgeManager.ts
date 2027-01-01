@@ -15,6 +15,7 @@ import {
   getPatchEditsItemsToKeep,
   getPatchEditsLinkChain,
   getPatchEditsLinkTarget,
+  PACK_ENTRY_LOCK_NAME,
   PNPM_PATCH_EDITS_FOLDER_NAME,
   PNPM_PATCH_REFRESH_FLAG_NAME,
   RUSH_PNPM_LOCK_NAME,
@@ -36,6 +37,23 @@ function _isFolder(folder: string): boolean {
     if (FileSystem.isNotExistError(error)) return false;
     throw error;
   }
+}
+
+// Linux and macOS give each process its own file, as in LockFile.getLockFilePath().
+const PACK_ENTRY_LOCK_FILE: RegExp = new RegExp(`^${PACK_ENTRY_LOCK_NAME}#\\d+\\.lock$`);
+
+/**
+ * An automatic install that waits for "rush-pnpm" to finish, or a pack that registers itself, holds the entry
+ * lock meanwhile, also while purge owns "rush-pnpm". Its files can be another process's, which purge must not delete.
+ */
+function _getPackEntryLockFileNames(folder: string): string[] {
+  const names: string[] = LockFile.getLockFilePaths(folder, PACK_ENTRY_LOCK_NAME).map((filePath) =>
+    path.basename(filePath)
+  );
+  if (FileSystem.exists(folder)) {
+    names.push(...FileSystem.readFolderItemNames(folder).filter((name) => PACK_ENTRY_LOCK_FILE.test(name)));
+  }
+  return names;
 }
 
 /**
@@ -91,7 +109,8 @@ export class PurgeManager {
       RUSH_PNPM_LOCK_OWNER_FILENAME,
       ...['rush', RUSH_PNPM_LOCK_NAME].flatMap((name) =>
         LockFile.getLockFilePaths(commonTempFolder, name).map((filePath) => path.basename(filePath))
-      )
+      ),
+      ..._getPackEntryLockFileNames(commonTempFolder)
     ];
     const excludedKeys: Set<string> = new Set(excluded.map((name) => name.toUpperCase()));
     // Items are kept in place, so that a failure or an interruption cannot lose them.

@@ -12,7 +12,11 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { PurgeManager } from '../PurgeManager';
 import { RushConstants } from '../RushConstants';
-import { RUSH_PNPM_LOCK_NAME, RUSH_PNPM_LOCK_OWNER_FILENAME } from '../pnpm/RushPnpmSyncState';
+import {
+  PACK_ENTRY_LOCK_NAME,
+  RUSH_PNPM_LOCK_NAME,
+  RUSH_PNPM_LOCK_OWNER_FILENAME
+} from '../pnpm/RushPnpmSyncState';
 
 interface IPurgeFixture {
   folder: string;
@@ -149,6 +153,34 @@ describe(PurgeManager.name, () => {
         fs.rmSync(folder, { recursive: true, force: true });
       }
     }
+  });
+
+  it('keeps the entry lock of the install and pack locks, also the files of other processes', async () => {
+    await withPurgeFixtureAsync(async ({ commonTempFolder, createManager }) => {
+      // An automatic install that waits for the install lock, or a pack that registers, holds the entry
+      // lock meanwhile. Linux and macOS give each process its own file.
+      const entry: LockFile | undefined = LockFile.tryAcquire(commonTempFolder, PACK_ENTRY_LOCK_NAME);
+      if (!entry) throw new Error('The purge fixture could not acquire the entry lock.');
+      try {
+        const otherProcess: string = path.join(commonTempFolder, `${PACK_ENTRY_LOCK_NAME}#4242.lock`);
+        const obsolete: string = path.join(commonTempFolder, 'obsolete.txt');
+        writeFiles([obsolete, ...(process.platform === 'win32' ? [] : [otherProcess])]);
+        const manager: PurgeManager = createManager();
+
+        manager.purgeNormal();
+        await manager.startDeleteAllAsync();
+
+        expect(fs.existsSync(obsolete)).toBe(false);
+        expect(fs.existsSync(otherProcess)).toBe(process.platform !== 'win32');
+        for (const file of LockFile.getLockFilePaths(commonTempFolder, PACK_ENTRY_LOCK_NAME)) {
+          expect(fs.existsSync(file)).toBe(true);
+        }
+        expect(entry.isReleased).toBe(false);
+        expect(LockFile.tryAcquire(commonTempFolder, PACK_ENTRY_LOCK_NAME)).toBeUndefined();
+      } finally {
+        entry.release();
+      }
+    });
   });
 
   it('keeps the pending patch refreshes of every subspace and variant', async () => {

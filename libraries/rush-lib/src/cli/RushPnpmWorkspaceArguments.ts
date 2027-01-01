@@ -228,14 +228,16 @@ function getPackWorkingDirectories(
 /**
  * Recursive pack includes the generated workspace root even with --no-include-workspace-root.
  * It contains Rush's private inputs and locks that Windows won't let PNPM open. The environment
- * is PNPM's, which can also select the directory to pack.
+ * is PNPM's, which can also select the directory to pack. The workspaces of the other subspaces are
+ * just as private, and a local directory can name any of them.
  */
 export function excludeRushWorkspaceFromPack(
   args: string[],
   commandIndex: number,
   folder: string,
   major: number,
-  environment: NodeJS.ProcessEnv = process.env
+  environment: NodeJS.ProcessEnv = process.env,
+  otherWorkspaceFolders: readonly string[] = []
 ): void {
   let recursiveCommand: boolean = false;
   let recursiveFlag: boolean = false;
@@ -309,7 +311,7 @@ export function excludeRushWorkspaceFromPack(
     }
   }
   const recursive: boolean = recursiveCommand || recursiveFlag || filters.size > 0;
-  const root: string = getPackDirectory(folder);
+  const roots: string[] = [folder, ...otherWorkspaceFolders].map((workspace) => getPackDirectory(workspace));
   // PNPM 12 can also pack several local directories instead of the selected one, including after "--".
   const targets: string[] = major >= 12 && packages.length ? packages : ['.'];
   // -w adds the root back even after an explicit exclusion, and adding a filter to a root-only
@@ -320,7 +322,7 @@ export function excludeRushWorkspaceFromPack(
       getPackWorkingDirectories(directories, major, environment).some((cwd) =>
         targets.some((spec) => {
           const local: string | undefined = getLocalPackDirectory(spec, cwd, major, environment);
-          return local !== undefined && Path.isEqual(local, root);
+          return local !== undefined && roots.some((root) => Path.isEqual(local, root));
         })
       ))
   ) {

@@ -271,6 +271,33 @@ function isScript(command: string, version: string): boolean {
   );
 }
 
+// Checked with PNPM 12.31: these commands resolve dependencies, which prunes the unused patches of a section that
+// is set to prune them. A frozen command such as "rebuild" fails instead, and one that only reads does nothing.
+const PATCH_PRUNING_COMMANDS: ReadonlySet<string> = new Set([
+  'link',
+  'ln',
+  'remove',
+  'rm',
+  'uninstall',
+  'un',
+  'uni',
+  'dedupe',
+  'prune'
+]);
+
+// Commands that PNPM 12.31 runs without resolving dependencies, although they are not known here.
+const NON_PRUNING_COMMANDS: ReadonlySet<string> = new Set(['licenses', 'publish']);
+
+/**
+ * Whether the command may prune unused patches. It is in addition to "update" and the commands that save patches.
+ * A script, including "exec" and "test", first verifies the installation, which PNPM may update.
+ */
+export function mayPrunePatchesOfPnpmCommand(command: string, version: string): boolean {
+  return (
+    PATCH_PRUNING_COMMANDS.has(command) || (isScript(command, version) && !NON_PRUNING_COMMANDS.has(command))
+  );
+}
+
 function getUnresolvedCommandMessage(command: string): string {
   return (
     `Cannot determine how to check "${command}"; put each command before its options, e.g. ` +

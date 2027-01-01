@@ -313,7 +313,8 @@ For recursive and filtered packs, Rush excludes the generated workspace package 
 default) so PNPM archives the selected projects without including private temp files or active locks.
 Run `rush-pnpm pack` from a project, not with `--workspace-root` or from the generated workspace itself.
 Rush also checks directory arguments (`--dir`, `-C`, `--prefix` and local package paths on PNPM 12),
-including symbolic links and junctions to the generated workspace. It reads their values as PNPM does,
+including symbolic links and junctions to the generated workspace or to that of another subspace. It reads
+their values as PNPM does,
 for example `~/` in `--prefix`, and environment variables in `--config.prefix` on PNPM 9 and 10.
 On PNPM 11, Rush also checks the `PNPM_CONFIG_DIR` environment variable, which selects the directory
 when no argument does. Rush passes `npm_config_dir` and `pnpm_config_dir` to PNPM 11 under that name.
@@ -439,9 +440,11 @@ from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. On PNPM 12, Rush
 that clears them. Invalid overrides are ignored. On PNPM 12.15 and newer, Rush also checks
 `patchedDependencies` from local YAML includes relative to the included file. A `readPackage` hook or
 an include that supplies only `excludeLinksFromLockfile` does not prevent checking patch contents.
-`rush-pnpm update`, `patch-commit` and `patch-remove` stop if a local YAML include, whether in the configuration or
-still in the generated workspace, sets `patchedDependencies.unused: prune`, because PNPM would delete patch files
-and edit the included file, which Rush cannot restore if the command fails. Use another value there.
+`rush-pnpm update`, `patch-commit`, `patch-remove`, `remove`, `link`, `dedupe`, `prune`, and scripts such as
+`exec`, `run` and `test` stop if a local YAML include, whether in the configuration or still in the generated
+workspace, sets `patchedDependencies.unused: prune`, because PNPM would delete patch files and edit the included
+file, which Rush cannot restore if the command fails. Use another value there. `rush update` does not stop, so
+commit your files first to review what PNPM prunes.
 `rush-pnpm patch-commit` and `patch-remove` also stop if a local YAML include owns `patchedDependencies`, because PNPM
 would write the mapping there, which Rush neither journals nor saves to `pnpm-config.json`. Use
 `globalPatchedDependencies` instead, or edit the included file by hand.

@@ -69,6 +69,44 @@ describe(excludeRushWorkspaceFromPack.name, () => {
     }
   });
 
+  // Every subspace has a generated workspace with the private inputs and locks, not only the selected one.
+  describe('another subspace', () => {
+    const a = path.join(TEST_TEMP_FOLDER, 'common/temp/a');
+    const b = path.join(TEST_TEMP_FOLDER, 'common/temp/b');
+
+    beforeEach(() => {
+      for (const folder of [a, b]) {
+        JsonFile.save({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+      }
+      JsonFile.save({ name: 'project' }, `${b}/project/package.json`, { ensureFolderExists: true });
+    });
+
+    it.each([
+      { major: 12, form: 'a file: operand', args: () => [`file:${b}`] },
+      { major: 12, form: 'a link: operand', args: () => [`link:${b}/`] },
+      { major: 12, form: 'another spelling', args: () => [`${b}/../b`] },
+      { major: 12, form: 'the last of several operands', args: () => [path.join(a, 'x'), `file:${b}`] },
+      { major: 12, form: '--dir', args: () => ['--dir', b] },
+      { major: 11, form: '--dir', args: () => ['--dir', b] },
+      { major: 10, form: '-C', args: () => ['-C', b] }
+    ])('refuses to pack its generated workspace: PNPM $major $form', ({ major, args }) => {
+      const pack =
+        (...otherFolders: string[]): (() => void) =>
+        (): void =>
+          excludeRushWorkspaceFromPack(['pack', ...args()], 0, a, major, process.env, otherFolders);
+      expect(pack(b)).toThrow('Cannot pack the generated Rush workspace');
+      expect(pack(a, b)).toThrow('Cannot pack the generated Rush workspace');
+      // Another folder that is not a generated workspace is not refused.
+      expect(pack(path.join(TEST_TEMP_FOLDER, 'common/temp/c'))).not.toThrow();
+    });
+
+    it('allows a project inside it', () => {
+      expect(() =>
+        excludeRushWorkspaceFromPack(['pack', `file:${b}/project`], 0, a, 12, process.env, [a, b])
+      ).not.toThrow();
+    });
+  });
+
   it.each(['EACCES', 'EPERM', 'UNKNOWN'])('explains why a pack directory cannot be checked on %s', (code) => {
     const target = path.resolve(TEST_TEMP_FOLDER, 'restricted');
     const native = realpathSync.native;
