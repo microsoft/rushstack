@@ -9,7 +9,7 @@ import { Colorize, type ITerminal, PrintUtilities } from '@rushstack/terminal';
 import type { RushConfiguration } from '../api/RushConfiguration';
 import type { Subspace } from '../api/Subspace';
 import { RushConstants } from '../logic/RushConstants';
-import { PNPM_OPTIONS_WITH_VALUE, PNPM_SEPARATOR } from './RushPnpmCommandLineArguments';
+import { isDedupeCheck, PNPM_OPTIONS_WITH_VALUE, PNPM_SEPARATOR } from './RushPnpmCommandLineArguments';
 import {
   checkApprovalInputs,
   checkCanApproveBuildsAsync,
@@ -75,6 +75,7 @@ export async function checkPnpmCommandAsync(
     }
 
     // Show warning
+    case 'dedupe':
     case 'link':
     /* synonym */
     case 'ln':
@@ -86,6 +87,8 @@ export async function checkPnpmCommandAsync(
     case 'upgrade':
     /* synonym */
     case 'up': {
+      // Only "dedupe --check" leaves the generated lockfile and installation alone.
+      if (isDedupeCheck(pnpmArgs, commandIndex)) break;
       terminal.writeWarningLine(
         PrintUtilities.wrapWords(
           `Warning: The "pnpm ${commandName}" command makes changes that may invalidate Rush's workspace state.`
@@ -221,7 +224,6 @@ export async function checkPnpmCommandAsync(
     case 'audit':
     case 'bin':
     case 'config':
-    case 'dedupe':
     case 'exec':
     case 'help':
     case 'ignored-builds':

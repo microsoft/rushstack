@@ -203,7 +203,9 @@ const QUERY_COMMANDS: ReadonlySet<string> = new Set([
   'config',
   'help',
   'ignored-builds',
+  'la',
   'list',
+  'll',
   'ls',
   'outdated',
   'peers',
@@ -273,9 +275,12 @@ function isScript(command: string, version: string): boolean {
 
 // Checked with PNPM 12.31: these commands resolve dependencies, which prunes the unused patches of a section that
 // is set to prune them. A frozen command such as "rebuild" fails instead, and one that only reads does nothing.
+// "unlink" (also "dislink") installs again whenever there are overrides to remove, and otherwise does nothing.
 const PATCH_PRUNING_COMMANDS: ReadonlySet<string> = new Set([
   'link',
   'ln',
+  'unlink',
+  'dislink',
   'remove',
   'rm',
   'uninstall',
@@ -319,11 +324,15 @@ function getPackPrefixOptionLength(
   const { arg: name, option } = getPnpmWorkspaceArgument(arg, major, true);
   // PNPM can reinterpret a value such as "-C" as another option, or "=--" as a separator.
   // Only a definite value is skipped; ambiguous operands are left to the unresolved-command check.
+  const takesValue: boolean = takesPrefixValue(name, version);
   if (
-    (takesPrefixValue(name, version) || (option && option.name !== 'flags' && option.value === undefined)) &&
+    (takesValue || (option && option.name !== 'flags' && option.value === undefined)) &&
     (PNPM_SEPARATOR.test(next ?? '') || !next?.startsWith('-') || next === '-')
   ) {
-    return PNPM_SEPARATOR.test(next ?? '') ? 0 : 1;
+    if (PNPM_SEPARATOR.test(next ?? '')) return 0;
+    // Only pack reads a cluster such as "-rC" as an option with a value, and another command may not.
+    // A synchronized command that only such an option would consume could instead be the dispatched command.
+    return !takesValue && next !== undefined && isSyncedPnpmCommand(next) ? undefined : 1;
   }
   // JS PNPM reads a following "true" or "false" as the value of a boolean option, so it is not the
   // verb, unless the cluster already has an attached value. A cluster takes the value of its last flag,
@@ -348,9 +357,10 @@ function getPackPrefixOptionLength(
 
 /** Resolve nested dispatch prefixes without changing the arguments passed to PNPM. */
 export function getPnpmCommandIndex(args: readonly string[], pnpmVersion: string): number {
-  // Only pack interprets clustered filters and directory options here. Don't reinterpret ambiguous
-  // options when the dispatcher could invoke a synchronized command.
-  const packSyntax: boolean = args.includes(PACK_COMMAND) && !args.some(isSyncedPnpmCommand);
+  // Only pack interprets clustered filters and directory options here. Those that could consume the
+  // dispatched command of a synchronized command stay ambiguous, but a name that is only an argument of
+  // "pack", e.g. "--pack-destination update", is not a command.
+  const packSyntax: boolean = args.includes(PACK_COMMAND);
   let expectVersion: boolean = false;
   let otherVersion: string | undefined;
   let separated: boolean = false;
@@ -446,6 +456,19 @@ export function isPnpmInformationalRequest(
   return false;
 }
 
+/**
+ * Whether the arguments are exactly "dedupe --check", which only reports whether deduplication would change
+ * the lockfile instead of installing.
+ */
+export function isDedupeCheck(args: readonly string[], commandIndex: number): boolean {
+  return (
+    args[commandIndex] === 'dedupe' &&
+    args.length === commandIndex + 2 &&
+    args[commandIndex + 1] === '--check' &&
+    !args.some((arg) => PNPM_SEPARATOR.test(arg))
+  );
+}
+
 /** Return the options PNPM sees, or undefined for a query that does not install dependencies. */
 export function getPnpmBuildArgs(
   command: string,
@@ -459,10 +482,7 @@ export function getPnpmBuildArgs(
     QUERY_COMMANDS.has(command) ||
     command === PACK_COMMAND ||
     (command === 'permissions' && !forwardsArgs) || // Native `permissions approve` was rejected during validation.
-    (command === 'dedupe' &&
-      separator < 0 &&
-      args.length === commandIndex + 2 &&
-      args[commandIndex + 1] === '--check')
+    isDedupeCheck(args, commandIndex)
   ) {
     return undefined;
   }

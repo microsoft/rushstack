@@ -36,11 +36,54 @@ const PACK_OPTIONS_WITH_VALUE: Set<string> = new Set([
 
 // PNPM 12 reads only true, false, 1 and 0 in any case as an attached value, and rejects any other.
 const RUST_BOOLEAN_FLAG: RegExp = /^--(recursive|workspace-root)(?:=(.*))?$/;
+const RUST_NEGATED_FLAG: RegExp = /^--no-(recursive|workspace-root)(?:=(.*))?$/;
+const JS_NEGATED_FLAG: RegExp = /^--((?:no-)+)([^=]+)(?:=(.*))?$/i;
 
 function readRustBoolean(value: string | undefined): boolean | undefined {
   const lower: string | undefined = value?.toLowerCase();
   if (lower === undefined || lower === 'true' || lower === '1') return true;
   if (lower === 'false' || lower === '0') return false;
+}
+
+/**
+ * Replaces a negated flag with the flag and a value that means the same, because only a value on the flag
+ * itself is read below. PNPM 12 resolves "--no-NAME=true" to "--no-NAME" and "--no-NAME=false" to "--NAME".
+ * JS PNPM counts every "no-" prefix: an odd number negates the flag, and a following or attached "true" or
+ * "false" is its value, which "no-" inverts.
+ */
+function resolveNegatedFlag(arg: string, next: string | undefined, major: number): string {
+  if (major >= 12) {
+    const match: RegExpExecArray | null = RUST_NEGATED_FLAG.exec(arg);
+    const value: boolean | undefined = match ? readRustBoolean(match[2]) : undefined;
+    return match && value !== undefined ? `--${match[1]}=${!value}` : arg;
+  }
+  const match: RegExpExecArray | null = JS_NEGATED_FLAG.exec(arg);
+  if (!match) return arg;
+  const word: string | undefined = match[3] ?? next;
+  const negated: boolean = (match[1].length / 3) % 2 === 1;
+  const resolved: string = `--${match[2]}=${negated ? word === 'false' : word !== 'false'}`;
+  // Leave the other options alone, e.g. "--no-optional".
+  return getPnpmWorkspaceArgument(resolved, major, true).option?.name === 'flags' ? resolved : arg;
+}
+
+/**
+ * Like getPnpmWorkspaceArgument, but also resolves a negated flag, including one that nopt splits off the
+ * value of another flag, e.g. "-r=--no-recursive". The flags of the earlier chained options still apply.
+ */
+function getPackArgument(
+  current: string,
+  next: string | undefined,
+  major: number
+): ReturnType<typeof getPnpmWorkspaceArgument> {
+  const parsed: ReturnType<typeof getPnpmWorkspaceArgument> = getPnpmWorkspaceArgument(current, major, true);
+  const resolved: string = resolveNegatedFlag(parsed.arg, next, major);
+  if (resolved === parsed.arg) return parsed;
+  const negated: ReturnType<typeof getPnpmWorkspaceArgument> = getPnpmWorkspaceArgument(
+    resolved,
+    major,
+    true
+  );
+  return { ...negated, flags: parsed.flags + negated.flags, emptyDir: parsed.emptyDir };
 }
 
 function getLocalPackDirectory(
@@ -247,7 +290,7 @@ export function excludeRushWorkspaceFromPack(
   const filters: Map<string, number> = new Map();
   let i: number = 0;
   for (; i < args.length; i++) {
-    const { arg, option, flags, emptyDir } = getPnpmWorkspaceArgument(args[i], major, true);
+    const { arg, option, flags, emptyDir } = getPackArgument(args[i], args[i + 1], major);
     if (emptyDir) directories.dir = '';
     if (PNPM_SEPARATOR.test(arg)) {
       if (i < commandIndex) continue;
@@ -299,10 +342,6 @@ export function excludeRushWorkspaceFromPack(
     } else if (i < commandIndex && (arg === 'recursive' || arg === 'multi' || arg === 'm')) {
       // The dispatcher still runs recursively with "recursive pack --recursive=false".
       recursiveCommand = true;
-    } else if (arg === '--no-recursive') {
-      recursiveFlag = false;
-    } else if (arg === '--no-workspace-root') {
-      workspaceRoot = false;
     } else if (rustFlag && rustEnabled !== undefined) {
       if (rustFlag[1] === 'recursive') recursiveFlag = rustEnabled;
       else workspaceRoot = rustEnabled;

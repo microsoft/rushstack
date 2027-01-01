@@ -1509,6 +1509,7 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
   });
 
   // PNPM 12.31 prunes when it resolves dependencies: remove and link, and the installation that scripts verify first.
+  // Unlink installs again if there are overrides to remove, and "la" and "ll" are aliases of "list".
   it.each([
     { prunes: true, command: 'remove', args: ['a'] },
     { prunes: true, command: 'rm', args: ['a'] },
@@ -1518,6 +1519,8 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     { prunes: true, command: 'recursive', args: ['remove', 'a'] },
     { prunes: true, command: 'link', args: ['../other'] },
     { prunes: true, command: 'ln', args: ['../other'] },
+    { prunes: true, command: 'unlink', args: [] },
+    { prunes: true, command: 'dislink', args: [] },
     { prunes: true, command: 'dedupe', args: [] },
     { prunes: true, command: 'prune', args: [] },
     { prunes: true, command: 'exec', args: ['node', '--help'] },
@@ -1528,10 +1531,11 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     { prunes: true, command: 'build', args: [] },
     { prunes: false, command: 'remove', args: ['--help'] },
     { prunes: false, command: 'list', args: [] },
+    { prunes: false, command: 'la', args: [] },
+    { prunes: false, command: 'll', args: [] },
     { prunes: false, command: 'why', args: ['a'] },
     { prunes: false, command: 'licenses', args: ['list'] },
     { prunes: false, command: 'publish', args: [] },
-    { prunes: false, command: 'unlink', args: [] },
     { prunes: false, command: 'pack', args: [] }
   ])(
     'checks whether "$command $args" may prune the patches of an include: $prunes',

@@ -146,6 +146,44 @@ describe(getPnpmCommandIndex.name, () => {
     }
   );
 
+  // A synchronized command is only ambiguous where it could be the dispatched command. Here it is a value or
+  // an operand of "pack", so the verb is still "pack" and the generated workspace must still be guarded.
+  it.each(['10.34.10', '11.29.1', '12.30.1'])(
+    'resolves "pack" when a synchronized command name is only its argument on PNPM %s',
+    (version) => {
+      for (const command of [
+        'm --prefix=recursive pack --pack-destination update',
+        'm --prefix=x pack --pack-destination=up',
+        'm --prefix=x pack --out upgrade',
+        'm --prefix=x pack patch-commit',
+        'm --filter update pack',
+        'm --prefix=x --filter approve-builds pack'
+      ]) {
+        const args: string[] = command.split(' ');
+        expect(getPnpmCommandIndex(args, version)).toBe(args.indexOf('pack'));
+      }
+      if (!version.startsWith('10.')) {
+        const args: string[] = 'pm --prefix=recursive pack --pack-destination update'.split(' ');
+        expect(getPnpmCommandIndex(args, version)).toBe(2);
+      }
+    }
+  );
+
+  it.each(['10.34.10', '11.29.1', '12.30.1'])(
+    'still refuses a synchronized command that the options of "pack" could consume on PNPM %s',
+    (version) => {
+      // "-C" in a cluster takes the next word, so "update" is either its value or the dispatched command.
+      for (const command of ['m -rC update pack', 'm -rF update pack', 'm -rC patch-remove pack']) {
+        expect(() => getPnpmCommandIndex(command.split(' '), version)).toThrow(
+          'Cannot determine how to check "'
+        );
+      }
+      // An option that every command reads the same way consumes its value for the verb too.
+      const args: string[] = 'm --prefix update pack'.split(' ');
+      expect(getPnpmCommandIndex(args, version)).toBe(3);
+    }
+  );
+
   describe('pack guard flags on JS PNPM', () => {
     const guard = (command: string, version: string): string[] => {
       const args: string[] = command.split(' ');
@@ -264,6 +302,84 @@ describe(getPnpmCommandIndex.name, () => {
         expect(getPnpmCommandIndex(args, version)).toBe(args.indexOf('pack'));
       }
     });
+
+    // Verified natively on PNPM 9.15.9, 10.34.10 and 11.29.1: nopt counts every "no-" prefix, so an odd number
+    // negates the flag. A following or attached "false" then enables it, and any other word leaves it off.
+    it.each(['10.34.10', '11.29.1'])('reads the negated form of --recursive on PNPM %s', (version) => {
+      for (const command of [
+        'pack --no-recursive=false',
+        'pack --no-recursive false',
+        'pack --no-rec=false',
+        'pack --no-no-recursive',
+        'pack --no-no-recursive=true',
+        'pack -r --no-recursive=false',
+        'pack --no-recursive=true --no-recursive=false'
+      ]) {
+        expect(guard(command, version)).toEqual([...command.split(' '), excluded]);
+      }
+      for (const command of [
+        'pack --no-recursive',
+        'pack --no-recursive=true',
+        'pack --no-recursive=x',
+        'pack --no-recursive true',
+        'pack --no-no-recursive=false',
+        'pack -r --no-recursive=true',
+        'pack --no-recursive=false --no-recursive'
+      ]) {
+        expect(guard(command, version)).toEqual(command.split(' '));
+      }
+    });
+
+    it.each(['9.15.9', '10.34.10', '11.29.1'])(
+      'reads the negated form of --workspace-root on PNPM %s',
+      (version) => {
+        for (const command of [
+          'pack --no-workspace-root=false',
+          'pack --no-workspace-root false',
+          'pack --no-workspace-r=false',
+          'pack --no-no-workspace-root',
+          'pack --no-workspace-root=true --no-workspace-root=false'
+        ]) {
+          expect(() => guard(command, version)).toThrow('Cannot pack the generated Rush workspace');
+        }
+        for (const command of [
+          'pack --no-workspace-root',
+          'pack --no-workspace-root=true',
+          'pack --no-workspace-root=x',
+          'pack --no-no-workspace-root=false',
+          'pack -w --no-workspace-root=true'
+        ]) {
+          expect(guard(command, version)).toEqual(command.split(' '));
+        }
+      }
+    );
+
+    // Verified natively on PNPM 10.34.10 and 11.29.1: nopt splits the value of a cluster, and reads a flag
+    // that follows like any other, after the flags of the cluster.
+    it.each(['10.34.10', '11.29.1'])(
+      'reads a negated flag that is chained to a cluster on PNPM %s',
+      (version) => {
+        expect(guard('pack -r=--no-recursive=false', version)).toEqual([
+          'pack',
+          '-r=--no-recursive=false',
+          excluded
+        ]);
+        for (const command of [
+          'pack -r=--no-recursive',
+          'pack -r=--no-recursive=true',
+          'pack -w=--no-workspace-root'
+        ]) {
+          expect(guard(command, version)).toEqual(command.split(' '));
+        }
+        for (const command of [
+          'pack -w=--no-recursive',
+          'pack -r=--no-workspace-root=false',
+          'pack -w=--no-workspace-root=false'
+        ]) {
+          expect(() => guard(command, version)).toThrow('Cannot pack the generated Rush workspace');
+        }
+      }
+    );
   });
 
   // PNPM 12 reads only an attached true, false, 1 or 0 in any case, and a following word is an operand, so
@@ -296,6 +412,39 @@ describe(getPnpmCommandIndex.name, () => {
         expect(guard(command)).toEqual([...command.split(' '), '--filter=!generated']);
       }
       for (const command of ['pack --recursive=0', 'pack --recursive=FALSE']) {
+        expect(guard(command)).toEqual(command.split(' '));
+      }
+    });
+
+    // Verified natively on PNPM 12.31.0: a value on a negated flag is resolved to the flag or its negation, so
+    // "--no-NAME=false" means "--NAME". The following word is an operand, and PNPM rejects any other value.
+    it('reads the attached values of the negated flags', () => {
+      for (const command of [
+        'pack --no-workspace-root=false',
+        'pack --no-workspace-root=0',
+        'pack --no-workspace-root=False',
+        'pack --no-workspace-root=true --no-workspace-root=false'
+      ]) {
+        expect(() => guard(command)).toThrow('Cannot pack the generated Rush workspace');
+      }
+      for (const command of [
+        'pack --no-recursive=false',
+        'pack --no-recursive=0',
+        'pack --no-recursive=FALSE',
+        'pack --no-recursive=true --no-recursive=false'
+      ]) {
+        expect(guard(command)).toEqual([...command.split(' '), '--filter=!generated']);
+      }
+      for (const command of [
+        'pack --no-workspace-root',
+        'pack --no-workspace-root=true',
+        'pack --no-workspace-root=1',
+        'pack --no-recursive',
+        'pack --no-recursive=true',
+        'pack --no-recursive=1',
+        'pack -r --no-recursive=true',
+        'pack --no-recursive=x'
+      ]) {
         expect(guard(command)).toEqual(command.split(' '));
       }
     });
