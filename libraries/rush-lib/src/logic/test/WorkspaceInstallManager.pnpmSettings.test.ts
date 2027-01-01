@@ -513,6 +513,56 @@ describe(WorkspaceInstallManager.name, () => {
       }
     }
 
+    it.each([
+      ['9.15.9', 'overrides', true],
+      ['10.27.0', 'resolutions', true],
+      ['10.27.0', 'overrides', true],
+      ['11.29.1', 'overrides', false],
+      ['12.24.0', 'resolutions', false]
+    ] as const)('checks links in PNPM %s generated package.json %s', async (pnpmVersion, field, rejected) => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion, globalOverrides: { other: '1.0.0' } });
+      const overrides = { 'a>alias': 'link:../../../b' };
+      jest.replaceProperty(
+        config.defaultSubspace.getPnpmOptions()!,
+        'unsupportedPackageJsonSettings',
+        field === 'overrides' ? { pnpm: { overrides } } : { resolutions: overrides }
+      );
+      config
+        .getProjectByName('a')!
+        .packageJsonEditor.addOrUpdateDependency('alias', '1.0.0', DependencyType.Regular);
+      await expectProjectLinkGuardAsync(config, rejected);
+    });
+
+    it('checks both the overrides and the importer against the merged PNPM 10 manifest', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.27.0',
+        globalOverrides: { foo: '1.0.3', other: '2.0.0' }
+      });
+      const subspace = config.defaultSubspace;
+      jest.replaceProperty(subspace.getPnpmOptions()!, 'unsupportedPackageJsonSettings', {
+        resolutions: { foo: 'link:../../../b', fallback: '3.0.0' },
+        pnpm: { overrides: { foo: '1.0.2' } }
+      });
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const manager = createInstallManager(config, subspace, undefined, { allowShrinkwrapUpdates: false });
+      for (const [foo, specifier, warnings] of [
+        ['1.0.2', '1.0.2', []],
+        ['1.0.3', '1.0.2', [expect.stringContaining('overrides settings')]],
+        ['1.0.2', '1.0.3', ['Dependencies of project "b" do not match the current shrinkwrap.']]
+      ] as const) {
+        const lockfile = await loadLockfileAsync({
+          overrides: { foo, fallback: '3.0.0', other: '2.0.0' },
+          importers: {
+            ...linkImporters,
+            '../../../b': { dependencies: { foo: { specifier, version: specifier } } }
+          }
+        });
+        const { shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
+        expect(shrinkwrapWarnings).toEqual(warnings);
+      }
+      expect(subspace.getPnpmOptions()!.globalOverrides?.foo).toBe('1.0.3');
+    });
+
     it('resolves a catalog link against the physical workspace before following ".."', async () => {
       const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
       const subspace = config.defaultSubspace;
@@ -678,6 +728,14 @@ describe(WorkspaceInstallManager.name, () => {
         await expectIgnoredPnpmfileAsync(config, ignored, npmrcText);
       }
     );
+
+    it('lets a null PNPM 10 workspace ignorePnpmfile override .npmrc', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.27.0',
+        workspaceSettings: { ignorePnpmfile: null }
+      });
+      await expectIgnoredPnpmfileAsync(config, false, 'ignore-pnpmfile=true');
+    });
 
     it.each([
       ['12.14.0', ['ignorePnpmfile'], true, undefined, false],
@@ -1054,6 +1112,42 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
+    it.each(['catalog', 'catalogs', 'catalog-valued override'])(
+      'stops a beforeInstall change to %s before PNPM 12 installs a project link',
+      async (source) => {
+        const override = source === 'catalog-valued override';
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          globalOverrides: override ? { foo: 'catalog:tools' } : undefined
+        });
+        const subspace = config.defaultSubspace;
+        if (override) {
+          await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({
+            default: { react: '^18.0.0' },
+            tools: { foo: '1.0.1' }
+          });
+        }
+        const file = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        await expectBeforeInstallChangeAsync(
+          config,
+          async () => {
+            const workspace = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+            if (source === 'catalog') {
+              delete workspace.catalogs;
+              workspace.catalog = { react: 'link:../../../b' };
+            } else {
+              workspace.catalogs = override
+                ? { default: { react: '^18.0.0' }, tools: { foo: 'link:../../../a' } }
+                : { default: { react: 'link:../../../b' } };
+            }
+            await FileSystem.writeFileAsync(file, yaml.dump(workspace));
+          },
+          true,
+          [`"${source === 'catalog' ? 'catalog' : 'catalogs'}" in ${file}`]
+        );
+      }
+    );
+
     it('ignores PNPM 10 YAML overrides shadowed by package.json', async () => {
       const config = await prepareFixtureRepoAsync({
         pnpmVersion: '10.27.0',
@@ -1246,8 +1340,9 @@ describe(WorkspaceInstallManager.name, () => {
       ['PNPM_CONFIG_IGNORE_PNPMFILE', true],
       ['pnpmfile setting in pnpm-workspace.yaml', true],
       ['link override', true],
+      ['catalogs', true],
       ['.pnpmfile.mjs', true]
-    ])('checks a %s again before a frozen install: %s', async (changed, rejected) => {
+    ])('rechecks %s before a frozen install: %s', async (changed, rejected) => {
       const hook = `${tempFolderPath}/frozen-${changed.replace(/ /g, '-')}.cjs`;
       await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
       process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
@@ -1272,12 +1367,14 @@ describe(WorkspaceInstallManager.name, () => {
       } else if (changed === '.pnpmfile.mjs') {
         changedInput = `${temp}/.pnpmfile.mjs`;
         await FileSystem.writeFileAsync(changedInput, 'export const hooks = {};');
-      } else if (changed === 'link override') {
+      } else if (changed === 'link override' || changed === 'catalogs') {
         const file = `${temp}/pnpm-workspace.yaml`;
         const workspace = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
-        workspace.overrides = { foo: 'link:../../../a' };
+        const key = changed === 'catalogs' ? 'catalogs' : 'overrides';
+        workspace[key] =
+          changed === 'catalogs' ? { default: { react: '^19.0.0' } } : { foo: 'link:../../../a' };
         await FileSystem.writeFileAsync(file, yaml.dump(workspace));
-        changedInput = `"overrides" in ${file}`;
+        changedInput = `"${key}" in ${file}`;
       } else if (changed.startsWith('pnpmfile setting')) {
         const file = `${temp}/pnpm-workspace.yaml`;
         const text: string = await FileSystem.readFileAsync(file);

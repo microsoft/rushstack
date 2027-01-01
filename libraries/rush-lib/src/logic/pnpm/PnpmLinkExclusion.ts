@@ -182,8 +182,8 @@ export async function getPnpmInstallSettingsAsync(
   const ignorePnpmfile: unknown =
     getEnvironmentOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE) ??
     included.value ??
-    local ??
-    npmrc['ignore-pnpmfile'];
+    // PNPM 10 merges even a falsy null over the .npmrc value.
+    (local !== undefined ? local : npmrc['ignore-pnpmfile']);
 
   let autoInstallPeers: boolean | undefined;
   if (usesNpmrcAutoInstallPeers(rushConfiguration, subspace)) {
