@@ -997,8 +997,13 @@ function validatePnpm10BuildSettings(
     ? (options.globalAllowBuilds ?? (Objects.isRecord(extra.allowBuilds) ? extra.allowBuilds : undefined))
     : undefined;
   const only: unknown = options.globalOnlyBuiltDependencies ?? extra.onlyBuiltDependencies;
+  // PNPM 10.19 introduced version selectors in these lists. Older versions never match them.
+  const supportsVersions: boolean = semver.gte(version, '10.19.0');
   const approvals: string[] = Array.isArray(only)
-    ? only.filter((key): key is string => typeof key === 'string')
+    ? only.filter(
+        (key): key is string =>
+          typeof key === 'string' && (supportsVersions || !parseBuildSelector(key).versions)
+      )
     : [];
   if (map) {
     const selectors: string[] = Object.keys(map);

@@ -12,7 +12,7 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
 import { InstallHelpers } from '../installManager/InstallHelpers';
-import { captureLinkIdentitiesAsync } from '../pnpm/PnpmDirectLinks';
+import { captureLinkIdentitiesAsync, PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmPendingLinkCheck } from '../pnpm/PnpmPendingLinkCheck';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
@@ -416,15 +416,19 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       }
     );
 
-    it('checks the projects again after PNPM runs when beforeInstall changes a module that a pnpmfile loads', async () => {
-      const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
+    async function writePnpmfileWithHelperAsync(subspace: Subspace): Promise<string> {
       const helper: string = path.join(path.dirname(subspace.getPnpmfilePath()), 'transform.js');
       await FileSystem.writeFileAsync(helper, 'module.exports = (pkg) => pkg;');
       await FileSystem.writeFileAsync(
         subspace.getPnpmfilePath(),
-        `const transform = require(${JSON.stringify(helper)});
-exports.hooks = { readPackage: (pkg) => transform(pkg) };`
+        `exports.hooks = { readPackage: require(${JSON.stringify(helper)}) };`
       );
+      return helper;
+    }
+
+    it('checks the projects again after PNPM runs when beforeInstall changes a module that a pnpmfile loads', async () => {
+      const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
+      const helper = await writePnpmfileWithHelperAsync(subspace);
       const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
       const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
       await expect(
@@ -451,13 +455,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
       'saves the shrinkwrap file from PNPM %s when beforeInstall changes a module that a pnpmfile loads during "rush update"',
       async (pnpmVersion) => {
         const { config, subspace } = await prepareConfigHookAsync(pnpmVersion, undefined, {});
-        const helper: string = path.join(path.dirname(subspace.getPnpmfilePath()), 'transform.js');
-        await FileSystem.writeFileAsync(helper, 'module.exports = (pkg) => pkg;');
-        await FileSystem.writeFileAsync(
-          subspace.getPnpmfilePath(),
-          `const transform = require(${JSON.stringify(helper)});
-exports.hooks = { readPackage: (pkg) => transform(pkg) };`
-        );
+        const helper = await writePnpmfileWithHelperAsync(subspace);
         const committed: string = getShrinkwrapText('catalog:');
         const resolved: string = committed.replace(
           'foo: { specifier: ~1.0.0, version: 1.0.0 }',
@@ -483,6 +481,89 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         expect(install).toHaveBeenCalledTimes(1);
         expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(resolved);
         expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
+      }
+    );
+
+    it.each(['10.27.0', '11.29.0', '12.24.0'])(
+      'rechecks filtered catalog references on PNPM %s when beforeInstall changes a pnpmfile helper',
+      async (pnpmVersion) => {
+        const { config, subspace } = await prepareConfigHookAsync(pnpmVersion, undefined, {});
+        const helper = await writePnpmfileWithHelperAsync(subspace);
+        const repoState = await FileSystem.readFileAsync(subspace.getRepoStateFilePath());
+        await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: '^19.0.0' } });
+        const committed = getShrinkwrapText('catalog:');
+        const updatesAllProjects = pnpmVersion.startsWith('12.');
+        const selected = committed.replace('^18.0.0', '^19.0.0').replaceAll('18.3.1', '19.0.0');
+        const resolved = updatesAllProjects
+          ? selected.replace(
+              '  ../../../c:',
+              "      react: { specifier: 'catalog:', version: 19.0.0 }\n  ../../../c:"
+            )
+          : selected;
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), resolved);
+        });
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        const update = createInstallManager(config, subspace, undefined, {
+          pnpmFilterArgumentValues: ['a'],
+          selectedProjects: new Set([config.getProjectByName('a')!]),
+          beforeInstallAsync: async () => {
+            // Only project "a" used the changed entry during preflight. Now "b" needs a new resolution too.
+            await FileSystem.writeFileAsync(
+              helper,
+              `module.exports = (pkg) => {
+  if (pkg.name === 'b') pkg.dependencies.react = 'catalog:';
+  return pkg;
+};`
+            );
+          }
+        }).doInstallAsync();
+        if (updatesAllProjects) {
+          await update;
+        } else {
+          await expect(update).rejects.toThrow('project "b", which uses it, is not selected');
+          await expect(update).rejects.toThrow('Run "rush update --subspace default"');
+          expect(await FileSystem.readFileAsync(subspace.getRepoStateFilePath())).toBe(repoState);
+        }
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(
+          updatesAllProjects ? resolved : committed
+        );
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(
+          updatesAllProjects
+        );
+      }
+    );
+
+    it.each([true, false])(
+      'reports a direct-link reconciliation error without masking a hook failure (hook fails: %s)',
+      async (hookFails) => {
+        const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
+        const helper = await writePnpmfileWithHelperAsync(subspace);
+        const terminalProvider = new StringBufferTerminalProvider();
+        const cleanupError = new Error('Cannot save link receipt');
+        const reconcile = jest
+          .spyOn(PnpmDirectLinks.prototype, 'reconcileAsync')
+          .mockRejectedValue(cleanupError);
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        const update = createInstallManager(config, subspace, undefined, {
+          beforeInstallAsync: async () => {
+            if (hookFails) {
+              await FileSystem.writeFileAsync(helper, `throw new Error('Cannot load updated hook');`);
+            }
+          },
+          terminal: new Terminal(terminalProvider)
+        }).doInstallAsync();
+        if (hookFails) {
+          await expect(update).rejects.toThrow('Cannot load updated hook');
+          expect(terminalProvider.getWarningOutput()).toContain(cleanupError.message);
+        } else {
+          await expect(update).rejects.toBe(cleanupError);
+          expect(terminalProvider.getWarningOutput()).not.toContain(cleanupError.message);
+        }
+        expect(reconcile).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
       }
     );
 
@@ -835,24 +916,20 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
       }
     );
 
-    it.each([
-      ['rejects', {}],
-      ['allows an environment override for', { PNPM_CONFIG_GLOBAL_PNPMFILE: 'global.cjs' }],
-      ['allows ignored hooks for', { PNPM_CONFIG_IGNORE_PNPMFILE: 'true' }]
-    ])('%s a globalPnpmfile that a configuration dependency can include', async (outcome, env) => {
-      Object.assign(process.env, env);
-      const config = await prepareFixtureRepoAsync({
-        pnpmVersion: '12.24.0',
-        workspaceSettings: { configDependencies: { cfg: '1.0.0' }, include: { cfg: ['globalPnpmfile'] } }
-      });
-      Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
-      const result = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
-      if (outcome === 'rejects') {
-        await expect(result).rejects.toThrow('can set "globalPnpmfile", which Rush cannot read');
-      } else {
-        await expect(result).resolves.toBeDefined();
+    it.each([{}, { PNPM_CONFIG_GLOBAL_PNPMFILE: 'global.cjs' }, { PNPM_CONFIG_IGNORE_PNPMFILE: 'true' }])(
+      'rejects a globalPnpmfile delegated to a configuration dependency with environment %j',
+      async (env) => {
+        Object.assign(process.env, env);
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          workspaceSettings: { configDependencies: { cfg: '1.0.0' }, include: { cfg: ['globalPnpmfile'] } }
+        });
+        Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace)
+        ).rejects.toThrow('"globalPnpmfile" cannot be delegated to the config dependency "cfg".');
       }
-    });
+    );
 
     it('checks the global pnpmfile of a current configuration package again after the beforeInstall hook', async () => {
       const { config, subspace, configDependencyFolder } = await prepareConfigHookAsync('12.24.0', '1.0.0', {

@@ -262,12 +262,9 @@ export function getNewBuildDecisions(
 export function throwIfSharedBuildConfig(
   settings: readonly PnpmBuildSetting[],
   rushConfiguration: RushConfiguration,
-  original: { rushConfiguration: RushConfiguration; subspace: Subspace }
+  original: { rushConfiguration: RushConfiguration; subspace: Subspace },
+  initial: boolean = false
 ): void {
-  if (!rushConfiguration.subspacesFeatureEnabled && !original.rushConfiguration.subspacesFeatureEnabled) {
-    return;
-  }
-
   const subspace: Subspace = rushConfiguration.getSubspace(original.subspace.subspaceName);
   const filename: string = subspace.getPnpmConfigFilePath();
   if (!Path.isEqual(filename, original.subspace.getPnpmConfigFilePath())) {
@@ -280,8 +277,12 @@ export function throwIfSharedBuildConfig(
   // settings: another subspace can start or stop using the common fallback while PNPM waits for answers.
   const { target, owner } = pinBuildFile(
     getApproveBuildsPnpmOptionsOrThrow(original.subspace, original.rushConfiguration),
-    filename
+    filename,
+    initial
   );
+  if (!rushConfiguration.subspacesFeatureEnabled && !original.rushConfiguration.subspacesFeatureEnabled) {
+    return;
+  }
   const isOwner = (source: string, file: fs.BigIntStats): boolean => {
     if (hasFileId(owner) && hasFileId(file)) {
       return file.dev === owner.dev && file.ino === owner.ino;
@@ -891,7 +892,7 @@ export async function checkCanApproveBuildsAsync(
   );
   throwIfPermissionsSet(pnpmOptions, rushConfiguration, semver, pnpmOptionsJsonFilename);
   const settings: PnpmBuildSetting[] = getBuildSettingsToUpdate(rushConfiguration, pnpmOptions, semver);
-  throwIfSharedBuildConfig(settings, rushConfiguration, { rushConfiguration, subspace });
+  throwIfSharedBuildConfig(settings, rushConfiguration, { rushConfiguration, subspace }, true);
   await pnpmOptions._checkCanSaveAsync();
   if (settings.includes('globalAllowBuilds')) {
     if (pnpmOptions.globalOnlyBuiltDependencies || pnpmOptions.globalNeverBuiltDependencies) {

@@ -146,8 +146,8 @@ async function resolveBuildIncludesAsync(
   const settings: Settings = { ...workspace };
   let unknownGrant: PnpmYamlSettingName | undefined;
   // Resolve all local denials first. An environment override can mask only the blanket switch, not a map.
+  // PNPM 12.23+ respects denials despite a blanket grant, but stale generated files may lack the denial.
   for (const key of ['allowBuilds', 'permissions', 'dangerouslyAllowAllBuilds'] as const) {
-    if (key === 'dangerouslyAllowAllBuilds' && semver.gte(version, '12.23.0')) continue;
     const { value, unknown } = await readIncludedSettingAsync(workspace, workspaceFolder, version, env, key);
     if (value !== undefined) {
       settings[key] = value;
@@ -501,7 +501,10 @@ export async function checkPnpmBuildGrantsAsync(
       for (const denied of fallbackDenials) {
         if (
           grants.some(
-            (entry) => typeof entry === 'string' && InstallHelpers.doBuildSelectorsOverlap(entry, denied)
+            (entry) =>
+              typeof entry === 'string' &&
+              (semver.gte(version, '10.19.0') || !parseBuildSelector(entry).versions) &&
+              InstallHelpers.doBuildSelectorsOverlap(entry, denied)
           )
         ) {
           throw new Error(
