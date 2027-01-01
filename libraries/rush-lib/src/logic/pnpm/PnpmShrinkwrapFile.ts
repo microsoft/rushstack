@@ -310,6 +310,44 @@ export function normalizePnpmVersionSpecifier(versionSpecifier: IPnpmVersionSpec
   }
 }
 
+/**
+ * Copies the `untrackedPnpmfileReadPackageHook` field from the previous lockfile if the new lockfile doesn't
+ * have it. Returns `undefined` if nothing changes.
+ */
+export function restoreUntrackedPnpmfileReadPackageHook(
+  lockfileText: string,
+  previousLockfileText: string
+): string | undefined {
+  const field: string | undefined = /^untrackedPnpmfileReadPackageHook: [^\r\n]*/m.exec(
+    previousLockfileText
+  )?.[0];
+  if (!field || /^untrackedPnpmfileReadPackageHook:/m.test(lockfileText)) {
+    return undefined;
+  }
+
+  // PNPM can write the lockfile of config dependencies as a separate YAML document before the workspace
+  // lockfile, which is the last document.
+  const documentMarker: RegExp = /^---[ \t]*$/gm;
+  let workspaceLockfileStart: number = 0;
+  while (documentMarker.exec(lockfileText)) {
+    workspaceLockfileStart = documentMarker.lastIndex;
+  }
+
+  // PNPM writes the field after these root fields, and before the others, such as "importers".
+  const nextFieldRegExp: RegExp =
+    /^(?!(?:lockfileVersion|settings|catalogs|overrides|packageExtensionsChecksum|pnpmfileChecksum):)[A-Za-z]/gm;
+  nextFieldRegExp.lastIndex = workspaceLockfileStart;
+  const nextField: RegExpExecArray | null = nextFieldRegExp.exec(lockfileText);
+  if (!nextField) {
+    return undefined;
+  }
+
+  const newline: string = lockfileText.includes('\r\n') ? '\r\n' : '\n';
+  return (
+    lockfileText.slice(0, nextField.index) + field + newline + newline + lockfileText.slice(nextField.index)
+  );
+}
+
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
 
 export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
@@ -547,7 +585,8 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   public override validateShrinkwrapAfterUpdate(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
-    terminal: ITerminal
+    terminal: ITerminal,
+    variant?: string
   ): void {
     const pnpmOptions: PnpmOptionsConfiguration = getEffectivePnpmOptions(
       subspace,
@@ -557,12 +596,14 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
     if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
       // Rush checks the settings that disable lockfile writes before running PNPM.
-      const updateCommand: string = rushConfiguration.subspacesFeatureEnabled
-        ? `rush update --subspace ${subspace.subspaceName}`
-        : 'rush update';
+      const subspaceParameter: string = rushConfiguration.subspacesFeatureEnabled
+        ? ` --subspace ${subspace.subspaceName}`
+        : '';
+      const variantParameter: string = variant ? ` --variant ${variant}` : '';
       throw new Error(
         `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
-          `save it. Update every project that uses the catalogs by running "${updateCommand}".`
+          'save it. Update every project that uses the catalogs by running ' +
+          `"rush update${subspaceParameter}${variantParameter}".`
       );
     }
 

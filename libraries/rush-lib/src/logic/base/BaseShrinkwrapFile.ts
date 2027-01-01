@@ -38,7 +38,8 @@ export abstract class BaseShrinkwrapFile {
   public validateShrinkwrapAfterUpdate(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
-    terminal: ITerminal
+    terminal: ITerminal,
+    variant?: string
   ): void {}
 
   /**

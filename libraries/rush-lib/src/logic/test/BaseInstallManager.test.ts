@@ -560,6 +560,7 @@ snapshots:
     enforcePolicy?: boolean;
     shrinkwrapIsUpToDate?: boolean;
     pnpmFilterArgumentValues?: string[];
+    variant?: string;
   }
 
   beforeEach(async () => {
@@ -580,7 +581,8 @@ snapshots:
     globalCatalogs,
     enforcePolicy = false,
     shrinkwrapIsUpToDate = true,
-    pnpmFilterArgumentValues = []
+    pnpmFilterArgumentValues = [],
+    variant
   }: IShrinkwrapScenario): Promise<{ committedShrinkwrap: string; output: string; warnings: string }> {
     if (tempShrinkwrap !== undefined) {
       await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, tempShrinkwrap, { ensureFolderExists: true });
@@ -629,7 +631,7 @@ snapshots:
       } as unknown as IInstallManagerOptions
     );
 
-    await manager.saveShrinkwrapAfterInstallAsync(subspace, undefined, shrinkwrapIsUpToDate);
+    await manager.saveShrinkwrapAfterInstallAsync(subspace, variant, shrinkwrapIsUpToDate);
 
     return {
       committedShrinkwrap: await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH),
@@ -727,10 +729,11 @@ importers:
       allowShrinkwrapUpdates: true,
       shrinkwrapIsUpToDate: false,
       tempShrinkwrap,
-      globalCatalogs: { tools: { typescript: '~5.9.0', unused: '1.0.0' } }
+      globalCatalogs: { tools: { typescript: '~5.9.0', unused: '1.0.0' } },
+      variant: 'canary'
     };
     await expect(saveShrinkwrapAsync(scenario)).rejects.toThrow(
-      /^PNPM left outdated catalog specifiers in ".+", so Rush did not save it\. Update every project that uses the catalogs by running "rush update"\.$/
+      /^PNPM left outdated catalog specifiers in ".+", so Rush did not save it\. Update every project that uses the catalogs by running "rush update --variant canary"\.$/
     );
     expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
 
@@ -766,6 +769,64 @@ importers:
     expect(committedShrinkwrap).toEqual(LINKED_SHRINKWRAP);
     expect(warnings).toContain('Run "rush update"');
   });
+
+  it.each([
+    {
+      pnpmVersion: '12.30.1',
+      pnpmFilterArgumentValues: ['project'],
+      shrinkwrapIsUpToDate: true,
+      keepsField: true
+    },
+    {
+      pnpmVersion: '12.30.1',
+      pnpmFilterArgumentValues: ['project'],
+      shrinkwrapIsUpToDate: false,
+      keepsField: true
+    },
+    // Only filtered installations omit the field, so a full installation that omits it is authoritative.
+    { pnpmVersion: '12.30.1', pnpmFilterArgumentValues: [], shrinkwrapIsUpToDate: false, keepsField: false },
+    // PNPM 10 doesn't write the field, even if a newer PNPM version wrote the committed lockfile.
+    {
+      pnpmVersion: '10.34.10',
+      pnpmFilterArgumentValues: ['project'],
+      shrinkwrapIsUpToDate: false,
+      keepsField: false
+    }
+  ])(
+    'keeps untrackedPnpmfileReadPackageHook=$keepsField after "rush update" with PNPM $pnpmVersion, filters $pnpmFilterArgumentValues and shrinkwrapIsUpToDate=$shrinkwrapIsUpToDate',
+    async ({ pnpmVersion, pnpmFilterArgumentValues, shrinkwrapIsUpToDate, keepsField }) => {
+      const hookField: string = 'untrackedPnpmfileReadPackageHook: true\n\n';
+      const committed: string = `lockfileVersion: '9.0'
+
+pnpmfileChecksum: sha256-o9NWnyJr1q7uvZDA/GBXqzQXKe/uhkwf3RRQVbdXP+4=
+
+${hookField}importers:
+
+  .: {}
+
+  ../../project:
+    dependencies:
+      ms:
+        specifier: 2.1.3
+        version: 2.1.3
+`;
+      const resolved: string = shrinkwrapIsUpToDate ? committed : committed.replace(/2\.1\.3/g, '2.1.2');
+      const { committedShrinkwrap, output } = await saveShrinkwrapAsync({
+        pnpmVersion,
+        allowShrinkwrapUpdates: true,
+        shrinkwrapIsUpToDate,
+        pnpmFilterArgumentValues,
+        // Git can check out the committed lockfile with CRLF line endings.
+        committedShrinkwrap: committed.replace(/\n/g, '\r\n'),
+        tempShrinkwrap: resolved.replace(hookField, '')
+      });
+
+      expect(committedShrinkwrap.replace(/\r\n/g, '\n')).toEqual(
+        keepsField ? resolved : resolved.replace(hookField, '')
+      );
+      expect(output).toEqual('');
+    }
+  );
 
   it.each([true, false])(
     'validates the new lockfile rather than the old lockfile when the new lockfile is insecure=%s',
