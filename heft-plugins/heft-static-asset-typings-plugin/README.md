@@ -30,6 +30,9 @@ If the cache is deleted, the plugin cannot discover outputs for inputs removed b
 Removal candidates retain their input keys but invalidate their cached versions before deletion starts.
 If cleanup partially fails, the next run can retry removal or regenerate every output when an input is
 re-added with the same content, including after restarting Heft.
+Changed inputs in the same batch are also marked for retry before cleanup, so cache-write or deletion
+failures do not lose surviving edits when Heft advances its watch baseline. After successful cleanup,
+their prior versions are restored for generation to preserve normal content-version caching.
 
 ## Setup
 

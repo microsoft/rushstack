@@ -136,6 +136,55 @@ describe('Static asset incremental generation', () => {
     await expect(FileSystem.readFileAsync(files[2])).resolves.toBe('v2');
   });
 
+  it('preserves declaration caching when a removal and a successful edit share a batch', async () => {
+    const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+    setSnapshot([INPUT, RENAMED], true);
+    await generator.runIncrementalAsync(runOptions());
+    const declarations: string[] = outputFiles(RENAMED).slice(0, 2);
+    const before: unknown[] = await snapshotAsync(declarations);
+    version = 'v2';
+    setSnapshot([RENAMED], true);
+    await generator.runIncrementalAsync(runOptions());
+    await expect(snapshotAsync(declarations)).resolves.toEqual(before);
+    await expect(FileSystem.readFileAsync(outputFiles(RENAMED)[2])).resolves.toBe('v2');
+    for (const file of outputFiles(INPUT)) {
+      await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
+    }
+  });
+
+  it.each([
+    { failure: 'deletion', restart: false },
+    { failure: 'deletion', restart: true },
+    { failure: 'cache-write', restart: false }
+  ])(
+    'retries a surviving edit after mixed-batch $failure failure (restart=$restart)',
+    async ({ failure, restart }) => {
+      const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+      setSnapshot([INPUT, RENAMED], true);
+      await generator.runIncrementalAsync(runOptions());
+      version = 'v2';
+      setSnapshot([RENAMED], true);
+      emit.mockClear();
+      const error: Error = new Error(`${failure} failed`);
+      const fault: jest.SpyInstance =
+        failure === 'deletion'
+          ? jest.spyOn(FileSystem, 'deleteFileAsync').mockRejectedValue(error)
+          : jest.spyOn(FileSystem, 'writeFileAsync').mockRejectedValueOnce(error);
+      await expect(generator.runIncrementalAsync(runOptions())).rejects.toBe(error);
+      expect(emit).not.toHaveBeenCalled();
+      fault.mockRestore();
+
+      const nextGenerator: IStaticAssetTypingsGenerator = restart ? await createGeneratorAsync() : generator;
+      setSnapshot([RENAMED]);
+      await nextGenerator.runIncrementalAsync(runOptions());
+      await expect(FileSystem.readFileAsync(outputFiles(RENAMED)[2])).resolves.toBe('v2');
+      await expect(FileSystem.readFileAsync(outputFiles(RENAMED)[3])).resolves.toBe('v2');
+      for (const file of outputFiles(INPUT)) {
+        await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
+      }
+    }
+  );
+
   it('cleans a rename and tracks a new input even without a changed flag', async () => {
     const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
     await generator.runIncrementalAsync(runOptions());

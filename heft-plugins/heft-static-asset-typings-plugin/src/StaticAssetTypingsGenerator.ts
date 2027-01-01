@@ -282,8 +282,8 @@ async function runTypingsGeneratorIncrementalAsync(
 
   terminal.writeLine('Processing static assets...');
   if (deletedRelativeFilePaths.length > 0) {
-    // Retain input keys for cleanup retries, but invalidate versions before deletion can partially succeed.
-    for (const relativeFilePath of deletedRelativeFilePaths) {
+    // Keep removals and unprocessed edits retryable if cache persistence or deletion fails.
+    for (const relativeFilePath of [...deletedRelativeFilePaths, ...changedRelativeFilePaths]) {
       fileVersions.set(relativeFilePath, '');
     }
 
@@ -293,6 +293,17 @@ async function runTypingsGeneratorIncrementalAsync(
   await typingsGenerator.deleteTypingsAsync(deletedRelativeFilePaths);
   for (const relativeFilePath of deletedRelativeFilePaths) {
     fileVersions.delete(relativeFilePath);
+  }
+
+  if (deletedRelativeFilePaths.length > 0) {
+    for (const relativeFilePath of changedRelativeFilePaths) {
+      const oldVersion: string | undefined = originalFileVersions.get(relativeFilePath);
+      if (oldVersion === undefined) {
+        fileVersions.delete(relativeFilePath);
+      } else {
+        fileVersions.set(relativeFilePath, oldVersion);
+      }
+    }
   }
 
   await typingsGenerator.generateTypingsForFilesAsync(changedRelativeFilePaths);
