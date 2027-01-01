@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import type { IPackageJson } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../../../api/RushConfiguration';
@@ -175,7 +177,10 @@ describe('SubspaceGlobalPnpmfileShim', () => {
       ]) {
         const pkg: IPackageJson = getPackageJson('catalog-consumer');
         pkg.devDependencies = { 'provider-alias': versionSpecifier };
-        expect(readPackage(pkg).devDependencies!['provider-alias']).toBe('link:../catalog-provider');
+        // The shim writes this path with the separator of the platform
+        expect(readPackage(pkg).devDependencies!['provider-alias']).toBe(
+          `link:${path.join('..', 'catalog-provider')}`
+        );
       }
     });
 
