@@ -1459,6 +1459,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
           variant = await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
         }
+        const variantArgument: string = variant ? ` --variant ${variant}` : '';
         for (const subspace of subspaces) {
           // TODO: Replace with last-install.flag when "rush link" and "rush unlink" are removed
           const folder: string = subspace.getSubspaceTempFolderPath();
@@ -1469,7 +1470,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           ).isValidAsync();
           // A terminated command may have modified node_modules without reaching its flag cleanup.
           if (await FileSystem.existsAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`)) {
-            const selection: string = projects ? ` --subspace ${subspace.subspaceName}` : '';
+            const selection: string = projects
+              ? ` --subspace ${subspace.subspaceName}${variantArgument}`
+              : '';
             throw new Error(
               `A "rush-pnpm" command is in progress or was interrupted. ` +
                 `Wait for it to finish and run "rush install${selection}" before building.`
@@ -1493,7 +1496,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
                   .getProjects()
                   .some((project) => projects.has(project) && !installed.has(project.packageName)))
             ) {
-              const variantArgument: string = variant ? ` --variant ${variant}` : '';
               throw new Error(
                 `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".\n` +
                   `Run "rush install --subspace ${subspace.subspaceName}${variantArgument}" before building.`

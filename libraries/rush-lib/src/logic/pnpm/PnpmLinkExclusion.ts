@@ -68,6 +68,23 @@ function isPatchMap(value: unknown): value is Record<string, string> {
   return isMapping(value) && Object.values(value).every((file) => typeof file === 'string');
 }
 
+const PATCH_UNUSED_POLICIES: readonly unknown[] = ['error', 'warn', 'ignore', 'prune'];
+
+/**
+ * PNPM reads `{ unused: <policy> }`, with or without empty `rules`, as a section that only sets the policy for
+ * unused patches. It isn't a map from a package named "unused" to a patch file, and it maps no packages.
+ */
+function isPatchPolicyOnly(value: unknown): boolean {
+  if (!isMapping(value) || !Object.hasOwn(value, 'unused') || !PATCH_UNUSED_POLICIES.includes(value.unused)) {
+    return false;
+  }
+  const rules: unknown = Object.hasOwn(value, 'rules') ? value.rules : undefined;
+  return (
+    Object.keys(value).every((key) => key === 'unused' || key === 'rules') &&
+    (rules === undefined || (isMapping(rules) && Object.keys(rules).length === 0))
+  );
+}
+
 /**
  * PNPM 12.30 also reads `{ path, unused, fixes }` entries and a `{ rules, unused }` section. Rush doesn't
  * resolve them, but PNPM does, so they are not malformed. PNPM itself then checks the patches.
@@ -93,6 +110,7 @@ function getPatchOverride(value: string | undefined): Record<string, string> | '
       if (error instanceof SyntaxError) return undefined;
       throw error;
     }
+    if (isPatchPolicyOnly(parsed)) return {};
     if (isPatchMap(parsed)) return parsed;
     if (isDetailedPatchMap(parsed)) return 'unresolved';
   }
@@ -120,15 +138,16 @@ export async function getExternalPnpmPatchSettingsAsync(
     'patchedDependencies'
   );
   if (included.value != null && included.source) {
-    if (isDetailedPatchMap(included.value) && !isPatchMap(included.value)) return { unknown: true };
-    if (!isPatchMap(included.value)) {
+    const patches: unknown = isPatchPolicyOnly(included.value) ? {} : included.value;
+    if (isDetailedPatchMap(patches) && !isPatchMap(patches)) return { unknown: true };
+    if (!isPatchMap(patches)) {
       throw new Error(`Expected "patchedDependencies" in ${included.source} to map packages to patch files.`);
     }
     // PNPM resolves included patch files from the directory of the YAML file, not the workspace.
     const base: string = path.dirname(path.resolve(getRealFolder(folder), included.source));
     return {
       overrides: Object.fromEntries(
-        Object.entries(included.value).map(([key, file]) => [key, path.resolve(base, file)])
+        Object.entries(patches).map(([key, file]) => [key, path.resolve(base, file)])
       ),
       unknown: included.unknown
     };
@@ -932,7 +951,8 @@ export async function readIncludedSettingAsync(
       // Never install config dependencies while validating. PNPM checks their settings itself.
       if (pnpmfiles) result.hooks = 'other';
       if (owns) {
-        claim();
+        // PNPM merges the patches of several configuration dependencies, and those of at most one local source.
+        if (name !== 'patchedDependencies') claim();
         result.unknown = true;
       }
     } else if (owns) {
@@ -958,10 +978,14 @@ function mayPrunePatches(value: unknown): boolean {
 /**
  * PNPM deletes the patch files of unused patches and edits the YAML file that lists them if it is set to
  * prune them. Rush journals only the files it generates, so it cannot undo that if a command fails.
+ * A command that saves patches writes the mapping to the local file that owns "patchedDependencies" too, which
+ * Rush neither journals nor saves to pnpm-config.json.
+ * @param savingCommand - The PNPM command, if it saves or removes patch mappings.
  */
-export async function checkIncludedPatchPruningAsync(
+export async function checkIncludedPatchesAsync(
   rushConfiguration: RushConfiguration,
-  subspace: Subspace
+  subspace: Subspace,
+  savingCommand?: string
 ): Promise<void> {
   if (semver.lt(rushConfiguration.packageManagerToolVersion, '12.15.0')) {
     return;
@@ -997,15 +1021,27 @@ export async function checkIncludedPatchPruningAsync(
     const included: ILocalPnpmInclude | undefined = owned
       ? await readLocalPnpmIncludeAsync(folder, source)
       : undefined;
+    const stalenessHint: string = stale
+      ? ` The generated ${RushConstants.pnpmWorkspaceFileName} still has this include, so run "rush update"` +
+        ' to regenerate it.'
+      : '';
     if (mayPrunePatches(included?.settings.patchedDependencies)) {
       throw new Error(
         `"${source}" in "include" prunes unused patches, so PNPM would delete patch files and edit the` +
           ' included file, which Rush cannot restore if the command fails. Set "patchedDependencies.unused"' +
           ' to another value there, or list other settings in "include", and run the command again.' +
-          (stale
-            ? ` The generated ${RushConstants.pnpmWorkspaceFileName} still has this include, so run "rush update"` +
-              ' to regenerate it.'
-            : '')
+          stalenessHint
+      );
+    }
+    const ownsMappings: boolean = Array.isArray(selection)
+      ? selection.includes('patchedDependencies')
+      : selection === '*' && !!included && Object.hasOwn(included.settings, 'patchedDependencies');
+    if (savingCommand && included && ownsMappings) {
+      throw new Error(
+        `"${source}" in "include" owns "patchedDependencies", so "pnpm ${savingCommand}" would write the patch` +
+          ' mapping there, which Rush neither journals nor saves to pnpm-config.json. Use' +
+          ` "globalPatchedDependencies" in pnpm-config.json instead, or edit "${source}" by hand.` +
+          stalenessHint
       );
     }
   }

@@ -23,7 +23,8 @@ interface IPurgeFixture {
 // A PNPM repository whose common temp folder has the recycler folder that an install creates.
 async function withPurgeFixtureAsync(
   test: (fixture: IPurgeFixture) => Promise<void>,
-  projectNames: string[] = []
+  projectNames: string[] = [],
+  pnpmConfig?: Record<string, unknown>
 ): Promise<void> {
   const folder: string = fs.realpathSync.native(fs.mkdtempSync(path.join(__dirname, 'rush-purge-')));
   const commonTempFolder: string = path.join(folder, 'common/temp');
@@ -48,6 +49,10 @@ async function withPurgeFixtureAsync(
         projects: projectNames.map((name) => ({ packageName: name, projectFolder: `projects/${name}` }))
       })
     );
+    if (pnpmConfig) {
+      fs.mkdirSync(path.join(folder, 'common/config/rush'), { recursive: true });
+      fs.writeFileSync(path.join(folder, 'common/config/rush/pnpm-config.json'), JSON.stringify(pnpmConfig));
+    }
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonFile);
     const globalFolder: RushGlobalFolder = {
       path: path.join(folder, 'global'),
@@ -316,35 +321,74 @@ describe(PurgeManager.name, () => {
     { where: 'beside node_modules', targetPath: 'common/temp/saved-edits', purges: true },
     { where: 'in another temp folder', targetPath: 'common/temp/other/saved-edits', purges: true },
     // Only "rush purge" deletes the projects' node_modules folders.
-    { where: 'in a project node_modules', targetPath: 'projects/a/node_modules/saved-edits', purges: false }
-  ])('refuses to delete what a link to edits $where points to', async ({ targetPath, alias, purges }) => {
-    await withPurgeFixtureAsync(
-      async ({ folder, commonTempFolder, createManager }) => {
-        const nodeModules: string = path.join(commonTempFolder, 'node_modules');
-        const target: string = path.join(folder, targetPath);
-        const obsolete: string = path.join(commonTempFolder, 'obsolete.txt');
-        writeFiles([path.join(target, 'a@1.0.0/index.js'), obsolete]);
-        let linkTarget: string = target;
-        if (alias) {
-          linkTarget = path.join(folder, alias);
-          fs.symlinkSync(target, linkTarget, 'junction');
-        }
-        fs.mkdirSync(nodeModules, { recursive: true });
-        fs.symlinkSync(linkTarget, path.join(nodeModules, '.pnpm_patches'), 'junction');
+    { where: 'in a project node_modules', targetPath: 'projects/a/node_modules/saved-edits', purges: false },
+    {
+      where: 'behind a link that purge also deletes',
+      targetPath: 'outside-edits',
+      alias: 'common/temp/alias',
+      purges: true,
+      message: 'would delete the link'
+    }
+  ])(
+    'refuses to delete what a link to edits $where points to',
+    async ({ targetPath, alias, purges, message = 'would delete the unfinished "pnpm patch" edits' }) => {
+      await withPurgeFixtureAsync(
+        async ({ folder, commonTempFolder, createManager }) => {
+          const nodeModules: string = path.join(commonTempFolder, 'node_modules');
+          const target: string = path.join(folder, targetPath);
+          const obsolete: string = path.join(commonTempFolder, 'obsolete.txt');
+          writeFiles([path.join(target, 'a@1.0.0/index.js'), obsolete]);
+          let linkTarget: string = target;
+          if (alias) {
+            linkTarget = path.join(folder, alias);
+            fs.symlinkSync(target, linkTarget, 'junction');
+          }
+          fs.mkdirSync(nodeModules, { recursive: true });
+          fs.symlinkSync(linkTarget, path.join(nodeModules, '.pnpm_patches'), 'junction');
 
-        expect(() => createManager().checkNoInterruptedCommands()).toThrow(
-          'would delete the unfinished "pnpm patch" edits'
-        );
-        if (purges) {
-          expect(() => createManager().purgeNormal()).toThrow(
+          expect(() => createManager().checkNoInterruptedCommands()).toThrow(message);
+          if (purges) {
+            expect(() => createManager().purgeNormal()).toThrow(message);
+          }
+          expect(fs.existsSync(obsolete)).toBe(true);
+          expect(fs.readFileSync(path.join(target, 'a@1.0.0/index.js'), 'utf8')).toBe('contents');
+        },
+        ['a']
+      );
+    }
+  );
+
+  it.each([
+    { where: 'the global Rush folder', pnpmConfig: undefined, store: false },
+    { where: 'the global PNPM store', pnpmConfig: { pnpmStore: 'global' }, store: true }
+  ])('refuses to delete edits in $where only during an unsafe purge', async ({ pnpmConfig, store }) => {
+    const originalStore: string | undefined = process.env.RUSH_PNPM_STORE_PATH;
+    // The store path must be known before the repository is loaded.
+    const storeFolder: string = path.join(__dirname, 'rush-purge-store');
+    if (store) process.env.RUSH_PNPM_STORE_PATH = storeFolder;
+    try {
+      await withPurgeFixtureAsync(
+        async ({ folder, commonTempFolder, createManager }) => {
+          const nodeModules: string = path.join(commonTempFolder, 'node_modules');
+          const edits: string = path.join(store ? storeFolder : path.join(folder, 'global'), 'saved-edits');
+          writeFiles([path.join(edits, 'a@1.0.0/index.js')]);
+          fs.mkdirSync(nodeModules, { recursive: true });
+          fs.symlinkSync(edits, path.join(nodeModules, '.pnpm_patches'), 'junction');
+
+          createManager().checkNoInterruptedCommands();
+          expect(() => createManager().checkNoInterruptedCommands(/* unsafe */ true)).toThrow(
             'would delete the unfinished "pnpm patch" edits'
           );
-        }
-        expect(fs.existsSync(obsolete)).toBe(true);
-        expect(fs.readFileSync(path.join(target, 'a@1.0.0/index.js'), 'utf8')).toBe('contents');
-      },
-      ['a']
-    );
+          expect(fs.readFileSync(path.join(edits, 'a@1.0.0/index.js'), 'utf8')).toBe('contents');
+        },
+        [],
+        pnpmConfig
+      );
+    } finally {
+      fs.rmSync(storeFolder, { recursive: true, force: true });
+      if (originalStore === undefined) delete process.env.RUSH_PNPM_STORE_PATH;
+      else process.env.RUSH_PNPM_STORE_PATH = originalStore;
+    }
   });
 
   it('rejects edits that are a link to their node_modules folder before purging anything', async () => {

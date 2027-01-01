@@ -383,6 +383,8 @@ PNPM deletes such a file while Rush then refuses the change or the command fails
 Rush only restores missing files, and keeps patch files edited in the meantime. Restoring and replacing
 committed patches and saving `pnpm-config.json` require hard links. Rush moves the original into a
 temporary `.<filename>.rush-pnpm-backup` folder beside the file and checks the version it actually moved.
+It therefore stops instead of replacing a file that has other hard links, whose other names would keep the
+old contents; replace the hard link with a copy or a symbolic link.
 Rush checks again before removing the backup in case an editor wrote through an open file handle.
 If the process stops during publication or another save prevents restoration, wait for any active command
 to finish, compare `original` in that folder with the current file, restore any missing edits and remove
@@ -411,10 +413,11 @@ to, are reachable only through a symbolic link or junction in the Rush temp fold
 remove. Move the edits outside the temp folder, or run `rush update` for the recorded lockfiles, then
 purge again. A clean install or its retry also stops if the subspace's `node_modules` is itself such a link
 and contains the edits, since keeping them would empty the folder that it links to; move or delete the
-edits and run the command again. If `.pnpm_patches` is a link, the edits it leads to must stay where the
-operation does not delete them: a clean install stops if they are inside the subspace's `node_modules`,
-`rush purge` and `rush install --purge` if they are in the Rush temp folder, and `rush purge` also if they are
-in a project's `node_modules`. PNPM 10
+edits and run the command again. If `.pnpm_patches` is a link, the edits it leads to, and any link on the way,
+must stay where the operation does not delete them: a clean install stops if they are inside the subspace's
+`node_modules`, `rush purge` and `rush install --purge` if they are in the Rush temp folder, and `rush purge` also if they are
+in a project's `node_modules`; `rush purge --unsafe` also stops if they are in the global Rush folder or the global
+PNPM store. PNPM 10
 leaves the edit folder occupied even after `patch-commit`. To avoid blocking a future `patch`,
 `rush-pnpm patch-remove` refuses to remove a patch while a matching default edit folder is nonempty.
 This also applies to version ranges, package-wide patches and the folders that PNPM names after
@@ -434,6 +437,9 @@ an include that supplies only `excludeLinksFromLockfile` does not prevent checki
 `rush-pnpm update`, `patch-commit` and `patch-remove` stop if a local YAML include, whether in the configuration or
 still in the generated workspace, sets `patchedDependencies.unused: prune`, because PNPM would delete patch files
 and edit the included file, which Rush cannot restore if the command fails. Use another value there.
+`rush-pnpm patch-commit` and `patch-remove` also stop if a local YAML include owns `patchedDependencies`, because PNPM
+would write the mapping there, which Rush neither journals nor saves to `pnpm-config.json`. Use
+`globalPatchedDependencies` instead, or edit the included file by hand.
 If a patch belongs to a missing configuration dependency, run `rush install` to restore it and
 check its contents against the lockfile before using `--check-only`. If the patch is still missing,
 check that the configured package version ships the file at the specified path. If a configuration

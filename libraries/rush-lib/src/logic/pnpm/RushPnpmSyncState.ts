@@ -3,7 +3,7 @@
 
 import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { link, open, rename } from 'node:fs/promises';
 
 import * as semver from 'semver';
@@ -49,6 +49,53 @@ export function getPatchEditsLinkTarget(nodeModulesFolder: string): string | und
   return FileSystem.getLinkStatistics(edits).isSymbolicLink() ? realpathSync.native(edits) : undefined;
 }
 
+const MAX_PATCH_EDITS_LINK_HOPS: number = 40;
+
+/**
+ * The links that the one named `.pnpm_patches` goes through to reach the edits, as they are located in the file
+ * system, or nothing if the edits are not behind a link. Deleting one of them leaves `.pnpm_patches` pointing
+ * at nothing, although the edits survive.
+ */
+export function getPatchEditsLinkChain(nodeModulesFolder: string): string[] {
+  const edits: string = path.join(nodeModulesFolder, PNPM_PATCH_EDITS_FOLDER_NAME);
+  if (!FileSystem.getLinkStatistics(edits).isSymbolicLink()) {
+    return [];
+  }
+  const links: string[] = [];
+  const pending: string[] = [];
+  // Name by name, so that a ".." after a link is relative to its target.
+  const follow = (directory: string, linkPath: string): string => {
+    const target: string = readlinkSync(linkPath);
+    const { root } = path.parse(target);
+    pending.unshift(
+      ...target
+        .slice(root.length)
+        .split(/[\\/]+/)
+        .filter(Boolean)
+    );
+    return root || directory;
+  };
+  let resolved: string = follow(realpathSync.native(nodeModulesFolder), edits);
+  for (let hops: number = 0; pending.length > 0; ) {
+    const name: string = pending.shift()!;
+    if (name === '..') {
+      resolved = path.dirname(resolved);
+    } else if (name !== '.') {
+      const candidate: string = path.join(resolved, name);
+      if (lstatSync(candidate, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        if (++hops > MAX_PATCH_EDITS_LINK_HOPS) {
+          throw new Error(`Too many links lead from "${edits}" to the unfinished "pnpm patch" edits.`);
+        }
+        links.push(candidate);
+        resolved = follow(resolved, candidate);
+      } else {
+        resolved = candidate;
+      }
+    }
+  }
+  return links;
+}
+
 /**
  * The items to keep when emptying a node_modules folder that has unfinished `pnpm patch` edits. Rush can't
  * keep the edits behind a link that points into the folder it empties, since that would take the edits along.
@@ -56,12 +103,26 @@ export function getPatchEditsLinkTarget(nodeModulesFolder: string): string | und
  */
 export function getPatchEditsItemsToKeep(nodeModulesFolder: string): string[] {
   const target: string | undefined = getPatchEditsLinkTarget(nodeModulesFolder);
-  if (target !== undefined && Path.isUnderOrEqual(target, realpathSync.native(nodeModulesFolder))) {
-    throw new Error(
-      `Emptying "${nodeModulesFolder}" would delete the unfinished "pnpm patch" edits that the link` +
-        ` "${path.join(nodeModulesFolder, PNPM_PATCH_EDITS_FOLDER_NAME)}" points to: "${target}".` +
-        ` Move them outside the Rush temp folder, or delete them, then try again.`
+  if (target !== undefined) {
+    const emptied: string = realpathSync.native(nodeModulesFolder);
+    const editsLink: string = path.join(nodeModulesFolder, PNPM_PATCH_EDITS_FOLDER_NAME);
+    if (Path.isUnderOrEqual(target, emptied)) {
+      throw new Error(
+        `Emptying "${nodeModulesFolder}" would delete the unfinished "pnpm patch" edits that the link` +
+          ` "${editsLink}" points to: "${target}".` +
+          ` Move them outside the Rush temp folder, or delete them, then try again.`
+      );
+    }
+    const deleted: string | undefined = getPatchEditsLinkChain(nodeModulesFolder).find((hop) =>
+      Path.isUnderOrEqual(hop, emptied)
     );
+    if (deleted !== undefined) {
+      throw new Error(
+        `Emptying "${nodeModulesFolder}" would delete the link "${deleted}" that "${editsLink}" goes through to` +
+          ` reach the unfinished "pnpm patch" edits in "${target}". Link "${editsLink}" to them directly, or` +
+          ` delete them, then try again.`
+      );
+    }
   }
   return [PNPM_PATCH_EDITS_FOLDER_NAME];
 }
@@ -89,6 +150,9 @@ const RUSH_PNPM_LOCK_OWNER: string = '_RUSH_PNPM_LOCK_OWNER';
 
 // LockFile includes the process ID in the filename on Linux and macOS, but not on Windows.
 const PACK_LOCK_FILE: RegExp = /^(rush-pnpm-pack-[a-f0-9]{32})(?:#\d+)?\.lock$/;
+
+// Serializes a pack's registration with an install's check for running packs.
+const PACK_ENTRY_LOCK_NAME: string = 'rush-pnpm-pack-entry';
 
 // The tokens of the `rush-pnpm` locks that this process holds, by folder identity.
 const _rushPnpmLockTokens: Map<string, string> = new Map();
@@ -306,7 +370,7 @@ export async function withPhasedPackLockAsync(
   action: (token: string) => Promise<void>
 ): Promise<void> {
   const token: string = `rush-pnpm-pack-${randomBytes(16).toString('hex')}`;
-  const registration: LockFile = await LockFile.acquireAsync(folder, 'rush-pnpm-pack-entry');
+  const registration: LockFile = await LockFile.acquireAsync(folder, PACK_ENTRY_LOCK_NAME);
   let reader: LockFile | undefined;
   try {
     try {
@@ -327,7 +391,7 @@ export async function withPhasedPackLockAsync(
   }
 }
 
-/** Called under the install lock. A terminated pack can leave a lock file, but not a live reader. */
+/** A terminated pack can leave a lock file, but not a live reader. Called under the pack registration lock. */
 function _getActivePack(folder: string): string | undefined {
   for (const file of FileSystem.readFolderItemNames(folder)) {
     const name: string | undefined = PACK_LOCK_FILE.exec(file)?.[1];
@@ -339,25 +403,40 @@ function _getActivePack(folder: string): string | undefined {
   }
 }
 
+/**
+ * Takes the install lock under the pack registration lock, so that a pack that starts meanwhile waits for the
+ * check to end instead of failing because this holds the install lock. Returns the lock, or the pack that is
+ * running, or neither if another command holds the install lock.
+ */
+async function _tryAcquireInstallLockAsync(folder: string): Promise<{ lock?: LockFile; pack?: string }> {
+  const registration: LockFile = await LockFile.acquireAsync(folder, PACK_ENTRY_LOCK_NAME);
+  try {
+    const lock: LockFile | undefined = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME);
+    if (!lock) return {};
+    let pack: string | undefined;
+    try {
+      pack = _getActivePack(folder);
+    } catch (error) {
+      lock.release();
+      throw error;
+    }
+    if (!pack) return { lock };
+    lock.release();
+    return { pack };
+  } finally {
+    registration.release();
+  }
+}
+
 /** Only an automatic install without the repository lock may wait for the install lock. */
 export async function withRushPnpmLockAsync(
   folder: string,
   action: () => Promise<void>,
   waitTerminal?: ITerminal
 ): Promise<void> {
-  let lock: LockFile | undefined = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME);
-  for (;;) {
-    let pack: string | undefined;
-    if (lock) {
-      try {
-        pack = _getActivePack(folder);
-      } catch (error) {
-        lock.release();
-        throw error;
-      }
-      if (!pack) break;
-      lock.release();
-    }
+  let acquired: { lock?: LockFile; pack?: string } = await _tryAcquireInstallLockAsync(folder);
+  let announced: boolean = false;
+  while (!acquired.lock) {
     if (!waitTerminal) {
       throw new Error(
         'Another Rush command is installing dependencies in this repository. Wait for it to finish.'
@@ -369,13 +448,15 @@ export async function withRushPnpmLockAsync(
           ' "rush-pnpm" or installing dependencies. Run it after that command finishes.'
       );
     }
-    waitTerminal.writeLine('Waiting for another Rush command to finish installing dependencies...');
-    if (pack) {
-      // Let sibling packs register while we wait. Check again under the lock before starting the install.
-      (await LockFile.acquireAsync(folder, pack)).release();
+    if (!announced) {
+      waitTerminal.writeLine('Waiting for another Rush command to finish installing dependencies...');
+      announced = true;
     }
-    lock = await LockFile.acquireAsync(folder, RUSH_PNPM_LOCK_NAME);
+    // Let sibling packs register while we wait. Check again under the registration lock before starting.
+    (await LockFile.acquireAsync(folder, acquired.pack ?? RUSH_PNPM_LOCK_NAME)).release();
+    acquired = await _tryAcquireInstallLockAsync(folder);
   }
+  const { lock } = acquired;
   try {
     const identity: string = _getFolderIdentity(folder);
     const ownerFile: string = path.join(folder, RUSH_PNPM_LOCK_OWNER_FILENAME);

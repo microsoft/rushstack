@@ -57,7 +57,7 @@ import {
 } from '../logic/pnpm/EffectivePnpmOptions';
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import {
-  checkIncludedPatchPruningAsync,
+  checkIncludedPatchesAsync,
   getPnpmConfigEnvironment,
   getYamlSetting
 } from '../logic/pnpm/PnpmLinkExclusion';
@@ -538,8 +538,8 @@ export class RushPnpmCommandLineParser {
   }
 
   // Informational requests return before the command is set. Any other one may install, whatever its options.
-  async #checkPatchPruningAsync(): Promise<void> {
-    await checkIncludedPatchPruningAsync(this.#rushConfiguration, this.#subspace);
+  async #checkIncludedPatchesAsync(savingCommand?: string): Promise<void> {
+    await checkIncludedPatchesAsync(this.#rushConfiguration, this.#subspace, savingCommand);
   }
 
   /** Restores the committed files that this command rewrote, if it failed before saving the mappings. */
@@ -668,7 +668,7 @@ export class RushPnpmCommandLineParser {
     let before: IPnpmSyncSettings | undefined;
     let retriedPatches: string[] | undefined;
     if (commandName && RUSH_PNPM_CATALOG_COMMANDS.has(commandName)) {
-      await this.#checkPatchPruningAsync();
+      await this.#checkIncludedPatchesAsync();
       const originalWorkspace: string = await FileSystem.readFileAsync(
         `${folder}/${RushConstants.pnpmWorkspaceFileName}`
       );
@@ -682,7 +682,7 @@ export class RushPnpmCommandLineParser {
           this.#rushConfiguration.packageManagerToolVersion
         );
       } else {
-        await this.#checkPatchPruningAsync();
+        await this.#checkIncludedPatchesAsync(commandName);
         before = await this.#readPatchSettingsAsync();
         const targets: ReadonlySet<string> | undefined = this.#pnpm10PatchRemovalTargets;
         if (targets?.size && !this.#mayRequestHelp) {

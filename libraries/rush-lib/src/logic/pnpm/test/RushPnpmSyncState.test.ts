@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import * as path from 'node:path';
 import { symlink } from 'node:fs/promises';
 
-import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
+import { Async, FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import type { Subspace } from '../../../api/Subspace';
@@ -819,6 +819,14 @@ describe(withRushPnpmLockAsync.name, () => {
     expect(action).toHaveBeenCalledTimes(1);
   });
 
+  // Acquiring the locks takes a few file system operations before the command reports that it waits.
+  async function waitForAsync(condition: () => boolean): Promise<void> {
+    for (let attempt: number = 0; !condition() && attempt < 300; ++attempt) {
+      await Async.sleepAsync(10);
+    }
+    expect(condition()).toBe(true);
+  }
+
   it('waits for the lock if its parent started it during an earlier hold', async () => {
     process.env._RUSH_PNPM_LOCK_OWNER = JSON.stringify([[process.ppid, folder, 'earlier']]);
     let held: LockFile | undefined = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
@@ -829,13 +837,49 @@ describe(withRushPnpmLockAsync.name, () => {
       const waiting: Promise<unknown> = withRushPnpmLockAsync(folder, action, new Terminal(provider)).catch(
         (error: Error) => error
       );
-      expect(provider.getOutput()).toContain('Waiting for another Rush command');
+      await waitForAsync(() => provider.getOutput().includes('Waiting for another Rush command'));
       held.release();
       held = undefined;
       expect(await waiting).toBeUndefined();
       expect(action).toHaveBeenCalledTimes(1);
     } finally {
       held?.release();
+    }
+  });
+
+  it('holds the pack registration lock while it checks for running packs, so a pack waits instead of failing', async () => {
+    const packName: string = `rush-pnpm-pack-${'a'.repeat(32)}`;
+    const entryName: string = 'rush-pnpm-pack-entry';
+    let reader: LockFile | undefined = LockFile.tryAcquire(folder, packName);
+    const tryAcquire: typeof LockFile.tryAcquire = LockFile.tryAcquire.bind(LockFile);
+    const registrationHeldDuringChecks: boolean[] = [];
+    jest.spyOn(LockFile, 'tryAcquire').mockImplementation((resourceFolder, name) => {
+      if (name === packName) {
+        const registration: LockFile | undefined = tryAcquire(resourceFolder, entryName);
+        registrationHeldDuringChecks.push(!registration);
+        registration?.release();
+      }
+      return tryAcquire(resourceFolder, name);
+    });
+    const action: jest.Mock = jest.fn(async () => {});
+    const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    try {
+      const waiting: Promise<void> = withRushPnpmLockAsync(folder, action, new Terminal(provider));
+      await waitForAsync(() => provider.getOutput().includes('Waiting for another Rush command'));
+      expect(action).not.toHaveBeenCalled();
+      reader?.release();
+      reader = undefined;
+      await waiting;
+    } finally {
+      jest.restoreAllMocks();
+      reader?.release();
+    }
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(registrationHeldDuringChecks.length).toBeGreaterThan(0);
+    expect(registrationHeldDuringChecks.every(Boolean)).toBe(true);
+    // Neither lock outlives the install.
+    for (const name of [entryName, RUSH_PNPM_LOCK_NAME]) {
+      LockFile.tryAcquire(folder, name)!.release();
     }
   });
 });

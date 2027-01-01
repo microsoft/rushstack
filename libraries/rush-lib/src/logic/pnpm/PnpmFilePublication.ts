@@ -79,11 +79,23 @@ export function trySavePnpmConfigFile(
 export function checkPnpmFilePublication(target: string, staged: string): void {
   const folder: string = getBackupFolder(target);
   checkForInterruptedPnpmSave(target);
+  checkNotHardLinked(target);
   fs.mkdirSync(folder);
   try {
     checkHardLinks(folder, staged);
   } finally {
     fs.rmdirSync(folder);
+  }
+}
+
+// Publishing moves the old file aside and links the new one in its place, so another name for the old file would
+// keep the old contents instead of seeing the update, as it would with a write in place.
+function checkNotHardLinked(target: string): void {
+  if ((fs.lstatSync(target, { throwIfNoEntry: false })?.nlink ?? 1) > 1) {
+    throw new Error(
+      `Cannot save "${target}" because it is a hard link, and replacing it would leave its other names with the` +
+        ` old contents. Replace the hard link with a copy or a symbolic link, then try again.`
+    );
   }
 }
 
@@ -109,6 +121,7 @@ export function tryPublishPnpmFile(target: string, expected: string, staged?: st
     if (staged) {
       // Fail on filesystems without hard links before moving the original.
       checkHardLinks(folder, staged);
+      checkNotHardLinked(target);
     }
     try {
       fs.renameSync(target, original);

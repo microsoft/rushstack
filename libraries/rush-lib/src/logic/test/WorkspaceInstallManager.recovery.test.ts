@@ -398,11 +398,27 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
   );
 
   it.each([
-    { where: 'inside', target: 'node_modules/saved-edits', alias: false },
-    { where: 'behind a link inside', target: 'node_modules/saved-edits', alias: true }
+    {
+      where: 'inside',
+      target: 'node_modules/saved-edits',
+      alias: false,
+      message: 'would delete the unfinished "pnpm patch" edits'
+    },
+    {
+      where: 'behind a link inside',
+      target: 'node_modules/saved-edits',
+      alias: true,
+      message: 'would delete the unfinished "pnpm patch" edits'
+    },
+    {
+      where: 'outside, through a link inside',
+      target: 'saved-edits',
+      alias: true,
+      message: 'would delete the link'
+    }
   ])(
-    'refuses a clean install that would delete what a link to patch edits points to $where node_modules',
-    async ({ target, alias }) => {
+    'refuses a clean install that would delete what a link to patch edits points to, or a link on the way, $where node_modules',
+    async ({ target, alias, message }) => {
       const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
       const temp: string = subspace.getSubspaceTempFolderPath();
       const modules: string = `${temp}/node_modules`;
@@ -423,7 +439,7 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
         .mockRejectedValue(new Error('install failed'));
 
       await expect(createInstallManager(config, subspace, 'canary').doInstallAsync()).rejects.toThrow(
-        'would delete the unfinished "pnpm patch" edits'
+        message
       );
 
       expect(execute).not.toHaveBeenCalled();
@@ -828,5 +844,111 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     });
     const result = await createInstallManager(config).prepareCommonTempForTestAsync(subspace, lockfile, '');
     expect(result.shrinkwrapIsUpToDate).toBe(true);
+  });
+
+  it.each(['warn', 'prune'])(
+    'does not read a patchedDependencies section with only "unused: %s" as a patch mapping',
+    async (policy) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.31.0',
+        workspaceSettings: { include: { './shared/settings.yaml': ['patchedDependencies'] } }
+      });
+      const subspace = config.defaultSubspace;
+      await FileSystem.writeFileAsync(
+        `${subspace.getSubspaceTempFolderPath()}/shared/settings.yaml`,
+        `patchedDependencies:\n  unused: ${policy}\n`,
+        { ensureFolderExists: true }
+      );
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(getShrinkwrapText('catalog:'), {
+        subspaceHasNoProjects: false
+      });
+
+      for (const checkOnly of [true, false]) {
+        const result = await createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: !checkOnly,
+          checkOnly
+        }).prepareCommonTempForTestAsync(subspace, lockfile, '');
+        expect(result.shrinkwrapIsUpToDate).toBe(true);
+        expect(result.shrinkwrapWarnings).toEqual([]);
+      }
+    }
+  );
+
+  it.each([
+    {
+      form: 'two configuration dependencies',
+      workspaceSettings: {
+        configDependencies: { cfg: '1.0.0', cfg2: '1.0.0' },
+        include: { cfg: ['patchedDependencies'], cfg2: ['patchedDependencies'] }
+      }
+    },
+    {
+      form: 'a configuration dependency and a local include',
+      workspaceSettings: {
+        configDependencies: { cfg: '1.0.0' },
+        include: { cfg: ['patchedDependencies'], './shared/settings.yaml': ['patchedDependencies'] }
+      }
+    },
+    {
+      form: 'a local include and a configuration dependency',
+      workspaceSettings: {
+        configDependencies: { cfg: '1.0.0' },
+        include: { './shared/settings.yaml': ['patchedDependencies'], cfg: ['patchedDependencies'] }
+      }
+    }
+  ])(
+    'leaves the patches of $form, which PNPM merges, to PNPM instead of reporting two owners',
+    async ({ workspaceSettings }) => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.30.1', workspaceSettings });
+      const subspace = config.defaultSubspace;
+      await FileSystem.writeFileAsync(
+        `${subspace.getSubspaceTempFolderPath()}/shared/settings.yaml`,
+        'patchedDependencies:\n  foo@1.0.1: included.patch\n',
+        { ensureFolderExists: true }
+      );
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(getShrinkwrapText('catalog:'), {
+        subspaceHasNoProjects: false
+      });
+
+      await expect(
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          checkOnly: true
+        }).prepareCommonTempForTestAsync(subspace, lockfile, '')
+      ).rejects.toThrow('cannot check the patches');
+    }
+  );
+
+  it('still rejects two local owners of the patch mappings', async () => {
+    const config = await prepareFixtureRepoAsync({
+      pnpmVersion: '12.30.1',
+      workspaceSettings: {
+        include: {
+          './shared/settings.yaml': ['patchedDependencies'],
+          './shared/other.yaml': ['patchedDependencies']
+        }
+      }
+    });
+    const subspace = config.defaultSubspace;
+    for (const file of ['settings', 'other']) {
+      await FileSystem.writeFileAsync(
+        `${subspace.getSubspaceTempFolderPath()}/shared/${file}.yaml`,
+        'patchedDependencies:\n  foo@1.0.1: included.patch\n',
+        { ensureFolderExists: true }
+      );
+    }
+    await subspace.getRepoState().refreshStateAsync(config, subspace);
+    const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(getShrinkwrapText('catalog:'), {
+      subspaceHasNoProjects: false
+    });
+
+    await expect(
+      createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false,
+        checkOnly: true
+      }).prepareCommonTempForTestAsync(subspace, lockfile, '')
+    ).rejects.toThrow('Multiple sources own "patchedDependencies"');
   });
 });

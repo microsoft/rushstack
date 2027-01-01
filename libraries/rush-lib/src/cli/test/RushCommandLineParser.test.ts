@@ -249,26 +249,34 @@ describe('RushCommandLineParser', () => {
         cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/b`);
       });
 
-      it('rejects a pending rush-pnpm journal even when the last link flag is valid', async () => {
-        const { RushCommandLineParser } = await import('../RushCommandLineParser');
-        const parser = new RushCommandLineParser({ cwd: repoPath });
-        const spawnMock = setSpawnMock();
-        const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-        try {
-          JsonFile.save({ files: {} }, `${repoPath}/common/temp/default/${RUSH_PNPM_ROLLBACK_FILENAME}`);
-          await parser.executeAsync(['build', '--only', 'b']);
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          expect(exitSpy).toHaveBeenCalledWith(1);
-          expect(spawnMock).not.toHaveBeenCalled();
-          const message = errorSpy.mock.calls.flat().join(' ').replace(/\s+/g, ' ');
-          expect(message).toContain('rush-pnpm');
-          expect(message).toContain('rush install --subspace default');
-        } finally {
-          exitSpy.mockRestore();
-          errorSpy.mockRestore();
+      it.each([
+        [undefined, 'run "rush install --subspace default" before building'],
+        ['canary', 'run "rush install --subspace default --variant canary" before building']
+      ])(
+        'rejects a pending rush-pnpm journal even when the last link flag is valid (variant: %s)',
+        async (variant, expected) => {
+          JsonFile.save({ variant: variant ?? null }, `${repoPath}/common/temp/current-variants.json`);
+          const { RushCommandLineParser } = await import('../RushCommandLineParser');
+          const parser = new RushCommandLineParser({ cwd: repoPath });
+          const spawnMock = setSpawnMock();
+          const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+          const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+          try {
+            JsonFile.save({ files: {} }, `${repoPath}/common/temp/default/${RUSH_PNPM_ROLLBACK_FILENAME}`);
+            await parser.executeAsync(['build', '--only', 'b']);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(exitSpy).toHaveBeenCalledWith(1);
+            expect(spawnMock).not.toHaveBeenCalled();
+            // The error is colored per line, so a wrapped command would otherwise contain escape codes.
+            const message = AnsiEscape.removeCodes(errorSpy.mock.calls.flat().join(' ')).replace(/\s+/g, ' ');
+            expect(message).toContain('rush-pnpm');
+            expect(message).toContain(expected);
+          } finally {
+            exitSpy.mockRestore();
+            errorSpy.mockRestore();
+          }
         }
-      });
+      );
 
       it('checks each engine request, not all the projects in the shared graph', async () => {
         const rushConfiguration = RushConfiguration.loadFromConfigurationFile(`${repoPath}/rush.json`);

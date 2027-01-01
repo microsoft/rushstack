@@ -45,7 +45,7 @@ export class PurgeAction extends BaseRushAction {
     const unlinkManager: UnlinkManager = new UnlinkManager(this.rushConfiguration);
     const purgeManager: PurgeManager = new PurgeManager(this.rushConfiguration, this.rushGlobalFolder);
 
-    purgeManager.checkNoInterruptedCommands();
+    purgeManager.checkNoInterruptedCommands(this.#unsafeParameter.value);
     await unlinkManager.unlinkAsync(/*force:*/ true);
 
     if (this.#unsafeParameter.value!) {

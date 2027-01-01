@@ -1607,4 +1607,104 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       process.exitCode = originalExitCode;
     }
   });
+
+  it.each([
+    { command: 'patch-commit', args: ['edit'], include: ['patchedDependencies'] },
+    { command: 'patch-remove', args: ['a@1.0.0'], include: ['patchedDependencies'] },
+    { command: 'patch-commit', args: ['edit'], include: '*' },
+    { command: 'patch-remove', args: ['a@1.0.0'], include: '*' }
+  ])(
+    'refuses $command when a local include $include owns the patch mappings that PNPM would write',
+    async ({ command, args, include }) => {
+      await setPnpmVersionAsync('12.31.0');
+      const configFile = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+      await JsonFile.saveAsync(
+        {
+          ...(await JsonFile.loadAsync(configFile)),
+          pnpmWorkspaceSettings: { include: { './shared/patches.yaml': include } }
+        },
+        configFile
+      );
+      const execute: jest.Mock = jest.fn(async () => ({ exitCode: 0, signal: null }));
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, command);
+      const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+      await FileSystem.writeFileAsync(
+        `${temp}/shared/patches.yaml`,
+        'patchedDependencies:\n  a@1.0.0: ../patches/a@1.0.0.patch\n',
+        { ensureFolderExists: true }
+      );
+      const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+      const originalExitCode = process.exitCode;
+      try {
+        process.exitCode = 0;
+
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, [...args]);
+
+        expect(process.exitCode).toBe(1);
+        expect(error).toHaveBeenCalledWith(
+          expect.stringMatching(/would write[\s\S]*globalPatchedDependencies/)
+        );
+        expect(execute).not.toHaveBeenCalled();
+        expect(await FileSystem.existsAsync(`${temp}/rush-pnpm-rollback.json`)).toBe(false);
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it.each([
+    {
+      command: 'update',
+      include: ['patchedDependencies'],
+      yaml: 'patchedDependencies:\n  a@1.0.0: a.patch\n'
+    },
+    { command: 'patch-commit', include: '*', yaml: 'minimumReleaseAge: 1\n' },
+    {
+      command: 'patch-commit',
+      include: ['minimumReleaseAge'],
+      yaml: 'patchedDependencies:\n  a@1.0.0: a.patch\n'
+    },
+    {
+      command: 'patch-remove',
+      include: ['patchedDependencies.unused'],
+      yaml: 'patchedDependencies:\n  unused: warn\n'
+    },
+    { command: 'patch-commit', include: ['some-config-dependency'], yaml: '' }
+  ])(
+    'runs PNPM for $command when no local include owns the patch mappings: $include',
+    async ({ command, include, yaml }) => {
+      await setPnpmVersionAsync('12.31.0');
+      const configFile = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+      const source = include.includes('some-config-dependency')
+        ? 'some-config-dependency'
+        : './shared/patches.yaml';
+      await JsonFile.saveAsync(
+        {
+          ...(await JsonFile.loadAsync(configFile)),
+          pnpmWorkspaceSettings: { include: { [source]: include } }
+        },
+        configFile
+      );
+      const execute: jest.Mock = jest.fn(async () => ({ exitCode: 0, signal: null }));
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, command);
+      await FileSystem.writeFileAsync(
+        `${parserOptions.subspace.getSubspaceTempFolderPath()}/shared/patches.yaml`,
+        yaml,
+        { ensureFolderExists: true }
+      );
+      const originalExitCode = process.exitCode;
+      try {
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, command === 'update' ? [] : ['a']);
+
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(process.exitCode).toBe(0);
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
 });

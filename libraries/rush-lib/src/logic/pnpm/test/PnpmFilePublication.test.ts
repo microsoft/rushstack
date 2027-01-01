@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
 import { PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
+import { checkPnpmFilePublication } from '../PnpmFilePublication';
 
 const folder: string = `${__dirname}/temp/PnpmFilePublication`;
 const filename: string = path.resolve(folder, 'pnpm-config.json');
@@ -71,6 +72,30 @@ describe('PNPM configuration publication', () => {
         globalOverrides: { ms: '2.1.3' },
         globalAllowBuilds: { added: true, next: false }
       });
+    }
+  );
+
+  it.each(['catalog', 'approval'])(
+    'refuses to replace a hard-linked configuration, which would leave its other links unchanged (%s)',
+    async (kind) => {
+      const other = path.resolve(folder, 'other/pnpm-config.json');
+      JsonFile.save({ globalCatalogs: { existing: { ms: '1.0.0' } } }, filename);
+      FileSystem.ensureFolder(path.dirname(other));
+      fs.linkSync(filename, other);
+      const before = FileSystem.readFile(filename);
+      const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder);
+      await expect(
+        kind === 'catalog'
+          ? options.updateGlobalCatalogsAsync({ existing: { ms: '1.0.0' }, added: { ms: '1.0.0' } })
+          : options.updateGlobalAllowBuildsAsync({ added: true })
+      ).rejects.toThrow(/hard link/i);
+      // The check also runs before PNPM prompts for decisions.
+      const staged = path.join(folder, 'staged.json');
+      FileSystem.writeFile(staged, '{}');
+      expect(() => checkPnpmFilePublication(filename, staged)).toThrow(/hard link/i);
+      expect(FileSystem.readFile(filename)).toBe(before);
+      expect(FileSystem.readFile(other)).toBe(before);
+      expect(FileSystem.exists(path.join(folder, '.pnpm-config.json.rush-pnpm-backup'))).toBe(false);
     }
   );
 
