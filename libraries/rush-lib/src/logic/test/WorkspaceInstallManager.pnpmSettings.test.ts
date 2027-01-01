@@ -813,8 +813,27 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
-    it.each(['./hook-dot.cjs', 'hook-bare.cjs', '${HOOK_FOLDER}/hook-variable.cjs'])(
-      'resolves the PNPM 12 globalPnpmfile %s from the folder of its included file',
+    it.each([undefined, 'true'])(
+      'rejects a wildcard config dependency include even with pnpm_config_ignore_pnpmfile=%s',
+      async (environment) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.15.0',
+          workspaceSettings: {
+            configDependencies: { '@org/pnpm-config': '1.0.0+sha512-YQ==' },
+            include: { '@org/pnpm-config': '*' }
+          }
+        });
+        if (environment !== undefined) {
+          process.env.pnpm_config_ignore_pnpmfile = environment;
+        }
+        await expect(getPnpmInstallSettingsAsync(config, config.defaultSubspace, '')).rejects.toThrow(
+          'The config dependency "@org/pnpm-config" must be delegated a list of settings, not "*"'
+        );
+      }
+    );
+
+    it.each(['${HOOK_FOLDER}/hook.cjs', '~/hook.cjs', '~hooks.cjs'])(
+      'keeps the included PNPM 12 globalPnpmfile path %s literal under the workspace',
       async (value) => {
         const config = await prepareFixtureRepoAsync({
           pnpmVersion: '12.24.0',
@@ -823,6 +842,24 @@ describe(WorkspaceInstallManager.name, () => {
         Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
         const folder = config.defaultSubspace.getSubspaceTempFolderPath();
         process.env.HOOK_FOLDER = Path.convertToSlashes(`${folder}/config`);
+        await FileSystem.writeFileAsync(`${folder}/config/shared.yaml`, `globalPnpmfile: '${value}'`, {
+          ensureFolderExists: true
+        });
+        await expect(getPnpmInstallSettingsAsync(config, config.defaultSubspace, '')).resolves.toMatchObject({
+          globalPnpmfile: path.resolve(realpathSync.native(folder), value)
+        });
+      }
+    );
+
+    it.each(['./hook-dot.cjs', 'hook-bare.cjs'])(
+      'resolves the PNPM 12 globalPnpmfile %s from the folder of its included file',
+      async (value) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          workspaceSettings: { include: { './config/shared.yaml': ['globalPnpmfile'] } }
+        });
+        Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
+        const folder = config.defaultSubspace.getSubspaceTempFolderPath();
         const hook = path.basename(value);
         await FileSystem.writeFileAsync(`${folder}/config/shared.yaml`, `globalPnpmfile: '${value}'`, {
           ensureFolderExists: true

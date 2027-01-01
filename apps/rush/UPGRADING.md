@@ -136,8 +136,11 @@ workspace folder, since PNPM would load it instead of Rush's pnpmfile.
 
 Rush checks dependencies with the catalogs and overrides that it provides to PNPM. On PNPM 12.15 and newer,
 `pnpmWorkspaceSettings` can't `include` the `catalog`, `catalogs` or `overrides` settings; use `globalCatalogs`
-and `globalOverrides` instead. Rush also stops if a config dependency provides `ignorePnpmfile`, unless the
-`PNPM_CONFIG_IGNORE_PNPMFILE` environment variable sets it. On PNPM 11.28 through 11.x and PNPM 12.7 and newer,
+and `globalOverrides` instead. PNPM requires an explicit list of settings for a config dependency, not `'*'`.
+Omit `ignorePnpmfile` from that list and set it in `pnpmWorkspaceSettings` instead, unless the
+`PNPM_CONFIG_IGNORE_PNPMFILE` environment variable sets it. In an included `globalPnpmfile` path, PNPM treats
+`$` and `~` literally and resolves paths starting with either from the workspace root, not the included file.
+On PNPM 11.28 through 11.x and PNPM 12.7 and newer,
 override selectors that differ only by surrounding whitespace must have the same value, because the lockfile
 records only one of them.
 

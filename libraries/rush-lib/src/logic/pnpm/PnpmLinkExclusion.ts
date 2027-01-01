@@ -191,7 +191,7 @@ export async function getPnpmInstallSettingsAsync(
     // Rush would check the dependencies with hooks that PNPM might ignore, or the reverse.
     throw new Error(
       'Rush cannot determine the "ignorePnpmfile" setting that a config dependency provides through ' +
-        '"include". Set "ignorePnpmfile" in "pnpmWorkspaceSettings" instead.'
+        '"include". Remove it from the list of included settings and set it in "pnpmWorkspaceSettings" instead.'
     );
   }
   const ignorePnpmfile: unknown =
@@ -614,7 +614,8 @@ async function readIncludedSettingAsync(
     }
     if (/^\.\.?\//.test(source) && /\.ya?ml$/.test(source)) {
       workspaceFolder ??= getRealFolder(cwd);
-      const settings: Settings = await readYamlAsync(path.resolve(workspaceFolder, source));
+      const filename: string = path.resolve(workspaceFolder, source);
+      const settings: Settings = await readYamlAsync(filename);
       if (all) {
         checkIncludedSettings(source, Object.keys(settings));
       }
@@ -627,24 +628,27 @@ async function readIncludedSettingAsync(
       }
       if (owns && (!all || Object.hasOwn(settings, name))) {
         claim();
-        let value: unknown = settings[name];
-        // PNPM resolves a relative path from the folder of the included file, as written.
-        if (name === 'globalPnpmfile' && typeof value === 'string' && !/^([\\/~$]|[a-z]:|$)/i.test(value)) {
-          value = `${path.posix.dirname(source)}/${value}`;
+        const value: unknown = settings[name];
+        if (name === 'globalPnpmfile' && typeof value === 'string' && value) {
+          // PNPM treats "$" and "~" literally here and doesn't rebase those paths from the included file.
+          const base: string = /^([\\/~$]|[a-z]:)/i.test(value) ? workspaceFolder : path.dirname(filename);
+          result.value = path.resolve(base, value);
+        } else {
+          result.value = getYamlSetting(settings, version, env, name);
         }
-        result.value = getYamlSetting({ [name]: value }, version, env, name);
       }
     } else if (
       PackageName.isValidName(source) &&
       isMapping(workspace.configDependencies) &&
       Object.hasOwn(workspace.configDependencies, source)
     ) {
+      if (all) {
+        throw new Error(`The config dependency "${source}" must be delegated a list of settings, not "*".`);
+      }
       // Never install config dependencies while validating. PNPM checks their settings itself.
       result.hooks ||= pnpmfiles;
       if (owns) {
-        if (!all) {
-          claim();
-        }
+        claim();
         result.unknown = true;
       }
     } else if (owns) {
