@@ -69,6 +69,7 @@ import {
   addDefaultRecursiveFlagIfNeeded,
   getPnpmBuildArgs,
   getPnpmCommandIndex,
+  isPnpmHelpFlag,
   isPnpmInformationalRequest
 } from './RushPnpmCommandLineArguments';
 import { getApprovalOperands } from './RushPnpmApprovalOperands';
@@ -474,7 +475,13 @@ export class RushPnpmCommandLineParser {
     const firstArg: string = pnpmArgs[0];
     const version: string = this.#rushConfiguration.packageManagerToolVersion;
 
-    if (pnpmArgs.length === 1 && isPnpmInformationalRequest(pnpmArgs, 0, version)) return;
+    // A leading version flag is informational only on its own: JS PNPM 9-10 runs the script for `-v task`.
+    if (
+      isPnpmHelpFlag(firstArg, version) ||
+      (pnpmArgs.length === 1 && isPnpmInformationalRequest(pnpmArgs, 0, version))
+    ) {
+      return;
+    }
 
     const BYPASS_NOTICE: string = `To bypass this check, add "${RUSH_SKIP_CHECKS_PARAMETER}" as the very first command line option.`;
 

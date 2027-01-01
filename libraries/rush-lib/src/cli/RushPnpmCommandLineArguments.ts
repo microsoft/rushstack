@@ -146,6 +146,13 @@ function isInformationalFlag(arg: string, version: string, allowVersion: boolean
   return /^(-[hH?v]+|--(help|usage|version)(=true)?)$/.test(arg);
 }
 
+/** PNPM prints help for a leading help flag such as `--help add` without running the command, even a script. */
+export function isPnpmHelpFlag(arg: string, version: string): boolean {
+  return parseInt(version, 10) >= 12
+    ? /^(-h[hv]*|--help)$/.test(arg)
+    : /^(-[hH?v]*[hH?][hH?v]*|--(help|usage)(=true)?)$/.test(arg);
+}
+
 // Before PNPM introduced a verb it could be a project script, even with a trailing --help.
 function isScript(command: string, version: string): boolean {
   if (command === 'approve' || command === 'permissions') return semver.lt(version, '12.11.0');
