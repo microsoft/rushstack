@@ -108,7 +108,7 @@ describe('PNPM configuration publication', () => {
       JsonFile.save({ extends: '../a/pnpm-config.json' }, middle, { ensureFolderExists: true });
       JsonFile.save({ extends: levels === 1 ? './a/pnpm-config.json' : './b/pnpm-config.json' }, filename);
       expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(
-        /interrupted.*a.*pnpm-config.json.rush-pnpm-backup.*original.*remove/i
+        /interrupted.*[\\/]a[\\/]\.pnpm-config\.json\.rush-pnpm-backup[\\/]original.*remove/i
       );
     }
   );
