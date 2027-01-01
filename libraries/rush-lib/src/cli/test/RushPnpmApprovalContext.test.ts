@@ -200,6 +200,25 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       }
     );
 
+    it.each([
+      ['package.json', ['old-denial']],
+      ['pnpm-workspace.yaml', []]
+    ] as const)(
+      'rejects a stale PNPM 10 denylist in %s after switching to an allowlist',
+      async (file, list) => {
+        const { config, initializeAsync, owner, temp, runPnpm, errors } = setup('10.27.0');
+        JsonFile.save({ ...JsonFile.load(owner), globalOnlyBuiltDependencies: ['allowed'] }, owner);
+        const policy = { neverBuiltDependencies: list };
+        JsonFile.save(file === 'package.json' ? { pnpm: policy } : policy, `${temp}/${file}`);
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(errors()).toMatch(/neverBuiltDependencies.*rush update/);
+        expect(process.exitCode).toBe(1);
+        expect(runPnpm).not.toHaveBeenCalled();
+        expectLockReleased(config.commonTempFolder, false);
+      }
+    );
+
     it.each([true, false])(
       'checks whether a local PNPM 12 wildcard include supplies build policy (delegated: %s)',
       async (delegated) => {
@@ -377,7 +396,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
 
     it('passes denials, option values and disjoint named versions through unchanged', async () => {
       const { config, initializeAsync, owner, runPnpm, errors } = setup();
-      const allowBuilds = { 'probe@1.0.0': false, silent: false };
+      const allowBuilds = { 'probe@1.0.0': false, 'probe@file:../../pkg(test).tgz': false, silent: false };
       JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
       const workspace = `${config.getSubspace(name).getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
       JsonFile.save({ packages: [], allowBuilds }, workspace);
@@ -386,7 +405,14 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         `${path.dirname(workspace)}/node_modules/.modules.yaml`,
         { ensureFolderExists: true }
       );
-      const args = ['--reporter', 'silent', '!probe', 'probe@2.0.0', '--yes'];
+      const args = [
+        '--reporter',
+        'silent',
+        '!probe',
+        'probe@2.0.0',
+        'probe@file:../../pkg(other).tgz',
+        '--yes'
+      ];
       process.argv.push(...args);
       runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
       const parser = await initializeAsync();

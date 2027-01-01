@@ -28,6 +28,8 @@ the new field.
    denials, keep grants in the workspace rather than delegating them to a config dependency via
    `include`. Rush cannot check that dependency before installing it. These checks also apply to
    `pnpmWorkspaceSettings.permissions` and to `rush-pnpm` commands that can install or rebuild dependencies.
+   On PNPM 12.11 and newer, Rush rejects a `permissions` build grant that overrides a denial for the
+   same selector in `globalAllowBuilds`, including when both rules come from a local YAML file.
    To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
    and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
    The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it

@@ -1065,6 +1065,27 @@ export function getNamedRegistryVersion(
   return semver.valid(match[2]) ?? undefined;
 }
 
+function removeBuildSelectorSuffix(version: string): string {
+  // Unlike a lockfile ID, a selector can end in literal parentheses. Check each trailing
+  // group separately so file:pkg(test)(react@18.2.0) keeps the directory name.
+  let end: number = version.length;
+  while (version[end - 1] === ')') {
+    let start: number = end - 1;
+    let depth: number = 1;
+    while (start > 0 && depth > 0) {
+      start--;
+      if (version[start] === '(') depth--;
+      else if (version[start] === ')') depth++;
+    }
+    if (depth !== 0) break;
+    const group: string = version.slice(start + 1, end - 1);
+    // Peers can be nested or represented by a compact hash.
+    if (!/^(?:patch_hash=.+|[^()]+@.+|[a-f0-9]{32}|[a-z2-7]{26})$/.test(group)) break;
+    end = start;
+  }
+  return version.slice(0, end);
+}
+
 export function parseBuildSelector(selector: string): IBuildSelector {
   // The "@" of a scope is the first character, so the version starts after the next "@"
   const versionIndex: number = selector.indexOf('@', 1);
@@ -1075,9 +1096,7 @@ export function parseBuildSelector(selector: string): IBuildSelector {
     .slice(versionIndex + 1)
     .split('||')
     .map((version: string) => {
-      // A dependency path can end with its peers or patch hash, such as "1.0.0(react@18.2.0)"
-      const suffixIndex: number = version.indexOf('(');
-      const trimmedVersion: string = (suffixIndex < 0 ? version : version.slice(0, suffixIndex)).trim();
+      const trimmedVersion: string = removeBuildSelectorSuffix(version.trim());
       return semver.valid(trimmedVersion) ?? trimmedVersion;
     });
   return { name: selector.slice(0, versionIndex), versions };

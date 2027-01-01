@@ -1064,12 +1064,26 @@ describe(InstallHelpers.name, () => {
     it.each([
       ['10.26.0', 'probe@1.2.3', 'probe'],
       ['10.27.0', '@scope/probe', '@scope/probe@1.2.3 || 2.0.0'],
-      ['10.34.9', 'probe@file:../../probe.tgz', 'probe']
+      ['10.34.9', 'probe@file:../../probe.tgz', 'probe'],
+      ['10.34.10', 'probe@file:pkg(test).tgz(patch_hash=abc)(react@18.2.0)', 'probe@file:pkg(test).tgz'],
+      ['10.34.10', 'probe@file:pkg(test)(@scope/peer@1.0.0(react@18.2.0))', 'probe@file:pkg(test)']
     ])('rejects overlapping globalAllowBuilds on PNPM %s: %s and %s', (version, approved, denied) => {
       expect(() =>
         resolveWithBuildSettings(version, { globalAllowBuilds: { [denied]: false, [approved]: true } })
       ).toThrow(`"${approved}" conflicts with "${denied}"`);
     });
+
+    it.each(['pkg(test).tgz', 'pkg(test)', 'pkg(team@work)(test)'])(
+      'preserves disjoint PNPM 10 paths containing literal parentheses: %s',
+      (file) => {
+        const globalAllowBuilds = {
+          [`probe@file:../../${file}`]: false,
+          [`probe@file:../../${file.replace('test', 'other')}`]: true
+        };
+        const { resolved } = resolveWithBuildSettings('10.34.10', { globalAllowBuilds });
+        expect(resolved.workspaceFile.allowBuilds).toEqual(globalAllowBuilds);
+      }
+    );
 
     it.each(['pkg', 'pKg'])('treats "%s" as a named registry only before PNPM 12.5', (alias) => {
       const approval = `probe@${alias}:1.2.3`;

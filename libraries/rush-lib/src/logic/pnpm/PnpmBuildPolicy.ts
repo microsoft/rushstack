@@ -147,17 +147,17 @@ interface IResolvedBuildSettings {
   unknownGrant?: PnpmYamlSettingName;
 }
 
-// PNPM 12.15 introduced includes before it fixed named-registry denials in 12.23.
 async function resolveBuildIncludesAsync(
   workspace: Settings,
   files: IPnpmConfigFileOptions
 ): Promise<IResolvedBuildSettings> {
   const { version, env, workspaceFolder } = files;
-  if (!workspace.include || !semver.satisfies(version, '>=12.15.0 <12.23.0')) return { settings: workspace };
+  if (!workspace.include || semver.lt(version, '12.15.0')) return { settings: workspace };
   const settings: Settings = { ...workspace };
   let unknownGrant: PnpmYamlSettingName | undefined;
   // Resolve all local denials first. An environment override can mask only the blanket switch, not a map.
   for (const key of ['allowBuilds', 'permissions', 'dangerouslyAllowAllBuilds'] as const) {
+    if (key === 'dangerouslyAllowAllBuilds' && semver.gte(version, '12.23.0')) continue;
     const { value, unknown } = await readIncludedSettingAsync(workspace, workspaceFolder, version, env, key);
     if (value !== undefined) {
       settings[key] = value;
@@ -182,20 +182,28 @@ function usesPnpm10FallbackGrants(version: string, workspace: Settings): boolean
 }
 
 /**
- * Reject conflicting named-registry approvals and report whether the blanket grant can override a denial.
+ * Reject conflicting approvals and report whether the blanket grant can override a denial.
  * PNPM 12.12 respects denials except that it still compares `pkg@lab:1.0.0` only with the qualified
  * selector. PNPM 12.23 also checks `pkg@1.0.0`, including when the grant names the registry explicitly.
  */
 export function checkBuildDenials(version: string, workspace: Settings): boolean {
   const { allowBuilds, permissions, neverBuiltDependencies, ignoredBuiltDependencies } = workspace;
-  if (semver.gte(version, '12.23.0')) return false;
   const decisions: [string, unknown][] =
     semver.gte(version, '10.26.0') && Objects.isRecord(allowBuilds) ? Object.entries(allowBuilds) : [];
   if (semver.gte(version, '12.11.0') && Objects.isRecord(permissions)) {
     for (const [selector, entry] of Object.entries(permissions)) {
-      if (Objects.isRecord(entry)) decisions.push([selector, entry.build]);
+      if (!Objects.isRecord(entry)) continue;
+      // PNPM merges these maps by exact key before evaluating version selectors.
+      if (entry.build === true && Objects.isRecord(allowBuilds) && allowBuilds[selector] === false) {
+        throw new Error(
+          `The "permissions" grant for "${selector}" overrides its denial in "allowBuilds". ` +
+            'Remove the conflicting build permission and run "rush update".'
+        );
+      }
+      decisions.push([selector, entry.build]);
     }
   }
+  if (semver.gte(version, '12.23.0')) return false;
   const hasDenials: boolean = decisions.some(([, allowed]) => allowed === false);
   if (semver.major(version) === 12 && hasDenials) {
     const deniedVersions: Map<string, string> = new Map();
@@ -702,6 +710,16 @@ export async function checkPnpmApprovalEnvironmentAsync(
       throw new Error(
         `Rush cannot save approvals to "unsupportedPackageJsonSettings.pnpm.${setting}". ` +
           'Move the decisions to the dedicated PNPM settings in pnpm-config.json and run "rush update".'
+      );
+    }
+    // Even an empty denylist permits builds outside the current allowlist.
+    if (
+      command?.workspace.neverBuiltDependencies !== undefined &&
+      !pnpmOptions.globalNeverBuiltDependencies
+    ) {
+      throw new Error(
+        'The generated files still specify "neverBuiltDependencies". Run "rush update" to apply the ' +
+          'current build policy before approving builds.'
       );
     }
   }

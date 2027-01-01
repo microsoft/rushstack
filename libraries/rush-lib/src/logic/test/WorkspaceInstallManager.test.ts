@@ -779,6 +779,42 @@ importers:
     });
 
     it.each([
+      ['12.11.0', undefined],
+      ['12.23.0', undefined],
+      ['12.15.0', ['permissions']],
+      ['12.24.0', ['allowBuilds']],
+      ['12.30.1', '*']
+    ] as const)(
+      'rejects PNPM %s permissions overriding a denial (include: %j)',
+      async (pnpmVersion, keys) => {
+        const permissions = { probe: { build: true } };
+        const allowBuilds = { probe: false };
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: keys ? { include: { './shared.yaml': keys } } : { permissions }
+        });
+        const subspace = config.defaultSubspace;
+        if (keys) {
+          JsonFile.save({ permissions, allowBuilds }, `${subspace.getSubspaceTempFolderPath()}/shared.yaml`);
+        } else {
+          await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync(allowBuilds);
+        }
+        await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(/permissions.*probe.*allowBuilds/);
+        expect(configQuery).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps a more specific denial with a distinct PNPM 12 permissions grant', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        workspaceSettings: { permissions: { probe: { build: true } } }
+      });
+      await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ 'probe@1.0.0': false });
+      await prepareWithBuildPolicyAsync(config);
+      expect(configQuery).toHaveBeenCalled();
+    });
+
+    it.each([
       ['12.11.2', 'probe', 'permissions', true],
       ['12.12.0', 'probe', 'permissions', false],
       ['12.12.0', 'probe@1.0.0', 'allowBuilds', true],

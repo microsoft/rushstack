@@ -647,9 +647,13 @@ export async function readIncludedSettingAsync(
     const all: boolean = keys === '*';
     const names: unknown[] = Array.isArray(keys) ? keys : [];
     const owns: boolean = all || names.includes(name);
+    // PNPM merges these maps before selecting either name from an included file.
+    const pairedBuildSetting: boolean =
+      (name === 'permissions' && names.includes('allowBuilds')) ||
+      (name === 'allowBuilds' && names.includes('permissions'));
     const pnpmfiles: boolean =
       name === settingName && (all || names.some((key) => typeof key === 'string' && isPnpmfileSetting(key)));
-    if (!owns && !pnpmfiles) {
+    if (!owns && !pnpmfiles && !pairedBuildSetting) {
       continue;
     }
     const settings: Settings | undefined = await readLocalPnpmIncludeAsync(cwd, source);
@@ -661,7 +665,7 @@ export async function readIncludedSettingAsync(
       ) {
         result.hooks = true;
       }
-      if (owns && (!all || Object.hasOwn(settings, name))) {
+      if ((owns && !all) || ((all || pairedBuildSetting) && Object.hasOwn(settings, name))) {
         claim();
         result.value = getYamlSetting(settings, version, env, name);
       }
