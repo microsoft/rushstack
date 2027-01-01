@@ -60,8 +60,23 @@ function isPatchMap(value: unknown): value is Record<string, string> {
   return isMapping(value) && Object.values(value).every((file) => typeof file === 'string');
 }
 
-/** PNPM 12 ignores malformed environment overrides, but an explicit empty map clears all patches. */
-function getPatchOverride(value: string | undefined): Record<string, string> | undefined {
+/**
+ * PNPM 12.30 also reads `{ path, unused, fixes }` entries and a `{ rules, unused }` section. Rush doesn't
+ * resolve them, but PNPM does, so they are not malformed. PNPM itself then checks the patches.
+ */
+function isDetailedPatchMap(value: unknown): boolean {
+  if (!isMapping(value)) return false;
+  const isSpec = (spec: unknown): boolean =>
+    typeof spec === 'string' || (isMapping(spec) && typeof spec.path === 'string');
+  const rules: unknown = Object.hasOwn(value, 'rules') ? value.rules : undefined;
+  return Object.values(isMapping(rules) ? rules : value).every(isSpec);
+}
+
+/**
+ * PNPM 12 ignores malformed environment overrides, but an explicit empty map clears all patches.
+ * @returns `'unresolved'` for an override that PNPM applies and Rush can't resolve.
+ */
+function getPatchOverride(value: string | undefined): Record<string, string> | 'unresolved' | undefined {
   if (value?.trim()) {
     let parsed: unknown;
     try {
@@ -71,6 +86,7 @@ function getPatchOverride(value: string | undefined): Record<string, string> | u
       throw error;
     }
     if (isPatchMap(parsed)) return parsed;
+    if (isDetailedPatchMap(parsed)) return 'unresolved';
   }
 }
 
@@ -83,9 +99,10 @@ export async function getExternalPnpmPatchSettingsAsync(
   if (semver.major(version) < 12) return { unknown: false };
   const folder: string = subspace.getSubspaceTempFolderPath();
   const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, folder, npmrcText);
-  const overrides: Record<string, string> | undefined = getPatchOverride(
+  const overrides: Record<string, string> | 'unresolved' | undefined = getPatchOverride(
     env.PNPM_CONFIG_PATCHED_DEPENDENCIES
   );
+  if (overrides === 'unresolved') return { unknown: true };
   if (overrides) return { overrides, unknown: false };
   const included: IIncludedSetting = await readIncludedSettingAsync(
     getWorkspaceSettings(rushConfiguration, subspace),
@@ -95,6 +112,7 @@ export async function getExternalPnpmPatchSettingsAsync(
     'patchedDependencies'
   );
   if (included.value != null && included.source) {
+    if (isDetailedPatchMap(included.value) && !isPatchMap(included.value)) return { unknown: true };
     if (!isPatchMap(included.value)) {
       throw new Error(`Expected "patchedDependencies" in ${included.source} to map packages to patch files.`);
     }

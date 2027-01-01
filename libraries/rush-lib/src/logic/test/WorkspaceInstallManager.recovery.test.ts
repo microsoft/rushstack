@@ -517,6 +517,50 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     }
   );
 
+  it.each([
+    {
+      form: 'a detailed entry',
+      yaml: 'patchedDependencies:\n  foo@1.0.1:\n    path: included.patch\n    unused: ignore\n'
+    },
+    { form: 'a rules section', yaml: 'patchedDependencies:\n  rules:\n    foo@1.0.1: included.patch\n' },
+    {
+      form: 'detailed rules',
+      yaml: 'patchedDependencies:\n  rules:\n    foo@1.0.1:\n      path: included.patch\n      unused: warn\n'
+    },
+    { form: 'an environment entry', env: '{"foo@1.0.1":{"path":"env.patch","unused":"ignore"}}' }
+  ])('leaves $form that PNPM 12.30 reads to PNPM', async ({ yaml, env }) => {
+    if (env) process.env.pnpm_config_patched_dependencies = env;
+    const config = await prepareFixtureRepoAsync({
+      pnpmVersion: '12.30.1',
+      workspaceSettings: env ? {} : { include: { './shared/settings.yaml': ['patchedDependencies'] } }
+    });
+    const subspace = config.defaultSubspace;
+    if (yaml) {
+      await FileSystem.writeFileAsync(`${subspace.getSubspaceTempFolderPath()}/shared/settings.yaml`, yaml, {
+        ensureFolderExists: true
+      });
+    }
+    await subspace.getRepoState().refreshStateAsync(config, subspace);
+    const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
+      `${getShrinkwrapText('catalog:')}\npatchedDependencies:\n  foo@1.0.1: ${getPatchFileHash('initial')}\n`,
+      { subspaceHasNoProjects: false }
+    );
+
+    // Rush can't tell which patches PNPM applies, so it checks the lockfile PNPM writes instead.
+    await expect(
+      createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false,
+        checkOnly: true
+      }).prepareCommonTempForTestAsync(subspace, lockfile, '')
+    ).rejects.toThrow('Rush cannot check the patches supplied by the PNPM configuration');
+    const update = await createInstallManager(config, subspace).prepareCommonTempForTestAsync(
+      subspace,
+      lockfile,
+      ''
+    );
+    expect(update.shrinkwrapIsUpToDate).toBe(false);
+  });
+
   it('does not skip validation when a patch override disappears but a hook still controls settings', async () => {
     process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = `${tempFolderPath}/settings.cjs`;
     const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.30.1' });
