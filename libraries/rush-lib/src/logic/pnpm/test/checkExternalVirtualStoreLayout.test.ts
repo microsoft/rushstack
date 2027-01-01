@@ -92,7 +92,7 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
     await expect(checkAsync(120, '../external')).rejects.toThrow(/virtualStoreDirMaxLength from 60 to 120/);
   });
 
-  it.each(['9.15.9', '10.11.0', '11.0.5', '12.24.0'])(
+  it.each(['9.15.9', '10.11.0', '11.0.5', '12.24.0', '12.30.1'])(
     'recognizes a private store at the default global links path on PNPM %s',
     async (version) => {
       await JsonFile.saveAsync(
@@ -122,7 +122,10 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
     ['10.27.0', 'a non-string version', { packageManagerVersion: 10 }, false],
     // Early PNPM 11 releases omit enableGlobalVirtualStore from their workspace state.
     ['11.0.5', 'a matching global', {}, true],
-    ['11.0.5', 'a matching private', { pnpmGlobalVirtualStore: false }, false]
+    ['11.0.5', 'a matching private', { pnpmGlobalVirtualStore: false }, false],
+    ['12.30.1', 'a matching global', {}, true],
+    ['12.30.1', 'a matching private', { pnpmGlobalVirtualStore: false }, false],
+    ['12.30.1', 'another PNPM version', { packageManagerVersion: '12.24.0' }, false]
   ])(
     'classifies a PNPM %s virtual store in the default global location using %s install flag',
     async (version, description, overrides, isGlobal) => {
@@ -136,7 +139,10 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
         },
         manifest
       );
-      await JsonFile.saveAsync({ settings: {} }, workspaceState);
+      if (version !== '12.30.1') {
+        // A partial cache restore can omit PNPM 12's entire workspace state file.
+        await JsonFile.saveAsync({ settings: {} }, workspaceState);
+      }
       const layout = await readIsolatedPnpmLayoutAsync(workspace, {
         packageManager: 'pnpm',
         packageManagerVersion: version,

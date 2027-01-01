@@ -152,10 +152,10 @@ the new field.
    reused; it is not the virtual store. When the previous layout is recorded in `.modules.yaml`,
    Rush checks for an in-place external store resize before starting the PNPM 12 install. This includes
    layouts restored from a cache by a `beforeInstall` plugin. If Rush refuses the resize, it keeps
-   the previous temporary lockfile and installed variant. For a PNPM 10 or early PNPM 11 installation,
-   which does not record whether `storeDir/links` is private or shared, Rush still checks that path if
-   `last-install.flag` is missing or was written by another PNPM version: a private virtual store can
-   also use that path. Do not rely on this check after removing `.modules.yaml`.
+   the previous temporary lockfile and installed variant. PNPM 10 and early PNPM 11 do not record
+   whether `storeDir/links` is private or shared. On those versions, or if PNPM 12's workspace state
+   is missing, Rush checks that path unless a matching `last-install.flag` confirms a global store.
+   Do not rely on this check after removing `.modules.yaml`.
    PNPM 12 can report a successful frozen install and create the new folders while dependencies
    still point at the old ones. Recreating only the subspace's
    `node_modules` is not sufficient. After a successful isolated install, Rush removes obsolete direct
@@ -244,7 +244,8 @@ not run `afterInstall` plugins. The resolved result is not saved in `common/temp
 the corresponding subspace file. Rush stages the temporary lockfiles before removing packages linked by
 `rush link-package` or `rush bridge-package` for a `beforeInstall` plugin. This prevents a cache restore from overwriting
 the linked projects' files. If staging fails, the links and pnpm-sync metadata stay intact. If the plugin restores
-different temporary lockfiles, Rush stages the requested lockfile again before validating and installing it. Rush
+different temporary lockfiles, Rush stages the requested lockfile again before validating and installing it.
+If the plugin throws, Rush keeps the previous installed variant and restores its temporary lockfiles. Rush
 replaces the restored files rather than writing through links to the plugin's cache. When a settings query
 needs the current lockfile or a full update keeps the previous preinstall lockfile visible to a plugin,
 Rush gives it a private copy.
@@ -282,7 +283,8 @@ interrupted installation but not the project links. Rush does not check pnpmfile
 dependencies (`pnpm-plugin-*`, `@pnpm/plugin-*` or `@scope/pnpm-plugin-*`). With a pnpmfile, `rush install --check-only`
 reports the same build policy errors as `rush install`, since the hooks receive the same environment. If a required
 import (with `require` or `import`) is missing or the installed configuration doesn't match the requested resolution,
-including a range or dist-tag that `rush update --full` resolves again, Rush checks the hooks only after PNPM installs it, so run
+including a changed specifier on `rush update` or a range or dist-tag that `rush update --full` resolves again,
+Rush checks the hooks only after PNPM installs it, so run
 `rush install` before `rush install --check-only`. A missing configuration package that the pnpmfile doesn't import does not prevent
 a lockfile check, and `rush install` still runs PNPM to restore it, even without a pnpmfile. With PNPM 10.8 or newer,
 Rush rejects a global pnpmfile with an `updateConfig` hook, which could change PNPM's settings after Rush checks them. If Rush can

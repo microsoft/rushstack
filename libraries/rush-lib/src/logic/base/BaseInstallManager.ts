@@ -322,7 +322,7 @@ export abstract class BaseInstallManager {
       const { beforeInstallAsync } = this.options;
       const preflight: IInstallValidation | undefined = resolutionOnly
         ? { validateLockfileAsync: () => this.installAsync(false, subspace) }
-        : validation;
+        : (validation ?? (this.rushConfiguration.isPnpm && beforeInstallAsync ? {} : undefined));
       if (preflight) {
         // The hook and PNPM must see the requested lockfiles, but only a real installation
         // that passes validation may keep them.
@@ -360,11 +360,7 @@ export abstract class BaseInstallManager {
       if (!preflight && beforeInstallAsync) {
         try {
           await beforeInstallAsync(subspace);
-          if (!hasShrinkwrap && this.rushConfiguration.isPnpm) {
-            // A full update must resolve from scratch, even if the hook restored cached lockfiles.
-            FileSystem.deleteFile(subspace.getTempShrinkwrapFilename());
-            this.#deleteInstalledPnpmLockfile(subspace);
-          } else if (hasShrinkwrap) {
+          if (hasShrinkwrap) {
             // A hook may restore cached lockfiles, but the package manager must use the requested one.
             await this.#restageTempShrinkwrapAsync(subspace);
           }
@@ -1808,7 +1804,7 @@ ${gitLfsHookHandling}
             // A hook may restore cached lockfiles, but validation and PNPM must use the requested one.
             await this.#restageTempShrinkwrapAsync(subspace);
           }
-          // PNPM 10 and early PNPM 11 releases record the global store setting only in Rush's install flag.
+          // The restored installation may lack PNPM's workspace state identifying a global store.
           restoredFlag = await installFlag.tryLoadStateAsync();
         } finally {
           await this.#clearFlagsAsync(installFlag);

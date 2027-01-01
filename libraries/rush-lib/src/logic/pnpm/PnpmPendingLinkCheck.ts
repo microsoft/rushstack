@@ -69,8 +69,9 @@ export class PnpmPendingLinkCheck {
     installAsync: () => Promise<void>,
     projectFolders: readonly string[],
     terminal: ITerminal
-  ): Promise<void> {
+  ): Promise<ReadonlySet<string>> {
     const previous: IPendingLinkCheck = this.previous ?? { added: [], interrupted: false, retry: false };
+    const added: Set<string> = new Set(previous.added);
     // A hard interruption leaves no end snapshot. Report ambiguous links instead of guessing ownership.
     await saveLinkStateAsync(this.filePath, { ...previous, interrupted: true });
     let before: Set<string> | undefined;
@@ -87,7 +88,6 @@ export class PnpmPendingLinkCheck {
       // A successful PNPM invocation can still be rejected before Rush records the installed links.
       if (before) {
         try {
-          const added: Set<string> = new Set(previous.added);
           for (const identity of await captureLinkIdentitiesAsync(projectFolders)) {
             if (!before.has(identity)) {
               added.add(identity);
@@ -104,6 +104,7 @@ export class PnpmPendingLinkCheck {
         }
       }
     }
+    return added;
   }
 
   public async finishAsync(remaining: IPendingLinkCheck | undefined): Promise<void> {

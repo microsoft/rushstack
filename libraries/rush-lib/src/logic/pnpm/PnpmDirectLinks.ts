@@ -142,7 +142,7 @@ export class PnpmDirectLinks {
     const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
       this.#workspace
     ).tryLoadStateAsync();
-    // PNPM 10 and early PNPM 11 releases don't record whether storeDir/links is private or shared.
+    // PNPM's workspace state may not record whether storeDir/links is private or shared.
     const layout: IInstalledLayout | undefined = await readIsolatedPnpmLayoutAsync(this.#workspace, flag);
     if (!layout) {
       return;
@@ -195,7 +195,8 @@ export class PnpmDirectLinks {
     repoRoot: string,
     projectFolders: string[],
     wanted: PnpmShrinkwrapFile,
-    recordLinksWithoutManifest: boolean = false
+    recordLinksWithoutManifest: boolean = false,
+    addedByFailedInstall?: ReadonlySet<string>
   ): Promise<void> {
     const layout: IInstalledLayout | undefined = this.#projectLinksOnly
       ? undefined
@@ -212,6 +213,10 @@ export class PnpmDirectLinks {
     }
     recordLinksWithoutManifest ||= this.#projectLinksOnly;
     const importers: Record<string, IImporterLinks> = await this.#loadAsync();
+    if (addedByFailedInstall && !this.#rejectedLinks.size) {
+      // An unvalidated wanted graph cannot replace the previous receipt, even with an empty one.
+      return;
+    }
     if (!layout && !recordLinksWithoutManifest && !Object.values(importers).some(({ store }) => !store)) {
       return;
     }
@@ -229,7 +234,11 @@ export class PnpmDirectLinks {
         if (!layout && !recordLinksWithoutManifest && (!previous || previous.store)) {
           return;
         }
-        const current: IImporterLinks = getLinks(importer, layout?.virtualStoreDir, legacy);
+        // Preserve the last successful graph on failure. The pending check covers any links the
+        // hook didn't get far enough to identify, even when the wanted lockfile mentions them.
+        const current: IImporterLinks = addedByFailedInstall
+          ? (previous ?? { dependencies: {} })
+          : getLinks(importer, layout?.virtualStoreDir, legacy);
         const project: string = path.resolve(root, path.relative(repoRoot, projectFolder));
         // With excludeLinksFromLockfile the importer may not mention the link at all.
         // Claim only an actual symbolic link to the project identified by the transformed manifest.
@@ -240,12 +249,18 @@ export class PnpmDirectLinks {
           const link: string = path.join(project, RushConstants.nodeModulesFolderName, name);
           const actual: string | undefined = await getDirectLinkTargetAsync(link);
           if (actual && Path.isEqual(actual, target)) {
-            current.dependencies[name] = `link:${Path.convertToSlashes(path.relative(project, target))}`;
             const identity: string | undefined = await getLinkIdentityAsync(link);
-            if (identity) {
+            if (identity && (!addedByFailedInstall || addedByFailedInstall.has(identity))) {
+              current.dependencies[name] = `link:${Path.convertToSlashes(path.relative(project, target))}`;
               (current.identities ??= {})[name] = identity;
             }
           }
+        }
+        if (addedByFailedInstall) {
+          if (current.identities) {
+            importers[id] = current;
+          }
+          return;
         }
         if (previous) {
           const names: string[] = Object.keys(current.dependencies);
@@ -411,7 +426,7 @@ export async function removeUndeclaredProjectLinksAsync(
   interrupted: boolean
 ): Promise<IUndeclaredProjectLinks> {
   const realRoot: string = await realpath(repoRoot);
-  const rushProjects: Set<string> = new Set(await Promise.all(rushProjectFolders.map(tryGetRealPathAsync)));
+  const rushProjects: Set<string> = new Set();
   const result: IUndeclaredProjectLinks = { removed: [], unverified: [], redirected: [], failed: [] };
   const tryCheckAsync = async (entry: string, checkAsync: () => Promise<void>): Promise<void> => {
     try {
@@ -422,6 +437,14 @@ export async function removeUndeclaredProjectLinksAsync(
       }
     }
   };
+  await Async.forEachAsync(
+    rushProjectFolders,
+    (folder) =>
+      tryCheckAsync(folder, async () => {
+        rushProjects.add(await tryGetRealPathAsync(folder));
+      }),
+    { concurrency: 10 }
+  );
   for (const [projectFolder, declared] of projects) {
     await tryCheckAsync(path.join(projectFolder, RushConstants.nodeModulesFolderName), async () => {
       // PnpmDirectLinks doesn't record a project outside the repository folder, so resolve its own parent folder.

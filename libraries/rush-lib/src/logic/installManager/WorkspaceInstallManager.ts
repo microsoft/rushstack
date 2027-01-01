@@ -1117,8 +1117,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       !globalVirtualStore &&
       !!this.#directLinks &&
       (!!previousLayout?.isExternal || !!this.options.beforeInstallAsync);
-    // PNPM 10+ build policy can reject even a non-frozen install. Check it before publishing the variant.
-    if (recheckLockfileSettings || pnpmMajor >= 10) {
+    // A plugin can change the pnpmfiles even on older PNPM versions without a build policy check.
+    if (this.options.beforeInstallAsync || pnpmMajor >= 10) {
       const previousStoreIdentity: string | undefined =
         checkExternalStore && previousLayout?.isExternal && this.options.beforeInstallAsync
           ? getStoreFolderIdentity(previousLayout.virtualStoreDir)
@@ -1582,8 +1582,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         await frozenInstallAsync();
       }
     };
+    let addedLinks: ReadonlySet<string> | undefined;
     if (linkCheck) {
-      await linkCheck.runAsync(runInstallAsync, installedProjectFolders, this._terminal);
+      addedLinks = await linkCheck.runAsync(runInstallAsync, installedProjectFolders, this._terminal);
     } else {
       await runInstallAsync();
     }
@@ -1592,7 +1593,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // to determine if the install can be skipped
     const projectNodeModulesFolders: string[] = [
       commonNodeModulesFolder,
-      ...this.rushConfiguration.projects.map((project) => {
+      ...subspace.getProjects().map((project) => {
         return `${project.projectFolder}/${RushConstants.nodeModulesFolderName}`;
       })
     ];
@@ -1612,9 +1613,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         throw new AlreadyReportedError();
       }
     } catch (error) {
-      // Even when the hook is rejected, remember the links PNPM created for the repair install.
+      // A rejected hook can't establish ownership of the wanted links. Use the installation snapshot.
       try {
-        await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders);
+        await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders, addedLinks ?? new Set());
       } catch (cleanupError) {
         this._terminal.writeWarningLine(
           `Rush could not reconcile direct project links: ${(cleanupError as Error).message}`
@@ -1641,7 +1642,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     console.log('');
   }
 
-  async #reconcileDirectLinksAsync(subspace: Subspace, installedProjectFolders: string[]): Promise<void> {
+  async #reconcileDirectLinksAsync(
+    subspace: Subspace,
+    installedProjectFolders: string[],
+    addedByFailedInstall?: ReadonlySet<string>
+  ): Promise<void> {
     if (!this.#directLinks && !this.#configDependencyHooks) {
       return;
     }
@@ -1659,7 +1664,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         installedProjectFolders,
         wanted,
         !!this.#checkProjectsAfterInstallAsync &&
-          semver.major(this.rushConfiguration.packageManagerToolVersion) === 10
+          semver.major(this.rushConfiguration.packageManagerToolVersion) === 10,
+        addedByFailedInstall
       );
     }
   }

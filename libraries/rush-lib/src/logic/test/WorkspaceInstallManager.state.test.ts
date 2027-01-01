@@ -168,7 +168,7 @@ describe('WorkspaceInstallManager install state', () => {
     return { ...fixture, flag };
   }
 
-  // PNPM 9 installs without a preflight, so the lockfiles are staged on a different path.
+  // PNPM 9 has no build policy or lockfile preflight for these installations.
   it.each(
     ['9.15.9', '12.24.0'].flatMap((pnpmVersion) =>
       [
@@ -201,10 +201,7 @@ describe('WorkspaceInstallManager install state', () => {
       const beforeInstallAsync = jest.fn(async () => {
         expect(await FileSystem.readFileAsync(wanted)).toBe(installedInjectedLockfile);
         expect(await FileSystem.readFileAsync(preinstall)).toBe(installedInjectedLockfile);
-        // Only a preflight keeps the previous variant until validation accepts the requested one.
-        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({
-          variant: pnpmVersion === '9.15.9' ? 'canary' : null
-        });
+        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
         if (scenario.endsWith('lockfiles')) {
           // A cache restore must not replace the requested variant's lockfile, or be changed through a link.
           for (const file of [wanted, preinstall]) {
@@ -357,7 +354,7 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
-  it('purges hotlinks before beforeInstall when the installation has no preflight', async () => {
+  it('purges hotlinks before beforeInstall even without a lockfile preflight', async () => {
     const { config, subspace } = await prepareVariantSwitchAsync('8.15.9');
     const order: string[] = [];
     jest.spyOn(HotlinkManager.prototype, 'hasAnyHotlinksInSubspace').mockReturnValue(true);
@@ -377,13 +374,16 @@ describe('WorkspaceInstallManager install state', () => {
     expect(order).toEqual(['purge', 'hook', 'install']);
   });
 
-  it.each(['throwing hook', 'resolution-only', 'resolution-only without cached flags'])(
-    'does not restore old success flags over modules restored by a hook: %s',
-    async (scenario) => {
+  it.each([
+    ['throwing hook', '9.15.9'],
+    ['throwing hook', '12.24.0'],
+    ['resolution-only', '10.27.0'],
+    ['resolution-only without cached flags', '10.27.0']
+  ])(
+    'preserves the installed variant and lockfiles but invalidates flags after a %s on PNPM %s',
+    async (scenario, version) => {
       const resolutionOnly: boolean = scenario !== 'throwing hook';
-      const { config, subspace, flag } = await prepareVariantSwitchAsync(
-        resolutionOnly ? '10.27.0' : '12.24.0'
-      );
+      const { config, subspace, flag } = await prepareVariantSwitchAsync(version);
       const temp: string = subspace.getSubspaceTempFolderPath();
       const linkFlag: string = `${temp}/last-link.flag`;
       await JsonFile.saveAsync({}, linkFlag);
@@ -409,7 +409,9 @@ describe('WorkspaceInstallManager install state', () => {
       }).doInstallAsync();
       await (resolutionOnly ? result : expect(result).rejects.toThrow('hook failed'));
       expect(install).toHaveBeenCalledTimes(resolutionOnly ? 1 : 0);
+      expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
       expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapPreinstallFilePath())).toBe('previous');
       expect(await FileSystem.existsAsync(flag.path)).toBe(false);
       expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
     }
