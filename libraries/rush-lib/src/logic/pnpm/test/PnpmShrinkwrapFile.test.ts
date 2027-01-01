@@ -956,6 +956,31 @@ snapshots:
     }
 
     it.each([
+      ['^2', undefined, auto, false],
+      ['^3', undefined, auto, true],
+      ['^3', undefined, omitted, true],
+      ['^3', '1.0.0', auto, true],
+      ['^3', '2.1.3', dev, false]
+    ] as const)(
+      'checks the selected auto-installed peer override for %s with dev %s and %j',
+      async (peer, provider, importer, stale) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '12.24.0');
+        jest.replaceProperty(project.rushConfiguration.pnpmOptions, 'autoInstallPeers', true);
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          peerDependencies: { ms: peer },
+          ...(provider && { devDependencies: { ms: provider } })
+        });
+        const overrides = { 'ms@2:peer': '2.1.1', 'ms@3': '3.1.0', 'ms@1': '-' };
+        await expect(
+          isLinkModifiedAsync(project, importer, { autoInstallPeers: true }, overrides)
+        ).resolves.toBe(stale);
+      }
+    );
+
+    it.each([
       ['11.29.0', /Unable to resolve an environment variable/],
       ['12.24.0', /requires a boolean/]
     ] as const)(

@@ -60,6 +60,7 @@ import {
 } from '../pnpm/PnpmShrinkwrapFile';
 import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
 import {
+  getPnpmfileShimName,
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
   getRealFolder,
@@ -683,11 +684,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText
     );
     const { globalPnpmfile, ignorePnpmfile } = installSettings;
-    // Rush's subspace shim comes from the committed configuration, not from the user.
-    const userPnpmfile: string | undefined =
-      globalPnpmfile && !ignorePnpmfile && isUserPnpmfile(globalPnpmfile, tempFolder)
-        ? globalPnpmfile
-        : undefined;
+    const shimName: string | undefined = globalPnpmfile && getPnpmfileShimName(globalPnpmfile, tempFolder);
+    const userPnpmfile: string | undefined = ignorePnpmfile || shimName ? undefined : globalPnpmfile;
+    const subspaceShimDisabled: boolean =
+      this.rushConfiguration.subspacesFeatureEnabled &&
+      (ignorePnpmfile || shimName !== RushConstants.pnpmfileGlobalFilename);
     const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
       this.rushConfiguration,
       subspace,
@@ -838,9 +839,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         const catalogVersion: string | undefined = getCatalogVersion(dependency);
         const declared: string = catalogVersion ?? version;
         const declaredLink: boolean = declared.startsWith('link:');
+        // The subspace shim also rewrites direct npm aliases, but not optional or catalog npm aliases.
+        const checkSubspaceTarget: boolean =
+          subspaceShimDisabled &&
+          dependencyType !== DependencyType.Peer &&
+          (declared.startsWith('workspace:') ||
+            (dependencyType !== DependencyType.Optional && version.startsWith('npm:')));
         const override: string | undefined =
-          hasLinkOverrides || declaredLink ? resolveOverride(dependency) : undefined;
-        if (!declaredLink && !override?.startsWith('link:')) {
+          hasLinkOverrides || declaredLink || checkSubspaceTarget ? resolveOverride(dependency) : undefined;
+        if (!declaredLink && !override?.startsWith('link:') && !checkSubspaceTarget) {
           continue;
         }
         // PNPM 12 can install a manifest link on disk even when it omits the importer entry.
@@ -870,6 +877,20 @@ export class WorkspaceInstallManager extends BaseInstallManager {
               validateLink(dependency, declared, catalogVersion !== undefined);
             }
             continue;
+          }
+        }
+        if (checkSubspaceTarget && override === undefined) {
+          const target: RushConfigurationProject | undefined = tryGetProjectDependency(
+            rushProject,
+            name,
+            version
+          );
+          if (target && target.subspace !== subspace) {
+            throw new Error(
+              `Rush's global pnpmfile subspace shim is required for "${rushProject.packageName}" to depend on ` +
+                `"${target.packageName}" in subspace "${target.subspace.subspaceName}". ` +
+                'Remove "ignorePnpmfile" and any "globalPnpmfile" override, including PNPM_CONFIG_GLOBAL_PNPMFILE.'
+            );
           }
         }
         const type: DependencyType | undefined = overrides.getDependencyType(dependency, override);
@@ -937,36 +958,33 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         !!injectedHash && injectedInputsChanged
       );
     }
-    if (
+    const validateLockfileSettings: boolean =
       allowShrinkwrapUpdates &&
       pnpmMajor >= 9 &&
       (catalogsChanged ||
         injectedInputsChanged ||
         // Every stale update needs PNPM to rewrite the lockfile. Otherwise, the temporary copy of the
         // committed lockfile passes the missing-output check and Rush keeps the stale lockfile.
-        (needsUpdate && (subspace.getProjects().length > 0 || !!(catalogsHash || injectedHash))))
-    ) {
+        (needsUpdate && (subspace.getProjects().length > 0 || !!(catalogsHash || injectedHash))));
+    if (validateLockfileSettings) {
       // Check before BaseInstallManager replaces the temporary lockfiles. Injected catalog ranges aren't in
       // the consumer's lockfile, and a compatible edit may legitimately keep it byte-identical.
       await this.#validateEffectiveLockfileSettingsAsync(subspace, !installSettings.ignorePnpmfile);
-      if (this.options.beforeInstallAsync && needsUpdate) {
-        return {
-          shrinkwrapIsUpToDate,
-          shrinkwrapWarnings,
-          validateAfterHookAsync: async () => {
-            // Recheck before inspecting hooks or replacing the temporary lockfiles.
-            const currentSettings: IPnpmInstallSettings = await checkValidatedPnpmfilesAsync();
-            this.#checkValidatedPnpmfilesAsync = undefined;
-            this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(
-              subspace,
-              !currentSettings.ignorePnpmfile
-            );
-          }
-        };
-      }
     }
-
-    return { shrinkwrapIsUpToDate, shrinkwrapWarnings, recommendFullUpdate };
+    let validateAfterHookAsync: (() => Promise<void>) | undefined;
+    if (this.options.beforeInstallAsync) {
+      validateAfterHookAsync = async () => {
+        const currentSettings: IPnpmInstallSettings = await checkValidatedPnpmfilesAsync();
+        this.#checkValidatedPnpmfilesAsync = undefined;
+        if (validateLockfileSettings && needsUpdate) {
+          this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(
+            subspace,
+            !currentSettings.ignorePnpmfile
+          );
+        }
+      };
+    }
+    return { shrinkwrapIsUpToDate, shrinkwrapWarnings, recommendFullUpdate, validateAfterHookAsync };
   }
 
   #getPackageManagerEnvironment(subspace: Subspace): NodeJS.ProcessEnv {

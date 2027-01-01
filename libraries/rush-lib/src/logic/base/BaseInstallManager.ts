@@ -323,7 +323,7 @@ export abstract class BaseInstallManager {
 
       // A plugin can change the package manager configuration. Recheck it before replacing any
       // lockfiles or switching the installed variant.
-      await finishPreparationAsync?.();
+      await finishPreparationAsync?.(true);
 
       await Promise.all([
         // Perform the actual install
@@ -350,6 +350,8 @@ export abstract class BaseInstallManager {
         }
       }
     } else {
+      // Restore the temporary lockfiles even when there was no install or hook to run.
+      await finishPreparationAsync?.(false);
       // eslint-disable-next-line no-console
       console.log('Installation is already up-to-date.');
     }
@@ -582,7 +584,7 @@ export abstract class BaseInstallManager {
     npmrcHash: string | undefined;
     projectImpactGraphIsUpToDate: boolean;
     variantIsUpToDate: boolean;
-    finishPreparationAsync?: () => Promise<void>;
+    finishPreparationAsync?: (afterHook: boolean) => Promise<void>;
   }> {
     const terminal: ITerminal = this._terminal;
     const { allowShrinkwrapUpdates } = this.options;
@@ -843,12 +845,21 @@ export abstract class BaseInstallManager {
     }
 
     let variantIsUpToDate: boolean = false;
-    let finishPreparationAsync: (() => Promise<void>) | undefined;
+    let finishPreparationAsync: ((afterHook: boolean) => Promise<void>) | undefined;
     if (!this.options.checkOnly) {
+      // Clear the flags before checking them, even when the variant write is deferred.
+      await clearSubspaceInstallFlagsAfterVariantRemovalAsync(this.rushConfiguration);
       if (validateAfterHookAsync) {
-        // A stale lockfile already requires installation, regardless of the current variant.
-        finishPreparationAsync = async () => {
-          await validateAfterHookAsync();
+        // Decide whether to run the hook without first recording the requested variant as installed.
+        variantIsUpToDate =
+          this.options.skipVariantUpdate ||
+          (shrinkwrapIsUpToDate &&
+            (await this.rushConfiguration.getCurrentlyInstalledVariantAsync()) === variant &&
+            (await FileSystem.existsAsync(this.rushConfiguration.currentVariantJsonFilePath)));
+        finishPreparationAsync = async (afterHook) => {
+          if (afterHook) {
+            await validateAfterHookAsync();
+          }
           await this.#syncInstallStateAsync(subspace, variant, shrinkwrapFile);
         };
       } else {
@@ -871,8 +882,6 @@ export abstract class BaseInstallManager {
     shrinkwrapFile: BaseShrinkwrapFile | undefined
   ): Promise<boolean> {
     this.#syncTempShrinkwrap(subspace, variant, shrinkwrapFile);
-    // Runs before the subspace's last-install flag is checked, and before current-variants.json is updated.
-    await clearSubspaceInstallFlagsAfterVariantRemovalAsync(this.rushConfiguration);
     if (this.options.skipVariantUpdate) {
       // The subspace's last-install flag checks its own variant.
       return true;
