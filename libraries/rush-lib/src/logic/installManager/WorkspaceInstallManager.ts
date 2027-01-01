@@ -26,7 +26,7 @@ import {
   Terminal
 } from '@rushstack/terminal';
 
-import { BaseInstallManager } from '../base/BaseInstallManager';
+import { BaseInstallManager, getPnpmfileDigestAsync } from '../base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
@@ -685,13 +685,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     );
     const { globalPnpmfile, ignorePnpmfile } = installSettings;
     // Rush's subspace shim comes from the committed configuration, not from the user.
-    const hash: string | undefined =
+    const userPnpmfile: string | undefined =
       globalPnpmfile && !ignorePnpmfile && isUserPnpmfile(globalPnpmfile, tempFolder)
-        ? getDigest(JSON.stringify([globalPnpmfile, pnpmfileInputDigests.files.get(globalPnpmfile)]))
+        ? globalPnpmfile
         : undefined;
     // A global readPackage hook can change only transitive edges. Save those changes on update too.
-    if ((await this.trackPnpmfileAsync(hash)) && (allowShrinkwrapUpdates || this.options.checkOnly)) {
-      shrinkwrapWarnings.push('The dependencies were not resolved with the current global pnpmfile.');
+    const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(userPnpmfile, pnpmfileInputDigests.files);
+    if (refreshPnpmfile && (allowShrinkwrapUpdates || this.options.checkOnly)) {
+      if (this.options.checkOnly) {
+        shrinkwrapWarnings.push('The dependencies were not resolved with the current global pnpmfile.');
+      }
       shrinkwrapIsUpToDate = false;
     }
     const checkValidatedPnpmfilesAsync = async (): Promise<IPnpmInstallSettings> => {
@@ -1791,10 +1794,6 @@ interface IPnpmfileInputDigests {
   files: Map<string, string>;
 }
 
-function getDigest(value: string | Buffer): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
 function getWarningLines(provider: StringBufferTerminalProvider): string[] {
   return provider
     .getWarningOutput({ normalizeSpecialCharacters: false })
@@ -1833,7 +1832,7 @@ async function getPnpmfileInputDigestsAsync(
   const pnpmMajor: number = semver.major(version);
   const settings: Map<string, string> = new Map();
   const addSetting = (name: string, value: unknown): void => {
-    settings.set(name, getDigest(stringifySetting(value)));
+    settings.set(name, createHash('sha256').update(stringifySetting(value)).digest('hex'));
   };
   addSetting('the effective "autoInstallPeers" setting', autoInstallPeers);
   addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
@@ -1916,15 +1915,7 @@ async function getPnpmfileInputDigestsAsync(
       ].map((filename) => `${workingDirectory}/${filename}`)
     ];
     for (const filename of filenames.filter((name): name is string => !!name)) {
-      let contents: Buffer | undefined;
-      try {
-        contents = await FileSystem.readFileToBufferAsync(filename);
-      } catch (error) {
-        if (!FileSystem.isNotExistError(error)) {
-          throw error;
-        }
-      }
-      files.set(filename, contents ? getDigest(contents) : 'missing');
+      files.set(filename, await getPnpmfileDigestAsync(filename));
     }
   }
   return { settings, files };

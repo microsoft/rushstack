@@ -78,6 +78,25 @@ const pnpmStateDirParameter: string = '--config.stateDir';
 
 const gitLfsHooks: ReadonlySet<string> = new Set(['post-checkout', 'post-commit', 'post-merge', 'pre-push']);
 
+export async function getPnpmfileDigestAsync(filename: string): Promise<string> {
+  try {
+    const contents: Buffer = await FileSystem.readFileToBufferAsync(filename);
+    return crypto.createHash('sha256').update(contents).digest('hex');
+  } catch (error) {
+    if (!FileSystem.isNotExistError(error)) {
+      throw error;
+    }
+    return 'missing';
+  }
+}
+
+function getGlobalPnpmfileHash(filename: string, digest: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify([filename, digest]))
+    .digest('hex');
+}
+
 /**
  * PNPM 12 writes the same lockfile for the same dependency graph, and it leaves an up-to-date lockfile
  * unchanged unless it resolves dependencies again. When it changes the lockfile, the resolution changed.
@@ -110,7 +129,8 @@ export abstract class BaseInstallManager {
   protected readonly rushGlobalFolder: RushGlobalFolder;
   protected readonly installRecycler: AsyncRecycler;
   protected readonly options: IInstallManagerOptions;
-  #pnpmfileHash: string | undefined;
+  #pnpmfileState: Pick<ILastInstallFlagJson, 'pnpmfileHash' | 'pnpmfileNeedsUpdate'> = {};
+  #pnpmfileToRefresh: string | undefined;
   #pnpmfileChanged: boolean = false;
   // Mapping of subspaceName -> LastInstallFlag
   protected readonly subspaceInstallFlags: Map<string, LastInstallFlag>;
@@ -205,7 +225,6 @@ export abstract class BaseInstallManager {
     // need to perform a clean install.  Otherwise, we can do an incremental install.
     const commonTempInstallFlag: LastInstallFlag = getCommonTempFlag(this.rushConfiguration, subspace, {
       npmrcHash: npmrcHash || '<NO NPMRC>',
-      ...(this.#pnpmfileHash && { pnpmfileHash: this.#pnpmfileHash }),
       // Older Rush versions marked installs current even when PNPM resolved different peer variants.
       ...(isPnpmLockfileDeterministic(this.rushConfiguration) && { pnpmLockfileTrackingVersion: '1' })
     });
@@ -226,7 +245,7 @@ export abstract class BaseInstallManager {
       });
     }
     // A different global pnpmfile requires running PNPM, not deleting node_modules.
-    const optionsToIgnore: (keyof ILastInstallFlagJson)[] = ['pnpmfileHash'];
+    const optionsToIgnore: (keyof ILastInstallFlagJson)[] = ['pnpmfileHash', 'pnpmfileNeedsUpdate'];
     if (!this.rushConfiguration.experimentsConfiguration.configuration.cleanInstallAfterNpmrcChanges) {
       optionsToIgnore.push('npmrcHash');
     }
@@ -422,6 +441,7 @@ export abstract class BaseInstallManager {
 
     if (!resolutionOnly && shouldCreateInstallFlag) {
       // Create the marker file to indicate a successful install
+      commonTempInstallFlag.mergeFromObject(this.#pnpmfileState);
       await commonTempInstallFlag.createAsync();
     }
 
@@ -437,30 +457,39 @@ export abstract class BaseInstallManager {
   /**
    * Compare with the last successful install, not a shared lockfile or repo-state that other users commit.
    * Returns true if the dependencies might not have been resolved with the current global pnpmfile.
-   * @param hash - Fingerprint of the user's global pnpmfile, or undefined if there is none
+   * @param filename - The active user global pnpmfile, or undefined if there is none
+   * @param digests - File digests captured before checking the dependencies
    */
-  protected async trackPnpmfileAsync(hash: string | undefined): Promise<boolean> {
+  protected async trackPnpmfileAsync(
+    filename: string | undefined,
+    digests: ReadonlyMap<string, string>
+  ): Promise<boolean> {
     const { allowShrinkwrapUpdates, checkOnly, pnpmFilterArgumentValues } = this.options;
-    const current: string = hash ?? 'none';
+    const current: string = filename ? getGlobalPnpmfileHash(filename, digests.get(filename)!) : 'none';
     const previous: Partial<ILastInstallFlagJson> | undefined = await getCommonTempFlag(
       this.rushConfiguration,
       this.options.subspace
     ).tryLoadStateAsync();
-    // Without an earlier install, the lockfile might not reflect the global pnpmfile. Older Rush versions
-    // didn't record it, so assume that it is unchanged.
-    const baseline: string = previous ? (previous.pnpmfileHash ?? current) : 'none';
+    // A fresh clone or an older Rush flag provides no evidence that the hook changed.
+    const baseline: string = previous?.pnpmfileHash ?? current;
     if (checkOnly) {
-      // Nothing was installed here yet, so there is no recorded global pnpmfile to compare.
-      return !!previous && baseline !== current;
+      return baseline !== current;
     }
-    // A frozen install can reuse the old transitive graph, and before PNPM 12, a filtered update resolves
-    // only the selected projects. Keep the previous fingerprint until an update resolves every project.
+    // A first frozen install can reuse a lockfile produced without the hook. Resolve on the first update,
+    // not on every install. Before PNPM 12, a filtered update resolves only the selected projects.
+    const needsUpdate: boolean = previous ? !!previous.pnpmfileNeedsUpdate : !!filename;
     const resolvesAll: boolean =
       allowShrinkwrapUpdates &&
       (!pnpmFilterArgumentValues.length ||
         semver.gte(this.rushConfiguration.packageManagerToolVersion, '12.0.0'));
-    this.#pnpmfileHash = resolvesAll ? current : baseline;
-    this.#pnpmfileChanged = baseline !== current;
+    this.#pnpmfileState = { pnpmfileHash: resolvesAll ? current : baseline };
+    // A config dependency can supply the hook itself. Adopt its installed contents only when establishing
+    // a baseline or resolving all projects, never over a known baseline on a frozen or partial install.
+    this.#pnpmfileToRefresh = resolvesAll || !previous?.pnpmfileHash ? filename : undefined;
+    if (!resolvesAll && needsUpdate) {
+      this.#pnpmfileState.pnpmfileNeedsUpdate = true;
+    }
+    this.#pnpmfileChanged = baseline !== current || (allowShrinkwrapUpdates && needsUpdate);
     return this.#pnpmfileChanged;
   }
 
@@ -1348,6 +1377,16 @@ ${gitLfsHookHandling}
     shrinkwrapIsUpToDate: boolean
   ): Promise<boolean> {
     const { allowShrinkwrapUpdates, pnpmFilterArgumentValues } = this.options;
+    // PNPM can replace the active global pnpmfile while bootstrapping config dependencies. Save the
+    // graph it resolved with that new hook even if the old hook matched during preparation.
+    const filename: string | undefined = this.#pnpmfileToRefresh;
+    if (filename) {
+      const installed: string = getGlobalPnpmfileHash(filename, await getPnpmfileDigestAsync(filename));
+      if (installed !== this.#pnpmfileState.pnpmfileHash) {
+        this.#pnpmfileState.pnpmfileHash = installed;
+        shrinkwrapIsUpToDate = false;
+      }
+    }
     if (
       allowShrinkwrapUpdates &&
       pnpmFilterArgumentValues.length > 0 &&

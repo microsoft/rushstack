@@ -135,11 +135,14 @@ Rush checks the generated `package.json` overrides, including `resolutions` and 
 workspace folder, since PNPM would load it instead of Rush's pnpmfile. Do not replace Rush's generated
 shim using `PNPM_CONFIG_PNPMFILE` or an included `pnpmfile` setting. Put project hooks in the Rush
 configuration folder's `.pnpmfile.cjs` instead. Changing the active global pnpmfile's path or contents
-causes Rush to run PNPM again. After upgrading from an older Rush version, Rush assumes that the global
-pnpmfile hasn't changed since the last install. Until `rush update` resolves every project with the current
-global pnpmfile, including after a frozen `rush install` or, before PNPM 12, a filtered update,
-`rush install --check-only` reports that the lockfile is out of date. Like PNPM, Rush compares only the global
-pnpmfile itself, not the modules that it loads; edit the pnpmfile after changing them.
+causes Rush to run PNPM again. On a fresh clone or after `rush purge`, the first `rush install` records
+the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
+The first `rush update` still resolves dependencies with that hook. Rush also adopts the current pnpmfile
+when upgrading from an older version that didn't record it. If the recorded pnpmfile changes, `--check-only`
+reports a stale lockfile until `rush update` resolves every project. A frozen install or, before PNPM 12,
+a filtered update can't do that. If PNPM replaces the hook while updating a config dependency, Rush records
+the installed version. Rush compares only the global pnpmfile itself, not the modules that it loads; edit
+the pnpmfile after changing them.
 
 Rush checks dependencies with the catalogs and overrides that it provides to PNPM. On PNPM 12.15 and newer,
 `pnpmWorkspaceSettings` can't `include` the `catalog`, `catalogs` or `overrides` settings; use `globalCatalogs`

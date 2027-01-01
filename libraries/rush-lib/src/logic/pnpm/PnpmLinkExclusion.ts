@@ -436,9 +436,12 @@ export function isUserPnpmfile(value: unknown, cwd: string): boolean {
     return !!value;
   }
   const file: string = path.resolve(cwd, value);
-  return ![RushConstants.pnpmfileV6Filename, RushConstants.pnpmfileGlobalFilename].some((name) =>
-    Path.isEqual(file, path.join(cwd, name))
-  );
+  // Rush writes absolute shim paths, but PNPM resolves relative settings from the physical workspace.
+  const isShim = (folder: string): boolean =>
+    [RushConstants.pnpmfileV6Filename, RushConstants.pnpmfileGlobalFilename].some((name) =>
+      Path.isEqual(file, path.join(folder, name))
+    );
+  return !isShim(cwd) && !isShim(getRealFolder(cwd));
 }
 
 export function isPnpmPlugin(name: string): boolean {

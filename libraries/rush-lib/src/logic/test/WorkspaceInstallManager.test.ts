@@ -846,37 +846,101 @@ importers:
       };
     }
 
+    it.each([false, true])(
+      'accepts check-only after a fresh frozen install with a global pnpmfile (bootstrapped: %s)',
+      async (bootstrapped) => {
+        const { hook, install, runAsync } = await preparePnpmfileLifecycleAsync('12.24.0');
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        if (bootstrapped) {
+          await FileSystem.deleteFileAsync(hook);
+          install.mockImplementationOnce(() =>
+            FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };')
+          );
+        }
+        const checkAsync = (): Promise<void> => runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
+        await checkAsync();
+        await runAsync({ allowShrinkwrapUpdates: false });
+        await checkAsync();
+        await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => ({ ...p }) };');
+        await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
+      }
+    );
+
+    it('reuses a fresh frozen install with a global pnpmfile but resolves on the first update', async () => {
+      const { hook, install, runAsync } = await preparePnpmfileLifecycleAsync('11.29.1');
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      await runAsync({ allowShrinkwrapUpdates: false });
+      expect(install.mock.calls[0][0].args).toContain('--frozen-lockfile');
+      await runAsync({ allowShrinkwrapUpdates: false });
+      expect(install).toHaveBeenCalledTimes(1);
+      await runAsync();
+      expect(install.mock.calls[1][0].args).toContain('--no-prefer-frozen-lockfile');
+      await runAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['11.29.1', '12.24.0'])(
+      'records the hook and lockfile installed by a config dependency update on PNPM %s',
+      async (pnpmVersion) => {
+        const { config, hook, install, runAsync } = await preparePnpmfileLifecycleAsync(pnpmVersion);
+        const subspace = config.defaultSubspace;
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        await runAsync();
+        // The changed workspace YAML triggers PNPM, but the old hook still matches during preparation.
+        jest.mocked(Utilities.isFileTimestampCurrentAsync).mockResolvedValueOnce(false);
+        const updated = getShrinkwrapText('18.3.1').replace('version: 1.0.0', 'version: 1.0.1');
+        install.mockImplementationOnce(async () => {
+          await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => ({ ...p }) };');
+          await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), updated);
+        });
+        await runAsync();
+        expect(install).toHaveBeenCalledTimes(2);
+        expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(updated);
+        await runAsync({ allowShrinkwrapUpdates: false });
+        expect(install).toHaveBeenCalledTimes(2);
+        await runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
+      }
+    );
+
+    it('recognizes the generated subspace shim through a common temp junction', async () => {
+      const { config, runAsync, recordedAsync } = await preparePnpmfileLifecycleAsync('12.24.0');
+      const logical = `${config.rushJsonFolder}/common/temp`;
+      const physical = `${config.rushJsonFolder}/physical/temp`;
+      await FileSystem.ensureFolderAsync(`${physical}/default`);
+      await FileSystem.deleteFolderAsync(logical);
+      await FileSystem.createSymbolicLinkJunctionAsync({ linkTargetPath: physical, newLinkPath: logical });
+      await runAsync();
+      expect(await recordedAsync()).toBe('none');
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = './global-pnpmfile.cjs';
+      await runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
+    });
+
     it.each([
       ['11.29.1', false],
       ['12.24.0', true]
     ])(
-      'with PNPM %s, keeps a global pnpmfile pending until an update resolves every project: %s',
+      'with PNPM %s, keeps a changed global pnpmfile pending until an update resolves every project: %s',
       async (pnpmVersion, filteredUpdateResolvesAll) => {
         const { config, hook, install, runAsync, recordedAsync } =
           await preparePnpmfileLifecycleAsync(pnpmVersion);
         process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
         const checkAsync = (): Promise<void> => runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
 
-        // Nothing was installed here yet, so there is no recorded hook to compare.
-        await checkAsync();
-        await runAsync({ allowShrinkwrapUpdates: false });
-        expect(install.mock.calls[0][0].args).toContain('--frozen-lockfile');
-        // The frozen install didn't resolve the dependencies with the hook.
-        expect(await recordedAsync()).toBe('none');
+        await runAsync();
+        const previous = await recordedAsync();
+        await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => ({ ...p }) };');
         await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
         const projectA = config.getProjectByName('a')!;
         await runAsync({ pnpmFilterArgumentValues: ['a'], selectedProjects: new Set([projectA]) });
         expect(install.mock.calls[1][0].args).toContain('--no-prefer-frozen-lockfile');
-        expect((await recordedAsync()) === 'none').toBe(!filteredUpdateResolvesAll);
+        expect((await recordedAsync()) !== previous).toBe(filteredUpdateResolvesAll);
         if (!filteredUpdateResolvesAll) {
           await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
           await runAsync();
           expect(install.mock.calls[2][0].args).toContain('--no-prefer-frozen-lockfile');
         }
-        expect(await recordedAsync()).not.toBe('none');
+        expect(await recordedAsync()).not.toBe(previous);
         await checkAsync();
-        await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => ({ ...p }) };');
-        await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
       }
     );
 
