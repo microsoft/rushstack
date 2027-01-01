@@ -52,12 +52,15 @@ describe(doBasicInstallAsync.name, () => {
         folder
       ),
       subspaces: [subspace],
+      variants: new Set<string>(),
       projects: [
         {
           packageName: 'consumer',
           projectRelativeFolder: 'consumer',
           subspace,
           decoupledLocalDependencies: new Set(),
+          tags: new Set<string>(),
+          versionPolicyName: undefined,
           packageJson: { name: 'consumer', version: '1.0.0', dependencies: { one: 'catalog:' } }
         }
       ]
@@ -243,6 +246,30 @@ describe(doBasicInstallAsync.name, () => {
     await expect(install(withExemption(false), { projects: withExemption(true).projects })).rejects.toThrow(
       changed
     );
+    // A command selects projects by their tags and version policies, and can request a variant that rush.json
+    // removes or adds while it waits.
+    const withProject = (settings: object): RushConfiguration =>
+      Object.assign(createConfiguration('1.0.0'), {
+        projects: createConfiguration('1.0.0').projects.map((project) => ({ ...project, ...settings }))
+      });
+    const tagged = (...tags: string[]): RushConfiguration => withProject({ tags: new Set(tags) });
+    await expect(install(tagged('a'), { projects: tagged('a', 'b').projects })).rejects.toThrow(changed);
+    await expect(install(tagged('a'), { projects: tagged().projects })).rejects.toThrow(changed);
+    const policy = (versionPolicyName?: string): RushConfiguration => withProject({ versionPolicyName });
+    await expect(install(policy('x'), { projects: policy('y').projects })).rejects.toThrow(changed);
+    await expect(install(policy(), { projects: policy('y').projects })).rejects.toThrow(changed);
+    const variants = (...names: string[]): object => ({ variants: new Set(names) });
+    await expect(
+      install({ ...createConfiguration('1.0.0'), ...variants('canary') } as RushConfiguration, variants())
+    ).rejects.toThrow(changed);
+    await expect(
+      install(
+        { ...createConfiguration('1.0.0'), ...variants('canary') } as RushConfiguration,
+        variants(),
+        'canary'
+      )
+    ).rejects.toThrow(changed);
+    await expect(install(createConfiguration('1.0.0'), variants('canary'))).rejects.toThrow(changed);
     expect(doInstallAsync).not.toHaveBeenCalled();
 
     const filePath: string = `${folder}/common-versions.json`;

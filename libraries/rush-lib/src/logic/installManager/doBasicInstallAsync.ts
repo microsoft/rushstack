@@ -58,11 +58,15 @@ function _getInstallInputs(rushConfiguration: RushConfiguration): string {
     packageManager: [rushConfiguration.packageManager, rushConfiguration.packageManagerToolVersion],
     // Subspaces move the temporary and configuration folders, even of a repository with only the default one.
     subspacesFeatureEnabled: rushConfiguration.subspacesFeatureEnabled,
+    // A command can request any of these variants, or select projects by their tags and version policies.
+    variants: [...rushConfiguration.variants].sort(),
     projects: rushConfiguration.projects.map((project) => [
       project.packageName,
       project.projectRelativeFolder,
       project.subspace.subspaceName,
       [...project.decoupledLocalDependencies].sort(),
+      [...project.tags].sort(),
+      project.versionPolicyName,
       // The consistency check that runs before the install exempts these projects.
       project.skipRushCheck,
       project.packageJson
