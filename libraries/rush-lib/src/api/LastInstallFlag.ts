@@ -93,7 +93,7 @@ export interface ILastInstallFlagJson {
    */
   pnpmLockfileHash?: string;
   /**
-   * Fingerprint of the autoinstaller's active default PNPM hook file.
+   * Fingerprint of the workspace's active global pnpmfile or the autoinstaller's default pnpmfile.
    */
   pnpmfileHash?: string;
 }

@@ -110,6 +110,8 @@ export abstract class BaseInstallManager {
   protected readonly rushGlobalFolder: RushGlobalFolder;
   protected readonly installRecycler: AsyncRecycler;
   protected readonly options: IInstallManagerOptions;
+  #pnpmfileHash: string | undefined;
+  #pnpmfileChanged: boolean = false;
   // Mapping of subspaceName -> LastInstallFlag
   protected readonly subspaceInstallFlags: Map<string, LastInstallFlag>;
 
@@ -203,6 +205,7 @@ export abstract class BaseInstallManager {
     // need to perform a clean install.  Otherwise, we can do an incremental install.
     const commonTempInstallFlag: LastInstallFlag = getCommonTempFlag(this.rushConfiguration, subspace, {
       npmrcHash: npmrcHash || '<NO NPMRC>',
+      ...(this.#pnpmfileHash && { pnpmfileHash: this.#pnpmfileHash }),
       // Older Rush versions marked installs current even when PNPM resolved different peer variants.
       ...(isPnpmLockfileDeterministic(this.rushConfiguration) && { pnpmLockfileTrackingVersion: '1' })
     });
@@ -222,10 +225,11 @@ export abstract class BaseInstallManager {
         selectedProjectNames
       });
     }
-    const optionsToIgnore: (keyof ILastInstallFlagJson)[] | undefined = !this.rushConfiguration
-      .experimentsConfiguration.configuration.cleanInstallAfterNpmrcChanges
-      ? ['npmrcHash'] // If the "cleanInstallAfterNpmrcChanges" experiment is disabled, ignore the npmrcHash
-      : undefined;
+    // A different global pnpmfile requires running PNPM, not deleting node_modules.
+    const optionsToIgnore: (keyof ILastInstallFlagJson)[] = ['pnpmfileHash'];
+    if (!this.rushConfiguration.experimentsConfiguration.configuration.cleanInstallAfterNpmrcChanges) {
+      optionsToIgnore.push('npmrcHash');
+    }
     const cleanInstall: boolean = !(await commonTempInstallFlag.checkValidAndReportStoreIssuesAsync({
       rushVerb: allowShrinkwrapUpdates ? 'update' : 'install',
       statePropertiesToIgnore: optionsToIgnore
@@ -248,6 +252,7 @@ export abstract class BaseInstallManager {
     if (
       resolutionOnly ||
       cleanInstall ||
+      this.#pnpmfileChanged ||
       wasNodeModulesModifiedOutsideInstallation ||
       !variantIsUpToDate ||
       !shrinkwrapIsUpToDate ||
@@ -427,6 +432,20 @@ export abstract class BaseInstallManager {
 
     // eslint-disable-next-line no-console
     console.log('');
+  }
+
+  /** Compare with the last successful install, not a shared lockfile or repo-state that other users commit. */
+  protected async trackPnpmfileAsync(hash: string | undefined): Promise<boolean> {
+    if (this.options.checkOnly) {
+      return false;
+    }
+    const previous: Partial<ILastInstallFlagJson> | undefined = await getCommonTempFlag(
+      this.rushConfiguration,
+      this.options.subspace
+    ).tryLoadStateAsync();
+    this.#pnpmfileHash = hash;
+    this.#pnpmfileChanged = !!previous && previous.pnpmfileHash !== hash;
+    return this.#pnpmfileChanged;
   }
 
   protected abstract prepareCommonTempAsync(
@@ -1029,7 +1048,10 @@ ${gitLfsHookHandling}
           // On pnpm@8, disable the "dedupe-peer-dependents" feature when doing a filtered CI install so that filters take effect.
           args.push('--config.dedupe-peer-dependents=false');
         }
-      } else if (experiments.usePnpmPreferFrozenLockfileForRushUpdate) {
+      } else if (
+        experiments.usePnpmPreferFrozenLockfileForRushUpdate &&
+        !(allowShrinkwrapUpdates && this.#pnpmfileChanged)
+      ) {
         // In workspaces, we want to avoid unnecessary lockfile churn
         args.push('--prefer-frozen-lockfile');
       } else if (!allowShrinkwrapUpdates && isPnpmLockfileDeterministic(this.rushConfiguration)) {

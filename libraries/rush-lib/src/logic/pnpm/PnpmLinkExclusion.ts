@@ -10,7 +10,6 @@ import * as semver from 'semver';
 import { FileSystem, Import, PackageName, Path } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
-import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { Utilities } from '../../utilities/Utilities';
@@ -28,7 +27,7 @@ const yaml: typeof import('js-yaml') = Import.lazy('js-yaml', require);
 const settingName: 'excludeLinksFromLockfile' = 'excludeLinksFromLockfile';
 const npmrcName: 'exclude-links-from-lockfile' = 'exclude-links-from-lockfile';
 type Settings = Record<string, unknown>;
-type SettingName = typeof settingName | 'ignorePnpmfile' | 'globalPnpmfile' | 'autoInstallPeers';
+type SettingName = typeof settingName | 'ignorePnpmfile' | 'globalPnpmfile' | 'pnpmfile' | 'autoInstallPeers';
 class UnresolvedVariableError extends Error {}
 
 // Rush checks the dependencies using only the catalogs and overrides that it provides to PNPM.
@@ -51,12 +50,14 @@ interface IIncludedSetting {
  * setting, for example because an updateConfig hook or a config dependency may change it.
  * PNPM itself then verifies the recorded setting during installation.
  * Standalone importer checks have no prepared .npmrc and can fall back to the recorded setting.
+ * @param beforeHooks - Capture the input to configuration hooks, even if their output is unknown.
  */
 export async function getPnpmLinkExclusionAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   npmrcText?: string,
-  terminal?: ITerminal
+  terminal?: ITerminal,
+  beforeHooks: boolean = false
 ): Promise<PnpmLinkExclusion | undefined> {
   const version: string = rushConfiguration.packageManagerToolVersion;
   const major: number = semver.major(version);
@@ -117,7 +118,8 @@ export async function getPnpmLinkExclusionAsync(
   // Read everything first, so that invalid configuration is still reported.
   if (
     (included.unknown && override === undefined) ||
-    (semver.gte(version, '10.8.0') &&
+    (!beforeHooks &&
+      semver.gte(version, '10.8.0') &&
       (included.hooks ||
         hasConfigHooks(rushConfiguration, workspace, npmrc, globalSettings, workingDirectory, env)))
   ) {
@@ -200,6 +202,35 @@ export async function getPnpmInstallSettingsAsync(
     // PNPM 10 merges even a falsy null over the .npmrc value.
     (local !== undefined ? local : npmrc['ignore-pnpmfile']);
 
+  if (!ignorePnpmfile && !legacyNpmrc) {
+    // A custom project pnpmfile replaces the shim that Rush uses for dependency validation.
+    const project: IIncludedSetting = await readIncludedSettingAsync(
+      workspace,
+      workingDirectory,
+      version,
+      env,
+      'pnpmfile'
+    );
+    const fromEnvironment: string | undefined = semver.gte(version, '11.0.6')
+      ? env.PNPM_CONFIG_PNPMFILE
+      : undefined;
+    const selection: unknown =
+      fromEnvironment || project.value || getYamlSetting(workspace, version, env, 'pnpmfile', true);
+    if (selection || project.unknown) {
+      const file: unknown = Array.isArray(selection) && selection.length === 1 ? selection[0] : selection;
+      const shim: string = path.join(getRealFolder(workingDirectory), RushConstants.pnpmfileV6Filename);
+      if (typeof file !== 'string' || !Path.isEqual(resolvePnpmfilePath(file, workingDirectory, env), shim)) {
+        const source: string = fromEnvironment
+          ? 'the PNPM_CONFIG_PNPMFILE environment variable'
+          : 'the "pnpmfile" setting in pnpm-workspace.yaml';
+        throw new Error(
+          `A custom pnpmfile from ${source} would replace Rush's generated shim. ` +
+            `Remove it and use the "${RushConstants.pnpmfileV6Filename}" file in the Rush configuration folder instead.`
+        );
+      }
+    }
+  }
+
   let autoInstallPeers: boolean | undefined;
   if (usesNpmrcAutoInstallPeers(rushConfiguration, subspace)) {
     // Rush reserves "autoInstallPeers", but PNPM 10.7 also expands variables in setting names.
@@ -266,7 +297,8 @@ async function getGlobalPnpmfileAsync(
       throw new Error('Multiple sources own "globalPnpmfile" in pnpm-workspace.yaml.');
     }
     // The environment overrides pnpm-workspace.yaml, which overrides the global config.yaml.
-    value = env.PNPM_CONFIG_GLOBAL_PNPMFILE || included.value || rushPnpmfile;
+    value =
+      (semver.gte(version, '11.0.6') && env.PNPM_CONFIG_GLOBAL_PNPMFILE) || included.value || rushPnpmfile;
     if (!value && prepared && (semver.major(version) === 11 || semver.gte(version, '12.22.0'))) {
       const globalFile: string = path.join(
         getConfigPaths(version, env, workingDirectory).configDir,
@@ -379,7 +411,7 @@ function normalizeWindowsEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
 
 // PNPM resolves local includes from its canonical workspace folder, which may not exist yet. Like PNPM, keep
 // the path if it can't be resolved for another reason, such as EPERM on some network shares.
-function getRealFolder(folder: string): string {
+export function getRealFolder(folder: string): string {
   try {
     return realpathSync.native(folder);
   } catch (error) {
@@ -391,8 +423,28 @@ function getRealFolder(folder: string): string {
   }
 }
 
-function isPnpmfileSetting(key: string): boolean {
+export function isPnpmfileSetting(key: string): boolean {
   return pnpmfileSettings.has(key.replace(/[-_]/g, '').toLowerCase());
+}
+
+/** Only Rush's generated shims are known not to have an updateConfig hook (PNPM 10.8+). */
+export function isUserPnpmfile(value: unknown, cwd: string): boolean {
+  if (Array.isArray(value)) {
+    return value.some((file) => isUserPnpmfile(file, cwd));
+  }
+  if (!value || typeof value !== 'string') {
+    return !!value;
+  }
+  const file: string = path.resolve(cwd, value);
+  return ![RushConstants.pnpmfileV6Filename, RushConstants.pnpmfileGlobalFilename].some((name) =>
+    Path.isEqual(file, path.join(cwd, name))
+  );
+}
+
+export function isPnpmPlugin(name: string): boolean {
+  return (
+    name.startsWith('pnpm-plugin-') || name.startsWith('@pnpm/plugin-') || name.includes('/pnpm-plugin-')
+  );
 }
 
 /**
@@ -407,18 +459,10 @@ function hasConfigHooks(
   cwd: string,
   env: NodeJS.ProcessEnv
 ): boolean {
-  const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
-  const shims: string[] = [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename].map((filename) =>
-    path.join(cwd, filename)
-  );
-  const isUserPnpmfile = (value: unknown): boolean =>
-    Array.isArray(value)
-      ? value.some(isUserPnpmfile)
-      : !!value &&
-        (typeof value !== 'string' || !shims.some((shim) => Path.isEqual(path.resolve(cwd, value), shim)));
   const hasUserPnpmfile = (settings: Settings, expandKeys: boolean = false): boolean =>
     Object.keys(settings).some(
-      (key) => isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key])
+      (key) =>
+        isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key], cwd)
     );
 
   const version: string = rushConfiguration.packageManagerToolVersion;
@@ -429,16 +473,11 @@ function hasConfigHooks(
     hasUserPnpmfile(globalSettings) ||
     hasUserPnpmfile(workspace, semver.satisfies(version, '>=10.7.0 <12')) ||
     Object.keys(env).some(
-      (name) => /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) && isUserPnpmfile(env[name])
+      (name) => /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) && isUserPnpmfile(env[name], cwd)
     ) ||
     (semver.gte(version, '10.13.0') &&
       isMapping(configDependencies) &&
-      Object.keys(configDependencies).some(
-        (name) =>
-          name.startsWith('pnpm-plugin-') ||
-          name.startsWith('@pnpm/plugin-') ||
-          name.includes('/pnpm-plugin-')
-      ))
+      Object.keys(configDependencies).some(isPnpmPlugin))
   );
 }
 
@@ -568,7 +607,7 @@ function getYamlSetting(
   if (typeof value === 'string' && semver.satisfies(version, '>=10.7.0 <12 || >=12.7.0')) {
     value = expandSetting(value, env, rust);
   }
-  if (!rust || name === 'globalPnpmfile') {
+  if (!rust || name === 'globalPnpmfile' || name === 'pnpmfile') {
     return value;
   }
   if (value == null || typeof value === 'boolean') {
@@ -628,8 +667,10 @@ async function readIncludedSettingAsync(
       }
       if (owns && (!all || Object.hasOwn(settings, name))) {
         claim();
-        const value: unknown = settings[name];
-        if (name === 'globalPnpmfile' && typeof value === 'string' && value) {
+        const setting: unknown = settings[name];
+        const value: unknown =
+          name === 'pnpmfile' && Array.isArray(setting) && setting.length === 1 ? setting[0] : setting;
+        if ((name === 'globalPnpmfile' || name === 'pnpmfile') && typeof value === 'string' && value) {
           // PNPM treats "$" and "~" literally here and doesn't rebase those paths from the included file.
           const base: string = /^([\\/~$]|[a-z]:)/i.test(value) ? workspaceFolder : path.dirname(filename);
           result.value = path.resolve(base, value);

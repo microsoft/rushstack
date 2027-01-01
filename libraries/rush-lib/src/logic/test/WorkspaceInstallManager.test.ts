@@ -757,6 +757,46 @@ importers:
       return config;
     }
 
+    it('reruns PNPM when only the active global pnpmfile path or contents change', async () => {
+      const config = await prepareRepoWithoutCatalogsAsync('11.29.1');
+      jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+        usePnpmPreferFrozenLockfileForRushUpdate: true
+      });
+      const subspace = config.defaultSubspace;
+      await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), getShrinkwrapText('18.3.1'));
+      const hook = `${tempFolderPath}/global.cjs`;
+      const other = `${tempFolderPath}/other.cjs`;
+      const source = (version: string): string =>
+        `exports.hooks = {readPackage(p) { if (p.name === 'transitive') p.dependencies.x = '${version}'; return p; }};`;
+      await FileSystem.writeFileAsync(hook, source('1.0.1'));
+      await FileSystem.writeFileAsync(other, source('1.0.2'));
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      jest.spyOn(Utilities, 'isFileTimestampCurrentAsync').mockResolvedValue(true);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      const updateAsync = async (expectedCalls: number): Promise<void> => {
+        await createInstallManager(config).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(expectedCalls);
+      };
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      await updateAsync(1);
+      expect(install.mock.calls[0][0].args).toContain('--prefer-frozen-lockfile');
+      await updateAsync(1);
+      await FileSystem.writeFileAsync(hook, source('1.0.2'));
+      await updateAsync(2);
+      expect(install.mock.calls[1][0].args).toContain('--no-prefer-frozen-lockfile');
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = other;
+      await updateAsync(3);
+      process.env.PNPM_CONFIG_IGNORE_PNPMFILE = 'true';
+      await updateAsync(4);
+      await FileSystem.writeFileAsync(other, source('1.0.3'));
+      await updateAsync(4);
+      delete process.env.PNPM_CONFIG_IGNORE_PNPMFILE;
+      await updateAsync(5);
+      delete process.env.PNPM_CONFIG_GLOBAL_PNPMFILE;
+      await updateAsync(6);
+      await updateAsync(6);
+    });
+
     it.each([{ checkOnly: false }, { checkOnly: true }])(
       'makes every subspace install again before a single-subspace install resets the variant (checkOnly: $checkOnly)',
       async ({ checkOnly }) => {
