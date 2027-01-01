@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { FileConstants, FileSystem, JsonFile, PackageName, Path } from '@rushstack/node-core-library';
@@ -120,7 +121,7 @@ export function getPnpmWorkspaceArgument(
   return { arg, option, flags, emptyDir };
 }
 
-function getLocalPackDirectory(spec: string, cwd: string): string | undefined {
+function getLocalPackDirectory(spec: string, cwd: string, major: number): string | undefined {
   const protocol: boolean = spec.startsWith('file:') || spec.startsWith('link:');
   let local: string = protocol ? spec.slice(5) : spec;
   // PNPM treats these as paths, not URLs: percent escapes stay literal. On Windows a slash before
@@ -135,16 +136,18 @@ function getLocalPackDirectory(spec: string, cwd: string): string | undefined {
   if (!protocol && !path.isAbsolute(local) && !local.startsWith('.') && !(win32 && /^[a-z]:/i.test(local))) {
     return undefined;
   }
-  return resolvePnpmPath(local, cwd, true);
+  return resolvePnpmPath(local, cwd, true, major);
 }
 
 /**
  * On Windows, "X:rest" starts from the current folder if it is on drive X, even with --dir, and
  * otherwise from the root: PNPM doesn't receive the current folders of other drives. A physical
  * path follows junctions and symlinks before "..", like PNPM 12's operands and --dir on POSIX.
+ * JS PNPM keeps periods and spaces that end a name, like Node, but PNPM 12 drops them on Windows.
  */
-function resolvePnpmPath(local: string, base: string, physical: boolean): string {
-  if (process.platform === 'win32') {
+function resolvePnpmPath(local: string, base: string, physical: boolean, major: number): string {
+  const win32: boolean = process.platform === 'win32';
+  if (win32) {
     local = local.replace(/\\/g, '/');
     const drive: string | undefined = /^[a-z]:(?!\/)/i.exec(local)?.[0];
     if (drive) {
@@ -153,20 +156,25 @@ function resolvePnpmPath(local: string, base: string, physical: boolean): string
       local = local.slice(2);
     }
   }
-  if (!physical) return getPackDirectory(path.resolve(base, local));
+  const windowsNames: boolean = win32 && major >= 12;
+  if (!physical) return getPackDirectory(path.resolve(base, local), windowsNames);
   const { root } = path.parse(local);
   let folder: string = path.resolve(base, root);
   for (const part of local.slice(root.length).split('/')) {
-    folder = part === '..' ? path.dirname(getPackDirectory(folder)) : path.join(folder, part);
+    // PNPM 12 drops all periods and spaces that end each name of a local path, even in a "\\?\" path.
+    folder =
+      part === '..'
+        ? path.dirname(getPackDirectory(folder))
+        : path.join(folder, windowsNames ? part.replace(/[. ]+$/, '') : part);
   }
   return getPackDirectory(folder);
 }
 
-function getPackDirectory(folder: string): string {
+function getPackDirectory(folder: string, windowsNames: boolean = false): string {
   // Unlike Node, Windows drops one period that ends a folder name, and all periods and spaces that
   // end the path, e.g. "temp." and "temp\...", except in a "\\?\" path.
   const normalized: string =
-    process.platform === 'win32' && !folder.startsWith('\\\\?\\')
+    windowsNames && !folder.startsWith('\\\\?\\')
       ? folder.replace(/([^\\/.])\.(?=[\\/])/g, '$1').replace(/[. ]+$/, '')
       : folder;
   try {
@@ -179,35 +187,92 @@ function getPackDirectory(folder: string): string {
   }
 }
 
+// Like process.env, which ignores case on Windows.
+function getEnvironmentVariable(environment: NodeJS.ProcessEnv, name: string): string | undefined {
+  if (process.platform !== 'win32') return environment[name];
+  const upperName: string = name.toUpperCase();
+  const key: string | undefined = Object.keys(environment).find((k) => k.toUpperCase() === upperName);
+  return key === undefined ? undefined : environment[key];
+}
+
+/**
+ * Like PNPM's envReplace, which reads "${NAME}", "${NAME-default}" and "${NAME:-default}", where the latter
+ * also replaces an empty value. An odd number of backslashes escapes it. PNPM fails for an undefined variable.
+ */
+function replaceEnvironmentVariables(value: string, getValue: (name: string) => string | undefined): string {
+  return value.replace(/(?<!\\)(\\*)\$\{([^${}]+)\}/g, (expression: string, escape: string, name: string) => {
+    if (escape.length % 2) return expression.slice((escape.length + 1) / 2);
+    const match: RegExpExecArray | null = /([^:-]+)(:?)-(.+)/.exec(name);
+    let replacement: string | undefined = getValue(match ? match[1] : name);
+    if (match && (replacement === undefined || (!replacement && match[2]))) replacement = match[3];
+    return replacement === undefined ? expression : escape.slice(escape.length / 2) + replacement;
+  });
+}
+
+/**
+ * JS PNPM trims values and resolves "~/" in --prefix from the home folder. PNPM 9 and 10 read
+ * --config.prefix like a setting from .npmrc, which can also be a JSON string or use environment variables.
+ */
+function getJsPnpmDirectory(name: DirectorySetting, value: string, environment: NodeJS.ProcessEnv): string {
+  value = value.trim();
+  if (name === 'dir') return value;
+  const win32: boolean = process.platform === 'win32';
+  // os.homedir() reads USERPROFILE on Windows, and PNPM 9 and 10 also assign it to HOME.
+  const home: string = getEnvironmentVariable(environment, win32 ? 'USERPROFILE' : 'HOME') || os.homedir();
+  if (name === 'config.prefix') {
+    if (/^".*"$/.test(value)) {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        return value; // PNPM fails.
+      }
+    }
+    value = replaceEnvironmentVariables(value, (variable: string) =>
+      (win32 ? variable.toUpperCase() : variable) === 'HOME'
+        ? home
+        : getEnvironmentVariable(environment, variable)
+    );
+  }
+  if (!(win32 ? /^~[\\/]/ : /^~\//).test(value)) return value;
+  const rest: string = value.slice(2);
+  // Like Node, resolve a drive-relative path on another drive from that drive instead.
+  const drive: string | undefined = win32 ? /^[a-z]:(?![\\/])/i.exec(rest)?.[0] : undefined;
+  return drive && drive.toLowerCase() !== home.slice(0, 2).toLowerCase() ? rest : path.resolve(home, rest);
+}
+
 /**
  * --dir wins over --prefix in PNPM 12 and recent JS versions, but not in older ones, e.g. PNPM 10.27,
  * so check both for JS PNPM. On POSIX, PNPM follows symlinks before ".." in --dir and in PNPM 12's --prefix.
  */
 function getPackWorkingDirectories(
   directories: Partial<Record<DirectorySetting, string>>,
-  major: number
+  major: number,
+  environment: NodeJS.ProcessEnv
 ): string[] {
-  const { dir, prefix } = directories;
+  const [dir, prefix, configPrefix] = (['dir', 'prefix', 'config.prefix'] as const).map((name) => {
+    const value: string | undefined = directories[name];
+    return value === undefined || major >= 12 ? value : getJsPnpmDirectory(name, value, environment);
+  });
   const posix: boolean = process.platform !== 'win32';
   const folders: string[] = [];
-  if (dir !== undefined) folders.push(resolvePnpmPath(dir, process.cwd(), posix));
+  if (dir !== undefined) folders.push(resolvePnpmPath(dir, process.cwd(), posix, major));
   if (prefix !== undefined && (dir === undefined || major < 12)) {
-    folders.push(resolvePnpmPath(prefix, process.cwd(), posix && major >= 12));
+    folders.push(resolvePnpmPath(prefix, process.cwd(), posix && major >= 12, major));
   }
-  return folders.length
-    ? folders
-    : [resolvePnpmPath(directories['config.prefix'] ?? '.', process.cwd(), false)];
+  return folders.length ? folders : [resolvePnpmPath(configPrefix ?? '.', process.cwd(), false, major)];
 }
 
 /**
  * Recursive pack includes the generated workspace root even with --no-include-workspace-root.
- * It contains Rush's private inputs and locks that Windows won't let PNPM open.
+ * It contains Rush's private inputs and locks that Windows won't let PNPM open. The environment
+ * is PNPM's, which JS PNPM can use to read a directory option.
  */
 export function excludeRushWorkspaceFromPack(
   args: string[],
   commandIndex: number,
   folder: string,
-  major: number
+  major: number,
+  environment: NodeJS.ProcessEnv = process.env
 ): void {
   let recursiveCommand: boolean = false;
   let recursiveFlag: boolean = false;
@@ -279,9 +344,9 @@ export function excludeRushWorkspaceFromPack(
   if (
     workspaceRoot ||
     (!recursive &&
-      getPackWorkingDirectories(directories, major).some((cwd) =>
+      getPackWorkingDirectories(directories, major, environment).some((cwd) =>
         targets.some((spec) => {
-          const local: string | undefined = getLocalPackDirectory(spec, cwd);
+          const local: string | undefined = getLocalPackDirectory(spec, cwd, major);
           return local !== undefined && Path.isEqual(local, root);
         })
       ))

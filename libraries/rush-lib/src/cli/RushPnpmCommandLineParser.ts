@@ -220,7 +220,7 @@ function _getCommandIndex(args: readonly string[], pnpmVersion: string): number 
         .find((a) => a === 'pack' || _isSyncedCommand(a));
       if (ambiguous) {
         throw new Error(
-          `Cannot determine how to ${ambiguous === 'pack' ? 'check' : 'synchronize'} "${ambiguous}"; put the command first: rush-pnpm ${ambiguous} ...`
+          `Cannot determine how to ${ambiguous === 'pack' ? 'check' : 'synchronize'} "${ambiguous}"; put each command before its options, e.g. "rush-pnpm ${ambiguous} ..." or, to run a script, "rush-pnpm m run --parallel ${ambiguous}"`
         );
       }
       return 0;
@@ -1299,7 +1299,7 @@ export class RushPnpmCommandLineParser {
     clearPhasedCommandEnvironment(environment);
     const workingDirectory: string = process.cwd();
     if (this.#commandName === 'pack') {
-      excludeRushWorkspaceFromPack(this.#pnpmArgs, this.#commandIndex, workspaceFolder, major);
+      excludeRushWorkspaceFromPack(this.#pnpmArgs, this.#commandIndex, workspaceFolder, major, environment);
     }
     if (this.#commandName === 'approve-builds') {
       if (this.#approveBuildsBaseline) {

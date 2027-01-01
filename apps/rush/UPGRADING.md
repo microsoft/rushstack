@@ -237,12 +237,14 @@ are reused between runs and from the operations of a daemon's execution lease, e
 is safe to run alongside other Rush commands. When run from the command line, such a command doesn't hold
 the lock, so `rush-pnpm pack` in its operations waits for the packs of its other operations instead.
 These rules also apply when PNPM resolves a prefix such as `pm`, `with current` or `recursive` to `pack`.
-If Rush cannot identify `pack` behind a prefix and other options, it stops; put the command first.
+If Rush cannot identify `pack` behind a prefix and other options, it stops; put each command before its
+options, for example `rush-pnpm m run --parallel pack` to run a `pack` script in each project.
 For recursive and filtered packs, Rush excludes the generated workspace package (`rush-common` by
 default) so PNPM archives the selected projects without including private temp files or active locks.
 Run `rush-pnpm pack` from a project, not with `--workspace-root` or from the generated workspace itself.
 Rush also checks directory arguments (`--dir`, `-C`, `--prefix` and local package paths on PNPM 12),
-including symbolic links and junctions to the generated workspace.
+including symbolic links and junctions to the generated workspace. It reads their values as PNPM does,
+for example `~/` in `--prefix`, and environment variables in `--config.prefix` on PNPM 9 and 10.
 Automatic installs wait until the last parallel pack and its lifecycle scripts finish. A pack that
 starts during an automatic install stops instead of reading packages that can change underneath it.
 Rush keeps the lock through any follow-up update and reports a failure
@@ -262,9 +264,10 @@ junction or symbolic link.
 selected subspace's configuration folder. If a subspace only inherits the common configuration,
 Rush now stops before running PNPM rather than applying changes it cannot save for that subspace.
 This also applies to commands such as `pm approve-builds`. If Rush cannot identify the command
-behind a prefix, put the command first, for example `rush-pnpm update --latest` instead of putting
-options between `pm` and `update`. Rush also stops these commands behind a `with <version>` prefix that
-selects another PNPM version, which can save changes where Rush does not read them; use `with current`.
+behind a prefix, put the command before its options, for example `rush-pnpm update --latest`
+instead of putting options between `pm` and `update`. Rush also stops these commands behind a
+`with <version>` prefix that selects another PNPM version, which can save changes where Rush does
+not read them; use `with current`.
 The `upgrade` alias syncs catalog changes back to `pnpm-config.json`
 just like `update` and `up`. Rush applies only the entries PNPM changed on top of the current
 `pnpm-config.json`, preserving unrelated edits, including edits saved while PNPM was running.
