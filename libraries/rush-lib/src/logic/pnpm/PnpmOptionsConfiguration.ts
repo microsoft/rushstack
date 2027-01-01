@@ -1374,7 +1374,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * other settings, and the file that it extends stay as they are. The first local decision in an inherited
    * map uses an explicit merge so that later parent changes still apply. An existing replacement map keeps
    * replacing the parent. The packages of an inherited legacy list cannot be removed, so this fails if the
-   * change would have to remove one.
+   * change would have to remove one. An inherited empty `globalNeverBuiltDependencies` list is kept.
    */
   public async updateGlobalAllowBuildsAsync(allowBuilds: Record<string, boolean> | undefined): Promise<void> {
     await this.#saveBuildSettingsAsync(this.#getAllowBuildsUpdate(allowBuilds));
@@ -1813,8 +1813,21 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       : {
           globalAllowBuilds: allowBuilds,
           globalOnlyBuiltDependencies: undefined,
-          globalNeverBuiltDependencies: undefined
+          globalNeverBuiltDependencies: this.#inheritsEmptyNeverBuiltDependencies() ? [] : undefined
         };
+  }
+
+  // A file cannot remove the empty denylist that older rush init templates left in a file that it extends.
+  // It denies nothing, and the constructor accepts it together with "globalAllowBuilds".
+  #inheritsEmptyNeverBuiltDependencies(): boolean {
+    if (!this.jsonFilename) {
+      return false;
+    }
+    const fileJson: JsonObject = JsonFile.load(this.jsonFilename);
+    return (
+      fileJson.globalNeverBuiltDependencies !== null &&
+      loadInheritedBuildSettings(this.jsonFilename, fileJson).globalNeverBuiltDependencies?.length === 0
+    );
   }
 
   // Applies a saved update, so that the "rush update" that follows "rush-pnpm approve-builds" in

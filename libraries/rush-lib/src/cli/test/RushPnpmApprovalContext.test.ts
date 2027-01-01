@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -11,42 +10,16 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import * as dotenv from '../../logic/dotenv';
 import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
-import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
 import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
 import { hooks, reset } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { SubspacePnpmfileConfiguration } from '../../logic/pnpm/SubspacePnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
-
-class PrepareOnlyInstallManager extends WorkspaceInstallManager {
-  public override async doInstallAsync(): Promise<void> {
-    const { subspace } = this.options;
-    await this.prepareCommonTempAsync(subspace, undefined);
-    await subspace.getRepoState().refreshStateAsync(this.rushConfiguration, subspace);
-  }
-}
-
-// Like BaseRushAction, exit without releasing the lock so the next owner sees a native command.
-function tryNativeCommand(commonTempFolder: string): boolean {
-  const script =
-    `const { LockFile } = require(${JSON.stringify(require.resolve('@rushstack/node-core-library'))});` +
-    `const lock = LockFile.tryAcquire(${JSON.stringify(commonTempFolder)}, 'rush');` +
-    `process.stdout.write(lock ? 'acquired' : 'busy');`;
-  const result = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' });
-  expect(['acquired', 'busy']).toContain(result);
-  return result === 'acquired';
-}
-
-function expectLockReleased(commonTempFolder: string, dirty: boolean): void {
-  // Unix identifies a native command by its PID file once the process exits. Check it before
-  // reacquiring in this same process, which would overwrite that file.
-  for (const filename of LockFile.getLockFilePaths(commonTempFolder, 'rush')) {
-    expect(FileSystem.exists(filename)).toBe(dirty);
-  }
-  const next = LockFile.tryAcquire(commonTempFolder, 'rush');
-  expect(next).toBeDefined();
-  next?.release();
-}
+import {
+  expectLockReleased,
+  PrepareOnlyInstallManager,
+  tryNativeCommand
+} from './RushPnpmApprovalContextTestUtilities';
 
 describe('rush-pnpm approve-builds repository inputs', () => {
   const fixture = path.resolve(__dirname, '../../logic/pnpm/test/repoWithInjectedSubspaceCatalogs');
@@ -837,7 +810,11 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       'm -v rebuild',
       'multi approve-builds --help',
       'recursive --filter app update -h',
-      'dedupe --check'
+      'dedupe --check',
+      'pack --help',
+      'publish --help',
+      'pack',
+      'm --filter app publish --dry-run'
     ])('leaves the query "%s" unchanged even with a conflicting environment', async (command) => {
       const { initializeAsync, owner, runPnpm, update } = setup();
       JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: { probe: false } }, owner);

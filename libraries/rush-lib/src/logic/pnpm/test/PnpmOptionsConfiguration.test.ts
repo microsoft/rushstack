@@ -871,6 +871,44 @@ describe(PnpmOptionsConfiguration.name, () => {
         expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({ extends: '../base.json' });
       });
 
+      it.each([
+        {
+          source: 'an existing map',
+          childConfig: { globalAllowBuilds: { 'unrelated-script': false } },
+          allowBuilds: { 'unrelated-script': false, probe: true },
+          merge: {}
+        },
+        {
+          source: 'migrated legacy approvals',
+          childConfig: { globalOnlyBuiltDependencies: ['unrelated-script'] },
+          allowBuilds: { 'unrelated-script': true, probe: true },
+          merge: { '$globalAllowBuilds.inheritanceType': 'merge' }
+        }
+      ])(
+        'keeps an inherited empty denylist when it saves $source',
+        async ({ childConfig, allowBuilds, merge }) => {
+          const pnpmConfiguration = await loadChildAsync({ globalNeverBuiltDependencies: [] }, childConfig);
+          const parentContent: string = await FileSystem.readFileAsync(PARENT_CONFIG_PATH);
+
+          await pnpmConfiguration.updateGlobalAllowBuildsAsync(allowBuilds);
+
+          expect(await JsonFile.loadAsync(CHILD_CONFIG_PATH)).toEqual({
+            extends: '../base.json',
+            ...merge,
+            globalAllowBuilds: allowBuilds
+          });
+          expect(await FileSystem.readFileAsync(PARENT_CONFIG_PATH)).toEqual(parentContent);
+          const reloaded = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+            CHILD_CONFIG_PATH,
+            fakeCommonTempFolder
+          );
+          for (const config of [pnpmConfiguration, reloaded]) {
+            expect(TestUtilities.stripAnnotations(config.globalAllowBuilds)).toEqual(allowBuilds);
+            expect(TestUtilities.stripAnnotations(config.globalNeverBuiltDependencies)).toEqual([]);
+          }
+        }
+      );
+
       it('keeps the inherited pnpmWorkspaceSettings when ignored packages are added', async () => {
         const pnpmConfiguration: PnpmOptionsConfiguration = await loadChildAsync(
           {

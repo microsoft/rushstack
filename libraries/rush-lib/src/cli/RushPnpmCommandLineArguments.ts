@@ -89,7 +89,11 @@ const QUERY_COMMANDS: ReadonlySet<string> = new Set([
   'list',
   'ls',
   'outdated',
+  // Like the queries, these never install dependencies or run their builds, only the project's own
+  // lifecycle scripts. They print PNPM's help instead of running a project script of the same name.
+  'pack',
   'peers',
+  'publish',
   'root',
   'store',
   'why',
