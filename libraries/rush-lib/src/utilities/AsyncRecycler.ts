@@ -74,16 +74,28 @@ export class AsyncRecycler {
   /**
    * This deletes all items under the specified folder, except for the items in the membersToExclude.
    * To be conservative, a case-insensitive comparison is used for membersToExclude.
-   * The membersToExclude must be file/folder names that would match readdir() results.
+   * The membersToExclude must be file/folder names that would match readdir() results, or patterns
+   * (without the global flag) that are tested against the name of each item.
    */
-  public moveAllItemsInFolder(folderPath: string, membersToExclude?: ReadonlyArray<string>): void {
+  public moveAllItemsInFolder(folderPath: string, membersToExclude?: ReadonlyArray<string | RegExp>): void {
     const resolvedFolderPath: string = path.resolve(folderPath);
 
-    const excludeSet: Set<string> = new Set<string>((membersToExclude || []).map((x) => x.toUpperCase()));
+    const excludeSet: Set<string> = new Set<string>();
+    const excludePatterns: RegExp[] = [];
+    for (const member of membersToExclude || []) {
+      if (typeof member === 'string') {
+        excludeSet.add(member.toUpperCase());
+      } else {
+        excludePatterns.push(member);
+      }
+    }
 
     for (const dirent of FileSystem.readFolderItems(resolvedFolderPath)) {
       const normalizedMemberName: string = dirent.name.toUpperCase();
-      if (!excludeSet.has(normalizedMemberName)) {
+      if (
+        !excludeSet.has(normalizedMemberName) &&
+        !excludePatterns.some((pattern) => pattern.test(dirent.name))
+      ) {
         const absolutePath: string = path.resolve(folderPath, dirent.name);
         if (dirent.isDirectory()) {
           this.#renameOrRecurseInFolder(absolutePath);

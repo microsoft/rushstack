@@ -9,6 +9,7 @@ import { link, open, rename } from 'node:fs/promises';
 import * as semver from 'semver';
 
 import {
+  Async,
   FileConstants,
   FileSystem,
   type FolderItem,
@@ -63,16 +64,12 @@ export function getPatchEditsLinkChain(nodeModulesFolder: string): string[] {
   }
   const links: string[] = [];
   const pending: string[] = [];
-  // Name by name, so that a ".." after a link is relative to its target.
+  // Name by name, so that a ".." after a link is relative to its target. A backslash is part of a name on POSIX.
+  const separator: RegExp = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
   const follow = (directory: string, linkPath: string): string => {
     const target: string = readlinkSync(linkPath);
     const { root } = path.parse(target);
-    pending.unshift(
-      ...target
-        .slice(root.length)
-        .split(/[\\/]+/)
-        .filter(Boolean)
-    );
+    pending.unshift(...target.slice(root.length).split(separator).filter(Boolean));
     return root || directory;
   };
   let resolved: string = follow(realpathSync.native(nodeModulesFolder), edits);
@@ -153,6 +150,9 @@ const PACK_LOCK_FILE: RegExp = /^(rush-pnpm-pack-[a-f0-9]{32})(?:#\d+)?\.lock$/;
 
 // Serializes a pack's registration with an install's check for running packs.
 export const PACK_ENTRY_LOCK_NAME: string = 'rush-pnpm-pack-entry';
+
+// How often an install that waits for another one tries again to take the lock, as `LockFile.acquireAsync` does.
+const LOCK_RETRY_INTERVAL_MS: number = 100;
 
 // The tokens of the `rush-pnpm` locks that this process holds, by folder identity.
 const _rushPnpmLockTokens: Map<string, string> = new Map();
@@ -316,13 +316,19 @@ export function setRushPnpmLockOwner(
  * lifecycle scripts and hooks of an install, until the returned function is called.
  */
 function _markRushPnpmLockOwner(folder: string): () => void {
-  const previous: string | undefined = process.env[RUSH_PNPM_LOCK_OWNER];
   setRushPnpmLockOwner(process.env, folder);
+  const [markedPid, markedFolder, markedToken]: [number, string, string] = _readRushPnpmLockOwners(
+    process.env
+  ).at(-1)!;
   return () => {
-    if (previous === undefined) {
-      delete process.env[RUSH_PNPM_LOCK_OWNER];
+    // Remove only this hold's entry. Holds for other repositories can overlap in this process and end in any order.
+    const owners: [number, string, string][] = _readRushPnpmLockOwners(process.env).filter(
+      ([pid, owned, token]) => pid !== markedPid || owned !== markedFolder || token !== markedToken
+    );
+    if (owners.length) {
+      process.env[RUSH_PNPM_LOCK_OWNER] = JSON.stringify(owners);
     } else {
-      process.env[RUSH_PNPM_LOCK_OWNER] = previous;
+      delete process.env[RUSH_PNPM_LOCK_OWNER];
     }
   };
 }
@@ -452,8 +458,14 @@ export async function withRushPnpmLockAsync(
       waitTerminal.writeLine('Waiting for another Rush command to finish installing dependencies...');
       announced = true;
     }
-    // Let sibling packs register while we wait. Check again under the registration lock before starting.
-    (await LockFile.acquireAsync(folder, acquired.pack ?? RUSH_PNPM_LOCK_NAME)).release();
+    // Let sibling packs register while we wait. Holding the install lock, even briefly and without the
+    // registration lock, would make a pack that registers at that moment fail. Check again under the
+    // registration lock before starting.
+    if (acquired.pack) {
+      (await LockFile.acquireAsync(folder, acquired.pack)).release();
+    } else {
+      await Async.sleepAsync(LOCK_RETRY_INTERVAL_MS);
+    }
     acquired = await _tryAcquireInstallLockAsync(folder);
   }
   const { lock } = acquired;
@@ -1325,7 +1337,10 @@ export function checkPatchOverrides(
   );
   const overridden: string[] = Object.keys({ ...previous, ...next }).filter(
     (key) =>
-      previous?.[key] !== next?.[key] && overrides?.[key] !== undefined && overrides[key] !== next?.[key]
+      previous?.[key] !== next?.[key] &&
+      overrides !== undefined &&
+      Object.hasOwn(overrides, key) &&
+      overrides[key] !== next?.[key]
   );
   if (overridden.length) {
     throw new Error(

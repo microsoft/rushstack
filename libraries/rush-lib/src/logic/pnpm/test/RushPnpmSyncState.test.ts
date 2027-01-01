@@ -13,6 +13,7 @@ import type { PnpmCatalogs } from '../EffectivePnpmOptions';
 import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import {
   applyWorkspaceCatalogChanges,
+  checkPatchOverrides,
   checkPnpm10PatchRemovalAsync,
   deletePatchFilesAsync,
   discardUnpublishedPatchFilesAsync,
@@ -847,6 +848,52 @@ describe(withRushPnpmLockAsync.name, () => {
     }
   });
 
+  it('waits for the install lock without holding it outside the pack registration lock', async () => {
+    const held: LockFile = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
+    const names: string[] = [];
+    const acquireAsync: typeof LockFile.acquireAsync = LockFile.acquireAsync.bind(LockFile);
+    jest.spyOn(LockFile, 'acquireAsync').mockImplementation((resourceFolder, name, maxWaitMs) => {
+      names.push(name);
+      return acquireAsync(resourceFolder, name, maxWaitMs);
+    });
+    const action: jest.Mock = jest.fn(async () => {});
+    const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    try {
+      const waiting: Promise<void> = withRushPnpmLockAsync(folder, action, new Terminal(provider));
+      await waitForAsync(() => provider.getOutput().includes('Waiting for another Rush command'));
+      held.release();
+      await waiting;
+    } finally {
+      jest.restoreAllMocks();
+      if (!held.isReleased) held.release();
+    }
+    expect(action).toHaveBeenCalledTimes(1);
+    // A pack that registers while this holds the install lock, even briefly, fails instead of waiting.
+    expect(names).not.toContain(RUSH_PNPM_LOCK_NAME);
+  });
+
+  it('removes only its own marker when the holds for different repositories end in another order', async () => {
+    const other: string = `${TEMP_FOLDER}/other/common/temp`;
+    const getOwners = (): [number, string, string][] => JSON.parse(process.env._RUSH_PNPM_LOCK_OWNER ?? '[]');
+    const endings: (() => void)[] = [];
+    const hold = (lockFolder: string): Promise<void> =>
+      withRushPnpmLockAsync(lockFolder, () => new Promise<void>((resolve) => endings.push(resolve)));
+
+    const first: Promise<void> = hold(folder);
+    await waitForAsync(() => getOwners().length === 1);
+    const second: Promise<void> = hold(other);
+    await waitForAsync(() => getOwners().length === 2);
+    const [, marker] = getOwners();
+
+    endings[0]();
+    await first;
+    // The command that is still running keeps its marker, and the ended one leaves nothing behind.
+    expect(getOwners()).toEqual([marker]);
+    endings[1]();
+    await second;
+    expect(process.env._RUSH_PNPM_LOCK_OWNER).toBeUndefined();
+  });
+
   it('holds the pack registration lock while it checks for running packs, so a pack waits instead of failing', async () => {
     const packName: string = `rush-pnpm-pack-${'a'.repeat(32)}`;
     const entryName: string = 'rush-pnpm-pack-entry';
@@ -1093,5 +1140,36 @@ describe(applyWorkspaceCatalogChanges.name, () => {
     );
     expect(JSON.parse(JSON.stringify(result))).toEqual({ ...existing, ...after, ...additions });
     expect(Object.hasOwn(Object, 'ms')).toBe(false);
+  });
+});
+
+describe(checkPatchOverrides.name, () => {
+  const options: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonObject(
+    { unsupportedPackageJsonSettings: { pnpm: { patchedDependencies: { 'a@1.0.0': 'patches/a.patch' } } } },
+    TEMP_FOLDER
+  );
+
+  it('refuses a change to a patch that the unsupported settings of PNPM 10 replace', () => {
+    expect(() =>
+      checkPatchOverrides(options, 10, TEMP_FOLDER, undefined, { 'a@1.0.0': 'patches/new.patch' })
+    ).toThrow('the patches of "a@1.0.0"');
+    expect(() =>
+      checkPatchOverrides(options, 10, TEMP_FOLDER, { 'a@1.0.0': 'patches/a.patch' }, undefined)
+    ).toThrow('the patches of "a@1.0.0"');
+    expect(() =>
+      checkPatchOverrides(options, 10, TEMP_FOLDER, undefined, { 'a@1.0.0': 'patches/a.patch' })
+    ).not.toThrow();
+    expect(() =>
+      checkPatchOverrides(options, 11, TEMP_FOLDER, undefined, { 'a@1.0.0': 'patches/new.patch' })
+    ).not.toThrow();
+  });
+
+  it('does not take a patch whose name is an inherited property for a replaced one', () => {
+    const next: Record<string, string> = JSON.parse('{ "constructor": "patches/constructor.patch" }');
+
+    expect(() => checkPatchOverrides(options, 10, TEMP_FOLDER, undefined, next)).not.toThrow();
+    expect(() =>
+      checkPatchOverrides(options, 9, TEMP_FOLDER, { constructor: 'patches/old.patch' }, next)
+    ).not.toThrow();
   });
 });

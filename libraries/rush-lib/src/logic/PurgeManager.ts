@@ -39,22 +39,12 @@ function _isFolder(folder: string): boolean {
   }
 }
 
-// Linux and macOS give each process its own file, as in LockFile.getLockFilePath().
-const PACK_ENTRY_LOCK_FILE: RegExp = new RegExp(`^${PACK_ENTRY_LOCK_NAME}#\\d+\\.lock$`);
-
-/**
- * An automatic install that waits for "rush-pnpm" to finish, or a pack that registers itself, holds the entry
- * lock meanwhile, also while purge owns "rush-pnpm". Its files can be another process's, which purge must not delete.
- */
-function _getPackEntryLockFileNames(folder: string): string[] {
-  const names: string[] = LockFile.getLockFilePaths(folder, PACK_ENTRY_LOCK_NAME).map((filePath) =>
-    path.basename(filePath)
-  );
-  if (FileSystem.exists(folder)) {
-    names.push(...FileSystem.readFolderItemNames(folder).filter((name) => PACK_ENTRY_LOCK_FILE.test(name)));
-  }
-  return names;
-}
+// The locks that install commands use to coordinate in the common temp folder. Linux and macOS give each
+// process its own file, as in LockFile.getLockFilePath(), and a process creates it before it finds out whether
+// it must wait. If purge deleted it, a process that then acquires the lock after purge releases it would
+// be invisible to the processes that try next.
+const INSTALL_LOCK_NAMES: ReadonlyArray<string> = ['rush', RUSH_PNPM_LOCK_NAME, PACK_ENTRY_LOCK_NAME];
+const INSTALL_LOCK_FILE: RegExp = new RegExp(`^(?:${INSTALL_LOCK_NAMES.join('|')})#\\d+\\.lock$`, 'i');
 
 /**
  * This class implements the logic for "rush purge"
@@ -104,17 +94,21 @@ export class PurgeManager {
     console.log('Purging ' + this.#rushConfiguration.commonTempFolder);
 
     const { commonTempFolder } = this.#rushConfiguration;
-    const excluded: string[] = [
+    const excluded: (string | RegExp)[] = [
       ...this.#getMembersToExclude(commonTempFolder, true),
       RUSH_PNPM_LOCK_OWNER_FILENAME,
-      ...['rush', RUSH_PNPM_LOCK_NAME].flatMap((name) =>
+      // This process's files, including the companions of Windows locks. The files of other processes are
+      // matched as purge reaches them, because a process can start waiting for a lock at any time.
+      ...INSTALL_LOCK_NAMES.flatMap((name) =>
         LockFile.getLockFilePaths(commonTempFolder, name).map((filePath) => path.basename(filePath))
       ),
-      ..._getPackEntryLockFileNames(commonTempFolder)
+      INSTALL_LOCK_FILE
     ];
-    const excludedKeys: Set<string> = new Set(excluded.map((name) => name.toUpperCase()));
+    const excludedKeys: Set<string> = new Set(
+      excluded.filter((name): name is string => typeof name === 'string').map((name) => name.toUpperCase())
+    );
     // Items are kept in place, so that a failure or an interruption cannot lose them.
-    const purgedFolders: [string, string[]][] = [[commonTempFolder, excluded]];
+    const purgedFolders: [string, (string | RegExp)[]][] = [[commonTempFolder, excluded]];
     for (const [folder, names] of itemsToKeep) {
       if (folder === commonTempFolder) {
         excluded.push(...names);

@@ -10,6 +10,7 @@ import { EnvironmentConfiguration } from '../../api/EnvironmentConfiguration';
 import { Rush } from '../../api/Rush';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
+import type { AsyncRecycler } from '../../utilities/AsyncRecycler';
 import { PurgeManager } from '../PurgeManager';
 import { RushConstants } from '../RushConstants';
 import {
@@ -179,6 +180,36 @@ describe(PurgeManager.name, () => {
         expect(LockFile.tryAcquire(commonTempFolder, PACK_ENTRY_LOCK_NAME)).toBeUndefined();
       } finally {
         entry.release();
+      }
+    });
+  });
+
+  it('keeps the files that other processes create when they wait for an install lock', async () => {
+    await withPurgeFixtureAsync(async ({ commonTempFolder, createManager }) => {
+      // Linux and macOS give each process its own file, and a process creates it before it finds out whether
+      // it must wait. One can appear at any time, also after purge has chosen what to keep.
+      const lockNames: string[] = ['rush', RUSH_PNPM_LOCK_NAME, PACK_ENTRY_LOCK_NAME];
+      const present: string[] = lockNames.map((name) => path.join(commonTempFolder, `${name}#4242.lock`));
+      const appearing: string[] = lockNames.map((name) => path.join(commonTempFolder, `${name}#4343.lock`));
+      const obsolete: string = path.join(commonTempFolder, 'obsolete.txt');
+      const unrelated: string = path.join(commonTempFolder, 'build#4242.lock');
+      writeFiles([obsolete, unrelated, ...present]);
+      const manager: PurgeManager = createManager();
+      const recycler: AsyncRecycler = manager.commonTempFolderRecycler;
+      const moveAllItemsInFolder: AsyncRecycler['moveAllItemsInFolder'] =
+        recycler.moveAllItemsInFolder.bind(recycler);
+      jest.spyOn(recycler, 'moveAllItemsInFolder').mockImplementation((folder, members) => {
+        writeFiles(appearing);
+        moveAllItemsInFolder(folder, members);
+      });
+
+      manager.purgeNormal();
+      await manager.startDeleteAllAsync();
+
+      expect(fs.existsSync(obsolete)).toBe(false);
+      expect(fs.existsSync(unrelated)).toBe(false);
+      for (const file of [...present, ...appearing]) {
+        expect(fs.existsSync(file)).toBe(true);
       }
     });
   });
@@ -384,6 +415,32 @@ describe(PurgeManager.name, () => {
           }
           expect(fs.existsSync(obsolete)).toBe(true);
           expect(fs.readFileSync(path.join(target, 'a@1.0.0/index.js'), 'utf8')).toBe('contents');
+        },
+        ['a']
+      );
+    }
+  );
+
+  // A backslash is part of a name on Linux and macOS, so a link whose name has one is a single step to the edits.
+  (process.platform === 'win32' ? it.skip : it)(
+    'refuses to delete a link with a backslash in its name that leads to edits',
+    async () => {
+      await withPurgeFixtureAsync(
+        async ({ folder, commonTempFolder, createManager }) => {
+          const nodeModules: string = path.join(commonTempFolder, 'node_modules');
+          const target: string = path.join(folder, 'outside-edits');
+          const alias: string = path.join(nodeModules, 'odd\\alias');
+          writeFiles([path.join(target, 'a@1.0.0/index.js')]);
+          fs.mkdirSync(nodeModules, { recursive: true });
+          fs.symlinkSync(target, alias);
+          fs.symlinkSync(alias, path.join(nodeModules, '.pnpm_patches'));
+
+          expect(() => createManager().checkNoInterruptedCommands()).toThrow('would delete the link');
+          expect(() => createManager().purgeNormal()).toThrow('would delete the link');
+          expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+          expect(fs.readFileSync(path.join(nodeModules, '.pnpm_patches/a@1.0.0/index.js'), 'utf8')).toBe(
+            'contents'
+          );
         },
         ['a']
       );
