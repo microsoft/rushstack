@@ -34,6 +34,7 @@ import type { IDetailedRepoState } from '@rushstack/package-deps-hash';
 import type { IReporterEmitEventInput, IReporterEventSink } from '@rushstack/rush-reporter';
 import type { CommandLineAction } from '@rushstack/ts-command-line';
 import { PhasedCommandEngine } from '../../api/PhasedCommandEngine';
+import { CobuildConfiguration } from '../../api/CobuildConfiguration';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { Autoinstaller } from '../../logic/Autoinstaller';
 import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
@@ -427,6 +428,43 @@ describe('RushCommandLineParser', () => {
         await parser.executeAsync(['build', '--only', 'b']);
         expect(spawnMock).toHaveBeenCalledTimes(1);
         cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/b`);
+      });
+
+      it('destroys the cobuild lock provider when the phased command lock fails to release', async () => {
+        const destroyLockProviderAsync: jest.Mock = jest.fn(async () => {});
+        const cobuildSpy = jest.spyOn(CobuildConfiguration, 'tryLoadAsync').mockResolvedValue({
+          cobuildFeatureEnabled: false,
+          createLockProviderAsync: async () => {},
+          destroyLockProviderAsync
+        } as unknown as CobuildConfiguration);
+        const acquireAsync: typeof LockFile.acquireAsync = LockFile.acquireAsync;
+        const acquireSpy = jest.spyOn(LockFile, 'acquireAsync').mockImplementation(async (...args) => {
+          if (args[1].startsWith('rush-pack-')) {
+            return {
+              release: () => {
+                throw new Error('The phased command lock could not be released.');
+              }
+            } as unknown as LockFile;
+          }
+          return acquireAsync(...args);
+        });
+        const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+          const { RushCommandLineParser } = await import('../RushCommandLineParser');
+          const parser = new RushCommandLineParser({ cwd: repoPath });
+          setSpawnMock();
+          await parser.executeAsync(['build', '--only', 'b']);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(errorSpy.mock.calls.flat().join(' ')).toContain('could not be released');
+          expect(exitSpy).toHaveBeenCalledWith(1);
+          expect(destroyLockProviderAsync).toHaveBeenCalledTimes(1);
+        } finally {
+          errorSpy.mockRestore();
+          exitSpy.mockRestore();
+          acquireSpy.mockRestore();
+          cobuildSpy.mockRestore();
+        }
       });
 
       it.each([

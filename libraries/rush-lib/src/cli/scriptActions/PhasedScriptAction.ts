@@ -1366,11 +1366,15 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     } finally {
       // A reader that exits after the command's operations have settled cancels nothing; the exit code still says so.
       stopOnClosedOutput?.();
-      endPhasedExecution?.();
-      if (onEngine && !transferredEngine && ownedGraph) {
-        await disposeEngineGraphAsync(ownedGraph, cobuildConfiguration);
-      } else if (cobuildConfiguration && !transferredEngine) {
-        await cobuildConfiguration.destroyLockProviderAsync();
+      try {
+        endPhasedExecution?.();
+      } finally {
+        // Releasing the lock must not keep the cobuild lock provider from being destroyed.
+        if (onEngine && !transferredEngine && ownedGraph) {
+          await disposeEngineGraphAsync(ownedGraph, cobuildConfiguration);
+        } else if (cobuildConfiguration && !transferredEngine) {
+          await cobuildConfiguration.destroyLockProviderAsync();
+        }
       }
     }
   }

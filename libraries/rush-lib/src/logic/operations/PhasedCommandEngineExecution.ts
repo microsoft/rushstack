@@ -61,7 +61,15 @@ export class PhasedCommandEngineExecution implements AsyncDisposable {
       }
       endPhasedExecution = await beginPhasedExecutionAsync(this.#engine.operationGraph, this.#lockFolder);
     } catch (error) {
-      await releaseAsync();
+      try {
+        await releaseAsync();
+      } catch (releaseError) {
+        // Later calls also see the release error, so it must not hide why the lease could not start.
+        throw new AggregateError(
+          [error, releaseError],
+          'Failed to start the execution lease and to release the native process lock.'
+        );
+      }
       throw error;
     }
 

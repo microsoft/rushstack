@@ -76,6 +76,29 @@ describe('PhasedCommandLock', () => {
     }
   );
 
+  it('reports a failure to release the process lock together with the failure to start the lease', async () => {
+    const engine = {
+      operationGraph: Object.create(null),
+      async [Symbol.asyncDispose]() {}
+    } as IPhasedCommandEngine;
+    const execution = new PhasedCommandEngineExecution(engine, folder);
+    jest.spyOn(LockFile, 'tryAcquire').mockReturnValueOnce({
+      dirtyWhenAcquired: false,
+      release: () => {
+        throw new Error('release failed');
+      }
+    } as unknown as LockFile);
+    jest.spyOn(LockFile, 'acquireAsync').mockRejectedValueOnce(new Error('proof unavailable'));
+
+    const error: unknown = await execution.acquireExecutionLeaseAsync().catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors.map((cause: Error) => cause.message)).toEqual([
+      expect.stringContaining('proof unavailable'),
+      'release failed'
+    ]);
+  });
+
   it('lets persistent workers from an earlier lease of the same graph pack only during a lease', async () => {
     const graph: IOperationGraph = Object.create(null);
     const endFirstLease: () => void = await beginPhasedExecutionAsync(graph, folder);
