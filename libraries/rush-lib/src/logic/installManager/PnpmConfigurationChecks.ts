@@ -226,6 +226,13 @@ export async function isConfigDependencyMissingAsync(
   return false;
 }
 
+export interface IConfigDependencyStateOptions {
+  pnpmVersion: string;
+  /** Whether PNPM may resolve the configuration dependencies again, as for "rush update" */
+  allowShrinkwrapUpdates: boolean;
+  fullUpgrade: boolean;
+}
+
 /**
  * "outdated" means the hook must not run before PNPM replaces a package. "missing" means a package
  * is absent, which the hook may not need.
@@ -234,7 +241,7 @@ export async function getConfigDependencyStateAsync(
   subspace: Subspace,
   configDependencies: Record<string, unknown>,
   shrinkwrapFile: PnpmShrinkwrapFile | undefined,
-  fullUpgrade: boolean
+  { pnpmVersion, allowShrinkwrapUpdates, fullUpgrade }: IConfigDependencyStateOptions
 ): Promise<ConfigDependencyState> {
   const folder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm-config`;
   let compareLockfile: boolean = false;
@@ -258,6 +265,17 @@ export async function getConfigDependencyStateAsync(
       return 'outdated';
     }
     const locked: string | undefined = shrinkwrapFile?.getConfigDependencyVersion(name);
+    if (
+      !locked &&
+      allowShrinkwrapUpdates &&
+      typeof pin === 'string' &&
+      /\+sha\d+-/.test(pin) &&
+      semver.gte(pnpmVersion, '11.0.0')
+    ) {
+      // Without a locked resolution, PNPM 11 and later install a pinned integrity even at the installed
+      // version. Only a frozen install keeps the installed package, and it fails instead.
+      return 'outdated';
+    }
     if (
       typeof installed !== 'string' ||
       (range !== undefined && !semver.satisfies(installed, range)) ||

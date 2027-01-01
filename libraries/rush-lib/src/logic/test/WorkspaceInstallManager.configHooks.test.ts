@@ -313,6 +313,45 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
     });
 
+    it.each(['10.27.0', '11.29.0'])(
+      'saves the shrinkwrap file from PNPM %s when beforeInstall changes a module that a pnpmfile loads during "rush update"',
+      async (pnpmVersion) => {
+        const { config, subspace } = await prepareConfigHookAsync(pnpmVersion, undefined, {});
+        const helper: string = path.join(path.dirname(subspace.getPnpmfilePath()), 'transform.js');
+        await FileSystem.writeFileAsync(helper, 'module.exports = (pkg) => pkg;');
+        await FileSystem.writeFileAsync(
+          subspace.getPnpmfilePath(),
+          `const transform = require(${JSON.stringify(helper)});
+exports.hooks = { readPackage: (pkg) => transform(pkg) };`
+        );
+        const committed: string = getShrinkwrapText('catalog:');
+        const resolved: string = committed.replace(
+          'foo: { specifier: ~1.0.0, version: 1.0.0 }',
+          'foo: { specifier: ~2.0.0, version: 2.0.0 }'
+        );
+        expect(resolved).not.toBe(committed);
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), resolved);
+        });
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        await createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: true,
+          beforeInstallAsync: async () => {
+            await FileSystem.writeFileAsync(
+              helper,
+              `module.exports = (pkg) => {
+  if (pkg.name === 'b') pkg.dependencies.foo = '~2.0.0';
+  return pkg;
+};`
+            );
+          }
+        }).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(resolved);
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
+      }
+    );
+
     it('refuses before PNPM runs when beforeInstall creates a pnpmfile', async () => {
       const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
       await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
@@ -475,6 +514,52 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
       }
     );
 
+    it.each([
+      ['without', false],
+      ['with', true]
+    ] as const)(
+      'treats a peer dependency as declared only if PNPM installs it, %s autoInstallPeers',
+      async (kind, autoInstallPeers) => {
+        const prepared = await prepareConfigHookAsync('12.24.0');
+        const { installConfigDependencyAsync } = prepared;
+        const commonPnpmConfig: string = `${prepared.config.commonRushConfigFolder}/pnpm-config.json`;
+        await JsonFile.saveAsync(
+          { ...(await JsonFile.loadAsync(commonPnpmConfig)), autoInstallPeers },
+          commonPnpmConfig,
+          { updateExistingFile: true }
+        );
+        const aPackageJson: string = `${prepared.config.getProjectByName('a')!.projectFolder}/package.json`;
+        await JsonFile.saveAsync(
+          { ...(await JsonFile.loadAsync(aPackageJson)), peerDependencies: { 'peer-only': '^1.0.0' } },
+          aPackageJson,
+          { updateExistingFile: true }
+        );
+        const config: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          prepared.config.rushJsonFile
+        );
+        const subspace: Subspace = config.defaultSubspace;
+        const link: string = `${config.getProjectByName('a')!.projectFolder}/node_modules/peer-only`;
+        const marker: string = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+        const install = jest
+          .spyOn(Utilities, 'executeCommandWithRetryAsync')
+          .mockImplementation(installConfigDependencyAsync);
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        // For example, Rush was killed after PNPM created a link to a Rush project that a hook added.
+        await FileSystem.writeFileAsync(marker, '', { ensureFolderExists: true });
+        await FileSystem.ensureFolderAsync(path.dirname(link));
+        FileSystem.createSymbolicLinkJunction({
+          linkTargetPath: config.getProjectByName('b')!.projectFolder,
+          newLinkPath: link
+        });
+        await createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false
+        }).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.existsAsync(link)).toBe(autoInstallPeers);
+        expect(await FileSystem.existsAsync(marker)).toBe(false);
+      }
+    );
+
     it('runs PNPM and checks again during the next installation if it could not remove a link left by an interrupted install', async () => {
       const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
       const a: string = config.getProjectByName('a')!.projectFolder;
@@ -559,6 +644,66 @@ module.exports = { hooks: {} };`
           fullUpgrade: true
         }).doInstallAsync();
         expect(install).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    // Without a locked resolution, a non-frozen PNPM 11+ install replaces a package whose pinned integrity
+    // changed at the same version. PNPM 10 keeps it, and a frozen install fails without replacing it.
+    it.each([
+      ['12.24.0', 'update --full', true],
+      ['11.29.0', 'update --full', true],
+      ['12.24.0', 'update', true],
+      ['10.27.0', 'update --full', false],
+      ['12.24.0', 'install', false]
+    ] as const)(
+      'defers a hook whose configuration dependency pins a new integrity at the installed version on PNPM %s for "rush %s"',
+      async (pnpmVersion, command, deferred) => {
+        const { config, subspace, configDependencyFolder } = await prepareConfigHookAsync(
+          pnpmVersion,
+          '1.0.0',
+          { configDependencies: { 'hook-config': '1.0.0+sha512-Tkw=' } }
+        );
+        const writeHookAsync = async (content: string): Promise<void> => {
+          // A clean install deletes the installed packages before PNPM runs.
+          await JsonFile.saveAsync(
+            { name: 'hook-config', version: '1.0.0' },
+            `${configDependencyFolder}/package.json`,
+            { ensureFolderExists: true }
+          );
+          await FileSystem.writeFileAsync(
+            `${configDependencyFolder}/index.js`,
+            `exports.content = '${content}';\nexports.readPackage = (pkg) => pkg;`
+          );
+        };
+        await writeHookAsync('old');
+        await FileSystem.writeFileAsync(
+          subspace.getPnpmfilePath(),
+          `const hooks = require(${JSON.stringify(configDependencyFolder)});
+if (hooks.content !== 'new') throw new Error('requires the new hook-config');
+module.exports = { hooks };`
+        );
+        const update: boolean = command !== 'install';
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          await writeHookAsync('new');
+          if (update) {
+            await FileSystem.writeFileAsync(
+              subspace.getTempShrinkwrapFilename(),
+              `${getShrinkwrapText('catalog:')}\n`
+            );
+          }
+        });
+        const result: Promise<void> = createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: update,
+          fullUpgrade: command === 'update --full'
+        }).doInstallAsync();
+        if (deferred) {
+          await result;
+          expect(install).toHaveBeenCalledTimes(1);
+        } else {
+          // PNPM runs the installed hook too.
+          await expect(result).rejects.toThrow('requires the new hook-config');
+          expect(install).not.toHaveBeenCalled();
+        }
       }
     );
 
