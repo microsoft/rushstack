@@ -41,24 +41,29 @@ import { PNPM_WORKSPACE_YAML_FORMAT } from './PnpmYamlCommon';
 export const PNPM_PATCH_EDITS_FOLDER_NAME: string = '.pnpm_patches';
 
 /**
- * The items to keep when emptying a node_modules folder that has unfinished `pnpm patch` edits. A link
- * to a folder in the same node_modules folder must keep its target too, or the emptying would delete
- * the edits behind the link. It can't keep a link to the whole folder, which it is meant to empty.
+ * The folder, with links resolved, that a link named `.pnpm_patches` in a node_modules folder points to,
+ * or `undefined` if the edits are not behind a link.
+ */
+export function getPatchEditsLinkTarget(nodeModulesFolder: string): string | undefined {
+  const edits: string = path.join(nodeModulesFolder, PNPM_PATCH_EDITS_FOLDER_NAME);
+  return FileSystem.getLinkStatistics(edits).isSymbolicLink() ? realpathSync.native(edits) : undefined;
+}
+
+/**
+ * The items to keep when emptying a node_modules folder that has unfinished `pnpm patch` edits. Rush can't
+ * keep the edits behind a link that points into the folder it empties, since that would take the edits along.
+ * Such edits, and links that lead to them, must be moved out first.
  */
 export function getPatchEditsItemsToKeep(nodeModulesFolder: string): string[] {
-  const items: string[] = [PNPM_PATCH_EDITS_FOLDER_NAME];
-  const edits: string = path.join(nodeModulesFolder, PNPM_PATCH_EDITS_FOLDER_NAME);
-  if (!FileSystem.getLinkStatistics(edits).isSymbolicLink()) return items;
-  const relative: string = path.relative(realpathSync.native(nodeModulesFolder), realpathSync.native(edits));
-  if (!relative) {
+  const target: string | undefined = getPatchEditsLinkTarget(nodeModulesFolder);
+  if (target !== undefined && Path.isUnderOrEqual(target, realpathSync.native(nodeModulesFolder))) {
     throw new Error(
       `Emptying "${nodeModulesFolder}" would delete the unfinished "pnpm patch" edits that the link` +
-        ` "${edits}" points to. Move them outside the Rush temp folder, or delete them, then try again.`
+        ` "${path.join(nodeModulesFolder, PNPM_PATCH_EDITS_FOLDER_NAME)}" points to: "${target}".` +
+        ` Move them outside the Rush temp folder, or delete them, then try again.`
     );
   }
-  const [first] = relative.split(path.sep);
-  if (first !== '..' && !path.isAbsolute(relative)) items.push(first);
-  return items;
+  return [PNPM_PATCH_EDITS_FOLDER_NAME];
 }
 
 /**

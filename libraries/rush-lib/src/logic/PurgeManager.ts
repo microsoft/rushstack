@@ -2,8 +2,9 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { realpathSync } from 'node:fs';
 
-import { FileSystem, type FolderItem, LockFile } from '@rushstack/node-core-library';
+import { FileSystem, type FolderItem, LockFile, Path } from '@rushstack/node-core-library';
 import { Colorize } from '@rushstack/terminal';
 
 import { AsyncRecycler } from '../utilities/AsyncRecycler';
@@ -12,6 +13,7 @@ import { RushConstants } from './RushConstants';
 import type { RushGlobalFolder } from '../api/RushGlobalFolder';
 import {
   getPatchEditsItemsToKeep,
+  getPatchEditsLinkTarget,
   PNPM_PATCH_EDITS_FOLDER_NAME,
   PNPM_PATCH_REFRESH_FLAG_NAME,
   RUSH_PNPM_LOCK_NAME,
@@ -121,11 +123,12 @@ export class PurgeManager {
    * which it cannot do behind a link.
    */
   public checkNoInterruptedCommands(): void {
-    this.#getItemsToKeep();
+    // "rush purge" also deletes the projects' node_modules folders.
+    this.#getItemsToKeep(true);
   }
 
   // The names of the items that purge keeps in each subspace temp folder that it does not remove.
-  #getItemsToKeep(): Map<string, string[]> {
+  #getItemsToKeep(removesProjectModules: boolean = false): Map<string, string[]> {
     const getKey = (folder: string): string =>
       process.platform === 'win32' ? path.resolve(folder).toLowerCase() : path.resolve(folder);
     const configured: Set<string> = new Set(
@@ -155,7 +158,10 @@ export class PurgeManager {
         );
       }
       // Refuse before purging anything.
-      if (hasEdits && !isLink) getPatchEditsItemsToKeep(nodeModules);
+      if (hasEdits && !isLink) {
+        getPatchEditsItemsToKeep(nodeModules);
+        this.#checkEditsLinkSurvives(nodeModules, removesProjectModules);
+      }
 
       const flags: string[] = FileSystem.readFolderItems(folder)
         .filter(
@@ -176,6 +182,30 @@ export class PurgeManager {
       }
     }
     return itemsToKeep;
+  }
+
+  // Purge keeps a link to edits but removes everything else in the common temp folder, and "rush purge"
+  // also the node_modules folders of the projects. What the link points to must stay outside them.
+  #checkEditsLinkSurvives(nodeModules: string, removesProjectModules: boolean): void {
+    const target: string | undefined = getPatchEditsLinkTarget(nodeModules);
+    if (target === undefined) return;
+    const removed: string[] = [realpathSync.native(this.#rushConfiguration.commonTempFolder)];
+    if (removesProjectModules) {
+      for (const { projectFolder } of this.#rushConfiguration.projects) {
+        if (FileSystem.exists(projectFolder)) {
+          removed.push(path.join(realpathSync.native(projectFolder), RushConstants.nodeModulesFolderName));
+        }
+      }
+    }
+    const folder: string | undefined = removed.find((candidate) => Path.isUnderOrEqual(target, candidate));
+    if (folder !== undefined) {
+      throw new Error(
+        `Purging would delete the unfinished "pnpm patch" edits that the link` +
+          ` "${path.join(nodeModules, PNPM_PATCH_EDITS_FOLDER_NAME)}" points to: "${target}", which is in` +
+          ` "${folder}". Move them outside the Rush temp folder and the project folders, or delete them,` +
+          ` then purge again.`
+      );
+    }
   }
 
   // Subspace temp folders are the common temp folder or its subfolders, including links to folders.

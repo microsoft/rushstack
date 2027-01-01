@@ -393,7 +393,10 @@ to, are reachable only through a symbolic link or junction in the Rush temp fold
 remove. Move the edits outside the temp folder, or run `rush update` for the recorded lockfiles, then
 purge again. A clean install or its retry also stops if the subspace's `node_modules` is itself such a link
 and contains the edits, since keeping them would empty the folder that it links to; move or delete the
-edits and run the command again. PNPM 10
+edits and run the command again. If `.pnpm_patches` is a link, the edits it leads to must stay where the
+operation does not delete them: a clean install stops if they are inside the subspace's `node_modules`,
+`rush purge` and `rush install --purge` if they are in the Rush temp folder, and `rush purge` also if they are
+in a project's `node_modules`. PNPM 10
 leaves the edit folder occupied even after `patch-commit`. To avoid blocking a future `patch`,
 `rush-pnpm patch-remove` refuses to remove a patch while a matching default edit folder is nonempty.
 This also applies to version ranges, package-wide patches and the folders that PNPM names after

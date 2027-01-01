@@ -397,10 +397,46 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     }
   );
 
-  it('keeps what a link to patch edits points to inside node_modules through a clean install', async () => {
+  it.each([
+    { where: 'inside', target: 'node_modules/saved-edits', alias: false },
+    { where: 'behind a link inside', target: 'node_modules/saved-edits', alias: true }
+  ])(
+    'refuses a clean install that would delete what a link to patch edits points to $where node_modules',
+    async ({ target, alias }) => {
+      const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
+      const temp: string = subspace.getSubspaceTempFolderPath();
+      const modules: string = `${temp}/node_modules`;
+      const saved: string = `${temp}/${target}`;
+      await FileSystem.writeFileAsync(`${saved}/b/index.js`, 'edit', { ensureFolderExists: true });
+      let linkTarget: string = saved;
+      if (alias) {
+        linkTarget = `${modules}/alias`;
+        await FileSystem.createSymbolicLinkJunctionAsync({ linkTargetPath: saved, newLinkPath: linkTarget });
+      }
+      await FileSystem.createSymbolicLinkJunctionAsync({
+        linkTargetPath: linkTarget,
+        newLinkPath: `${modules}/.pnpm_patches`
+      });
+      await FileSystem.deleteFileAsync(flag.path);
+      const execute: jest.SpyInstance = jest
+        .spyOn(Utilities, 'executeCommandAsync')
+        .mockRejectedValue(new Error('install failed'));
+
+      await expect(createInstallManager(config, subspace, 'canary').doInstallAsync()).rejects.toThrow(
+        'would delete the unfinished "pnpm patch" edits'
+      );
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(await FileSystem.readFileAsync(`${modules}/.pnpm_patches/b/index.js`)).toBe('edit');
+      expect(await FileSystem.readFileAsync(`${saved}/b/index.js`)).toBe('edit');
+    }
+  );
+
+  it('keeps a link to patch edits beside node_modules through a clean install', async () => {
     const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
-    const modules: string = `${subspace.getSubspaceTempFolderPath()}/node_modules`;
-    const saved: string = `${modules}/saved-edits`;
+    const temp: string = subspace.getSubspaceTempFolderPath();
+    const modules: string = `${temp}/node_modules`;
+    const saved: string = `${temp}/saved-edits`;
     const installed: string = `${modules}/installed.txt`;
     await FileSystem.writeFileAsync(`${saved}/b/index.js`, 'edit', { ensureFolderExists: true });
     await FileSystem.writeFileAsync(installed, 'installed');

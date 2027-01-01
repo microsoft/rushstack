@@ -21,7 +21,10 @@ interface IPurgeFixture {
 }
 
 // A PNPM repository whose common temp folder has the recycler folder that an install creates.
-async function withPurgeFixtureAsync(test: (fixture: IPurgeFixture) => Promise<void>): Promise<void> {
+async function withPurgeFixtureAsync(
+  test: (fixture: IPurgeFixture) => Promise<void>,
+  projectNames: string[] = []
+): Promise<void> {
   const folder: string = fs.realpathSync.native(fs.mkdtempSync(path.join(__dirname, 'rush-purge-')));
   const commonTempFolder: string = path.join(folder, 'common/temp');
   const originalTemp: string | undefined = process.env.RUSH_TEMP_FOLDER;
@@ -30,9 +33,20 @@ async function withPurgeFixtureAsync(test: (fixture: IPurgeFixture) => Promise<v
     process.env.RUSH_TEMP_FOLDER = commonTempFolder;
     EnvironmentConfiguration.reset();
     const rushJsonFile: string = path.join(folder, 'rush.json');
+    for (const name of projectNames) {
+      fs.mkdirSync(path.join(folder, 'projects', name), { recursive: true });
+      fs.writeFileSync(
+        path.join(folder, 'projects', name, 'package.json'),
+        JSON.stringify({ name, version: '1.0.0' })
+      );
+    }
     fs.writeFileSync(
       rushJsonFile,
-      JSON.stringify({ rushVersion: Rush.version, pnpmVersion: '10.27.0', projects: [] })
+      JSON.stringify({
+        rushVersion: Rush.version,
+        pnpmVersion: '10.27.0',
+        projects: projectNames.map((name) => ({ packageName: name, projectFolder: `projects/${name}` }))
+      })
     );
     const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonFile);
     const globalFolder: RushGlobalFolder = {
@@ -267,31 +281,70 @@ describe(PurgeManager.name, () => {
     });
   });
 
+  it('keeps a link to edits outside the temp folder and the projects', async () => {
+    await withPurgeFixtureAsync(
+      async ({ folder, commonTempFolder, createManager }) => {
+        const nodeModules: string = path.join(commonTempFolder, 'node_modules');
+        const target: string = path.join(folder, 'outside-edits');
+        const edit: string = path.join(target, 'a@1.0.0/index.js');
+        const obsolete: string = path.join(nodeModules, '.modules.yaml');
+        writeFiles([edit, obsolete]);
+        fs.symlinkSync(target, path.join(nodeModules, '.pnpm_patches'), 'junction');
+
+        createManager().checkNoInterruptedCommands();
+        createManager().purgeNormal();
+
+        expect(fs.readFileSync(path.join(nodeModules, '.pnpm_patches/a@1.0.0/index.js'), 'utf8')).toBe(
+          'contents'
+        );
+        expect(fs.readFileSync(edit, 'utf8')).toBe('contents');
+        expect(fs.existsSync(obsolete)).toBe(false);
+      },
+      ['a']
+    );
+  });
+
   it.each([
-    { where: 'inside', targetPath: 'node_modules/saved-edits', keptItem: 'saved-edits' },
-    { where: 'deep inside', targetPath: 'node_modules/saved/edits/a', keptItem: 'saved' },
-    { where: 'outside', targetPath: 'outside-edits', keptItem: undefined }
-  ])('keeps what a link to edits $where node_modules points to', async ({ targetPath, keptItem }) => {
-    await withPurgeFixtureAsync(async ({ folder, commonTempFolder, createManager }) => {
-      const nodeModules: string = path.join(commonTempFolder, 'node_modules');
-      const target: string = path.join(
-        targetPath.startsWith('node_modules') ? commonTempFolder : folder,
-        targetPath
-      );
-      const edit: string = path.join(target, 'a@1.0.0/index.js');
-      const obsolete: string = path.join(nodeModules, '.modules.yaml');
-      writeFiles([edit, obsolete]);
-      fs.symlinkSync(target, path.join(nodeModules, '.pnpm_patches'), 'junction');
+    { where: 'inside node_modules', targetPath: 'common/temp/node_modules/saved-edits', purges: true },
+    { where: 'deep inside node_modules', targetPath: 'common/temp/node_modules/saved/edits', purges: true },
+    {
+      where: 'behind a link inside node_modules',
+      targetPath: 'common/temp/node_modules/saved-edits',
+      alias: 'common/temp/node_modules/alias',
+      purges: true
+    },
+    { where: 'beside node_modules', targetPath: 'common/temp/saved-edits', purges: true },
+    { where: 'in another temp folder', targetPath: 'common/temp/other/saved-edits', purges: true },
+    // Only "rush purge" deletes the projects' node_modules folders.
+    { where: 'in a project node_modules', targetPath: 'projects/a/node_modules/saved-edits', purges: false }
+  ])('refuses to delete what a link to edits $where points to', async ({ targetPath, alias, purges }) => {
+    await withPurgeFixtureAsync(
+      async ({ folder, commonTempFolder, createManager }) => {
+        const nodeModules: string = path.join(commonTempFolder, 'node_modules');
+        const target: string = path.join(folder, targetPath);
+        const obsolete: string = path.join(commonTempFolder, 'obsolete.txt');
+        writeFiles([path.join(target, 'a@1.0.0/index.js'), obsolete]);
+        let linkTarget: string = target;
+        if (alias) {
+          linkTarget = path.join(folder, alias);
+          fs.symlinkSync(target, linkTarget, 'junction');
+        }
+        fs.mkdirSync(nodeModules, { recursive: true });
+        fs.symlinkSync(linkTarget, path.join(nodeModules, '.pnpm_patches'), 'junction');
 
-      createManager().purgeNormal();
-
-      expect(fs.readFileSync(path.join(nodeModules, '.pnpm_patches/a@1.0.0/index.js'), 'utf8')).toBe(
-        'contents'
-      );
-      expect(fs.readFileSync(edit, 'utf8')).toBe('contents');
-      expect(fs.existsSync(obsolete)).toBe(false);
-      if (keptItem) expect(fs.existsSync(path.join(nodeModules, keptItem))).toBe(true);
-    });
+        expect(() => createManager().checkNoInterruptedCommands()).toThrow(
+          'would delete the unfinished "pnpm patch" edits'
+        );
+        if (purges) {
+          expect(() => createManager().purgeNormal()).toThrow(
+            'would delete the unfinished "pnpm patch" edits'
+          );
+        }
+        expect(fs.existsSync(obsolete)).toBe(true);
+        expect(fs.readFileSync(path.join(target, 'a@1.0.0/index.js'), 'utf8')).toBe('contents');
+      },
+      ['a']
+    );
   });
 
   it('rejects edits that are a link to their node_modules folder before purging anything', async () => {
