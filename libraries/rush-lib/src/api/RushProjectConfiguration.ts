@@ -960,6 +960,13 @@ function getOwnConfigurationFilePath(project: RushConfigurationProject): string 
   return path.resolve(project.projectFolder, RUSH_PROJECT_CONFIGURATION_FILE.projectRelativeFilePath);
 }
 
+/** Check for configuration inputs without resolving a rig or an "extends" package before installation. */
+export function hasProjectConfigurationFile(project: RushConfigurationProject): boolean {
+  return (
+    FileSystem.exists(getRigJsonPath(project)) || FileSystem.exists(getOwnConfigurationFilePath(project))
+  );
+}
+
 interface IConfigurationFileStat {
   readonly stamp: string;
   /** Whether the file had been unchanged long enough for its stamp to identify its content. */

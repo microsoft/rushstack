@@ -48,6 +48,7 @@ import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkSettingsAsync,
   type IPnpmInstallSettings,
+  type IPnpmRegistryContext,
   isUserPnpmfile
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
@@ -364,7 +365,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     );
     this.pnpmPatchSettings = { overrides: patchOverrides, unknown: unknownPatches || unverifiedHooks };
     const folder: string = subspace.getSubspaceTempFolderPath();
-    // Read the flag that records the installed configuration graph before BaseInstallManager moves it.
+    const registryContext: IPnpmRegistryContext = {
+      rushConfiguration: this.rushConfiguration,
+      subspace,
+      npmrcText
+    };
     const configDependencyFlag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
       folder
     ).tryLoadStateAsync();
@@ -377,11 +382,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     );
     const configPatchState: ConfigDependencyState =
       configPatches.size && installSettings.configDependencies
-        ? await getConfigDependencyStateAsync(subspace, installSettings.configDependencies, shrinkwrapFile, {
-            ...this.options,
-            pnpmVersion,
-            installFlag: configDependencyFlag
-          })
+        ? await getConfigDependencyStateAsync(
+            registryContext,
+            installSettings.configDependencies,
+            shrinkwrapFile,
+            { ...this.options, installFlag: configDependencyFlag }
+          )
         : 'current';
     const deferredFiles: Set<string> = new Set(
       [...configPatches.keys()].filter((file) => configPatchState === 'outdated' || !FileSystem.exists(file))
@@ -824,7 +830,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     this.pnpmInstallSettings = installSettings;
     const configDependencyGraphChange: 'modified' | 'retargeted' | undefined =
       installSettings.configDependenciesKnown
-        ? shrinkwrapFile?.getConfigDependencyGraphChange(installSettings.configDependencies, pnpmVersion)
+        ? shrinkwrapFile?.getConfigDependencyGraphChange(
+            installSettings.configDependencies,
+            pnpmVersion,
+            registryContext
+          )
         : undefined;
     if (configDependencyGraphChange) {
       shrinkwrapWarnings.push('The configDependencies setting does not match the current shrinkwrap.');
@@ -913,9 +923,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       configDependencies || configPatches.size ? shrinkwrapFile?.environmentIntegrity : undefined;
     const configDependencyState: ConfigDependencyState =
       configDependencies && !configPatches.size
-        ? await getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile, {
+        ? await getConfigDependencyStateAsync(registryContext, configDependencies, shrinkwrapFile, {
             ...this.options,
-            pnpmVersion,
             installFlag: configDependencyFlag
           })
         : configPatchState;
@@ -987,11 +996,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
     }
     if (configDependencyGraphChange === 'retargeted') {
-      // PNPM checks a pinned integrity against the resolution that the lockfile records.
       recommendFullUpdate = true;
       shrinkwrapWarnings.push(
-        'A configDependencies entry pins an integrity that the shrinkwrap does not record. ' +
-          'If PNPM rejects it, run "rush update --full".'
+        'A configDependencies entry pins a version, integrity or tarball URL that differs from the locked resolution. ' +
+          'Run "rush update --full" to replace it.'
       );
     }
 

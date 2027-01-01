@@ -143,9 +143,9 @@ export abstract class BaseInstallManager {
   protected pnpmPatchSettings: IPnpmPatchSettings | undefined;
   #pnpmfileState: Pick<
     ILastInstallFlagJson,
-    'pnpmfileHash' | 'pnpmfileNeedsUpdate' | 'pnpmfileLockfileHashes'
+    'pnpmfileHash' | 'pnpmfilePendingVariants' | 'pnpmfileLockfileHashes'
   > = {};
-  #pnpmfileToRefresh: string | undefined;
+  #pnpmfileToRefresh: { filename: string | undefined; resolvesAll: boolean } | undefined;
   #pnpmfileChanged: boolean = false;
   #canRecordPnpmfileLockfile: boolean = false;
   // Mapping of subspaceName -> LastInstallFlag
@@ -276,7 +276,7 @@ export abstract class BaseInstallManager {
     const optionsToIgnore: (keyof ILastInstallFlagJson)[] = [
       'pnpmConfigDependenciesHash',
       'pnpmfileHash',
-      'pnpmfileNeedsUpdate',
+      'pnpmfilePendingVariants',
       'pnpmfileLockfileHashes'
     ];
     if (!this.rushConfiguration.experimentsConfiguration.configuration.cleanInstallAfterNpmrcChanges) {
@@ -561,7 +561,7 @@ export abstract class BaseInstallManager {
     const differentLockfile: boolean = !!hashes && hashes[variant] !== lockfileHash;
     // A first frozen install can reuse a lockfile produced without the hook. Resolve on the first update,
     // not on every install. Before PNPM 12, a filtered update resolves only the selected projects.
-    const needsUpdate: boolean = previous ? !!previous.pnpmfileNeedsUpdate : !!filename;
+    const pending: string[] = previous?.pnpmfilePendingVariants ?? (!previous && filename ? [variant] : []);
     const resolvesAll: boolean =
       allowShrinkwrapUpdates &&
       (!pnpmFilterArgumentValues.length ||
@@ -570,25 +570,23 @@ export abstract class BaseInstallManager {
     // resolve a hook change, and a partial update cannot certify a different lockfile.
     this.#canRecordPnpmfileLockfile =
       resolvesAll || (baseline === current && (!allowShrinkwrapUpdates || !differentLockfile));
-    this.#pnpmfileState = { pnpmfileHash: resolvesAll ? current : baseline };
+    this.#pnpmfileState = { pnpmfileHash: baseline };
     if (hashes || baseline !== 'none' || (resolvesAll && filename)) {
-      // A new hook invalidates every variant.
-      const reset: boolean = resolvesAll && (baseline !== current || needsUpdate);
-      const lockfiles: Record<string, string> = reset ? {} : { ...hashes };
+      const lockfiles: Record<string, string> = { ...hashes };
       if (this.#canRecordPnpmfileLockfile && lockfileHash) {
         lockfiles[variant] = lockfileHash;
       }
       this.#pnpmfileState.pnpmfileLockfileHashes = lockfiles;
+      this.#pnpmfileState.pnpmfilePendingVariants = resolvesAll
+        ? pending.filter((v) => v !== variant)
+        : pending;
     }
     // A config dependency can supply the hook itself. Adopt its installed contents only when establishing
     // a baseline or resolving all projects, never over a known baseline on a frozen or partial install.
-    this.#pnpmfileToRefresh = resolvesAll || !previous?.pnpmfileHash ? filename : undefined;
-    if (!resolvesAll && needsUpdate) {
-      this.#pnpmfileState.pnpmfileNeedsUpdate = true;
-    }
+    this.#pnpmfileToRefresh = resolvesAll || !previous?.pnpmfileHash ? { filename, resolvesAll } : undefined;
     // Don't adopt a different lockfile on the timestamp-based skip path.
     this.#pnpmfileChanged =
-      baseline !== current || differentLockfile || (allowShrinkwrapUpdates && needsUpdate);
+      baseline !== current || differentLockfile || (allowShrinkwrapUpdates && pending.includes(variant));
     return this.#pnpmfileChanged;
   }
 
@@ -1512,13 +1510,20 @@ ${gitLfsHookHandling}
     const { allowShrinkwrapUpdates, pnpmFilterArgumentValues } = this.options;
     // PNPM can replace the active global pnpmfile while bootstrapping config dependencies. Save the
     // graph it resolved with that new hook even if the old hook matched during preparation.
-    const filename: string | undefined = this.#pnpmfileToRefresh;
-    if (filename) {
-      const installed: string = getGlobalPnpmfileHash(filename, await getPnpmfileDigestAsync(filename));
+    if (this.#pnpmfileToRefresh) {
+      const { filename, resolvesAll } = this.#pnpmfileToRefresh;
+      const installed: string = filename
+        ? getGlobalPnpmfileHash(filename, await getPnpmfileDigestAsync(filename))
+        : 'none';
       if (installed !== this.#pnpmfileState.pnpmfileHash) {
         this.#pnpmfileState.pnpmfileHash = installed;
-        if (allowShrinkwrapUpdates) {
+        if (resolvesAll) {
+          // Only this variant was resolved with the new hook. Installing another variant can reuse
+          // its frozen graph, but its next update must still resolve transitive dependencies.
           this.#pnpmfileState.pnpmfileLockfileHashes = {};
+          this.#pnpmfileState.pnpmfilePendingVariants = ['', ...this.rushConfiguration.variants].filter(
+            (v) => v !== (variant ?? '')
+          );
         }
         shrinkwrapIsUpToDate = false;
       }

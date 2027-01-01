@@ -6,18 +6,17 @@ import * as path from 'node:path';
 import yaml from 'js-yaml';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
-import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { DependencyType } from '../../api/PackageJsonEditor';
-import type { RushConfiguration } from '../../api/RushConfiguration';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
-import { InstallHelpers } from '../installManager/InstallHelpers';
 import { Utilities } from '../../utilities/Utilities';
 import {
   cleanupWorkspaceTestAsync,
   configResult,
   createFixtureRepoAsync,
   createInstallManager,
+  expectBeforeInstallChangeAsync,
+  inputsChanged,
   setupWorkspaceTestAsync
 } from './WorkspaceInstallManagerTestUtilities';
 
@@ -56,64 +55,6 @@ describe(WorkspaceInstallManager.name, () => {
         '"updateConfig" hooks from the "globalPnpmfile"'
       );
     });
-
-    const inputsChanged: string = 'PNPM settings or pnpmfiles changed';
-    /**
-     * Runs a stale update whose "beforeInstall" hook calls `change`. When Rush rejects the change, it must keep
-     * the temporary lockfile and the installed variant. The hook may have changed the installation, so Rush
-     * removes the install and link flags instead of restoring them.
-     * The error must name the `changedInputs`.
-     * @returns The error message and the warnings that Rush wrote
-     */
-    async function expectBeforeInstallChangeAsync(
-      config: RushConfiguration,
-      change: () => Promise<void>,
-      rejected: boolean,
-      changedInputs: string[] = [],
-      expectedError: string = inputsChanged
-    ): Promise<{ message: string; warnings: string }> {
-      jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
-      const install = jest
-        .spyOn(Utilities, 'executeCommandWithRetryAsync')
-        .mockRejectedValue(new Error('PNPM ran'));
-      const subspace = config.defaultSubspace;
-      const temp = subspace.getSubspaceTempFolderPath();
-      const flags = [`${temp}/last-install.flag`, `${temp}/last-link.flag`];
-      const tempShrinkwrap = subspace.getTempShrinkwrapFilename();
-      for (const file of [...flags, tempShrinkwrap]) {
-        await FileSystem.writeFileAsync(file, 'previous');
-      }
-      const beforeInstallAsync = jest.fn(change);
-      const output: StringBufferTerminalProvider = new StringBufferTerminalProvider();
-
-      const error: Error = await createInstallManager(config, undefined, undefined, {
-        beforeInstallAsync,
-        terminal: new Terminal(output)
-      })
-        .doInstallAsync()
-        .then(
-          () => new Error('Expected the installation to fail'),
-          (e: Error) => e
-        );
-      expect(error.message).toContain(rejected ? expectedError : 'PNPM ran');
-      for (const input of changedInputs) {
-        expect(error.message).toContain(input);
-      }
-      expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
-      expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
-      if (rejected) {
-        for (const flag of flags) {
-          await expect(FileSystem.existsAsync(flag)).resolves.toBe(false);
-        }
-        await expect(FileSystem.readFileAsync(tempShrinkwrap)).resolves.toBe('previous');
-        await expect(FileSystem.existsAsync(config.currentVariantJsonFilePath)).resolves.toBe(false);
-      }
-      return {
-        message: error.message,
-        warnings: output.getWarningOutput({ normalizeSpecialCharacters: false })
-      };
-    }
 
     it.each([
       ['11.29.0', 'link-adding', true],

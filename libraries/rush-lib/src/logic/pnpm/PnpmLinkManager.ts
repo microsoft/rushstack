@@ -134,6 +134,12 @@ export class PnpmLinkManager extends BaseLinkManager {
     const localDependencyNames: Set<string> = new Set(
       Object.keys(stagedPackage.packageJson!.rushDependencies || {})
     );
+    // A staged switch to a registry package can't replace the local link until PNPM installs it.
+    for (const dependencyName of Object.keys(commonPackage.packageJson!.rushDependencies ?? {})) {
+      if (Object.hasOwn(stagedPackage.packageJson!.dependencies ?? {}, dependencyName)) {
+        localDependencyNames.add(dependencyName);
+      }
+    }
 
     const localPackage: BasePackage = BasePackage.createLinkedPackage(
       project.packageName,
@@ -165,8 +171,9 @@ export class PnpmLinkManager extends BaseLinkManager {
         newLocalPackage.symlinkTargetFolderPath = matchedRushPackage.projectFolder;
         localPackage.children.push(newLocalPackage);
       } else {
-        throw new InternalError(
-          `Cannot find dependency "${dependencyName}" for "${project.packageName}" in the Rush configuration`
+        throw new Error(
+          `The local dependency "${dependencyName}" of "${project.packageName}" is no longer a Rush project. ` +
+            'Run "rush update" before linking.'
         );
       }
     }

@@ -6,19 +6,23 @@ import * as path from 'node:path';
 
 import yaml from 'js-yaml';
 
-import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 
 import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { getPnpmInstallSettingsAsync, resolvePnpmfilePath } from '../pnpm/PnpmLinkExclusion';
-import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import {
   cleanupWorkspaceTestAsync,
   configResult,
   createFixtureRepoAsync,
   createInstallManager,
+  expectIgnoredPnpmfileAsync,
+  expectLinkExclusionAsync,
+  expectProjectLinkGuardAsync,
+  linkImporters,
+  loadLockfileAsync,
   setupWorkspaceTestAsync
 } from './WorkspaceInstallManagerTestUtilities';
 
@@ -37,17 +41,6 @@ describe(WorkspaceInstallManager.name, () => {
     });
 
     const prepareFixtureRepoAsync = createFixtureRepoAsync.bind(undefined, tempFolderPath);
-
-    const loadLockfileAsync = (lockfile: object, prefix: string = ''): Promise<PnpmShrinkwrapFile> => {
-      const text = prefix + JSON.stringify({ lockfileVersion: '9.0', ...lockfile });
-      return PnpmShrinkwrapFile.loadFromStringAsync(text, { subspaceHasNoProjects: false });
-    };
-    const linkImporters = {
-      '.': {},
-      '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
-      '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } },
-      '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
-    };
 
     it.each([
       ['10.27.0', 1, {}, 1],
@@ -465,28 +458,6 @@ packages:
       });
     });
 
-    async function expectLinkExclusionAsync(
-      configuration: RushConfiguration,
-      expected: boolean
-    ): Promise<void> {
-      const subspace = configuration.defaultSubspace;
-      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
-      const manager = createInstallManager(configuration, subspace, undefined, {
-        allowShrinkwrapUpdates: false
-      });
-      for (const recorded of [true, false]) {
-        const lockfile = await loadLockfileAsync({
-          settings: { excludeLinksFromLockfile: recorded },
-          catalogs: { default: { react: { specifier: '^18.0.0', version: '18.0.0' } } },
-          importers: linkImporters
-        });
-        const { shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
-        expect(shrinkwrapWarnings).toEqual(
-          recorded === expected ? [] : [expect.stringContaining('excludeLinksFromLockfile')]
-        );
-      }
-    }
-
     (process.platform === 'win32' ? it.each : it.skip.each)([
       ['UserProfile', '.npmrc'],
       ['Xdg_Config_Home', 'pnpm/rc']
@@ -550,27 +521,6 @@ packages:
         /Unable to resolve an environment variable/
       );
     });
-
-    async function expectProjectLinkGuardAsync(
-      config: RushConfiguration,
-      rejected: boolean,
-      npmrcText?: string,
-      lockfile?: PnpmShrinkwrapFile
-    ): Promise<void> {
-      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      const result = createInstallManager(config).prepareCommonTempForTestAsync(
-        config.defaultSubspace,
-        lockfile,
-        npmrcText
-      );
-      if (rejected) {
-        await expect(result).rejects.toThrow(AlreadyReportedError);
-        expect(log).toHaveBeenCalledWith(expect.stringContaining('links to the Rush project "b"'));
-        expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
-      } else {
-        await expect(result).resolves.toBeDefined();
-      }
-    }
 
     it.each([
       ['9.15.9', 'overrides', true],
@@ -774,21 +724,6 @@ packages:
       }));
       await expectLinkExclusionAsync(config, false);
     });
-
-    async function expectIgnoredPnpmfileAsync(
-      config: RushConfiguration,
-      ignored: boolean,
-      npmrcText?: string
-    ): Promise<void> {
-      const initialize = jest.spyOn(PnpmfileConfiguration, 'initializeAsync');
-      jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation((pkg) => ({
-        ...pkg,
-        dependencies: { ...pkg.dependencies, ...(pkg.name === 'a' && { alias: 'link:../b' }) }
-      }));
-      await expectProjectLinkGuardAsync(config, !ignored, npmrcText);
-      // An ignored pnpmfile might require a config dependency that is not installed yet.
-      expect(initialize).toHaveBeenCalledTimes(ignored ? 0 : 1);
-    }
 
     it.each([
       ['9.15.9', 'ignore-pnpmfile=true', undefined, true],

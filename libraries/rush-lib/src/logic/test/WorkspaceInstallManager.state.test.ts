@@ -1170,10 +1170,20 @@ describe('WorkspaceInstallManager install state', () => {
     },
     {
       pnpmVersion: '11.29.0',
-      change: 'tarball',
+      change: 'tarball URL only',
       requested: { cfg: { tarball: 'https://example.test/cfg.tgz', integrity: '1.0.0+sha512-YQ==' } },
       locked: lockedGraph,
-      stale: false
+      stale: true,
+      retargeted: true
+    },
+    {
+      pnpmVersion: '12.24.0',
+      change: 'included tarball URL only',
+      included: { cfg: { tarball: 'https://example.test/cfg.tgz', integrity: '1.0.0+sha512-YQ==' } },
+      requested: undefined,
+      locked: lockedGraph,
+      stale: true,
+      retargeted: true
     },
     {
       pnpmVersion: '11.29.0',
@@ -1231,8 +1241,8 @@ describe('WorkspaceInstallManager install state', () => {
                 'The configDependencies setting does not match the current shrinkwrap.',
                 ...(retargeted
                   ? [
-                      'A configDependencies entry pins an integrity that the shrinkwrap does not record. ' +
-                        'If PNPM rejects it, run "rush update --full".'
+                      'A configDependencies entry pins a version, integrity or tarball URL that differs from the locked resolution. ' +
+                        'Run "rush update --full" to replace it.'
                     ]
                   : [])
               ]
@@ -1240,7 +1250,7 @@ describe('WorkspaceInstallManager install state', () => {
           : { shrinkwrapIsUpToDate: true, shrinkwrapWarnings: [] }
       );
       if (retargeted) {
-        // PNPM rejects the new integrity until a full update discards the locked resolution.
+        // PNPM rejects the new integrity or keeps the old URL until a full update discards the resolution.
         await FileSystem.writeFileAsync(
           subspace.getCommittedShrinkwrapFilePath(),
           environment + getShrinkwrapText('18.3.1')

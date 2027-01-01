@@ -269,6 +269,20 @@ describe('RushCommandLineParser', () => {
         { selection: '--to-version-policy sdk', alwaysInstall: false, subspaces: ['tools'] },
         { selection: '--only b', alwaysInstall: false, subspaces: ['default'] },
         {
+          selection: '--only b',
+          alwaysInstall: false,
+          subspaces: ['default', 'tools'],
+          dependencyConfig: 'rig',
+          builds: 1
+        },
+        {
+          selection: '--only b',
+          alwaysInstall: true,
+          subspaces: ['default', 'tools'],
+          dependencyConfig: 'extends',
+          builds: 1
+        },
+        {
           selection: '--only b --include-phase-deps',
           alwaysInstall: true,
           subspaces: ['default'],
@@ -279,16 +293,28 @@ describe('RushCommandLineParser', () => {
         { selection: '--watch --only a', alwaysInstall: false, subspaces: ['tools', 'default'], builds: 1 },
         { selection: '--watch', alwaysInstall: true, subspaces: ['tools', 'default'], builds: 0 }
       ])(
-        'installs the required subspaces for $selection (alwaysInstall: $alwaysInstall)',
+        'installs $subspaces for $selection (alwaysInstall: $alwaysInstall)',
         async ({
           selection,
           alwaysInstall,
           subspaces,
           upstream = true,
+          dependencyConfig,
           fullGraph = true,
           builds = subspaces.length
         }) => {
           const phase = '_phase:compile';
+          if (dependencyConfig === 'rig') {
+            JsonFile.save({ rigPackageName: 'fixture-rig' }, `${repoPath}/a/config/rig.json`, {
+              ensureFolderExists: true
+            });
+          } else if (dependencyConfig === 'extends') {
+            JsonFile.save(
+              { extends: 'fixture-rig/profiles/default/config/rush-project.json' },
+              `${repoPath}/a/config/rush-project.json`,
+              { ensureFolderExists: true }
+            );
+          }
           if (selection === '--to-version-policy sdk') {
             const rushJson = JsonFile.load(`${repoPath}/rush.json`);
             rushJson.projects[0].versionPolicyName = 'sdk';
@@ -327,8 +353,9 @@ describe('RushCommandLineParser', () => {
           const { RushCommandLineParser } = await import('../RushCommandLineParser');
           const parser = new RushCommandLineParser({ cwd: repoPath });
           const spawnMock = setSpawnMock();
-          const snapshotSpy = selection.includes('--watch') ? mockSnapshotProvider() : undefined;
-          if (snapshotSpy) {
+          const snapshotSpy =
+            selection.includes('--watch') || dependencyConfig ? mockSnapshotProvider() : undefined;
+          if (selection.includes('--watch')) {
             parser.rushSession.hooks.runAnyPhasedCommand.tap('WatchTest', (command) => {
               command.hooks.onGraphCreatedAsync.tap('WatchTest', (graph) => {
                 graph.hooks.onIdle.tap({ name: 'WatchTest', stage: Infinity }, () =>
@@ -347,6 +374,17 @@ describe('RushCommandLineParser', () => {
                 const folder = subspace.getSubspaceTempFolderPath();
                 JsonFile.save({}, `${folder}/last-link.flag`, { ensureFolderExists: true });
                 JsonFile.save({ variant: null }, `${folder}/last-install.flag`);
+                if (dependencyConfig && subspace.subspaceName === 'tools') {
+                  const rig = `${repoPath}/a/node_modules/fixture-rig`;
+                  JsonFile.save({ name: 'fixture-rig', version: '1.0.0' }, `${rig}/package.json`, {
+                    ensureFolderExists: true
+                  });
+                  JsonFile.save(
+                    { incrementalBuildIgnoredGlobs: ['ignored.txt'] },
+                    `${rig}/profiles/default/config/rush-project.json`,
+                    { ensureFolderExists: true }
+                  );
+                }
               };
               return manager;
             });
@@ -360,6 +398,13 @@ describe('RushCommandLineParser', () => {
             const options = installs.mock.calls.map((call) => call[3]);
             expect(options.map(({ subspace }) => subspace.subspaceName)).toEqual(subspaces);
             expect(options.filter((o) => !o.skipVariantUpdate)).toEqual([options[options.length - 1]]);
+            if (dependencyConfig) {
+              const configurations = snapshotSpy!.mock.calls[0][0];
+              expect(
+                configurations.get(parser.rushConfiguration.getProjectByName('a')!)
+                  ?.incrementalBuildIgnoredGlobs
+              ).toContain('ignored.txt');
+            }
             if (selection === '--to-version-policy sdk') {
               expect(parser.selectedAction?.getStringListParameter('--to').values).toEqual([
                 'version-policy:sdk'

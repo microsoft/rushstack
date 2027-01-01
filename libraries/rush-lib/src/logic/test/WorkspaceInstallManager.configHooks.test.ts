@@ -1624,13 +1624,16 @@ exports.readPackage = pkg => {
       }
     );
 
-    it('reports a broken local import inside the installed hook before running PNPM', async () => {
-      const { config, configDependencyFolder } = await prepareConfigHookAsync('10.27.0', '1.0.0');
-      await FileSystem.writeFileAsync(`${configDependencyFolder}/index.js`, "require('./broken-helper');");
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-      await expect(createInstallManager(config).doInstallAsync()).rejects.toThrow('broken-helper');
-      expect(install).not.toHaveBeenCalled();
-    });
+    it.each(['./broken-helper', 'undeclared-helper'])(
+      'reports a broken import of %s inside the installed hook before running PNPM',
+      async (request) => {
+        const { config, configDependencyFolder } = await prepareConfigHookAsync('10.27.0', '1.0.0');
+        await FileSystem.writeFileAsync(`${configDependencyFolder}/index.js`, `require('${request}');`);
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        await expect(createInstallManager(config).doInstallAsync()).rejects.toThrow(request);
+        expect(install).not.toHaveBeenCalled();
+      }
+    );
 
     it.each(['10.27.0', '11.29.0'])(
       'bootstraps a PNPM %s interpolated configuration key',
@@ -1652,12 +1655,16 @@ exports.readPackage = pkg => {
     );
 
     it('does not execute a stale hook pinned by a tarball integrity field', async () => {
+      process.env.PNPM_CONFIG_REGISTRY = 'https://example.invalid/';
       const { config, configDependencyFolder, installConfigDependencyAsync } = await prepareConfigHookAsync(
         '12.24.0',
         '0.9.0',
         {
           configDependencies: {
-            'hook-config': { tarball: 'https://example.invalid/hook.tgz', integrity: '1.0.0+sha512-YQ==' }
+            'hook-config': {
+              tarball: 'https://example.invalid/hook-config/-/hook-config-1.0.0.tgz',
+              integrity: '1.0.0+sha512-YQ=='
+            }
           }
         }
       );
@@ -1671,6 +1678,8 @@ exports.readPackage = pkg => {
       await createInstallManager(config, config.defaultSubspace, undefined, {
         allowShrinkwrapUpdates: false
       }).doInstallAsync();
+      // PNPM elides the registry URL. An update must recognize the repaired package as current.
+      await createInstallManager(config).doInstallAsync();
       expect(install).toHaveBeenCalledTimes(1);
     });
 
@@ -1763,40 +1772,43 @@ exports.readPackage = pkg => {
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
     });
 
-    it('repairs a missing optional child required lazily by a matching configuration dependency', async () => {
-      const { config, subspace, configDependencyFolder } = await prepareConfigHookAsync('12.24.0');
-      const target: string = `${tempFolderPath}/store/hook-config`;
-      const child: string = `${target}/node_modules/optional-child`;
-      await JsonFile.saveAsync(
-        { name: 'hook-config', version: '1.0.0', optionalDependencies: { 'optional-child': '1.0.0' } },
-        `${target}/package.json`,
-        { ensureFolderExists: true }
-      );
-      await FileSystem.writeFileAsync(
-        `${target}/index.js`,
-        "exports.readPackage = pkg => require('optional-child').readPackage(pkg);"
-      );
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        if (!(await FileSystem.existsAsync(configDependencyFolder))) {
-          await FileSystem.ensureFolderAsync(path.dirname(configDependencyFolder));
-          await FileSystem.createSymbolicLinkJunctionAsync({
-            newLinkPath: configDependencyFolder,
-            linkTargetPath: target
-          });
-        }
-        await FileSystem.writeFileAsync(`${child}/index.js`, hookSource, { ensureFolderExists: true });
-      });
-      const options = { allowShrinkwrapUpdates: false };
-      await createInstallManager(config, subspace, undefined, options).doInstallAsync();
-      await FileSystem.deleteFolderAsync(child);
-      await expect(
-        createInstallManager(config, subspace, undefined, { ...options, checkOnly: true }).doInstallAsync()
-      ).rejects.toThrow('Run "rush install" first');
-      expect(install).toHaveBeenCalledTimes(1);
-      await createInstallManager(config, subspace, undefined, options).doInstallAsync();
-      expect(install).toHaveBeenCalledTimes(2);
-      expect(await FileSystem.existsAsync(`${child}/index.js`)).toBe(true);
-    });
+    it.each(['dependencies', 'optionalDependencies'])(
+      'repairs a missing child declared in %s by a configuration package',
+      async (field) => {
+        const { config, subspace, configDependencyFolder } = await prepareConfigHookAsync('12.24.0');
+        const target: string = `${tempFolderPath}/store/hook-config`;
+        const child: string = `${target}/node_modules/hook-child`;
+        await JsonFile.saveAsync(
+          { name: 'hook-config', version: '1.0.0', [field]: { 'hook-child': '1.0.0' } },
+          `${target}/package.json`,
+          { ensureFolderExists: true }
+        );
+        await FileSystem.writeFileAsync(
+          `${target}/index.js`,
+          "exports.readPackage = pkg => require('hook-child').readPackage(pkg);"
+        );
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          if (!(await FileSystem.existsAsync(configDependencyFolder))) {
+            await FileSystem.ensureFolderAsync(path.dirname(configDependencyFolder));
+            await FileSystem.createSymbolicLinkJunctionAsync({
+              newLinkPath: configDependencyFolder,
+              linkTargetPath: target
+            });
+          }
+          await FileSystem.writeFileAsync(`${child}/index.js`, hookSource, { ensureFolderExists: true });
+        });
+        const options = { allowShrinkwrapUpdates: false };
+        await createInstallManager(config, subspace, undefined, options).doInstallAsync();
+        await FileSystem.deleteFolderAsync(child);
+        await expect(
+          createInstallManager(config, subspace, undefined, { ...options, checkOnly: true }).doInstallAsync()
+        ).rejects.toThrow('Run "rush install" first');
+        expect(install).toHaveBeenCalledTimes(1);
+        await createInstallManager(config, subspace, undefined, options).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(2);
+        expect(await FileSystem.existsAsync(`${child}/index.js`)).toBe(true);
+      }
+    );
 
     it('propagates a missing import after PNPM succeeds and recovers links the hook check could not record', async () => {
       const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
