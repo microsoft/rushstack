@@ -34,6 +34,15 @@ const PACK_OPTIONS_WITH_VALUE: Set<string> = new Set([
   '--workspace-concurrency'
 ]);
 
+// PNPM 12 reads only true, false, 1 and 0 in any case as an attached value, and rejects any other.
+const RUST_BOOLEAN_FLAG: RegExp = /^--(recursive|workspace-root)(?:=(.*))?$/;
+
+function readRustBoolean(value: string | undefined): boolean | undefined {
+  const lower: string | undefined = value?.toLowerCase();
+  if (lower === undefined || lower === 'true' || lower === '1') return true;
+  if (lower === 'false' || lower === '0') return false;
+}
+
 function getLocalPackDirectory(
   spec: string,
   cwd: string,
@@ -228,6 +237,8 @@ export function excludeRushWorkspaceFromPack(
       break;
     }
     if (major >= 12 && flags.includes('h')) return;
+    const rustFlag: RegExpExecArray | null = major >= 12 ? RUST_BOOLEAN_FLAG.exec(arg) : null;
+    const rustEnabled: boolean | undefined = rustFlag ? readRustBoolean(rustFlag[2]) : undefined;
     // JS PNPM gives a following or attached "false" to the last flag of a cluster, except -s, -d and -q.
     const disabled: string =
       major < 12 &&
@@ -270,16 +281,13 @@ export function excludeRushWorkspaceFromPack(
     } else if (i < commandIndex && (arg === 'recursive' || arg === 'multi' || arg === 'm')) {
       // The dispatcher still runs recursively with "recursive pack --recursive=false".
       recursiveCommand = true;
-    } else if (arg === '-r' || arg === '--recursive' || arg === '--recursive=true') {
-      recursiveFlag = args[i + 1] !== 'false';
-    } else if (arg === '--no-recursive' || arg === '--recursive=false') {
+    } else if (arg === '--no-recursive') {
       recursiveFlag = false;
-    } else if (arg === '-w' || arg === '--workspace-root' || arg === '--workspace-root=true') {
-      workspaceRoot = args[i + 1] !== 'false';
-    } else if (arg === '--no-workspace-root' || arg === '--workspace-root=false') {
+    } else if (arg === '--no-workspace-root') {
       workspaceRoot = false;
-    } else if (major < 12 && arg.startsWith('--workspace-r') && '--workspace-root'.startsWith(arg)) {
-      workspaceRoot = true;
+    } else if (rustFlag && rustEnabled !== undefined) {
+      if (rustFlag[1] === 'recursive') recursiveFlag = rustEnabled;
+      else workspaceRoot = rustEnabled;
     } else if (i > commandIndex && !arg.startsWith('-')) {
       packages.push(arg);
     }

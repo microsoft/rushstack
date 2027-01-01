@@ -101,6 +101,11 @@ function getPnpmWorkspaceOption(arg: string, major: number): IPnpmWorkspaceOptio
     if (name.length >= 3 && 'prefix'.startsWith(name)) {
       return { name: 'prefix', value };
     }
+    // Like "-r" and "-w", an attached value, including an empty one, enables the flag unless it is exactly "false".
+    if (option.startsWith('--')) {
+      if (name.length >= 3 && 'recursive'.startsWith(name)) return { name: 'flags', flags: 'r', value };
+      if (name.length >= 11 && 'workspace-root'.startsWith(name)) return { name: 'flags', flags: 'w', value };
+    }
     if (major <= 10 && name === 'config.prefix' && value !== undefined) return { name, value };
   }
   const cluster: RegExpExecArray | null =

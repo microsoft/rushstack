@@ -206,5 +206,98 @@ describe(getPnpmCommandIndex.name, () => {
         }
       }
     );
+
+    // Verified natively on PNPM 10.27.0, 10.34.10 and 11.29.1: an attached value of "--recursive" and
+    // "--workspace-root", or of their unique prefixes, enables the flag unless it is exactly "false", and the
+    // next word is not its value.
+    it.each(['10.34.10', '11.29.1'])('reads the long form of --recursive on PNPM %s', (version) => {
+      for (const command of [
+        'pack --recursive=x',
+        'pack --recursive=',
+        'pack --recursive=False',
+        'pack --recursive=0',
+        'pack --recursive=true false',
+        'pack --recursive=-w false',
+        'pack --rec',
+        'pack --recurs=x'
+      ]) {
+        expect(guard(command, version)).toEqual([...command.split(' '), excluded]);
+      }
+      for (const command of [
+        'pack --recursive=false',
+        'pack --recursive=false true',
+        'pack --recursive false',
+        'pack --recur=false'
+      ]) {
+        expect(guard(command, version)).toEqual(command.split(' '));
+      }
+    });
+
+    it.each(['9.15.9', '10.34.10', '11.29.1'])(
+      'reads the long form of --workspace-root on PNPM %s',
+      (version) => {
+        for (const command of [
+          'pack --workspace-root=x',
+          'pack --workspace-root=',
+          'pack --workspace-root=False',
+          'pack --workspace-root=0',
+          'pack --workspace-root=true false',
+          'pack --workspace-r=x',
+          'pack --workspace-ro'
+        ]) {
+          expect(() => guard(command, version)).toThrow('Cannot pack the generated Rush workspace');
+        }
+        for (const command of [
+          'pack --workspace-root=false',
+          'pack --workspace-root=false true',
+          'pack --workspace-root false',
+          'pack --workspace-r=false'
+        ]) {
+          expect(guard(command, version)).toEqual(command.split(' '));
+        }
+      }
+    );
+
+    it.each(['9.15.9', '10.34.10', '11.29.1'])('resolves "pack" after a long flag on PNPM %s', (version) => {
+      for (const command of ['m --recursive=x pack', 'm --workspace-root=false pack', 'm --rec pack']) {
+        const args: string[] = command.split(' ');
+        expect(getPnpmCommandIndex(args, version)).toBe(args.indexOf('pack'));
+      }
+    });
+  });
+
+  // PNPM 12 reads only an attached true, false, 1 or 0 in any case, and a following word is an operand, so
+  // "-w false ." packs the workspace root and the package "false" from the registry.
+  describe('pack guard flags on PNPM 12', () => {
+    const guard = (command: string): string[] => {
+      const args: string[] = command.split(' ');
+      excludeRushWorkspaceFromPack(args, getPnpmCommandIndex(args, '12.30.1'), folder, 12);
+      return args;
+    };
+
+    it('keeps --workspace-root after a following word', () => {
+      for (const command of [
+        'pack -w false .',
+        'pack --workspace-root false .',
+        'pack --workspace-root=true false .',
+        'pack --workspace-root=1',
+        'pack --workspace-root=True',
+        'pack --workspace-root=TRUE'
+      ]) {
+        expect(() => guard(command)).toThrow('Cannot pack the generated Rush workspace');
+      }
+      for (const command of ['pack --workspace-root=0', 'pack --workspace-root=False']) {
+        expect(guard(command)).toEqual(command.split(' '));
+      }
+    });
+
+    it('reads the attached values of --recursive', () => {
+      for (const command of ['pack --recursive=1', 'pack --recursive=True']) {
+        expect(guard(command)).toEqual([...command.split(' '), '--filter=!generated']);
+      }
+      for (const command of ['pack --recursive=0', 'pack --recursive=FALSE']) {
+        expect(guard(command)).toEqual(command.split(' '));
+      }
+    });
   });
 });
