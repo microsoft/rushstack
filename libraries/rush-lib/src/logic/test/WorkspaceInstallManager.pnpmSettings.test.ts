@@ -868,8 +868,8 @@ describe(WorkspaceInstallManager.name, () => {
       "exports.hooks = { readPackage: (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p };";
     const inputsChanged: string = 'PNPM settings or pnpmfiles changed';
     /**
-     * Runs a stale update whose "beforeInstall" hook calls `change`. When Rush rejects the change, it must keep
-     * the previous install state: the install and link flags, the temporary lockfile and the installed variant.
+     * Runs a stale update whose "beforeInstall" hook calls `change`. When Rush rejects the change, it must
+     * invalidate the install and link flags but keep the temporary lockfile and the installed variant.
      * The error must name the `changedInputs`.
      * @returns The error message and the warnings that Rush wrote
      */
@@ -886,12 +886,9 @@ describe(WorkspaceInstallManager.name, () => {
         .mockRejectedValue(new Error('PNPM ran'));
       const subspace = config.defaultSubspace;
       const temp = subspace.getSubspaceTempFolderPath();
-      const previousState = [
-        `${temp}/last-install.flag`,
-        `${temp}/last-link.flag`,
-        subspace.getTempShrinkwrapFilename()
-      ];
-      for (const file of previousState) {
+      const flags = [`${temp}/last-install.flag`, `${temp}/last-link.flag`];
+      const tempShrinkwrap = subspace.getTempShrinkwrapFilename();
+      for (const file of [...flags, tempShrinkwrap]) {
         await FileSystem.writeFileAsync(file, 'previous');
       }
       const beforeInstallAsync = jest.fn(change);
@@ -913,9 +910,10 @@ describe(WorkspaceInstallManager.name, () => {
       expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
       expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
       if (rejected) {
-        for (const file of previousState) {
-          await expect(FileSystem.readFileAsync(file)).resolves.toBe('previous');
+        for (const flag of flags) {
+          await expect(FileSystem.existsAsync(flag)).resolves.toBe(false);
         }
+        await expect(FileSystem.readFileAsync(tempShrinkwrap)).resolves.toBe('previous');
         await expect(FileSystem.existsAsync(config.currentVariantJsonFilePath)).resolves.toBe(false);
       }
       return {
