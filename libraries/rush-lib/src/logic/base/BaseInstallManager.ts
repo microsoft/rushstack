@@ -347,7 +347,7 @@ export abstract class BaseInstallManager {
         // A failed sync must not leave a success flag for an incomplete installation.
         await this.#clearFlagsAsync(commonTempInstallFlag);
         this.#previousPnpmfileSettings = undefined;
-        this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
+        InstallHelpers.syncTempShrinkwrap(subspace, this.options.variant, hasShrinkwrap);
       }
       if (preflight || (cleanInstall && this.rushConfiguration.isPnpm)) {
         // Discard only our backups, including any left by an interrupted diagnostic.
@@ -369,7 +369,7 @@ export abstract class BaseInstallManager {
           await beforeInstallAsync(subspace);
           if (hasShrinkwrap) {
             // A hook may restore cached lockfiles, but the package manager must use the requested one.
-            await this.#restageTempShrinkwrapAsync(subspace);
+            await InstallHelpers.restageTempShrinkwrapAsync(subspace, this.options.variant);
           }
         } finally {
           await this.#clearFlagsAsync(commonTempInstallFlag);
@@ -411,7 +411,7 @@ export abstract class BaseInstallManager {
       }
       // The installed variant is current, so its regenerated settings are kept.
       this.#previousPnpmfileSettings = undefined;
-      this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
+      InstallHelpers.syncTempShrinkwrap(subspace, this.options.variant, hasShrinkwrap);
       await this.#publishInstallStateAsync(subspace, hasShrinkwrap);
       // eslint-disable-next-line no-console
       console.log('Installation is already up-to-date.');
@@ -1676,49 +1676,6 @@ ${gitLfsHookHandling}
     return false;
   }
 
-  #syncTempShrinkwrap(subspace: Subspace, hasShrinkwrap: boolean): void {
-    if (hasShrinkwrap) {
-      const committedShrinkwrapFileName: string = subspace.getCommittedShrinkwrapFilePath(
-        this.options.variant
-      );
-      Utilities.syncFile(committedShrinkwrapFileName, subspace.getTempShrinkwrapFilename());
-      Utilities.syncFile(committedShrinkwrapFileName, subspace.getTempShrinkwrapPreinstallFilePath());
-    } else {
-      FileSystem.deleteFile(subspace.getTempShrinkwrapFilename());
-    }
-  }
-
-  async #restageTempShrinkwrapAsync(subspace: Subspace): Promise<void> {
-    const requested: Buffer = await FileSystem.readFileToBufferAsync(
-      subspace.getCommittedShrinkwrapFilePath(this.options.variant)
-    );
-    for (const file of [
-      subspace.getTempShrinkwrapFilename(),
-      subspace.getTempShrinkwrapPreinstallFilePath()
-    ]) {
-      let stats: FileSystemStats | undefined;
-      try {
-        stats = await FileSystem.getLinkStatisticsAsync(file);
-      } catch (error) {
-        if (!FileSystem.isNotExistError(error)) {
-          throw error;
-        }
-      }
-      if (stats) {
-        // A cache restore can link the file to its cache. Replace the link instead of writing through it.
-        if (
-          !stats.isSymbolicLink() &&
-          stats.nlink === 1 &&
-          (await FileSystem.readFileToBufferAsync(file)).equals(requested)
-        ) {
-          continue;
-        }
-        await FileSystem.deleteFileAsync(file);
-      }
-      await FileSystem.writeFileAsync(file, requested);
-    }
-  }
-
   async #clearFlagsAsync(installFlag: LastInstallFlag): Promise<void> {
     await installFlag.clearAsync();
     await this.#commonTempLinkFlag.clearAsync();
@@ -1833,7 +1790,7 @@ ${gitLfsHookHandling}
       if (validateBeforeSyncAsync) {
         await validateWithConfigDepsAsync(validateBeforeSyncAsync);
       }
-      this.#syncTempShrinkwrap(subspace, hasShrinkwrap);
+      InstallHelpers.syncTempShrinkwrap(subspace, this.options.variant, hasShrinkwrap);
       let restoredFlag: Partial<ILastInstallFlagJson> | undefined;
       if (this.options.beforeInstallAsync) {
         // The purge can fail partway through, and a hook can modify nested files in place.
@@ -1847,7 +1804,7 @@ ${gitLfsHookHandling}
             await FileSystem.deleteFileAsync(wanted);
           } else {
             // A hook may restore cached lockfiles, but validation and PNPM must use the requested one.
-            await this.#restageTempShrinkwrapAsync(subspace);
+            await InstallHelpers.restageTempShrinkwrapAsync(subspace, this.options.variant);
           }
           // The restored installation may lack PNPM's workspace state identifying a global store.
           restoredFlag = await installFlag.tryLoadStateAsync();
