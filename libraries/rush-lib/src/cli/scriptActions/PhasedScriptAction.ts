@@ -81,6 +81,7 @@ import { LegacySkipInvalidationPlugin, LegacySkipPlugin } from '../../logic/oper
 import { ValidateOperationsPlugin } from '../../logic/operations/ValidateOperationsPlugin';
 import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhaseOperationPlugin';
 import { FlagFile } from '../../api/FlagFile';
+import { LastInstallFlag } from '../../api/LastInstallFlag';
 import { getVariantAsync, VARIANT_PARAMETER } from '../../api/Variants';
 import { Selection } from '../../logic/Selection';
 import { NodeDiagnosticDirPlugin } from '../../logic/operations/NodeDiagnosticDirPlugin';
@@ -1412,20 +1413,35 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
   async #validateInstallStateAsync(subspaces: Iterable<Subspace>): Promise<void> {
     if (!this._runsBeforeInstall) {
       await measureAsyncFn(`${PERF_PREFIX}:checkInstallFlag`, async () => {
+        const { subspacesFeatureEnabled } = this.rushConfiguration;
+        let variant: string | undefined;
+        if (subspacesFeatureEnabled) {
+          // Another command may have switched variants between requests to the same engine.
+          this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
+          variant = await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
+        }
         for (const subspace of subspaces) {
           // TODO: Replace with last-install.flag when "rush link" and "rush unlink" are removed
-          const lastLinkFlag: FlagFile = new FlagFile(
-            subspace.getSubspaceTempFolderPath(),
+          const folder: string = subspace.getSubspaceTempFolderPath();
+          const linked: boolean = await new FlagFile(
+            folder,
             RushConstants.lastLinkFlagFilename,
             {}
-          );
-          if (!(await lastLinkFlag.isValidAsync())) {
-            if (this.rushConfiguration.subspacesFeatureEnabled) {
+          ).isValidAsync();
+          if (subspacesFeatureEnabled) {
+            // A partial switch can leave a linked subspace on the previous variant. Only an explicit
+            // null identifies a default install, not a missing or legacy flag.
+            if (
+              !linked ||
+              (await new LastInstallFlag(folder).tryLoadStateAsync())?.variant !== (variant ?? null)
+            ) {
+              const variantArgument: string = variant ? ` --variant ${variant}` : '';
               throw new Error(
-                `Link flag invalid for subspace "${subspace.subspaceName}".\n` +
-                  `Run "rush install --subspace ${subspace.subspaceName}" before building.`
+                `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".\n` +
+                  `Run "rush install --subspace ${subspace.subspaceName}${variantArgument}" before building.`
               );
             }
+          } else if (!linked) {
             if (this.rushConfiguration.pnpmOptions.useWorkspaces) {
               throw new Error('Link flag invalid.\nDid you run "rush install" or "rush update"?');
             }

@@ -62,6 +62,8 @@ describe('WorkspaceInstallManager install state', () => {
       // rush-pnpm loads these settings, so they must keep describing the installed variant.
       const pnpmfileSettings: string = `${subspace.getSubspaceTempFolderPath()}/pnpmfileSettings.json`;
       await FileSystem.writeFileAsync(pnpmfileSettings, '{ "installed": "default" }');
+      const cache: string = `${tempFolderPath}/cached-settings.json`;
+      await FileSystem.createHardLinkAsync({ linkTargetPath: pnpmfileSettings, newLinkPath: cache });
       const checkOnly: boolean = scenario === 'successful check-only';
       const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
         allowShrinkwrapUpdates: false,
@@ -93,6 +95,7 @@ describe('WorkspaceInstallManager install state', () => {
       expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
       expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
       expect(await FileSystem.readFileAsync(pnpmfileSettings)).toBe('{ "installed": "default" }');
+      expect(await FileSystem.readFileAsync(cache)).toBe('{ "installed": "default" }');
     }
   );
 

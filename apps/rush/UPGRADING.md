@@ -238,8 +238,9 @@ PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check,
 or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both
 the install and link flags if PNPM could have changed these configuration packages or if Rush started
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
-building again in these cases. Builds check the link flag for each selected subspace. To repair one
-subspace, run `rush install --subspace <name>`. If Rush was interrupted or could not restore the files,
+building again in these cases. Builds check the link flag and require an install flag matching the
+repository's installed variant in each selected subspace. To repair one subspace, run
+`rush install --subspace <name>`, adding `--variant <variant>` for a named variant. If Rush was interrupted or could not restore the files,
 run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
 
 A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
