@@ -294,11 +294,13 @@ interrupted installation but not the project links. Rush does not check pnpmfile
 dependencies (`pnpm-plugin-*`, `@pnpm/plugin-*` or `@scope/pnpm-plugin-*`). With a pnpmfile, `rush install --check-only`
 reports the same build policy errors as `rush install`, since the hooks receive the same environment.
 On a fresh checkout, `--check-only` checks the workspace importers without installing a configuration
-dependency that supplies the global pnpmfile. If the package is installed but its pnpmfile is missing,
-a required import (with `require` or `import`) is unavailable, or the installed configuration doesn't match the requested resolution,
-including a changed specifier on `rush update` or a range or dist-tag that `rush update --full` resolves again,
-Rush checks the hooks only after PNPM installs it, so run
-`rush install` before `rush install --check-only`. A missing configuration package that the pnpmfile doesn't import does not prevent
+dependency that supplies the global pnpmfile. Run `rush install` before `rush install --check-only` if an
+installed package is missing its pnpmfile or a hook needs a missing configuration package or one of its
+bundled or optional dependencies. PNPM doesn't install a configuration package's other dependencies, so
+Rush reports those missing imports directly. Rush also waits to check the hooks until after installation
+when the installed configuration doesn't match the requested resolution, including a changed specifier on
+`rush update` or a range or dist-tag that `rush update --full` resolves again.
+A missing configuration package that the pnpmfile doesn't import does not prevent
 a lockfile check, and `rush install` still runs PNPM to restore it, even without a pnpmfile. With PNPM 10.8 or newer,
 Rush rejects a global pnpmfile with an `updateConfig` hook, which could change PNPM's settings after Rush checks them. If Rush can
 only load it after PNPM installs its configuration dependencies, Rush rejects the installation before it marks the

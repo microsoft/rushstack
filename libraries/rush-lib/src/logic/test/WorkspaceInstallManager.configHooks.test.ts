@@ -1772,14 +1772,22 @@ exports.readPackage = pkg => {
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
     });
 
-    it.each(['dependencies', 'optionalDependencies'])(
-      'repairs a missing child declared in %s by a configuration package',
-      async (field) => {
+    const childDependencies = { 'hook-child': '1.0.0' };
+    it.each([
+      [{ optionalDependencies: childDependencies }, true],
+      [{ dependencies: childDependencies, bundleDependencies: ['hook-child'] }, true],
+      [{ dependencies: childDependencies, bundledDependencies: ['hook-child'] }, true],
+      [{ dependencies: childDependencies, bundleDependencies: true }, true],
+      [{ dependencies: childDependencies }, false],
+      [{ dependencies: childDependencies, bundledDependencies: ['other-child'] }, false]
+    ] as const)(
+      'retries a missing child of a configuration package with %j: %s',
+      async (declarations, repairable) => {
         const { config, subspace, configDependencyFolder } = await prepareConfigHookAsync('12.24.0');
         const target: string = `${tempFolderPath}/store/hook-config`;
         const child: string = `${target}/node_modules/hook-child`;
         await JsonFile.saveAsync(
-          { name: 'hook-config', version: '1.0.0', [field]: { 'hook-child': '1.0.0' } },
+          { name: 'hook-config', version: '1.0.0', ...declarations },
           `${target}/package.json`,
           { ensureFolderExists: true }
         );
@@ -1797,14 +1805,23 @@ exports.readPackage = pkg => {
           }
           await FileSystem.writeFileAsync(`${child}/index.js`, hookSource, { ensureFolderExists: true });
         });
-        const options = { allowShrinkwrapUpdates: false };
-        await createInstallManager(config, subspace, undefined, options).doInstallAsync();
+        const runAsync = (checkOnly: boolean = false): Promise<void> =>
+          createInstallManager(config, subspace, undefined, {
+            allowShrinkwrapUpdates: false,
+            checkOnly
+          }).doInstallAsync();
+        await runAsync();
         await FileSystem.deleteFolderAsync(child);
-        await expect(
-          createInstallManager(config, subspace, undefined, { ...options, checkOnly: true }).doInstallAsync()
-        ).rejects.toThrow('Run "rush install" first');
+        if (!repairable) {
+          const error: string = "Cannot find module 'hook-child'";
+          await expect(runAsync(true)).rejects.toThrow(error);
+          await expect(runAsync()).rejects.toThrow(error);
+          expect(install).toHaveBeenCalledTimes(1);
+          return;
+        }
+        await expect(runAsync(true)).rejects.toThrow('Run "rush install" first');
         expect(install).toHaveBeenCalledTimes(1);
-        await createInstallManager(config, subspace, undefined, options).doInstallAsync();
+        await runAsync();
         expect(install).toHaveBeenCalledTimes(2);
         expect(await FileSystem.existsAsync(`${child}/index.js`)).toBe(true);
       }

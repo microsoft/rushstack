@@ -40,6 +40,11 @@ import { InstallHelpers, type IPnpmLockfileSettingSources } from './InstallHelpe
 
 export type ConfigDependencyState = 'current' | 'missing' | 'outdated';
 
+interface IConfigDependencyPackageJson extends IPackageJson {
+  bundleDependencies?: boolean | string[];
+  bundledDependencies?: boolean | string[];
+}
+
 export function isMissingConfigImport(
   error: unknown,
   subspace: Subspace,
@@ -81,22 +86,26 @@ export function isMissingConfigImport(
     const roots: string[] = [dependency, getRealFolder(dependency)];
     if (roots.some((root) => Path.isUnder(realImporter, root))) {
       // The hook file can survive a partial install even when its manifest and helpers are missing.
-      let manifest: IPackageJson;
+      let manifest: IConfigDependencyPackageJson;
       try {
         manifest = JsonFile.load(path.join(dependency, FileConstants.PackageJson));
       } catch (manifestError) {
         // Only a missing manifest warrants a retry. Otherwise report the original hook import error.
         return FileSystem.isNotExistError(manifestError);
       }
-      // A broken relative import inside an installed package is a hook error, not a bootstrap request.
-      // A partial restore can omit a bundled dependency or an optional child but keep the manifest.
-      if (
-        !requestedPath &&
-        Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).some(
-          (child) => request === child || request.startsWith(`${child}/`)
-        )
-      ) {
-        return true;
+      // PNPM can restore bundled or optional children, but it doesn't install a configuration
+      // package's other dependencies. A relative import failure is also a hook error.
+      if (!requestedPath) {
+        const bundled: boolean | string[] | undefined =
+          manifest.bundleDependencies ?? manifest.bundledDependencies;
+        const matches = (child: string): boolean => request === child || request.startsWith(`${child}/`);
+        if (
+          Object.keys(manifest.optionalDependencies ?? {}).some(matches) ||
+          (Array.isArray(bundled) && bundled.some(matches)) ||
+          (bundled === true && Object.keys(manifest.dependencies ?? {}).some(matches))
+        ) {
+          return true;
+        }
       }
     } else if (requestedPath && roots.some((root) => Path.isUnderOrEqual(requestedPath, root))) {
       return true;
