@@ -53,7 +53,16 @@ export function hasOutdatedLockedPatches(
     if (deferredFiles?.has(absolute)) continue;
     // BaseInstallManager copies the committed patches here before workspace preparation. PNPM
     // normalizes CRLF, but not other whitespace, before computing its lockfile checksum.
-    const contents: string = FileSystem.readFile(absolute).replace(/\r\n/g, '\n');
+    let contents: string;
+    try {
+      contents = FileSystem.readFile(absolute).replace(/\r\n/g, '\n');
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error as Error)) throw error;
+      throw new Error(
+        `The patch file "${absolute}" that is configured for "${key}" does not exist. ` +
+          'Restore the file, or correct the path of the patch in its mapping.'
+      );
+    }
     const hash: string = pnpmMajor === 9 ? getPnpm9PatchHash(contents) : getPatchFileHash(contents);
     if (hash !== (typeof patch === 'string' ? patch : patch.hash)) return true;
   }

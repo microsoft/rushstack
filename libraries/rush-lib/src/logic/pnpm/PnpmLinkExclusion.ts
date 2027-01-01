@@ -97,23 +97,38 @@ function isDetailedPatchMap(value: unknown): boolean {
   return Object.values(isMapping(rules) ? rules : value).every(isSpec);
 }
 
+/** Parses the patches that PNPM 12 reads from the environment, or returns undefined if it ignores them. */
+function parsePatchOverride(value: string | undefined): unknown {
+  if (value?.trim()) {
+    try {
+      return JSON.parse(value);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+}
+
 /**
  * PNPM 12 ignores malformed environment overrides, but an explicit empty map clears all patches.
  * @returns `'unresolved'` for an override that PNPM applies and Rush can't resolve.
  */
 function getPatchOverride(value: string | undefined): Record<string, string> | 'unresolved' | undefined {
-  if (value?.trim()) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(value);
-    } catch (error) {
-      if (error instanceof SyntaxError) return undefined;
-      throw error;
-    }
-    if (isPatchPolicyOnly(parsed)) return {};
-    if (isPatchMap(parsed)) return parsed;
-    if (isDetailedPatchMap(parsed)) return 'unresolved';
-  }
+  const parsed: unknown = parsePatchOverride(value);
+  if (isPatchPolicyOnly(parsed)) return {};
+  if (isPatchMap(parsed)) return parsed;
+  if (isDetailedPatchMap(parsed)) return 'unresolved';
+}
+
+/**
+ * Resolves a path setting of an included file the way PNPM rebases it. PNPM measures a relative path from the
+ * directory of the included file and reads a backslash in it as a separator on any platform. It keeps an
+ * absolute path, one under the home directory and one that starts with an environment variable as they are,
+ * for the workspace to resolve.
+ */
+function resolveIncludedPath(value: string, includedFilename: string, workspaceFolder: string): string {
+  return value === '' || /^(?:[\\/~$]|[a-z]:)/i.test(value)
+    ? path.resolve(workspaceFolder, value)
+    : path.resolve(path.dirname(includedFilename), value.replace(/\\/g, '/'));
 }
 
 export async function getExternalPnpmPatchSettingsAsync(
@@ -144,10 +159,14 @@ export async function getExternalPnpmPatchSettingsAsync(
       throw new Error(`Expected "patchedDependencies" in ${included.source} to map packages to patch files.`);
     }
     // PNPM resolves included patch files from the directory of the YAML file, not the workspace.
-    const base: string = path.dirname(path.resolve(getRealFolder(folder), included.source));
+    const workspace: string = getRealFolder(folder);
+    const includedFilename: string = path.resolve(workspace, included.source);
     return {
       overrides: Object.fromEntries(
-        Object.entries(patches).map(([key, file]) => [key, path.resolve(base, file)])
+        Object.entries(patches).map(([key, file]) => [
+          key,
+          resolveIncludedPath(file, includedFilename, workspace)
+        ])
       ),
       unknown: included.unknown
     };
@@ -1106,9 +1125,7 @@ export async function readIncludedSettingAsync(
           // PNPM reads a mapping as is, not as a scalar setting.
           result.value = value;
         } else if ((name === 'globalPnpmfile' || name === 'pnpmfile') && typeof value === 'string' && value) {
-          // PNPM treats "$" and "~" literally here and doesn't rebase those paths from the included file.
-          const base: string = /^([\\/~$]|[a-z]:)/i.test(value) ? workspaceFolder : path.dirname(filename);
-          result.value = path.resolve(base, value);
+          result.value = resolveIncludedPath(value, filename, workspaceFolder);
         } else {
           result.value = getYamlSetting(settings, version, env, name);
         }
@@ -1145,10 +1162,32 @@ function mayPrunePatches(value: unknown): boolean {
 }
 
 /**
+ * PNPM 12 takes "patchedDependencies" from the environment instead of the workspace. Rush journals only the
+ * patch files that the generated workspace maps, so it can neither restore the files that PNPM deletes for such a
+ * mapping nor save the mapping that a command writes.
+ */
+function checkEnvironmentPatches(value: string | undefined, savingCommand: string | undefined): void {
+  if (mayPrunePatches(parsePatchOverride(value))) {
+    throw new Error(
+      '"PNPM_CONFIG_PATCHED_DEPENDENCIES" prunes unused patches, so PNPM would delete patch files, which Rush' +
+        ' cannot restore if the command fails. Set "unused" to another value there, or unset the variable,' +
+        ' and run the command again.'
+    );
+  }
+  if (savingCommand && getPatchOverride(value) !== undefined) {
+    throw new Error(
+      `"PNPM_CONFIG_PATCHED_DEPENDENCIES" replaces the patches of the workspace, so "pnpm ${savingCommand}"` +
+        ' could delete or write patch files that Rush neither journals nor saves to pnpm-config.json.' +
+        ' Unset the variable and run the command again.'
+    );
+  }
+}
+
+/**
  * PNPM deletes the patch files of unused patches and edits the YAML file that lists them if it is set to
  * prune them. Rush journals only the files it generates, so it cannot undo that if a command fails.
  * A command that saves patches writes the mapping to the local file that owns "patchedDependencies" too, which
- * Rush neither journals nor saves to pnpm-config.json.
+ * Rush neither journals nor saves to pnpm-config.json. The same goes for the patches that the environment sets.
  * @param savingCommand - The PNPM command, if it saves or removes patch mappings.
  */
 export async function checkIncludedPatchesAsync(
@@ -1156,10 +1195,15 @@ export async function checkIncludedPatchesAsync(
   subspace: Subspace,
   savingCommand?: string
 ): Promise<void> {
-  if (semver.lt(rushConfiguration.packageManagerToolVersion, '12.15.0')) {
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  const folder: string = subspace.getSubspaceTempFolderPath();
+  if (semver.major(version) >= 12) {
+    const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, folder, '');
+    checkEnvironmentPatches(env.PNPM_CONFIG_PATCHED_DEPENDENCIES, savingCommand);
+  }
+  if (semver.lt(version, '12.15.0')) {
     return;
   }
-  const folder: string = subspace.getSubspaceTempFolderPath();
   // PNPM runs the generated workspace, which keeps the includes of the last install if the configuration dropped
   // them since.
   const generatedFilename: string = `${folder}/${RushConstants.pnpmWorkspaceFileName}`;

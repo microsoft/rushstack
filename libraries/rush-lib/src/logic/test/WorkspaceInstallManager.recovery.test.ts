@@ -9,6 +9,7 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
+import { checkIncludedPatchesAsync } from '../pnpm/PnpmLinkExclusion';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { getPatchFileHash } from '../pnpm/RushPnpmSyncState';
 import { Utilities } from '../../utilities/Utilities';
@@ -520,16 +521,28 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     }
   );
 
-  it.each([
+  it.each<{ source: string; override?: string; patch?: string; file: string }>([
     { source: 'environment', override: '{"foo@1.0.1":"env.patch"}', file: 'env.patch' },
     { source: 'local include', override: undefined, file: 'shared/included.patch' },
     { source: 'environment over include', override: '{"foo@1.0.1":"env.patch"}', file: 'env.patch' },
+    // PNPM moves a relative path with the included file and reads a backslash in it as a separator on any platform.
+    // It leaves a path that starts with "~" or "$" for the workspace root to resolve.
+    ...[
+      ['a backslash separator', 'patches\\included.patch', 'shared/patches/included.patch'],
+      ['a leading tilde', '~/included.patch', '~/included.patch'],
+      ['a leading variable', '$DIR/included.patch', '$DIR/included.patch']
+    ].map(([name, patch, file]) => ({
+      source: `local include with ${name}`,
+      override: undefined,
+      patch,
+      file
+    })),
     ...['', ' ', 'garbage', '[]', 'null', 'true', '"path"', '{"foo":42}', '{"foo":"x","bar":false}'].map(
       (override) => ({ source: `ignored ${override}`, override, file: 'shared/included.patch' })
     )
   ])(
     'checks external patch hashes from $source without a refresh marker',
-    async ({ source, override, file }) => {
+    async ({ source, override, patch = 'included.patch', file }) => {
       if (override !== undefined) process.env.pnpm_config_patched_dependencies = override;
       const config = await prepareFixtureRepoAsync({
         pnpmVersion: '12.24.0',
@@ -540,7 +553,7 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
       const folder = subspace.getSubspaceTempFolderPath();
       await FileSystem.writeFileAsync(
         `${folder}/shared/settings.yaml`,
-        'patchedDependencies:\n  foo@1.0.1: included.patch\n',
+        `patchedDependencies:\n  foo@1.0.1: '${patch}'\n`,
         { ensureFolderExists: true }
       );
       await subspace.getRepoState().refreshStateAsync(config, subspace);
@@ -553,7 +566,7 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
         ['changed', false],
         ['changed', true]
       ] as const) {
-        await FileSystem.writeFileAsync(`${folder}/${file}`, contents);
+        await FileSystem.writeFileAsync(`${folder}/${file}`, contents, { ensureFolderExists: true });
         const manager = createInstallManager(config, subspace, undefined, {
           allowShrinkwrapUpdates,
           checkOnly: !allowShrinkwrapUpdates
@@ -650,6 +663,50 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     expect(install).toHaveBeenCalled();
     expect(await FileSystem.readFileAsync(committed)).toBe(stale);
   });
+
+  // PNPM 12.31 prunes the patches that the environment marks, and deletes the file that the environment maps
+  // for "patch-remove", both without a journal entry for the file.
+  it.each([
+    {
+      env: '{"rules":{"foo@1.0.1":"a.patch"},"unused":"prune"}',
+      command: undefined,
+      error: 'prunes unused patches'
+    },
+    {
+      env: '{"foo@1.0.1":{"path":"a.patch","unused":"prune"}}',
+      command: 'patch-commit',
+      error: 'prunes unused patches'
+    },
+    {
+      env: '{"foo@1.0.1":"alt/a.patch"}',
+      command: 'patch-remove',
+      error: 'replaces the patches of the workspace'
+    },
+    { env: '{}', command: 'patch-commit', error: 'replaces the patches of the workspace' }
+  ])(
+    'refuses "$command" with PNPM_CONFIG_PATCHED_DEPENDENCIES=$env before PNPM runs',
+    async ({ env, command, error }) => {
+      process.env.pnpm_config_patched_dependencies = env;
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.31.0' });
+      await expect(checkIncludedPatchesAsync(config, config.defaultSubspace, command)).rejects.toThrow(error);
+    }
+  );
+
+  it.each([
+    { env: '{"foo@1.0.1":"alt/a.patch"}', command: undefined },
+    { env: '{"rules":{"foo@1.0.1":"a.patch"},"unused":"warn"}', command: undefined },
+    { env: 'garbage', command: 'patch-remove' },
+    { env: undefined, command: 'patch-remove' }
+  ])(
+    'accepts "$command" with PNPM_CONFIG_PATCHED_DEPENDENCIES=$env that cannot prune or redirect a save',
+    async ({ env, command }) => {
+      if (env) process.env.pnpm_config_patched_dependencies = env;
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.31.0' });
+      await expect(
+        checkIncludedPatchesAsync(config, config.defaultSubspace, command)
+      ).resolves.toBeUndefined();
+    }
+  );
 
   it.each([
     ['9.15.9', 'global'],

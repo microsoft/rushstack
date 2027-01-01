@@ -91,6 +91,14 @@ describe(PnpmShrinkwrapFile.name, () => {
         expect(await check(pnpmMajor, current.replace(hash, 'f'.repeat(64)))).toBe(true);
         expect(await check(pnpmMajor, ` ${'f'.repeat(64)}`)).toBe(true);
       });
+
+      it('names the dependency and the file of a configured patch that does not exist', async () => {
+        const file: string = path.join(tempFolder, 'patches', 'a.patch');
+        fs.rmSync(file);
+        await expect(check(11, ` ${hash}`)).rejects.toThrow(
+          `The patch file "${file}" that is configured for "a@1.0.0" does not exist.`
+        );
+      });
     });
   });
 });
