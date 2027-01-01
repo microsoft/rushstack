@@ -23,7 +23,9 @@ describe('rush change', () => {
         .mockResolvedValue(new Set([changedProject]));
       jest.spyOn(Git.prototype, 'hasUnstagedChangesAsync').mockResolvedValue(false);
       const writeLine: jest.SpyInstance = jest.spyOn(parser.terminal, 'writeLine');
-      const writeWarningLine: jest.SpyInstance = jest.spyOn(parser.terminal, 'writeWarningLine');
+      const writeWarningLine: jest.SpyInstance = jest
+        .spyOn(parser.terminal, 'writeWarningLine')
+        .mockReturnValue(undefined);
 
       await expect(parser.executeAsync(['change', '--target-branch', 'main', '--no-fetch'])).resolves.toBe(
         true
@@ -31,9 +33,10 @@ describe('rush change', () => {
 
       const configurationHint: unknown = expect.stringMatching(/"shouldPublish".*"versionPolicyName"/);
       if (otherProjectCanPublish) {
-        expect(writeWarningLine).not.toHaveBeenCalledWith(configurationHint);
+        expect(writeWarningLine).not.toHaveBeenCalled();
         expect(writeLine).toHaveBeenCalledWith(expect.stringContaining('No changes were detected'));
       } else {
+        expect(writeWarningLine).toHaveBeenCalledTimes(1);
         expect(writeWarningLine).toHaveBeenCalledWith(configurationHint);
       }
     }
