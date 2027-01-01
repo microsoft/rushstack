@@ -480,6 +480,11 @@ export class RushPnpmCommandLineParser {
     try {
       const folder: string = this.#subspace.getSubspaceTempFolderPath();
       const snapshot: IBuildPolicySnapshot = await this.#readBuildPolicySnapshotAsync(folder);
+      const version: string = this.#rushConfiguration.packageManagerToolVersion;
+      // PNPM 12 exits 2 on usage errors. JS PNPM can return 2 from a rebuild without changing policy.
+      if (process.exitCode === 2 && version.startsWith('12.') && Objects.areDeepEqual(baseline, snapshot)) {
+        this.#approvalMayHaveChangedOutputs = false;
+      }
       const { pnpmOptions, canReportApprovals } = await this.#loadPolicyForAdviceAsync();
       const extensionAdvice: string | undefined = getPackageExtensionsAdvice(snapshot, pnpmOptions);
       if (extensionAdvice) {
@@ -494,7 +499,7 @@ export class RushPnpmCommandLineParser {
           await import('semver')
         ),
         canReportApprovals,
-        this.#rushConfiguration.packageManagerToolVersion
+        version
       );
       if (advice) {
         this.#terminal.writeWarningLine(`PNPM failed, so Rush did not save its decisions.  ${advice}`);
@@ -780,6 +785,7 @@ export class RushPnpmCommandLineParser {
         case 'rb':
         case 'root':
         case 'run':
+        case 'run-script':
         case 'start':
         case 'store':
         case 'test':
@@ -973,12 +979,8 @@ export class RushPnpmCommandLineParser {
         captureExitCodeAndSignal: true
       });
 
-      if (typeof exitCode === 'number') {
-        process.exitCode = exitCode;
-      } else {
-        // If the exit code is not a number, the process was terminated by a signal
-        process.exitCode = 1;
-      }
+      // A process terminated by a signal has no exit code.
+      process.exitCode = exitCode ?? 1;
     } catch (e) {
       if (this.#commandName === 'approve-builds') {
         throw e;

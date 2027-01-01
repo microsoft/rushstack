@@ -5,30 +5,26 @@ import * as semver from 'semver';
 
 const DISPATCH_COMMANDS: ReadonlySet<string> = new Set(['recursive', 'multi', 'm', 'pm', 'with']);
 const PROGRAM_COMMANDS: ReadonlySet<string> = new Set(['run', 'run-script', 'exec']);
-const PREFIX_FLAGS: ReadonlySet<string> = new Set([
-  '--silent',
-  '-s',
-  '--recursive',
-  '-r',
-  '--no-color',
-  '--no-sort',
-  '--parallel',
-  '--report-summary',
-  '--sort',
-  '--stream',
-  '-w',
-  '--workspace-root'
-]);
-const SCRIPT_FLAGS: ReadonlySet<string> = new Set([
-  ...PREFIX_FLAGS,
+// These flags can precede the verb in `m --no-bail run ...` as well as the script name.
+const PNPM_FLAGS: ReadonlySet<string> = new Set([
   '--aggregate-output',
+  '--bail',
   '--color',
   '--dry-run',
   '--if-present',
   '--json',
-  '--no-bail',
+  '--parallel',
+  '--recursive',
+  '-r',
+  '--report-summary',
   '--sequential',
+  '--silent',
+  '-s',
+  '--sort',
+  '--stream',
   '--use-stderr',
+  '--workspace-root',
+  '-w',
   '--yes',
   '-y'
 ]);
@@ -115,6 +111,21 @@ function isAttachedFilter(arg: string, version: string): boolean {
   return arg.startsWith('-F') && arg.length > 2 && parseInt(version, 10) >= 12;
 }
 
+function isPnpmFlag(arg: string): boolean {
+  return PNPM_FLAGS.has(arg.replace(/^--no-/, '--').replace(/=(?:true|false)$/, ''));
+}
+
+function takesSeparateFlagValue(arg: string, next: string | undefined, version: string): boolean {
+  // JS PNPM consumes optional boolean and color values. On Rust PNPM these can be script names.
+  const major: number = parseInt(version, 10);
+  if (major >= 12 || arg.includes('=')) return false;
+  if (next === 'true' || next === 'false') return true;
+  return (
+    (arg === '--color' || arg === '--no-color') &&
+    (next === 'always' || (major === 11 && (next === 'auto' || next === 'never')))
+  );
+}
+
 function takesPrefixValue(arg: string, version: string): boolean {
   // Earlier JS versions can dispatch `2` instead of `run` in `m --workspace-concurrency 2 run ...`.
   return (
@@ -164,8 +175,8 @@ export function getPnpmCommandIndex(args: readonly string[], pnpmVersion: string
       }
     } else if (!separated && takesPrefixValue(arg, pnpmVersion) && next && !next.startsWith('-')) {
       i++;
-    } else if (!separated && PREFIX_FLAGS.has(arg)) {
-      if ((next === 'true' || next === 'false') && parseInt(pnpmVersion, 10) < 12) i++;
+    } else if (!separated && isPnpmFlag(arg)) {
+      if (takesSeparateFlagValue(arg, next, pnpmVersion)) i++;
     } else if (
       separated ||
       !(
@@ -201,7 +212,9 @@ export function isPnpmInformationalRequest(
   const command: string = args[commandIndex];
   if (args.length === 1) return isInformationalFlag(command, version, true);
   const runHelp: boolean =
-    command === 'run' && args.length === commandIndex + 2 && /^(-h|--help)$/.test(args[commandIndex + 1]);
+    (command === 'run' || command === 'run-script') &&
+    args.length === commandIndex + 2 &&
+    /^(-h|--help)$/.test(args[commandIndex + 1]);
   for (let i: number = 0; i < args.length; i++) {
     // `m --help run task` asks PNPM for help, but `m run task --help` runs the script.
     if (i === commandIndex && !runHelp && isScript(command, version)) return false;
@@ -218,9 +231,7 @@ export function isPnpmInformationalRequest(
       return i === args.length - 1 || i < commandIndex;
     } else if (
       arg.startsWith('-') &&
-      !PREFIX_FLAGS.has(arg) &&
-      arg !== '--yes' &&
-      arg !== '-y' &&
+      !isPnpmFlag(arg) &&
       !ATTACHED_OPTION.test(arg) &&
       !isAttachedFilter(arg, version)
     ) {
@@ -266,7 +277,7 @@ export function getPnpmBuildArgs(
         !next.startsWith('-') &&
         !arg.includes('=') &&
         !isAttachedFilter(arg, version) &&
-        (!SCRIPT_FLAGS.has(arg) || next === 'true' || next === 'false')
+        (!isPnpmFlag(arg) || takesSeparateFlagValue(arg, next, version))
       ) {
         i++;
       }

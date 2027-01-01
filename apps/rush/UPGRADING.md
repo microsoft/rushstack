@@ -43,8 +43,9 @@ the new field.
    builds. Rush holds the repository lock while PNPM records decisions and until the following
    `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
    The update reloads the saved settings, catalogs and project manifests, including those of
-   injected dependencies from other subspaces. After PNPM runs, the next daemon build discards
-   previous incremental results even if the policy is unchanged, since PNPM can rebuild pending packages.
+   injected dependencies from other subspaces. The next daemon build discards previous incremental
+   results if PNPM could have rebuilt a pending package, even if the policy is unchanged.
+   A PNPM 12 argument error alone does not invalidate those results.
    Run `rush update` after changing approvals, denials or `pnpmWorkspaceSettings.ignoreScripts`.
    Naming a package in `approve-builds` cannot override an existing denial, even for a specific
    version or local tarball. If the prompt or `--all` groups a pending version with a denied version

@@ -654,6 +654,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         ['--config.node-linker', 'isolated', '--config.dangerously-allow-all-builds=true', 'task']
       ],
       ['11.29.1', 'run', ['--sort', 'false', '--config.dangerously-allow-all-builds=true', 'task']],
+      ['11.29.1', 'run', ['--color', 'auto', '--config.dangerously-allow-all-builds=true', 'task']],
       ['11.29.1', 'update', ['--dangerously-allow-all-builds', '--reporter=--loglevel', '-h']],
       ['11.29.1', 'rebuild', ['--config.dangerously-allow-all-builds=true', '--log', '--help']],
       ['11.29.1', 'update', ['--config.dangerously-allow-all-builds=true', '--loglevel', '-h']],
@@ -707,6 +708,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       'prune',
       'run task --help',
       'm --parallel run task --help',
+      'm --if-present run-script task --help',
+      'm --no-bail exec node --help',
       'm --sort exec node --help',
       'm -- run --help',
       'approve --help',
@@ -756,10 +759,12 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['10.27.0', 'approve-builds probe --yes --help', true],
       ['11.28.6', 'rebuild --workspace-concurrency 2 --help', true],
       ['11.29.1', 'm --report-summary -h exec node -v', true],
+      ['11.29.1', 'm --no-bail --help exec node -v', true],
       ['11.29.1', 'rebuild -H', true],
       ['11.29.1', 'approve-builds probe -y -?', true],
       ['11.29.1', 'rebuild --usage', true],
       ['12.24.0', 'm --parallel --help run task', true],
+      ['12.24.0', 'm --if-present run-script --help', true],
       ['12.24.0', 'rebuild -H', false],
       ['12.24.0', 'rebuild -?', false],
       ['12.30.1', 'rebuild --usage', false],
@@ -823,8 +828,11 @@ describe('rush-pnpm approve-builds repository inputs', () => {
 
     it.each([
       ['10.27.0', 'up --reporter=-C=../other'],
+      ['10.27.0', 'run --color always -C other task'],
       ['11.29.1', 'rebuild --reporter=--dir=../other'],
       ['11.29.1', 'm --sort -C other exec git status'],
+      ['11.29.1', 'm --color never -C other exec git status'],
+      ['12.24.0', 'm --no-bail -C other run task --ci'],
       ['12.30.1', 'up -C../other'],
       ['12.30.1', 'm rb -yrC../other'],
       ['12.30.1', 'rebuild --dir=../other']
@@ -847,6 +855,17 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['12.8.0', 'multi -FCustomer rebuild'],
       ['12.8.0', 'exec git -C../other status'],
       ['12.24.0', 'm --parallel run task -C other'],
+      ['10.27.0', 'recursive --no-bail run test -- --coverage'],
+      ['12.24.0', 'm --if-present run build -- --watch'],
+      ['11.29.1', 'm --aggregate-output run build --if-present'],
+      ['11.29.1', 'm --no-bail exec jest --ci'],
+      ['12.24.0', 'm --no-bail exec jest --ci'],
+      ['12.30.1', 'm --color run test --ci'],
+      ['11.29.1', 'multi --sequential --use-stderr --json run-script build -C other'],
+      ['10.27.0', 'm --no-bail false --color always exec git -C other status'],
+      ['11.29.1', 'm --if-present true --color auto run task -C other'],
+      ['12.24.0', 'm --bail=false --no-if-present run task --ci'],
+      ['12.24.0', 'run --if-present false -C other'],
       ['11.29.1', 'm --sort exec git -C other status'],
       ['10.27.0', 'm --no-sort --report-summary run task -C other'],
       ['10.27.0', 'm --workspace-concurrency=2 exec git -C other status'],
@@ -1419,6 +1438,47 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         expect(process.exitCode).toBe(0);
         expect(runPnpm).toHaveBeenCalledTimes(1);
         expect(update).not.toHaveBeenCalled();
+        expectLockReleased(config.commonTempFolder, true);
+      }
+    );
+
+    it.each([
+      ['12.8.0', 'approve-builds --usage', false],
+      ['12.24.0', 'approve-builds probe -H', false],
+      ['12.30.1', 'm approve-builds -?', false],
+      ['12.24.0', 'approve-builds --usage', true]
+    ] as const)(
+      'preserves the daemon state on PNPM %s usage error "%s" (dirty: %s)',
+      async (version, command, dirty) => {
+        const { config, initializeAsync, runPnpm, update, owner, before } = setup(version);
+        process.argv.splice(4, 1, ...command.split(' '));
+        const parser = await initializeAsync();
+        if (dirty) expect(tryNativeCommand(config.commonTempFolder)).toBe(true);
+        runPnpm.mockResolvedValueOnce({ exitCode: 2, signal: null });
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(2);
+        expect(runPnpm).toHaveBeenCalledTimes(1);
+        expect(update).not.toHaveBeenCalled();
+        expect(FileSystem.readFile(owner)).toBe(before);
+        expectLockReleased(config.commonTempFolder, dirty);
+      }
+    );
+
+    it.each([
+      ['11.29.1', 2],
+      ['12.24.0', 1]
+    ] as const)(
+      'invalidates daemon state when PNPM %s fails rebuilding an existing approval',
+      async (version, exitCode) => {
+        const { config, initializeAsync, runPnpm, owner, temp } = setup(version);
+        const allowBuilds = { probe: true };
+        JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
+        JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
+        process.argv.push('probe', '--yes');
+        runPnpm.mockResolvedValueOnce({ exitCode, signal: null });
+        await (await initializeAsync()).executeAsync();
+        expect(process.exitCode).toBe(exitCode);
+        expect(runPnpm).toHaveBeenCalledTimes(1);
         expectLockReleased(config.commonTempFolder, true);
       }
     );

@@ -1044,6 +1044,12 @@ describe(InstallHelpers.name, () => {
       ).toThrow(`"${approved}" conflicts with "${denied}"`);
     });
 
+    it.each(['pkg', 'pKg'])('treats "%s" as a named registry only before PNPM 12.5', (alias) => {
+      const approval = `probe@${alias}:1.2.3`;
+      expect(InstallHelpers.doBuildSelectorsOverlap(approval, 'probe@1.2.3', '12.4.0')).toBe(true);
+      expect(InstallHelpers.doBuildSelectorsOverlap(approval, 'probe@1.2.3', '12.5.0')).toBe(false);
+    });
+
     it.each(['10.27.0', '11.29.0', '12.24.0'])('preserves compatible version rules on PNPM %s', (version) => {
       const globalAllowBuilds = {
         [version === '10.27.0' ? 'probe@2.0.0' : 'probe']: true,

@@ -1029,7 +1029,7 @@ export function getNamedRegistryVersion(
   if (!match || RESERVED_PROTOCOLS.has(match[1])) return undefined;
   // Only the Package URL scheme is reserved case-insensitively. "FILE" can be a registry alias.
   const since: string | undefined = /^pkg$/i.test(match[1])
-    ? '12.0.0'
+    ? '12.5.0'
     : RESERVED_PROTOCOLS_SINCE.get(match[1]);
   if (since && pnpmVersion && semver.gte(pnpmVersion, since)) return undefined;
   return semver.valid(match[2]) ?? undefined;
