@@ -42,6 +42,33 @@ describe(excludeRushWorkspaceFromPack.name, () => {
     }
   });
 
+  // PNPM 12 expands "~/" in a local operand, with or without file: or link:, from its home directory:
+  // USERPROFILE on Windows, HOME elsewhere. Windows doesn't expand "~\".
+  it('expands home-relative pack operands like PNPM 12', () => {
+    const home = path.join(TEST_TEMP_FOLDER, 'home');
+    const folder = path.join(home, 'repo', 'common', 'temp');
+    JsonFile.save({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+    const environment = { HOME: home, USERPROFILE: home };
+    const pack =
+      (major: number, ...args: string[]): (() => void) =>
+      (): void =>
+        excludeRushWorkspaceFromPack(['pack', ...args], 0, folder, major, environment);
+    for (const spec of ['file:~/repo/common/temp', 'link:~/repo/common/temp', '~/repo/common/temp']) {
+      expect(pack(12, spec)).toThrow('Cannot pack the generated Rush workspace');
+      expect(pack(12, '--dir', TEST_TEMP_FOLDER, `${spec}/../temp/`)).toThrow('Cannot pack the generated');
+      // Only PNPM 12 reads operands.
+      expect(pack(11, spec)).not.toThrow();
+    }
+    expect(pack(12, '~/repo/common')).not.toThrow();
+    expect(pack(12, 'file:~/repo/common/../other')).not.toThrow();
+    // A home-relative path ignores the --dir, but other operands do not.
+    expect(pack(12, '--dir', path.join(home, 'repo'), '~/repo/common')).not.toThrow();
+    expect(pack(12, '--dir', path.join(home, 'repo', 'common'), 'file:./temp')).toThrow('Cannot pack');
+    if (process.platform === 'win32') {
+      expect(pack(12, 'file:~\\repo\\common\\temp')).not.toThrow();
+    }
+  });
+
   it.each(['EACCES', 'EPERM', 'UNKNOWN'])('explains why a pack directory cannot be checked on %s', (code) => {
     const target = path.resolve(TEST_TEMP_FOLDER, 'restricted');
     const native = realpathSync.native;

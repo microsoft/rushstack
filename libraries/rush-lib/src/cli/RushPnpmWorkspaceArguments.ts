@@ -34,9 +34,17 @@ const PACK_OPTIONS_WITH_VALUE: Set<string> = new Set([
   '--workspace-concurrency'
 ]);
 
-function getLocalPackDirectory(spec: string, cwd: string, major: number): string | undefined {
+function getLocalPackDirectory(
+  spec: string,
+  cwd: string,
+  major: number,
+  environment: NodeJS.ProcessEnv
+): string | undefined {
   const protocol: boolean = spec.startsWith('file:') || spec.startsWith('link:');
   let local: string = protocol ? spec.slice(5) : spec;
+  // PNPM 12 expands "~/" before anything else, so the operand doesn't depend on the directory.
+  if (local.startsWith('~/'))
+    return resolvePnpmPath(local.slice(2), getHomeDirectory(environment), true, major);
   // PNPM treats these as paths, not URLs: percent escapes stay literal. On Windows a slash before
   // a drive makes the path drive-relative, except in a UNC prefix, whose server can't be a drive.
   const win32: boolean = process.platform === 'win32';
@@ -122,6 +130,13 @@ function replaceEnvironmentVariables(value: string, getValue: (name: string) => 
   });
 }
 
+function getHomeDirectory(environment: NodeJS.ProcessEnv): string {
+  // os.homedir() reads USERPROFILE on Windows, and PNPM 9 and 10 also assign it to HOME.
+  return (
+    getEnvironmentVariable(environment, process.platform === 'win32' ? 'USERPROFILE' : 'HOME') || os.homedir()
+  );
+}
+
 /**
  * JS PNPM trims values and resolves "~/" in --prefix from the home folder. PNPM 9 and 10 read
  * --config.prefix like a setting from .npmrc, which can also be a JSON string or use environment variables.
@@ -130,8 +145,7 @@ function getJsPnpmDirectory(name: DirectorySetting, value: string, environment: 
   value = value.trim();
   if (name === 'dir') return value;
   const win32: boolean = process.platform === 'win32';
-  // os.homedir() reads USERPROFILE on Windows, and PNPM 9 and 10 also assign it to HOME.
-  const home: string = getEnvironmentVariable(environment, win32 ? 'USERPROFILE' : 'HOME') || os.homedir();
+  const home: string = getHomeDirectory(environment);
   if (name === 'config.prefix') {
     if (/^".*"$/.test(value)) {
       try {
@@ -281,7 +295,7 @@ export function excludeRushWorkspaceFromPack(
     (!recursive &&
       getPackWorkingDirectories(directories, major, environment).some((cwd) =>
         targets.some((spec) => {
-          const local: string | undefined = getLocalPackDirectory(spec, cwd, major);
+          const local: string | undefined = getLocalPackDirectory(spec, cwd, major, environment);
           return local !== undefined && Path.isEqual(local, root);
         })
       ))
