@@ -972,10 +972,11 @@ importers:
       'rechecks the generated PNPM %s blanket setting after a beforeInstall hook',
       async (pnpmVersion) => {
         const legacy = pnpmVersion.startsWith('10.');
-        const ignoredBuiltDependencies = ['probe'];
         const config = await prepareFixtureRepoAsync({
           pnpmVersion,
-          workspaceSettings: legacy ? { ignoredBuiltDependencies, dangerouslyAllowAllBuilds: false } : {}
+          workspaceSettings: legacy
+            ? { ignoredBuiltDependencies: ['probe'], dangerouslyAllowAllBuilds: false }
+            : {}
         });
         const subspace = config.defaultSubspace;
         if (legacy) {
@@ -985,9 +986,16 @@ importers:
         }
         const filename = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
         const beforeInstallAsync = async (): Promise<void> => {
-          // Removing the explicit false on PNPM 10 makes the .npmrc grant effective again.
-          if (legacy) await JsonFile.saveAsync({ ignoredBuiltDependencies }, filename);
-          else await FileSystem.appendToFileAsync(filename, 'dangerouslyAllowAllBuilds: true\n');
+          if (legacy) {
+            // Remove just the explicit false so the .npmrc grant applies without changing catalogs.
+            const text = await FileSystem.readFileAsync(filename);
+            await FileSystem.writeFileAsync(
+              filename,
+              text.replace(/^dangerouslyAllowAllBuilds: false$/m, '')
+            );
+          } else {
+            await FileSystem.appendToFileAsync(filename, 'dangerouslyAllowAllBuilds: true\n');
+          }
         };
         const manager = createInstallManager(config, subspace, undefined, {
           recheckShrinkwrap: true,

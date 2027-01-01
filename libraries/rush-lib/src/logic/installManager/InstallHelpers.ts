@@ -65,8 +65,8 @@ interface ICommonPackageJson extends IPackageJson {
  */
 export interface IResolvedPnpmSettings {
   /**
-   * The "pnpm" field to write into `common/temp/package.json`, or `undefined` for pnpm 11+ (which
-   * no longer reads that field — all settings are placed on {@link workspaceFile} instead).
+   * The "pnpm" field to write into `common/temp/package.json`. PNPM 11+ ignores this field,
+   * so Rush places its settings on {@link workspaceFile} instead.
    */
   packageJsonPnpmSection: ICommonPackageJsonPnpmSection | undefined;
 
@@ -84,7 +84,7 @@ export interface IResolvedPnpmSettings {
   workspaceFile: PnpmWorkspaceFile;
 
   /**
-   * The configured pnpm `globalOverrides` with catalog values resolved as in the lockfile.
+   * The effective pnpm overrides with catalog values resolved as in the lockfile.
    * Used to verify that the shrinkwrap file is up to date.
    */
   configuredOverrides: Record<string, string>;
@@ -176,6 +176,14 @@ export class InstallHelpers {
       !!configDependencies &&
       (typeof configDependencies !== 'object' || Object.keys(configDependencies).length > 0)
     );
+  }
+
+  /** Before PNPM 11, package.json resolutions apply first, then pnpm.overrides takes precedence. */
+  public static getPackageJsonOverrides({
+    resolutions,
+    pnpm
+  }: Partial<ICommonPackageJson>): Record<string, string> {
+    return { ...resolutions, ...pnpm?.overrides };
   }
 
   /**
@@ -456,7 +464,7 @@ export class InstallHelpers {
       packageJsonPnpmSection = {
         neverBuiltDependencies,
         onlyBuiltDependencies,
-        overrides: globalOverrides,
+        overrides: { ...globalOverrides },
         packageExtensions: globalPackageExtensions,
         peerDependencyRules: globalPeerDependencyRules,
         allowedDeprecatedVersions: globalAllowedDeprecatedVersions,
@@ -468,14 +476,20 @@ export class InstallHelpers {
       };
     }
 
+    // Merge pnpm overrides before checking links and the lockfile, not just when writing package.json.
+    const manifest: Partial<ICommonPackageJson> = { pnpm: packageJsonPnpmSection };
+    if (unsupportedPackageJsonSettings) {
+      merge(manifest, unsupportedPackageJsonSettings);
+    }
+    const { pnpm, ...additionalPackageJsonProperties } = manifest;
     const configuredOverrideEntries: [string, string][] = resolvePnpmOverrideEntries(
-      globalOverrides,
+      isPnpm11 ? globalOverrides : InstallHelpers.getPackageJsonOverrides(manifest),
       globalCatalogs,
       pnpmVersion
     );
     return {
-      packageJsonPnpmSection,
-      additionalPackageJsonProperties: unsupportedPackageJsonSettings,
+      packageJsonPnpmSection: pnpm,
+      additionalPackageJsonProperties,
       workspaceFile,
       // The configured overrides/packageExtensions are needed to verify the shrinkwrap is up to
       // date, regardless of the pnpm version.

@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
-      "comment": "Handle versioned selectors in `globalOverrides` during pnpm shrinkwrap comparison, including wildcard catalog overrides (pnpm 12.30 and later).",
+      "comment": "Handle versioned selectors in `globalOverrides` during pnpm shrinkwrap comparison, including wildcard catalog overrides (pnpm 12.30 and later). For pnpm 9 and 10, check links and lockfiles against the merged `resolutions` and `pnpm.overrides` in the generated package.json.",
       "type": "patch"
     },
     {
@@ -17,12 +17,12 @@
     },
     {
       "packageName": "@microsoft/rush",
-      "comment": "Apply `preferredVersions` to the manifest returned by an async pnpmfile `readPackage` hook. When checking whether the lockfile is up to date, Rush now awaits async hooks, applies the global pnpmfile that pnpm uses, loading an ES module and its default export the way that pnpm version does, and skips pnpmfiles that pnpm's `ignore-pnpmfile` setting disables. `rush update` allows a global pnpmfile without an `updateConfig` hook on pnpm 10.8 and later. For manifests selected for transformation by `rush deploy`, Rush also applies the global pnpmfile before the workspace pnpmfile, including asynchronous `readPackage` hooks, and skips an ignored pnpmfile.",
+      "comment": "Apply `preferredVersions` to the manifest returned by an async pnpmfile `readPackage` hook. When checking whether the lockfile is up to date, Rush now awaits async hooks, applies the global pnpmfile that pnpm uses, loading an ES module and its default export the way that pnpm version does, and skips pnpmfiles that pnpm's `ignore-pnpmfile` setting disables. `rush update` allows a global pnpmfile without an `updateConfig` hook on pnpm 10.8 and later. For manifests selected by `rush deploy`, Rush applies the global pnpmfile before each subspace's workspace pnpmfile, including asynchronous `readPackage` hooks. It skips ignored pnpmfiles and does not load hooks with `omitPnpmWorkaroundLinks` enabled.",
       "type": "patch"
     },
     {
       "packageName": "@microsoft/rush",
-      "comment": "Resolve a relative pnpm `globalPnpmfile` path from the workspace folder's real path, as pnpm does. `rush install` and `rush update` stop if a `beforeInstall` plugin changes overrides, `autoInstallPeers`, pnpmfiles or the settings that select them after Rush checks dependencies. With pnpm 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary workspace folder, which pnpm would load instead of Rush's pnpmfile.",
+      "comment": "Resolve a relative pnpm `globalPnpmfile` path from the workspace folder's real path, as pnpm does. `rush install` and `rush update` stop if a `beforeInstall` plugin changes overrides, catalogs, `autoInstallPeers`, pnpmfiles or the settings that select them after Rush checks dependencies. With pnpm 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary workspace folder, which pnpm would load instead of Rush's pnpmfile.",
       "type": "patch"
     }
   ],

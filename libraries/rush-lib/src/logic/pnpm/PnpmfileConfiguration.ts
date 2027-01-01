@@ -11,9 +11,9 @@ import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageMan
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
-import * as pnpmfile from './PnpmfileShim';
+import { createHooks } from './PnpmfileShim';
 import { pnpmfileShimFilename, scriptsFolderPath } from '../../utilities/PathConstants';
-import type { IPnpmfileContext, IPnpmfileShimSettings } from './IPnpmfile';
+import type { IPnpmfileContext, IPnpmfileHooks, IPnpmfileShimSettings } from './IPnpmfile';
 import type { Subspace } from '../../api/Subspace';
 
 /**
@@ -21,10 +21,10 @@ import type { Subspace } from '../../api/Subspace';
  * optionally utilizing a pnpmfile shim to inject preferred versions.
  */
 export class PnpmfileConfiguration {
-  #context: IPnpmfileContext | undefined;
+  readonly #hooks: IPnpmfileHooks = createHooks();
+  readonly #context: IPnpmfileContext;
 
   private constructor(context: IPnpmfileContext) {
-    pnpmfile.reset();
     this.#context = context;
   }
 
@@ -88,11 +88,7 @@ export class PnpmfileConfiguration {
    * @returns the transformed object, or the original input if pnpmfile.js was not found.
    */
   public transform(packageJson: IPackageJson): IPackageJson | Promise<IPackageJson> {
-    if (!pnpmfile.hooks?.readPackage || !this.#context) {
-      return packageJson;
-    } else {
-      return pnpmfile.hooks.readPackage(packageJson, this.#context);
-    }
+    return this.#hooks.readPackage?.(packageJson, this.#context) ?? packageJson;
   }
 }
 

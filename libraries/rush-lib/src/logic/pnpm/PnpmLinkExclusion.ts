@@ -320,8 +320,8 @@ export function isPnpmfileIgnored(
   return !!(
     getPnpmBooleanOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE) ??
     included?.value ??
-    local ??
-    (semver.major(version) < 11 && external['ignore-pnpmfile'])
+    // PNPM 10 merges even a falsy null over the .npmrc value.
+    (local !== undefined ? local : semver.major(version) < 11 && external['ignore-pnpmfile'])
   );
 }
 

@@ -6,7 +6,7 @@ import { FileSystem, type IPackageJson, JsonFile, type JsonObject } from '@rushs
 import { RushConfiguration } from '../../../api/RushConfiguration';
 import type { IPnpmfileShimSettings } from '../IPnpmfile';
 import { PnpmfileConfiguration } from '../PnpmfileConfiguration';
-import * as pnpmfileShim from '../PnpmfileShim';
+import { createHooks } from '../PnpmfileShim';
 
 describe(PnpmfileConfiguration.name, () => {
   const repoPath: string = `${__dirname}/repo`;
@@ -50,7 +50,6 @@ describe(PnpmfileConfiguration.name, () => {
       `module.exports = { hooks: { readPackage(pkg) { return ${expression}; } } };`,
       { ensureFolderExists: true }
     );
-    pnpmfileShim.reset();
     const pnpmfileShimSettings: IPnpmfileShimSettings = {
       semverPath: require.resolve('semver'),
       allPreferredVersions: { ms: '2.1.2' },
@@ -58,7 +57,7 @@ describe(PnpmfileConfiguration.name, () => {
       workspaceVersions: {},
       userPnpmfilePath
     };
-    const result: IPackageJson | Promise<IPackageJson> = pnpmfileShim.hooks.readPackage!(
+    const result: IPackageJson | Promise<IPackageJson> = createHooks().readPackage!(
       { name: 'app', version: '1.0.0', dependencies: { ms: '^2.0.0' } },
       { log: () => {}, pnpmfileShimSettings }
     );

@@ -1834,8 +1834,9 @@ async function getPnpmfileInputDigestsAsync(
     // A nonempty package.json override map wins over workspace overrides. Use entries in both files
     // because stringifySetting sorts object keys, but overlapping selectors can depend on order.
     const filename: string = `${workingDirectory}/${FileConstants.PackageJson}`;
-    const { pnpm, resolutions } = await InstallHelpers.readCommonPackageJsonAsync(filename);
-    const overrides: [string, string][] = Object.entries({ ...resolutions, ...pnpm?.overrides });
+    const overrides: [string, string][] = Object.entries(
+      InstallHelpers.getPackageJsonOverrides(await InstallHelpers.readCommonPackageJsonAsync(filename))
+    );
     if (overrides.length) {
       addSetting(`"overrides" in ${filename} (including "resolutions")`, overrides);
       readWorkspaceOverrides = false;
@@ -1863,6 +1864,7 @@ async function getPnpmfileInputDigestsAsync(
       /pnpmfile/i.test(key) ||
       key === 'include' ||
       key === 'configDependencies' ||
+      ((key === 'catalog' || key === 'catalogs') && semver.gte(version, '9.5.0')) ||
       (key === 'autoInstallPeers' &&
         semver.gte(version, '10.6.0') &&
         usesNpmrcAutoInstallPeers(rushConfiguration, subspace))

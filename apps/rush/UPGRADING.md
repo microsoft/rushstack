@@ -239,15 +239,17 @@ global pnpmfile when `ignorePnpmfile` is set, so the update stops. On PNPM 10.13
 also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
 `configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 
-Change pnpmfiles, overrides and `autoInstallPeers` before running `rush install` or `rush update`. Rush stops
-if a `beforeInstall` plugin changes these inputs or the settings that select pnpmfiles after Rush checks the
-dependencies. The plugin may still change other settings, such as credentials. On PNPM 11 and newer, Rush
-deletes a `.pnpmfile.mjs` file in its temporary workspace folder, since PNPM would load it instead of Rush's
-pnpmfile.
+Change pnpmfiles, overrides, catalogs and `autoInstallPeers` before running `rush install` or `rush update`.
+Rush stops if a `beforeInstall` plugin changes these inputs or the settings that select pnpmfiles after Rush
+checks the dependencies. The plugin may still change other settings, such as credentials. On PNPM 9 and 10,
+Rush checks the generated `package.json` overrides, including `resolutions` and `pnpm.overrides` from
+`unsupportedPackageJsonSettings`. On PNPM 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary
+workspace folder, since PNPM would load it instead of Rush's pnpmfile.
 
-For packages under a subspace's PNPM install folder, `rush deploy` applies the global pnpmfile before the
-workspace pnpmfile, including asynchronous `readPackage` hooks. The extractor does not apply these transforms
-to projects outside that folder or when `omitPnpmWorkaroundLinks` is enabled.
+For packages under a subspace's PNPM install folder, `rush deploy` applies the global pnpmfile before that
+subspace's workspace pnpmfile and preferred versions, including asynchronous `readPackage` hooks. The extractor
+does not apply these transforms to projects outside that folder. With `omitPnpmWorkaroundLinks` enabled,
+`rush deploy` skips loading pnpmfiles entirely.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

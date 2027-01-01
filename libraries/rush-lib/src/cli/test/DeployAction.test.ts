@@ -7,7 +7,7 @@ jest.mock('@rushstack/package-extractor', () => ({
 }));
 
 import { FileSystem, JsonFile, type IPackageJson } from '@rushstack/node-core-library';
-import type { IExtractorOptions } from '@rushstack/package-extractor';
+import type { IExtractorOptions, IExtractorSubspace } from '@rushstack/package-extractor';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
@@ -82,8 +82,17 @@ describe(DeployAction.name, () => {
       subspace.getPnpmfilePath(),
       "exports.hooks = { readPackage: (p) => (p.dependencies?.['is-number'] && (p.dependencies['is-number'] = '7.0.1'), p) };"
     );
+    const subspaces = await deployAsync(rushConfiguration, projectName);
+    return subspaces.find(({ subspaceName }) => subspaceName === subspace.subspaceName)!.transformPackageJson;
+  }
+
+  async function deployAsync(
+    rushConfiguration: RushConfiguration,
+    projectName: string,
+    omitPnpmWorkaroundLinks: boolean = false
+  ): Promise<readonly IExtractorSubspace[]> {
     await JsonFile.saveAsync(
-      { deploymentProjectNames: [projectName] },
+      { deploymentProjectNames: [projectName], omitPnpmWorkaroundLinks },
       `${rushConfiguration.commonRushConfigFolder}/deploy.json`
     );
     const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
@@ -98,8 +107,7 @@ describe(DeployAction.name, () => {
 
     await action.runForTestAsync();
     const { subspaces } = mockExtractAsync.mock.calls[0][0] as IExtractorOptions;
-    return subspaces!.find(({ subspaceName }) => subspaceName === subspace.subspaceName)!
-      .transformPackageJson;
+    return subspaces!;
   }
 
   const addIsNumber: string =
@@ -135,6 +143,46 @@ describe(DeployAction.name, () => {
         workspaceSettings: { ignorePnpmfile: true }
       })
     ).resolves.toBeUndefined();
+  });
+
+  it('does not load a global hook when omitPnpmWorkaroundLinks disables the transforms', async () => {
+    const config = await createFixtureRepoAsync(tempFolderPath, { pnpmVersion: '12.24.0' });
+    const hook = `${tempFolderPath}/unused.cjs`;
+    await FileSystem.writeFileAsync(hook, "throw new Error('Missing config dependency');");
+    process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+
+    const subspaces = await deployAsync(config, 'a', true);
+    expect(subspaces.some((subspace) => subspace.transformPackageJson)).toBe(false);
+  });
+
+  it('keeps concurrent workspace hooks and preferred versions isolated by subspace', async () => {
+    const config = await createFixtureRepoAsync(`${tempFolderPath}/split`, { pnpmVersion: '12.24.0' });
+    const first = config.getProjectByName('a')!.subspace;
+    const second = config.getProjectByName('d')!.subspace;
+    first.getCommonVersions().preferredVersions.set('ms', '2.1.1');
+    second.getCommonVersions().preferredVersions.set('ms', '2.1.2');
+    await FileSystem.writeFileAsync(
+      first.getPnpmfilePath(),
+      "exports.hooks = { readPackage: async (p) => ({ ...p, dependencies: { ms: '^2', first: '1' } }) };"
+    );
+    await FileSystem.writeFileAsync(
+      second.getPnpmfilePath(),
+      "exports.hooks = { readPackage: (p) => ({ ...p, dependencies: { ms: '^2', second: '2' } }) };"
+    );
+
+    const subspaces = await deployAsync(config, 'a');
+    const results = await Promise.all(
+      [first, second].map(({ subspaceName }) =>
+        subspaces.find((s) => s.subspaceName === subspaceName)!.transformPackageJson!({
+          name: 'external',
+          version: '1.0.0'
+        })
+      )
+    );
+    expect(results.map((pkg) => pkg.dependencies)).toEqual([
+      { ms: '2.1.1', first: '1' },
+      { ms: '2.1.2', second: '2' }
+    ]);
   });
 
   it("uses the pnpmfile settings of the deployed project's subspace", async () => {
