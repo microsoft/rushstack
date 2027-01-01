@@ -207,8 +207,8 @@ for each affected named variant. Include subspaces that inject a project using t
 if their own catalog definitions did not change. The injected project's catalog references are resolved
 before PNPM writes the consumer's lockfile.
 
-With subspaces, a `rush update` that selects only some of a subspace's projects stops before running PNPM
-if PNPM would leave the lockfile out of date for the other projects. Before PNPM 12, this happens when one
+Before running PNPM for a filtered `rush update`, Rush checks whether it would leave the lockfile out of
+date for other projects in the same subspace. If so, Rush stops. Before PNPM 12, this happens when one
 of them uses a changed catalog entry, including through a peer dependency that the `autoInstallPeers` setting
 in `pnpm-config.json` installs or a reference that only its lockfile records. It also happens when one of them
 has injected dependencies and the `package.json` files of those dependencies, or the catalogs of other
@@ -218,8 +218,11 @@ removed such an entry, any catalog change stops the update, because Rush can't t
 changed. Run `rush update --subspace <name>` or `rush update` without selecting projects instead, adding
 `--variant <name>` for a named variant. Those updates don't always record a removed entry again;
 `rush update --full --subspace <name>` does, but it also upgrades the other dependencies of the subspace.
-Rush checks catalog references after applying pnpmfile hooks. On PNPM 10 and 11, if a hook needs a
-configuration dependency that isn't installed yet, update the whole subspace before filtering by project.
+Rush checks catalog references after applying pnpmfile hooks. A `beforeInstall` plugin or configuration
+dependency can change a hook's behavior after this check. In that case, Rush checks the references again
+after PNPM runs and refuses to save a lockfile that would leave an unselected project out of date.
+On PNPM 10 and 11, if a hook needs a configuration dependency that isn't installed yet, update the whole
+subspace before filtering by project.
 
 When PNPM 10 or 11 installs a copy of an injected project from the same subspace, it doesn't update that
 copy if only a catalog entry that the injected project uses changed, even if `rush update` selects every
