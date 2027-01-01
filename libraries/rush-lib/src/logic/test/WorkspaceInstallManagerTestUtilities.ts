@@ -39,6 +39,10 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     await validation?.validateBeforeSyncAsync?.();
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
   }
+
+  public installForTestAsync(subspace: Subspace): Promise<void> {
+    return super.installAsync(false, subspace);
+  }
 }
 
 export const configResult = (settings: object): IWaitForExitResult<string> => ({

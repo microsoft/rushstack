@@ -1692,7 +1692,7 @@ export class PhasedCommandHooks {
 // @public
 export class PnpmOptionsConfiguration extends PackageManagerOptionsConfigurationBase {
     // @internal
-    _addIgnoredBuiltDependenciesAsync(packageNames: readonly string[]): Promise<void>;
+    _addIgnoredBuiltDependenciesAsync(packageNames: readonly string[], onlyBuiltDependencies?: string[]): Promise<void>;
     readonly alwaysFullInstall: boolean | undefined;
     readonly alwaysInjectDependenciesFromOtherSubspaces: boolean | undefined;
     readonly autoInstallPeers: boolean | undefined;

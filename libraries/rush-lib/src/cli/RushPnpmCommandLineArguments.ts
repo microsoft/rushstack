@@ -1,0 +1,288 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+import * as semver from 'semver';
+
+const DISPATCH_COMMANDS: ReadonlySet<string> = new Set(['recursive', 'multi', 'm', 'pm', 'with']);
+const PROGRAM_COMMANDS: ReadonlySet<string> = new Set(['run', 'run-script', 'exec']);
+// These flags can precede the verb in `m --no-bail run ...` as well as the script name.
+const PNPM_FLAGS: ReadonlySet<string> = new Set([
+  '--aggregate-output',
+  '--bail',
+  '--color',
+  '--dry-run',
+  '--if-present',
+  '--json',
+  '--parallel',
+  '--recursive',
+  '-r',
+  '--report-summary',
+  '--sequential',
+  '--silent',
+  '-s',
+  '--sort',
+  '--stream',
+  '--use-stderr',
+  '--workspace-root',
+  '-w',
+  '--yes',
+  '-y'
+]);
+export const PNPM_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
+  '--filter',
+  '-F',
+  '--filter-prod',
+  '--dir',
+  '-C',
+  '--workspace-concurrency',
+  '--reporter',
+  '--loglevel'
+]);
+const ATTACHED_OPTION: RegExp =
+  /^--(?:filter|filter-prod|dir|workspace-concurrency|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/;
+export const PNPM_SEPARATOR: RegExp = /^-{2,}$/;
+
+// PNPM handles help itself for these commands. For `exec`, `test` and implicit scripts, `--help`
+// can instead be forwarded to a program after PNPM has already installed its dependencies.
+const MUTATING_COMMANDS: ReadonlySet<string> = new Set([
+  'add',
+  'install',
+  'i',
+  'install-test',
+  'it',
+  'import',
+  'ci',
+  'clean-install',
+  'ic',
+  'install-clean',
+  'update',
+  'up',
+  'upgrade',
+  'rebuild',
+  'rb',
+  'dedupe',
+  'deploy',
+  'prune',
+  'link',
+  'ln',
+  'unlink',
+  'dislink',
+  'remove',
+  'rm',
+  'uninstall',
+  'un',
+  'uni',
+  'patch',
+  'patch-commit',
+  'patch-remove',
+  'approve-builds',
+  'approve',
+  'permissions'
+]);
+
+const QUERY_COMMANDS: ReadonlySet<string> = new Set([
+  'audit',
+  'bin',
+  'config',
+  'help',
+  'ignored-builds',
+  'list',
+  'ls',
+  'outdated',
+  'peers',
+  'root',
+  'store',
+  'why',
+  'view',
+  'info'
+]);
+
+export function addDefaultRecursiveFlagIfNeeded(commandName: string, args: string[]): void {
+  if (
+    (commandName === 'outdated' || commandName === 'why') &&
+    !args.some((arg) => arg === '-r' || arg === '--recursive' || arg.startsWith('--recursive=')) &&
+    !args.some((arg) => arg === '-g' || arg === '--global' || arg.startsWith('--global='))
+  ) {
+    args.splice(1, 0, '--recursive');
+  }
+}
+
+function isAttachedFilter(arg: string, version: string): boolean {
+  return arg.startsWith('-F') && arg.length > 2 && parseInt(version, 10) >= 12;
+}
+
+function isPnpmFlag(arg: string): boolean {
+  return PNPM_FLAGS.has(arg.replace(/^--no-/, '--').replace(/=(?:true|false)$/, ''));
+}
+
+function takesSeparateFlagValue(arg: string, next: string | undefined, version: string): boolean {
+  // JS PNPM consumes optional boolean and color values. On Rust PNPM these can be script names.
+  const major: number = parseInt(version, 10);
+  if (major >= 12 || arg.includes('=')) return false;
+  // Both silent shorthands expand to --reporter=silent, not a boolean option.
+  if (next === 'true' || next === 'false') return arg !== '-s' && arg !== '--silent';
+  return (
+    (arg === '--color' || arg === '--no-color') &&
+    (next === 'always' || (major === 11 && (next === 'auto' || next === 'never')))
+  );
+}
+
+function takesPrefixValue(arg: string, version: string): boolean {
+  // Earlier JS versions can dispatch `2` instead of `run` in `m --workspace-concurrency 2 run ...`.
+  return (
+    PNPM_OPTIONS_WITH_VALUE.has(arg) && (arg !== '--workspace-concurrency' || semver.gte(version, '11.29.0'))
+  );
+}
+
+function isInformationalFlag(arg: string, version: string, allowVersion: boolean): boolean {
+  if (parseInt(version, 10) >= 12) {
+    // Rust PNPM accepts -v at the top level but not after a command such as `rebuild`.
+    return /^(-h[hv]*|--help)$/.test(arg) || (allowVersion && /^(-v[hv]*|--version)$/.test(arg));
+  }
+  return /^(-[hH?v]+|--(help|usage|version)(=true)?)$/.test(arg);
+}
+
+// Before PNPM introduced a verb it could be a project script, even with a trailing --help.
+function isScript(command: string, version: string): boolean {
+  if (command === 'approve' || command === 'permissions') return semver.lt(version, '12.11.0');
+  if (command === 'pm' || command === 'with') return parseInt(version, 10) < 11;
+  return !DISPATCH_COMMANDS.has(command) && !MUTATING_COMMANDS.has(command) && !QUERY_COMMANDS.has(command);
+}
+
+/** Resolve nested dispatch prefixes without changing the arguments passed to PNPM. */
+export function getPnpmCommandIndex(args: readonly string[], pnpmVersion: string): number {
+  let expectVersion: boolean = false;
+  let otherVersion: string | undefined;
+  let separated: boolean = false;
+  for (let i: number = 0; i < args.length; i++) {
+    const arg: string = args[i];
+    const next: string | undefined = args[i + 1];
+    if (DISPATCH_COMMANDS.has(arg)) {
+      if (isScript(arg, pnpmVersion)) return i;
+      expectVersion ||= arg === 'with';
+    } else if (PNPM_SEPARATOR.test(arg)) {
+      separated = true;
+    } else if (!arg.startsWith('-')) {
+      if (expectVersion) {
+        expectVersion = false;
+        if (arg !== 'current' && arg !== pnpmVersion) otherVersion ??= arg;
+      } else {
+        if (otherVersion && !QUERY_COMMANDS.has(arg)) {
+          throw new Error(
+            `Rush checks "${arg}" only for PNPM ${pnpmVersion}; remove "with ${otherVersion}".`
+          );
+        }
+        return i;
+      }
+    } else if (!separated && takesPrefixValue(arg, pnpmVersion) && next && !next.startsWith('-')) {
+      i++;
+    } else if (!separated && isPnpmFlag(arg)) {
+      if (takesSeparateFlagValue(arg, next, pnpmVersion)) i++;
+    } else if (
+      separated ||
+      !(
+        isInformationalFlag(arg, pnpmVersion, true) ||
+        ATTACHED_OPTION.test(arg) ||
+        isAttachedFilter(arg, pnpmVersion)
+      )
+    ) {
+      // An unknown option might consume the next word. Do not mistake a value for the verb, or
+      // let PNPM run a later verb without its Rush checks and write-back. For programs we also
+      // need to know whether a later option (e.g. `git -C`) belongs to PNPM or the program.
+      let program: string | undefined;
+      for (const word of args.slice(i + 1)) {
+        if (PROGRAM_COMMANDS.has(word)) program ??= word;
+        if (MUTATING_COMMANDS.has(word) || (program && word.startsWith('-'))) {
+          const command: string = program ?? word;
+          throw new Error(
+            `Cannot determine how to check "${command}"; put the command first: rush-pnpm ${command} ...`
+          );
+        }
+      }
+      return 0;
+    }
+  }
+  return 0;
+}
+
+export function isPnpmInformationalRequest(
+  args: readonly string[],
+  commandIndex: number,
+  version: string
+): boolean {
+  const command: string = args[commandIndex];
+  if (args.length === 1) return isInformationalFlag(command, version, true);
+  const runHelp: boolean =
+    (command === 'run' || command === 'run-script') &&
+    args.length === commandIndex + 2 &&
+    /^(-h|--help)$/.test(args[commandIndex + 1]);
+  for (let i: number = 0; i < args.length; i++) {
+    // `m --help run task` asks PNPM for help, but `m run task --help` runs the script.
+    if (i === commandIndex && !runHelp && isScript(command, version)) return false;
+    const arg: string = args[i];
+    // `--` also applies before the verb in `m -- approve-builds pkg --help`. JS PNPM can split
+    // `--reporter=--loglevel` and consume the following help flag as an option value.
+    if (PNPM_SEPARATOR.test(arg) || arg.includes('=-')) return false;
+    if (PNPM_OPTIONS_WITH_VALUE.has(arg)) {
+      if (args[i + 1]?.startsWith('-')) return false;
+      i++;
+    } else if (
+      isInformationalFlag(arg, version, i < commandIndex || command === 'pm' || command === 'with')
+    ) {
+      return i === args.length - 1 || i < commandIndex;
+    } else if (
+      arg.startsWith('-') &&
+      !isPnpmFlag(arg) &&
+      !ATTACHED_OPTION.test(arg) &&
+      !isAttachedFilter(arg, version)
+    ) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** Return the options PNPM sees, or undefined for a query that does not install dependencies. */
+export function getPnpmBuildArgs(
+  command: string,
+  args: readonly string[],
+  commandIndex: number,
+  version: string
+): readonly string[] | undefined {
+  const forwardsArgs: boolean = isScript(command, version);
+  const separator: number = args.findIndex((arg) => PNPM_SEPARATOR.test(arg));
+  if (
+    QUERY_COMMANDS.has(command) ||
+    (command === 'permissions' && !forwardsArgs) || // Native `permissions approve` was rejected during validation.
+    (command === 'dedupe' &&
+      separator < 0 &&
+      args.length === commandIndex + 2 &&
+      args[commandIndex + 1] === '--check')
+  ) {
+    return undefined;
+  }
+  // Even a bare script name can cause PNPM to install missing dependencies first. Check the
+  // environment, but don't interpret e.g. `exec git -C ...` as a PNPM directory change.
+  const end: number = separator < 0 ? args.length : separator;
+  if (!forwardsArgs) return args.slice(0, end);
+  let i: number = Math.min(commandIndex + 1, end);
+  if (PROGRAM_COMMANDS.has(command)) {
+    for (; i < end; i++) {
+      const arg: string = args[i];
+      if (!arg.startsWith('-')) break;
+      // An unfamiliar option (including --config.* and JS abbreviations) can consume the next
+      // word. Only stop checking after a definite script name, not at a possible option value.
+      const next: string | undefined = args[i + 1];
+      if (
+        next !== undefined &&
+        !next.startsWith('-') &&
+        !arg.includes('=') &&
+        !isAttachedFilter(arg, version) &&
+        (!isPnpmFlag(arg) || takesSeparateFlagValue(arg, next, version))
+      ) {
+        i++;
+      }
+    }
+  }
+  return args.slice(0, i);
+}

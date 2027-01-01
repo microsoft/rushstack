@@ -33,10 +33,12 @@ type IncludedSettingName =
   | 'ignorePnpmfile'
   | 'globalPnpmfile'
   | 'ignoreScripts'
+  | 'allowBuilds'
+  | 'permissions'
+  | 'dangerouslyAllowAllBuilds'
   | 'configDependencies';
 export type PnpmYamlSettingName =
   | IncludedSettingName
-  | 'dangerouslyAllowAllBuilds'
   | 'ignoreDepScripts'
   | 'lockfileDir'
   | 'modulesDir'
@@ -80,7 +82,8 @@ export async function getPnpmLinkExclusionAsync(
       cwd: workingDirectory,
       workspaceFolder: workingDirectory,
       npmrcText,
-      terminal
+      terminal,
+      checkedSettings: `the "${settingName}" setting`
     });
     if (major < 11) {
       npmrc = settings;
@@ -166,7 +169,8 @@ export async function getPnpmInstallSettingsAsync(
       cwd: workingDirectory,
       workspaceFolder: workingDirectory,
       npmrcText,
-      terminal
+      terminal,
+      checkedSettings: 'the pnpmfile and "auto-install-peers" settings'
     });
   }
 
@@ -282,10 +286,21 @@ async function getGlobalPnpmfileAsync(
   if (typeof value !== 'string') {
     throw new Error('Invalid PNPM "globalPnpmfile" setting.');
   }
-  // Like PNPM, resolve a relative path from the workspace and "~/" from the home folder.
-  return /^~[\\/]/.test(value)
-    ? path.resolve(env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir(), value.slice(2))
-    : path.resolve(workingDirectory, value);
+  return resolvePnpmfilePath(value, workingDirectory, env);
+}
+
+/**
+ * Resolves a pnpmfile path like PNPM: "~/" from the home folder, and a relative path from the canonical
+ * workspace folder, even when Rush runs PNPM through a symlink or junction.
+ */
+export function resolvePnpmfilePath(value: string, workingDirectory: string, env: NodeJS.ProcessEnv): string {
+  if (/^~[\\/]/.test(value)) {
+    return path.resolve(
+      env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir(),
+      value.slice(2)
+    );
+  }
+  return path.isAbsolute(value) ? path.resolve(value) : path.resolve(getRealFolder(workingDirectory), value);
 }
 
 function getPnpmEnvironment(
@@ -377,16 +392,17 @@ export function getPnpmConfigEnvironment(
   return normalized;
 }
 
-// PNPM resolves local includes from its canonical workspace folder, which may not exist yet.
+// PNPM resolves local includes from its canonical workspace folder, which may not exist yet. Like PNPM, keep
+// the path if it can't be resolved for another reason, such as EPERM on some network shares.
 function getRealFolder(folder: string): string {
   try {
     return realpathSync.native(folder);
   } catch (error) {
     const parent: string = path.dirname(folder);
-    if (!FileSystem.isNotExistError(error) || parent === folder) {
-      throw error;
+    if (!FileSystem.isNotExistError(error)) {
+      return folder;
     }
-    return path.join(getRealFolder(parent), path.basename(folder));
+    return parent === folder ? folder : path.join(getRealFolder(parent), path.basename(folder));
   }
 }
 
@@ -573,6 +589,7 @@ export interface IPnpmConfigFileOptions {
   workspaceFolder: string;
   npmrcText?: string;
   terminal?: ITerminal;
+  checkedSettings?: string;
 }
 
 // Windows keeps the junction path; POSIX getcwd() follows symlinks before resolving "..".
@@ -622,7 +639,7 @@ export function getYamlSetting(
   if (typeof value === 'string' && semver.satisfies(version, '>=10.7.0 <12 || >=12.7.0')) {
     value = expandSetting(value, env, rust);
   }
-  if (!rust || name === 'globalPnpmfile' || name === 'lockfileDir' || name === 'modulesDir') {
+  if (!rust || ['globalPnpmfile', 'lockfileDir', 'modulesDir', 'allowBuilds', 'permissions'].includes(name)) {
     return value;
   }
   if (value == null || typeof value === 'boolean') {
@@ -753,10 +770,11 @@ function getNpmrcProjectFolder(cwd: string): string {
 }
 
 async function readNpmrcAsync(
-  { npmrcText: projectText, version, env, cwd, workspaceFolder, terminal }: IPnpmConfigFileOptions,
+  options: IPnpmConfigFileOptions,
   home: string,
   configDir: string
 ): Promise<Settings> {
+  const { npmrcText: projectText, version, env, cwd, workspaceFolder, terminal, checkedSettings } = options;
   const overrides: Settings = Object.create(null);
   for (const [name, value] of Object.entries(env)) {
     if (value && /^npm_config_/i.test(name)) {
@@ -773,7 +791,9 @@ async function readNpmrcAsync(
       if (error instanceof UnresolvedVariableError) {
         terminal?.writeWarningLine(`Ignoring "${filename}" because an environment variable is undefined.`);
       } else if (!FileSystem.isNotExistError(error) && error.code !== 'EISDIR') {
-        terminal?.writeWarningLine(`Unable to read "${filename}" while checking PNPM settings.`);
+        terminal?.writeWarningLine(
+          `Unable to read "${filename}" while checking ${checkedSettings ?? 'PNPM settings'}.`
+        );
       }
       return {};
     }

@@ -145,7 +145,25 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     expect(environment?.[`${prefix}CACHE_DIR`]).toBe(storePath);
     expect(environment?.[`${prefix}STATE_DIR`]).toBe(storePath);
     expect(environment?.NPM_CONFIG_WORKSPACE_DIR).toBe(SUBSPACE_TEMP_FOLDER);
+    expect(environment?.PNPM_CONFIG_WORKSPACE_DIR).toBe(
+      prefix === 'PNPM_CONFIG_' ? SUBSPACE_TEMP_FOLDER : undefined
+    );
     expect(workingDirectory).toBe('/repo/packages/app');
+  });
+
+  it.each([
+    ['10.34.10', 'NPM_CONFIG_WORKSPACE_DIR'],
+    ['11.29.1', 'PNPM_CONFIG_WORKSPACE_DIR'],
+    ['12.30.1', 'pnpm_config_workspace_dir']
+  ])('pins the selected workspace for PNPM %s ls despite %s', async (version, key) => {
+    process.env[key.toLowerCase()] = '/inherited/workspace';
+    const { environment } = await executeAsync(
+      version,
+      { [key]: { value: '/configured/workspace', override: true } },
+      'ls'
+    );
+    expect(environment?.[key.toUpperCase()]).toBe(SUBSPACE_TEMP_FOLDER);
+    expect(environment?.pnpm_config_workspace_dir).toBeUndefined();
   });
 
   it.each([
@@ -340,32 +358,35 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
   });
 
-  it('writes updated catalog versions from pnpm-workspace.yaml back to pnpm-config.json', async () => {
-    // Simulate "pnpm up" having bumped a catalog entry in the generated workspace file
-    const workspaceYamlFilename: string = `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`;
-    const bumpedWorkspaceYaml: string = [
-      'packages:',
-      "  - '../../apps/*'",
-      'catalogs:',
-      '  default:',
-      '    react: ^18.2.0',
-      '    react-dom: ^18.2.0',
-      ''
-    ].join('\n');
-    await FileSystem.writeFileAsync(workspaceYamlFilename, bumpedWorkspaceYaml);
+  it.each(['up', 'update', 'upgrade'])(
+    'writes catalog versions changed by %s back to pnpm-config.json',
+    async (command) => {
+      // Simulate "pnpm up" having bumped a catalog entry in the generated workspace file
+      const workspaceYamlFilename: string = `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`;
+      const bumpedWorkspaceYaml: string = [
+        'packages:',
+        "  - '../../apps/*'",
+        'catalogs:',
+        '  default:',
+        '    react: ^18.2.0',
+        '    react-dom: ^18.2.0',
+        ''
+      ].join('\n');
+      await FileSystem.writeFileAsync(workspaceYamlFilename, bumpedWorkspaceYaml);
 
-    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'up');
-    await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, command);
+      await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
 
-    const updatedConfig: { globalCatalogs?: Record<string, Record<string, string>> } =
-      await JsonFile.loadAsync(pnpmConfigFilename);
-    expect(updatedConfig.globalCatalogs).toEqual({
-      default: {
-        react: '^18.2.0',
-        'react-dom': '^18.2.0'
-      }
-    });
-  });
+      const updatedConfig: { globalCatalogs?: Record<string, Record<string, string>> } =
+        await JsonFile.loadAsync(pnpmConfigFilename);
+      expect(updatedConfig.globalCatalogs).toEqual({
+        default: {
+          react: '^18.2.0',
+          'react-dom': '^18.2.0'
+        }
+      });
+    }
+  );
 
   it('does not modify pnpm-config.json when the catalog is unchanged', async () => {
     const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'up');

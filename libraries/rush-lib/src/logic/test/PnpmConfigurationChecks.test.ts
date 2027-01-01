@@ -9,7 +9,10 @@ import { pathToFileURL } from 'node:url';
 import { FileSystem } from '@rushstack/node-core-library';
 
 import type { Subspace } from '../../api/Subspace';
-import { isMissingConfigImport } from '../installManager/PnpmConfigurationChecks';
+import {
+  getUpdateConfigHookSourcesAsync,
+  isMissingConfigImport
+} from '../installManager/PnpmConfigurationChecks';
 
 describe(isMissingConfigImport.name, () => {
   it.each(['path', 'file URL'])(
@@ -35,4 +38,23 @@ describe(isMissingConfigImport.name, () => {
       }
     }
   );
+});
+
+describe(getUpdateConfigHookSourcesAsync.name, () => {
+  it('loads a "~/" global pnpmfile from the home folder of the PNPM environment', async () => {
+    const home: string = path.resolve('/pnpm-home');
+    const workingDirectory: string = path.resolve('/repo/common/temp');
+    const checkGlobalPnpmfileAsync: jest.Mock = jest.fn().mockResolvedValue('its pnpmfile defines one');
+    const sources: string[] = await getUpdateConfigHookSourcesAsync(
+      '12.24.0',
+      { globalPnpmfile: '~/hook.cjs' },
+      {},
+      workingDirectory,
+      [],
+      { HOME: home, USERPROFILE: home },
+      checkGlobalPnpmfileAsync
+    );
+    expect(checkGlobalPnpmfileAsync).toHaveBeenCalledWith(path.join(home, 'hook.cjs'));
+    expect(sources).toEqual(['the "globalPnpmfile" setting (its pnpmfile defines one)']);
+  });
 });

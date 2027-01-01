@@ -282,11 +282,14 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
     });
 
-    it('checks the projects again after PNPM runs when beforeInstall replaces a pnpmfile without configuration dependencies', async () => {
+    it('checks the projects again after PNPM runs when beforeInstall changes a module that a pnpmfile loads', async () => {
       const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
+      const helper: string = path.join(path.dirname(subspace.getPnpmfilePath()), 'transform.js');
+      await FileSystem.writeFileAsync(helper, 'module.exports = (pkg) => pkg;');
       await FileSystem.writeFileAsync(
         subspace.getPnpmfilePath(),
-        'exports.hooks = { readPackage: pkg => pkg };'
+        `const transform = require(${JSON.stringify(helper)});
+exports.hooks = { readPackage: (pkg) => transform(pkg) };`
       );
       const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
       const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -294,12 +297,13 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
         createInstallManager(config, subspace, undefined, {
           allowShrinkwrapUpdates: false,
           beforeInstallAsync: async () => {
+            // Rush digests the pnpmfiles before the hook, but not the modules that they load.
             await FileSystem.writeFileAsync(
-              subspace.getPnpmfilePath(),
-              `exports.hooks = { readPackage(pkg) {
+              helper,
+              `module.exports = (pkg) => {
   if (pkg.name === 'a') pkg.dependencies.b = 'link:../b';
   return pkg;
-} };`
+};`
             );
           }
         }).doInstallAsync()
@@ -309,11 +313,11 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
     });
 
-    it('checks the projects after PNPM runs when beforeInstall creates a pnpmfile', async () => {
+    it('refuses before PNPM runs when beforeInstall creates a pnpmfile', async () => {
       const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
       await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
       const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
-      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      jest.spyOn(console, 'log').mockImplementation(() => undefined);
       await expect(
         createInstallManager(config, subspace, undefined, {
           allowShrinkwrapUpdates: false,
@@ -327,9 +331,9 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
             );
           }
         }).doInstallAsync()
-      ).rejects.toThrow(AlreadyReportedError);
-      expect(install).toHaveBeenCalledTimes(1);
-      expect(log).toHaveBeenCalledWith(expect.stringContaining('"a" links to the Rush project "b"'));
+      ).rejects.toThrow('The pnpmfiles that PNPM loads, or the settings that select them, changed');
+      expect(install).not.toHaveBeenCalled();
+      expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
     });
 
     it('does not check the projects after PNPM runs when beforeInstall leaves no pnpmfile', async () => {

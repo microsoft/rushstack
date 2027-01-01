@@ -7,6 +7,7 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
+import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
@@ -298,6 +299,234 @@ describe(WorkspaceInstallManager.name, () => {
       ).rejects.toThrow('cannot disable the shared PNPM lockfile');
     });
 
+    it.each([
+      {
+        pnpmVersion: '10.27.0',
+        react: '^18.0.0',
+        selected: 'b',
+        error: 'remove that entry from the lockfile'
+      },
+      {
+        pnpmVersion: '11.28.5',
+        react: '^18.0.0',
+        selected: 'b',
+        error: 'remove that entry from the lockfile'
+      },
+      { pnpmVersion: '11.28.6', react: '^18.0.0', selected: 'b', error: undefined },
+      { pnpmVersion: '10.27.0', react: '^18.0.0', selected: 'a', error: undefined },
+      { pnpmVersion: '11.29.0', react: '^19.0.0', selected: 'b', error: 'leave that project out of date' },
+      { pnpmVersion: '11.29.0', react: '^19.0.0', selected: 'a', error: 'leave that project out of date' },
+      { pnpmVersion: '12.24.0', react: '^19.0.0', selected: 'a', error: undefined }
+    ])(
+      'checks the catalog entries of unselected projects before "rush update --to $selected" with PNPM $pnpmVersion and react $react',
+      async ({ pnpmVersion, react, selected, error }) => {
+        const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion });
+        const subspace: Subspace = config.defaultSubspace;
+        // Projects a and c use the "react" entry, and b doesn't use catalogs.
+        config
+          .getProjectByName('c')!
+          .packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Regular);
+        await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react } });
+        const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
+          `${getShrinkwrapText('catalog:')}      react: { specifier: 'catalog:', version: 18.3.1 }\n`,
+          { subspaceHasNoProjects: false }
+        );
+        const installManager: TestWorkspaceInstallManager = createInstallManager(
+          config,
+          subspace,
+          undefined,
+          {
+            pnpmFilterArgumentValues: [selected],
+            selectedProjects: new Set([config.getProjectByName(selected)!])
+          }
+        );
+
+        const preparation: Promise<unknown> = installManager.prepareCommonTempForTestAsync(
+          subspace,
+          lockfile
+        );
+        if (error) {
+          await expect(preparation).rejects.toThrow(error);
+          await expect(preparation).rejects.toThrow('Run "rush update --subspace default"');
+          // Rush refuses before it runs PNPM, even to read its settings.
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await expect(preparation).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        }
+      }
+    );
+
+    it.each([
+      // b only has a peer dependency on react, which PNPM installed with "autoInstallPeers".
+      { scenario: 'unselected peer', pnpmVersion: '10.27.0', autoInstallPeers: true, error: 'out of date' },
+      { scenario: 'unselected peer', pnpmVersion: '11.29.0', autoInstallPeers: true, error: 'out of date' },
+      { scenario: 'selected peer', pnpmVersion: '10.27.0', autoInstallPeers: true, error: undefined },
+      {
+        scenario: 'selected peer',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: false,
+        error: 'remove that entry'
+      },
+      // An older filtered update removed the catalog entry that only b uses.
+      {
+        scenario: 'unrecorded',
+        pnpmVersion: '11.29.0',
+        autoInstallPeers: false,
+        error: 'run "rush update --full --subspace default", which records that entry again'
+      },
+      // Without a catalog change, the entry is still current, and a full update might not add it again.
+      { scenario: 'unrecorded unchanged', pnpmVersion: '11.29.0', autoInstallPeers: false, error: undefined }
+    ])(
+      'checks the $scenario catalog reference before a filtered "rush update" with PNPM $pnpmVersion and autoInstallPeers=$autoInstallPeers',
+      async ({ scenario, pnpmVersion, autoInstallPeers, error }) => {
+        const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion });
+        const subspace: Subspace = config.defaultSubspace;
+        Object.defineProperty(config.pnpmOptions, 'autoInstallPeers', { value: autoInstallPeers });
+        const b: RushConfigurationProject = config.getProjectByName('b')!;
+        let lockfileText: string = getShrinkwrapText('catalog:');
+        if (scenario.startsWith('unrecorded')) {
+          b.packageJsonEditor.addOrUpdateDependency('foo', 'catalog:tools', DependencyType.Regular);
+          await subspace
+            .getPnpmOptions()!
+            .updateGlobalCatalogsAsync({ default: { react: '^18.0.0' }, tools: { foo: '~1.0.0' } });
+          lockfileText = lockfileText.replace(
+            'foo: { specifier: ~1.0.0',
+            "foo: { specifier: 'catalog:tools'"
+          );
+          if (scenario === 'unrecorded unchanged') {
+            await subspace.getRepoState().refreshStateAsync(config, subspace);
+            // The selected project changed, so "rush update" runs PNPM.
+            config
+              .getProjectByName('a')!
+              .packageJsonEditor.addOrUpdateDependency('is-number', '7.0.0', DependencyType.Regular);
+          }
+        } else {
+          b.packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Peer);
+          await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({
+            default: { react: scenario === 'unselected peer' ? '^19.0.0' : '^18.0.0' }
+          });
+          lockfileText = lockfileText.replace(
+            'foo: { specifier: ~1.0.0, version: 1.0.0 }',
+            "foo: { specifier: ~1.0.0, version: 1.0.0 }\n      react: { specifier: 'catalog:', version: 18.3.1 }"
+          );
+        }
+        const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(lockfileText, {
+          subspaceHasNoProjects: false
+        });
+        const selected: RushConfigurationProject = config.getProjectByName(
+          scenario === 'selected peer' ? 'b' : 'a'
+        )!;
+        const installManager: TestWorkspaceInstallManager = createInstallManager(
+          config,
+          subspace,
+          undefined,
+          {
+            pnpmFilterArgumentValues: [selected.packageName],
+            selectedProjects: new Set([selected])
+          }
+        );
+
+        const preparation: Promise<unknown> = installManager.prepareCommonTempForTestAsync(
+          subspace,
+          lockfile
+        );
+        if (error) {
+          await expect(preparation).rejects.toThrow(error);
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await expect(preparation).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        }
+      }
+    );
+
+    it.each([
+      { pnpmVersion: '11.28.6', change: 'catalog', selected: 'sibling', variant: undefined, error: true },
+      { pnpmVersion: '11.29.0', change: 'manifest', selected: 'sibling', variant: undefined, error: true },
+      {
+        pnpmVersion: '11.29.0',
+        change: 'catalog',
+        selected: 'catalog-consumer',
+        variant: undefined,
+        error: false
+      },
+      { pnpmVersion: '12.24.0', change: 'catalog', selected: 'sibling', variant: undefined, error: false },
+      { pnpmVersion: '11.29.0', change: 'sibling', selected: 'sibling', variant: undefined, error: false },
+      // The canary variant has no recorded injected dependencies hash.
+      { pnpmVersion: '11.29.0', change: 'sibling', selected: 'sibling', variant: 'canary', error: true }
+    ])(
+      'checks the injected dependencies of unselected projects before "rush update --to $selected" with PNPM $pnpmVersion after a $change change for variant $variant',
+      async ({ pnpmVersion, change, selected, variant, error }) => {
+        const initialConfig: RushConfiguration = await prepareFixtureRepoAsync({
+          injected: true,
+          pnpmVersion
+        });
+        // Add a project without injected dependencies to the subspace of catalog-consumer
+        const rushJson: { projects: object[] } = await JsonFile.loadAsync(initialConfig.rushJsonFile);
+        rushJson.projects.push({
+          packageName: 'sibling',
+          projectFolder: 'sibling',
+          subspaceName: 'consumer-subspace'
+        });
+        await JsonFile.saveAsync(rushJson, initialConfig.rushJsonFile, { updateExistingFile: true });
+        const siblingPackageJsonPath: string = `${initialConfig.rushJsonFolder}/sibling/package.json`;
+        await JsonFile.saveAsync({ name: 'sibling', version: '1.0.0' }, siblingPackageJsonPath, {
+          ensureFolderExists: true
+        });
+        const config: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          initialConfig.rushJsonFile
+        );
+        const consumer: Subspace = config.getSubspace('consumer-subspace');
+        await FileSystem.ensureFolderAsync(consumer.getSubspaceTempFolderPath());
+        await consumer.getRepoState().refreshStateAsync(config, consumer);
+        // catalog-consumer injects catalog-provider
+        if (change === 'catalog') {
+          config.pnpmOptions.globalCatalogs!.default.semver = '~7.6.0';
+          await config.pnpmOptions.updateGlobalCatalogsAsync(config.pnpmOptions.globalCatalogs);
+        } else if (change === 'manifest') {
+          const providerPackageJsonPath: string = `${config.rushJsonFolder}/catalog-provider/package.json`;
+          const providerPackageJson: { dependencies: Record<string, string> } =
+            await JsonFile.loadAsync(providerPackageJsonPath);
+          providerPackageJson.dependencies['left-pad'] = '^1.2.0';
+          await JsonFile.saveAsync(providerPackageJson, providerPackageJsonPath);
+        } else {
+          await JsonFile.saveAsync(
+            { name: 'sibling', version: '1.0.0', dependencies: { 'left-pad': '^1.3.0' } },
+            siblingPackageJsonPath
+          );
+        }
+
+        const reloaded: RushConfiguration = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
+        const subspace: Subspace = reloaded.getSubspace('consumer-subspace');
+        const installManager: TestWorkspaceInstallManager = createInstallManager(
+          reloaded,
+          subspace,
+          variant,
+          {
+            pnpmFilterArgumentValues: [selected],
+            selectedProjects: new Set([reloaded.getProjectByName(selected)!])
+          }
+        );
+        const preparation: Promise<unknown> = installManager.prepareCommonTempForTestAsync(
+          subspace,
+          await getInjectedLockfileAsync()
+        );
+        if (error) {
+          await expect(preparation).rejects.toThrow(
+            'project "catalog-consumer", which has injected dependencies, is not selected'
+          );
+          const variantParameter: string = variant ? ` --variant ${variant}` : '';
+          await expect(preparation).rejects.toThrow(
+            `Run "rush update --subspace consumer-subspace${variantParameter}", or run ` +
+              `"rush update${variantParameter}" without selecting projects.`
+          );
+          // Rush refuses before it runs PNPM, even to read its settings.
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await expect(preparation).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        }
+      }
+    );
+
     async function prepareWithBuildPolicyAsync(config: RushConfiguration, npmrc?: string): Promise<void> {
       const subspace = config.defaultSubspace;
       const manager = createInstallManager(config, subspace, undefined, { recheckShrinkwrap: true });
@@ -374,6 +603,268 @@ describe(WorkspaceInstallManager.name, () => {
           'PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS'
         );
         expect(configQuery).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each([
+      ['10.27.0', 'workspace'],
+      ['11.0.5', 'workspace'],
+      ['11.29.1', 'workspace'],
+      ['11.29.1', 'interpolated'],
+      ['11.29.1', 'global'],
+      ['12.8.0', 'global'],
+      ['12.11.2', 'workspace']
+    ])('protects denials from the PNPM %s blanket switch in %s settings', async (pnpmVersion, source) => {
+      // JS PNPM treats even the interpolated string "false" as truthy. Before 11.0.6 it ignores uppercase options.
+      process.env.ALLOW_ALL = 'false';
+      if (pnpmVersion === '11.0.5') process.env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS = 'false';
+      if (source === 'global') {
+        JsonFile.save({ dangerouslyAllowAllBuilds: true }, `${tempFolderPath}/config/pnpm/config.yaml`, {
+          ensureFolderExists: true
+        });
+      }
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        workspaceSettings:
+          source === 'global'
+            ? {}
+            : { dangerouslyAllowAllBuilds: source === 'interpolated' ? '${ALLOW_ALL}' : true }
+      });
+      await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+      await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(
+        /dangerouslyAllowAllBuilds.*pnpm-config\.json/
+      );
+      expect(configQuery).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['10.27.0', 'never'],
+      ['10.34.10', 'ignored'],
+      ['10.12.1', 'npmrc'],
+      ['10.27.0', 'npmrc']
+    ])('protects PNPM %s legacy denials against a blanket grant (%s)', async (pnpmVersion, source) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        buildSettings: source === 'never' ? { globalNeverBuiltDependencies: ['probe'] } : undefined,
+        workspaceSettings: {
+          ...(source !== 'never' && { ignoredBuiltDependencies: ['probe'] }),
+          ...(source !== 'npmrc' && { dangerouslyAllowAllBuilds: true })
+        }
+      });
+      if (source === 'npmrc') {
+        FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'dangerously-allow-all-builds=true\n');
+      }
+      await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(/dangerouslyAllowAllBuilds/);
+      expect(configQuery).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['10.27.0', 'npmrc'],
+      ['11.0.6', 'environment'],
+      ['11.29.1', 'workspace'],
+      ['12.8.0', 'environment'],
+      ['12.12.0', 'exceptions'],
+      ['12.30.1', 'exceptions']
+    ])('allows PNPM %s to enforce denials with %s precedence', async (pnpmVersion, source) => {
+      if (source === 'npmrc') {
+        FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'dangerously-allow-all-builds=true\n');
+      }
+      if (source === 'environment') process.env.npm_config_dangerously_allow_all_builds = 'false';
+      if (source === 'workspace') {
+        JsonFile.save({ dangerouslyAllowAllBuilds: true }, `${tempFolderPath}/config/pnpm/config.yaml`, {
+          ensureFolderExists: true
+        });
+      }
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        workspaceSettings: source === 'npmrc' ? {} : { dangerouslyAllowAllBuilds: source !== 'workspace' }
+      });
+      await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+      await prepareWithBuildPolicyAsync(config);
+      expect(configQuery).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['12.11.2', 'probe', 'permissions', true],
+      ['12.12.0', 'probe', 'permissions', false],
+      ['12.12.0', 'probe@1.0.0', 'allowBuilds', true],
+      ['12.17.0', '@scope/probe@1.0.0 || 2.0.0', 'permissions', true],
+      ['12.22.0', 'probe@1.0.0-beta.1', 'allowBuilds', true],
+      ['12.22.0', 'probe@lab:1.0.0', 'permissions', false],
+      ['12.22.0', 'probe@file:../../probe.tgz', 'allowBuilds', false],
+      ['12.23.0', 'probe@1.0.0', 'allowBuilds', false],
+      ['12.23.0', '@scope/probe@1.0.0', 'permissions', false]
+    ] as const)(
+      'checks PNPM %s blanket exceptions for %s via %s',
+      async (pnpmVersion, selector, setting, reject) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: {
+            dangerouslyAllowAllBuilds: true,
+            ...(setting === 'permissions' && { permissions: { [selector]: { build: false } } })
+          }
+        });
+        if (setting === 'allowBuilds') {
+          await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ [selector]: false });
+        }
+        const preparing = prepareWithBuildPolicyAsync(config);
+        if (reject) {
+          await expect(preparing).rejects.toThrow(/dangerouslyAllowAllBuilds/);
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await preparing;
+          expect(configQuery).toHaveBeenCalled();
+        }
+      }
+    );
+
+    it.each([
+      ['12.8.0', 'probe@lab:1.0.0', true],
+      ['12.12.0', 'probe@tool:1.0.0', true],
+      ['12.12.1', 'probe@tool:1.0.0', false],
+      ['12.17.0', 'probe@lab:1.0.0', true],
+      ['12.17.0', 'probe@aqua:1.0.0', true],
+      ['12.17.0', 'probe@FILE:1.0.0', true],
+      ['12.17.0', 'probe@PKG:1.0.0', false],
+      ['12.17.0', 'probe@lab:3.0.0', false],
+      ['12.17.0', 'probe@file:1.0.0', false],
+      ['12.23.0', 'probe@lab:1.0.0', false]
+    ] as const)(
+      'checks whether PNPM %s can grant %s despite a version denial',
+      async (pnpmVersion, grant, reject) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion });
+        await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({
+          'probe@1.0.0 || 2.0.0': false,
+          [grant]: true
+        });
+        const preparing = prepareWithBuildPolicyAsync(config);
+        if (reject) {
+          await expect(preparing).rejects.toThrow(/despite the build denial for "probe@1\.0\.0.*12\.23/);
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await preparing;
+        }
+      }
+    );
+
+    it.each([
+      [{ dangerouslyAllowAllBuilds: true }, ['dangerouslyAllowAllBuilds']],
+      [{ allowBuilds: { 'probe@1.0.0': false } }, '*'],
+      [{ permissions: { 'probe@1.0.0': { build: false } } }, ['permissions']]
+    ] as const)('checks named registry decisions delegated via include: %j', async (included, selection) => {
+      const grant = 'dangerouslyAllowAllBuilds' in included;
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.17.0',
+        workspaceSettings: {
+          include: { './shared.yaml': selection },
+          ...(!grant && { dangerouslyAllowAllBuilds: true })
+        }
+      });
+      const subspace = config.defaultSubspace;
+      if (grant) await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ 'probe@1.0.0': false });
+      JsonFile.save(included, `${subspace.getSubspaceTempFolderPath()}/shared.yaml`);
+      await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(/dangerouslyAllowAllBuilds/);
+      expect(configQuery).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['*', undefined],
+      [['allowBuilds'], undefined],
+      [['permissions'], undefined],
+      [['dangerouslyAllowAllBuilds'], 'probe']
+    ] as const)(
+      'leaves config dependency selection %j to PNPM without a vulnerable denial',
+      async (selection, denied) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.17.0',
+          workspaceSettings: {
+            configDependencies: { 'shared-config': '1.0.0+sha512-YQ==' },
+            include: { 'shared-config': selection }
+          }
+        });
+        if (denied)
+          await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ [denied]: false });
+        // PNPM, not the build policy check, validates the include syntax (including '*').
+        await prepareWithBuildPolicyAsync(config);
+        expect(configQuery).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each(['globalAllowBuilds', 'local include'])(
+      'checks an unknown config dependency grant against a version denial from %s',
+      async (source) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.17.0',
+          workspaceSettings: {
+            configDependencies: { 'shared-config': '1.0.0+sha512-YQ==' },
+            include: {
+              'shared-config': ['dangerouslyAllowAllBuilds'],
+              ...(source === 'local include' && { './settings.yaml': '*' })
+            }
+          }
+        });
+        const subspace = config.defaultSubspace;
+        if (source === 'local include') {
+          JsonFile.save(
+            { permissions: { 'probe@1.0.0': { build: false } } },
+            `${subspace.getSubspaceTempFolderPath()}/settings.yaml`
+          );
+        } else {
+          await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ 'probe@1.0.0': false });
+        }
+        await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(
+          /dangerouslyAllowAllBuilds.*include/
+        );
+        expect(configQuery).not.toHaveBeenCalled();
+
+        process.env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS = 'false';
+        await prepareWithBuildPolicyAsync(config);
+        expect(configQuery).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('preserves PNPM 10.12 denials already enforced by neverBuiltDependencies', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.12.1',
+        buildSettings: { globalNeverBuiltDependencies: ['probe'] },
+        workspaceSettings: { ignoredBuiltDependencies: ['probe'], dangerouslyAllowAllBuilds: true }
+      });
+      await prepareWithBuildPolicyAsync(config);
+      expect(configQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['10.27.0', '11.29.1'])(
+      'rechecks the generated PNPM %s blanket setting after a beforeInstall hook',
+      async (pnpmVersion) => {
+        const legacy = pnpmVersion.startsWith('10.');
+        const ignoredBuiltDependencies = ['probe'];
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: legacy ? { ignoredBuiltDependencies, dangerouslyAllowAllBuilds: false } : {}
+        });
+        const subspace = config.defaultSubspace;
+        if (legacy) {
+          FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'dangerously-allow-all-builds=true\n');
+        } else {
+          await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+        }
+        const filename = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        const beforeInstallAsync = async (): Promise<void> => {
+          // Removing the explicit false on PNPM 10 makes the .npmrc grant effective again.
+          if (legacy) await JsonFile.saveAsync({ ignoredBuiltDependencies }, filename);
+          else await FileSystem.appendToFileAsync(filename, 'dangerouslyAllowAllBuilds: true\n');
+        };
+        const manager = createInstallManager(config, subspace, undefined, {
+          recheckShrinkwrap: true,
+          beforeInstallAsync
+        });
+        // This also runs the checks before the sync. BaseInstallManager then runs the hook and checks again.
+        await manager.prepareCommonTempForTestAsync(subspace);
+        await beforeInstallAsync();
+        await expect(manager.validation!.validateSettingsAsync!(undefined)).rejects.toThrow(
+          /dangerouslyAllowAllBuilds/
+        );
+        expect(configQuery).toHaveBeenCalledTimes(legacy ? 2 : 1);
       }
     );
 

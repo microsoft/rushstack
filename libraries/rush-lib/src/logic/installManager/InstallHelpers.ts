@@ -485,11 +485,12 @@ export class InstallHelpers {
   /**
    * Returns whether two PNPM build selectors can select the same package, such as an "allowBuilds" key and an
    * "ignoredBuiltDependencies" entry. A selector is a package name, optionally followed by "@" and either a
-   * "||" union of exact versions or the version part of a dependency path.
+   * "||" union of exact versions or the version part of a dependency path. Only callers specific to PNPM 10
+   * can omit the version, since later releases reserve additional registry names for new protocols.
    */
-  public static doBuildSelectorsOverlap(firstSelector: string, secondSelector: string): boolean {
-    const first: IBuildSelector = parseBuildSelector(firstSelector);
-    const second: IBuildSelector = parseBuildSelector(secondSelector);
+  public static doBuildSelectorsOverlap(approval: string, denial: string, pnpmVersion?: string): boolean {
+    const first: IBuildSelector = parseBuildSelector(approval);
+    const second: IBuildSelector = parseBuildSelector(denial);
     if (first.name !== second.name) {
       return false;
     }
@@ -499,7 +500,12 @@ export class InstallHelpers {
     return (
       !firstVersions ||
       !secondVersions ||
-      firstVersions.some((version: string) => secondVersions.includes(version))
+      // A denial without a registry covers the same version from any named registry, not vice versa.
+      firstVersions.some((version: string) => {
+        if (secondVersions.includes(version)) return true;
+        const unqualified: string | undefined = getNamedRegistryVersion(version, pnpmVersion);
+        return unqualified !== undefined && secondVersions.includes(unqualified);
+      })
     );
   }
 
@@ -675,7 +681,9 @@ export class InstallHelpers {
     }
 
     let baseEnvironment: NodeJS.ProcessEnv = process.env;
-    if (rushConfiguration.isPnpm && semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0')) {
+    const isPnpm11OrNewer: boolean =
+      rushConfiguration.isPnpm && semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0');
+    if (isPnpm11OrNewer) {
       baseEnvironment = normalizePnpmEnvironmentVariables(baseEnvironment);
       if (configurationEnvironment) {
         configurationEnvironment = normalizePnpmEnvironmentVariables(configurationEnvironment);
@@ -686,6 +694,11 @@ export class InstallHelpers {
       configurationEnvironment,
       options
     );
+    if (isPnpm11OrNewer) {
+      // Rush launches installs from the generated workspace root. Utilities filters the npm
+      // spelling, but the PNPM spelling can still redirect the install to a parent workspace.
+      delete packageManagerEnvironment.PNPM_CONFIG_WORKSPACE_DIR;
+    }
 
     const { npmrcFolder } = options;
     const shouldProvideCredentials: boolean =
@@ -990,7 +1003,46 @@ interface IBuildSelector {
   versions: string[] | undefined;
 }
 
-function parseBuildSelector(selector: string): IBuildSelector {
+// PNPM reserves these protocols; in particular, `file:1.0.0` isn't a named registry version.
+const RESERVED_PROTOCOLS: ReadonlySet<string> = new Set([
+  'bitbucket',
+  'catalog',
+  'custom',
+  'file',
+  'git',
+  'github',
+  'gitlab',
+  'http',
+  'https',
+  'jsr',
+  'link',
+  'npm',
+  'runtime',
+  'ssh',
+  'workspace'
+]);
+const RESERVED_PROTOCOLS_SINCE: ReadonlyMap<string, string> = new Map([
+  ['tool', '12.12.1'],
+  ['aqua', '12.26.0'],
+  ['gh-release', '12.27.0'],
+  ['crate', '12.29.0']
+]);
+
+export function getNamedRegistryVersion(
+  version: string,
+  pnpmVersion: string | undefined
+): string | undefined {
+  const match: RegExpExecArray | null = /^([a-z][a-z0-9._-]*):(.+)$/i.exec(version);
+  if (!match || RESERVED_PROTOCOLS.has(match[1])) return undefined;
+  // Only the Package URL scheme is reserved case-insensitively. "FILE" can be a registry alias.
+  const since: string | undefined = /^pkg$/i.test(match[1])
+    ? '12.5.0'
+    : RESERVED_PROTOCOLS_SINCE.get(match[1]);
+  if (since && pnpmVersion && semver.gte(pnpmVersion, since)) return undefined;
+  return semver.valid(match[2]) ?? undefined;
+}
+
+export function parseBuildSelector(selector: string): IBuildSelector {
   // The "@" of a scope is the first character, so the version starts after the next "@"
   const versionIndex: number = selector.indexOf('@', 1);
   if (versionIndex < 0) {

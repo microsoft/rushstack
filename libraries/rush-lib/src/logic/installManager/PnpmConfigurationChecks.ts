@@ -16,8 +16,14 @@ import {
   Path
 } from '@rushstack/node-core-library';
 
+import { LastInstallFlag } from '../../api/LastInstallFlag';
 import type { Subspace } from '../../api/Subspace';
+import { RushConstants } from '../RushConstants';
+import { resolvePnpmfilePath } from '../pnpm/PnpmLinkExclusion';
 import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
+import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+
+export type ConfigDependencyState = 'current' | 'missing' | 'outdated';
 
 export function isMissingConfigImport(
   error: unknown,
@@ -146,6 +152,7 @@ const PNPMFILE_SETTING_NAMES: ReadonlySet<string> = new Set(['pnpmfile', 'global
  * Rush's generated pnpmfiles don't have this hook, so only other pnpmfiles and config dependency plugins matter.
  * PNPM loads a global pnpmfile that it doesn't ignore before the update anyway, so Rush loads it to allow
  * one without "updateConfig".
+ * @param environment - The environment of the PNPM child process, which resolves a "~/" global pnpmfile path
  * @param checkGlobalPnpmfileAsync - Describes why a global pnpmfile may change the settings, or returns undefined
  * if it does not. If omitted, any global pnpmfile other than Rush's own is reported.
  */
@@ -155,6 +162,7 @@ export async function getUpdateConfigHookSourcesAsync(
   workspaceSettings: Record<string, unknown>,
   workingDirectory: string,
   rushPnpmfiles: string[],
+  environment: NodeJS.ProcessEnv,
   checkGlobalPnpmfileAsync: ((filename: string) => Promise<string | undefined>) | undefined
 ): Promise<string[]> {
   if (semver.lt(pnpmVersion, '10.8.0')) {
@@ -180,7 +188,7 @@ export async function getUpdateConfigHookSourcesAsync(
     }
     if (name === 'globalpnpmfile' && checkGlobalPnpmfileAsync && typeof value === 'string') {
       const reason: string | undefined = await checkGlobalPnpmfileAsync(
-        path.resolve(workingDirectory, value)
+        resolvePnpmfilePath(value, workingDirectory, environment)
       );
       if (reason) {
         sources.push(`the "${key}" setting (${reason})`);
@@ -203,4 +211,71 @@ export async function getUpdateConfigHookSourcesAsync(
     }
   }
   return sources;
+}
+
+export async function isConfigDependencyMissingAsync(
+  subspace: Subspace,
+  configDependencies: Record<string, unknown>
+): Promise<boolean> {
+  const folder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm-config`;
+  for (const name of Object.keys(configDependencies)) {
+    if (!(await FileSystem.existsAsync(`${folder}/${name}/${FileConstants.PackageJson}`))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * "outdated" means the hook must not run before PNPM replaces a package. "missing" means a package
+ * is absent, which the hook may not need.
+ */
+export async function getConfigDependencyStateAsync(
+  subspace: Subspace,
+  configDependencies: Record<string, unknown>,
+  shrinkwrapFile: PnpmShrinkwrapFile | undefined,
+  fullUpgrade: boolean
+): Promise<ConfigDependencyState> {
+  const folder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm-config`;
+  let compareLockfile: boolean = false;
+  let missing: boolean = false;
+  for (const [name, specifier] of Object.entries(configDependencies)) {
+    let installed: unknown;
+    try {
+      ({ version: installed } = await JsonFile.loadAsync(`${folder}/${name}/${FileConstants.PackageJson}`));
+    } catch (error) {
+      if (FileSystem.isNotExistError(error)) {
+        missing = true;
+        continue;
+      }
+      throw error;
+    }
+    const pin: unknown = Objects.isRecord(specifier) ? specifier.integrity : specifier;
+    const range: string | undefined =
+      (typeof pin === 'string' && semver.validRange(pin.split('+')[0])) || undefined;
+    if (fullUpgrade && typeof pin === 'string' && !pin.includes('+') && !semver.valid(pin)) {
+      // Without a lockfile, PNPM resolves a range or dist-tag again and may replace the installed package.
+      return 'outdated';
+    }
+    const locked: string | undefined = shrinkwrapFile?.getConfigDependencyVersion(name);
+    if (
+      typeof installed !== 'string' ||
+      (range !== undefined && !semver.satisfies(installed, range)) ||
+      (locked && semver.valid(locked) && installed !== locked)
+    ) {
+      return 'outdated';
+    }
+    compareLockfile ||= !!locked;
+  }
+  // lock.yaml omits the configuration document, and a refused install may have staged a different
+  // wanted lockfile. Only a successful install can establish the previous resolution.
+  if (
+    compareLockfile &&
+    shrinkwrapFile?.environmentIntegrity &&
+    (await new LastInstallFlag(subspace.getSubspaceTempFolderPath()).tryLoadStateAsync())
+      ?.pnpmConfigDependenciesHash !== shrinkwrapFile.environmentIntegrity
+  ) {
+    return 'outdated';
+  }
+  return missing ? 'missing' : 'current';
 }

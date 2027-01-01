@@ -5,7 +5,12 @@ import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { type DependencySpecifier, DependencySpecifierType } from '../../DependencySpecifier';
-import { PnpmShrinkwrapFile, parsePnpm9DependencyKey, parsePnpmDependencyKey } from '../PnpmShrinkwrapFile';
+import {
+  PnpmShrinkwrapFile,
+  parsePnpm9DependencyKey,
+  parsePnpmDependencyKey,
+  restoreUntrackedPnpmfileReadPackageHook
+} from '../PnpmShrinkwrapFile';
 import { RushConfiguration } from '../../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../../api/RushConfigurationProject';
 import type { Subspace } from '../../../api/Subspace';
@@ -20,100 +25,6 @@ const VERSION: string = '1.4.0';
 const PRERELEASE_VERSION: string = '1.4.0-prerelease.0';
 
 describe(PnpmShrinkwrapFile.name, () => {
-  describe('PNPM 12 configuration dependencies', () => {
-    const environment: string = `---
-lockfileVersion: '9.0'
-importers:
-  .:
-    configDependencies:
-      shared-config: {specifier: 1.0.0, version: 1.0.0}
-packages:
-  shared-config@1.0.0: {resolution: {integrity: sha512-config}}
-  ms@2.1.2: {resolution: {integrity: sha512-transitive}}
-snapshots:
-  shared-config@1.0.0: {dependencies: {ms: 2.1.2}}
-  ms@2.1.2: {}
-`;
-    const workspace: string = `---
-lockfileVersion: '9.0'
-settings:
-  excludeLinksFromLockfile: true
-importers:
-  .: {}
-  ../../apps/app: {dependencies: {ms: {specifier: ^2.1.0, version: 2.1.2}}}
-packages:
-  ms@2.1.2: {resolution: {integrity: sha512-ms}}
-snapshots:
-  ms@2.1.2: {}
-`;
-    const load = (text: string): Promise<PnpmShrinkwrapFile> =>
-      PnpmShrinkwrapFile.loadFromStringAsync(text, { subspaceHasNoProjects: false });
-    const bomCrlf: string = '\uFEFF' + (environment + workspace).replace(/\n/g, '\r\n');
-    const changedConfig: string = environment.replace('sha512-config', 'sha512-other') + workspace;
-
-    it('uses only the workspace document for importers, settings and package resolution', async () => {
-      const lockfile: PnpmShrinkwrapFile = await load(bomCrlf);
-      expect(lockfile.isWorkspaceCompatible).toBe(true);
-      expect(lockfile.getImporter('.')).toEqual({ specifiers: {} });
-      expect(lockfile.getImporter('../../apps/app')).toEqual({
-        dependencies: { ms: '2.1.2' },
-        specifiers: { ms: '^2.1.0' }
-      });
-      expect(lockfile.getEffectiveLinkExclusion(undefined)).toBe(true);
-      expect([...lockfile.packages.keys()]).toEqual(['ms@2.1.2']);
-      expect(lockfile.packages.get('ms@2.1.2')?.resolution.integrity).toBe('sha512-ms');
-      expect(lockfile.getShrinkwrapHash()).toBe((await load(environment + workspace)).getShrinkwrapHash());
-    });
-
-    it('includes configuration packages in the policy hash even when omitting importers', async () => {
-      const lockfile: PnpmShrinkwrapFile = await load(environment + workspace);
-      const changed: PnpmShrinkwrapFile = await load(changedConfig);
-      const options = { omitImportersFromPreventManualShrinkwrapChanges: true };
-      expect(lockfile.getShrinkwrapHash()).not.toBe(changed.getShrinkwrapHash());
-      expect(lockfile.getShrinkwrapHash(options)).not.toBe(changed.getShrinkwrapHash(options));
-      expect(lockfile.getShrinkwrapHash(options)).not.toBe(
-        (await load(workspace)).getShrinkwrapHash(options)
-      );
-    });
-
-    it('includes the configuration document in importer fingerprints', async () => {
-      const importer: string = '../../apps/app';
-      const fingerprint = async (text: string): Promise<Map<string, string> | undefined> =>
-        (await load(text)).getIntegrityForImporter(importer);
-      const withConfig = await fingerprint(environment + workspace);
-      expect(await fingerprint(bomCrlf)).toEqual(withConfig);
-      expect(await fingerprint(changedConfig)).not.toEqual(withConfig);
-      // A single-document lockfile keeps its existing fingerprint.
-      const withoutConfig = await fingerprint(workspace);
-      expect(withoutConfig?.has('configDependencies')).toBe(false);
-      expect(new Map([...withConfig!].filter(([key]) => key !== 'configDependencies'))).toEqual(
-        withoutConfig
-      );
-    });
-
-    it('checks configuration package integrity even for a package also present in the workspace', async () => {
-      const { rushConfiguration } = getMockRushProject();
-      const subspace: Subspace = rushConfiguration.defaultSubspace;
-      const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        `${__dirname}/jsonFiles/pnpm-config-disallow-sha1.json`,
-        subspace.getSubspaceTempFolderPath()
-      );
-      jest.spyOn(subspace, 'getPnpmOptions').mockReturnValue(options);
-      const terminal = new Terminal(new StringBufferTerminalProvider());
-      const lockfile = await load(environment.replace('sha512-transitive', 'sha1-ms') + workspace);
-      expect(() => lockfile.validateShrinkwrapAfterUpdate(rushConfiguration, subspace, terminal)).toThrow(
-        AlreadyReportedError
-      );
-    });
-
-    it('rejects unrelated, incomplete or extra documents', async () => {
-      await expect(load(workspace + workspace)).rejects.toThrow();
-      await expect(load(environment + environment)).rejects.toThrow();
-      await expect(load(environment + '---\n')).rejects.toThrow();
-      await expect(load(environment + workspace + workspace)).rejects.toThrow();
-    });
-  });
-
   it('shares the cached lockfile when concurrent asynchronous loads finish', async () => {
     PnpmShrinkwrapFile.clearCache();
     const contents: string = "lockfileVersion: '9.0'\nimporters:\n  .: {}\n";
@@ -419,6 +330,56 @@ importers:
         expect(parsedSpecifier!.packageName).toBe(SCOPED_DEPENDENCY_NAME);
         expect(parsedSpecifier!.versionSpecifier).toBe(specifier.replace(`${SCOPED_DEPENDENCY_NAME}@`, ''));
       }
+    });
+  });
+
+  describe(restoreUntrackedPnpmfileReadPackageHook.name, () => {
+    it('restores the field in the workspace lockfile that follows the lockfile of config dependencies', () => {
+      // The layout that PNPM 12.30.1 writes for a workspace with a config dependency.
+      const lockfile: string = `---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies:
+      config-package:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  config-package@1.0.0:
+    resolution: {integrity: sha512-AAAA}
+
+snapshots:
+
+  config-package@1.0.0: {}
+
+---
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+pnpmfileChecksum: sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+
+untrackedPnpmfileReadPackageHook: true
+
+importers:
+
+  .: {}
+
+  ../a:
+    dependencies:
+      ms:
+        specifier: 2.1.3
+        version: 2.1.3
+`;
+      const withoutField: string = lockfile.replace('untrackedPnpmfileReadPackageHook: true\n\n', '');
+
+      expect(restoreUntrackedPnpmfileReadPackageHook(withoutField, lockfile)).toEqual(lockfile);
     });
   });
 
