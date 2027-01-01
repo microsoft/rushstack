@@ -408,6 +408,43 @@ describe('Generated version files', () => {
     expect(changes.packageChanges).toEqual([path.relative(root, packagePath).split(path.sep).join('/')]);
   });
 
+  it('selects targets of owned manifest, changelog and policy links without selecting unowned aliases', async () => {
+    const { markdownFilePath } = ChangelogGenerator.getChangelogPaths(path.dirname(packagePath));
+    const policyPath: string = configuration.versionPolicyConfigurationFilePath;
+    const links: string[] = [packagePath, markdownFilePath, policyPath];
+    const targets: string[] = ['manifest', 'changelog', 'policy'].map((name) => `${root}/${name}.txt`);
+    await fs.mkdir(path.dirname(policyPath), { recursive: true });
+    await fs.unlink(packagePath);
+    for (let index: number = 0; index < links.length; index++) {
+      await fs.writeFile(targets[index], 'before\n');
+      await fs.symlink(targets[index], links[index]);
+    }
+    runGit('add', '.');
+    runGit('commit', '-m', 'Owned links');
+    for (const link of links) {
+      await fs.writeFile(link, 'after\n');
+    }
+    await fs.symlink(targets[0], `${root}/unowned-alias.json`);
+    const changes: IGeneratedVersionChanges = await PublishGit.getGeneratedChangesAsync(
+      git,
+      configuration,
+      new Set(links),
+      new Set([markdownFilePath])
+    );
+
+    expect(changes.packageChanges.sort()).toEqual(['manifest.txt', 'policy.txt']);
+    expect(changes.changelogChanges).toEqual(['changelog.txt']);
+    await new PublishGit(git, 'main').addFilesAsync(
+      [...changes.packageChanges, ...changes.changelogChanges],
+      changes.gitRoot
+    );
+    expect(runGit('diff', '--cached', '--name-only').split('\n').sort()).toEqual([
+      'changelog.txt',
+      'manifest.txt',
+      'policy.txt'
+    ]);
+  });
+
   it('guards both a symlinked policy target and an unstaged config symlink retarget', async () => {
     const policyTarget: string = `${root}/policy.json`;
     const npmrcTarget: string = `${root}/npmrc.txt`;

@@ -164,10 +164,14 @@ export class PublishGit {
     changelogCommitFiles?: ReadonlySet<string>
   ): Promise<IGeneratedVersionChanges> {
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
-    const normalizedFiles: string[] = [...updatedFiles].map((filePath) => resolveVersionPath(filePath, true));
-    const normalizedChangelogs: string[] = [...(changelogCommitFiles ?? [])].map((filePath) =>
-      resolveVersionPath(filePath, true)
-    );
+    const normalizedFiles: string[] = [...updatedFiles].flatMap((filePath) => [
+      resolveVersionPath(filePath, true),
+      resolveVersionPath(filePath)
+    ]);
+    const normalizedChangelogs: string[] = [...(changelogCommitFiles ?? [])].flatMap((filePath) => [
+      resolveVersionPath(filePath, true),
+      resolveVersionPath(filePath)
+    ]);
     const packageChanges: string[] = [];
     const changelogChanges: string[] = [];
     for (const entry of await git.getGitStatusAsync(true)) {
