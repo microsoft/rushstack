@@ -309,10 +309,12 @@ Rush compares this document with `configDependencies`, including entries from a 
 before installing and before saving an updated lockfile. If the document is missing, or after adding,
 changing or removing a configuration dependency, run `rush update` to save the new graph. PNPM removes
 undeclared entries starting with 11.28.7 in the 11.x line and 12.15.0 in the 12.x line. Older versions
-can retain them. If an entry pins an integrity (`1.0.0+sha512-...`, also in
-the `integrity` of a `tarball` entry) that the lockfile doesn't record, even after changing the version, PNPM rejects
-it until the lockfile's resolution is discarded, so run `rush update --full` instead. A pin that matches the locked
-version and integrity, for example of a range that the lockfile resolved, needs no update.
+can retain them. If an entry pins an integrity (`1.0.0+sha512-...`, also in the `integrity` of a `tarball`
+entry) that the lockfile doesn't record, PNPM rejects it even after a version change. PNPM can also retain
+an old tarball URL when only the URL changes. Check the version, integrity and URL, then run `rush update --full`
+to replace the locked resolution. A pin that matches the locked version and integrity, for example of a range
+that the lockfile resolved, needs no update if the URL also matches. PNPM can omit a tarball URL that matches
+the package's registry.
 
 Rush records the installed variant in each subspace's `last-install.flag`, including an explicit default.
 The first `rush install` or `rush update` in each subspace after upgrading, other than a check-only or
@@ -336,10 +338,12 @@ lockfile, for example after an `autoInstallPeers` change, run `rush update` for 
 PNPM `updateConfig` hooks can change these settings after Rush checks them. On PNPM 10.8 and newer, an update
 that needs to refresh the lockfile stops if PNPM would load a pnpmfile other than Rush's that may have this hook.
 Rush loads a global pnpmfile, for example from `global-pnpmfile` in `.npmrc` or a `PNPM_CONFIG_GLOBAL_PNPMFILE`
-environment variable, in a separate process, and allows one without an `updateConfig` hook. If it can't load only
-because it imports a configuration dependency that PNPM hasn't installed yet, Rush checks it after the installation
-instead. It doesn't load a global pnpmfile when `ignorePnpmfile` is set, so the update stops. On PNPM 10.13 and newer, it
-also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
+environment variable, in a separate process. Rush checks for `updateConfig` only in the exports that your
+PNPM version loads. If it can't load the pnpmfile only because it imports a configuration dependency that
+PNPM hasn't installed yet, Rush checks it after the installation instead. Rush doesn't load a global
+pnpmfile when `ignorePnpmfile` is set, so the update stops.
+On PNPM 10.13 and newer, it also stops for PNPM plugins in `configDependencies`. Remove them while
+updating the lockfile. On PNPM 10, specify
 `configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 
 Change pnpmfiles, overrides, catalogs, `autoInstallPeers` and `excludeLinksFromLockfile` before running
@@ -356,8 +360,9 @@ the current global pnpmfile so that unchanged installs and `rush install --check
 The first `rush update` still resolves dependencies with that hook. Rush also adopts the current pnpmfile
 when upgrading from an older version that didn't record it. Rush tracks the installed lockfile for each
 variant so it knows when to run PNPM again. `--check-only` doesn't require a local install after pulling
-a new lockfile or switching variants. If the hook itself changed, `rush update` must
-resolve every project for that variant. A frozen install or, before PNPM 12, a filtered update can't do that.
+a new lockfile or switching variants. After the hook changes, run `rush update` for the default variant
+and `rush update --variant <name>` for each named variant. A frozen install can reuse a variant's old
+lockfile but doesn't replace that update. Before PNPM 12, a filtered update doesn't resolve every project either.
 Rush checks `excludeLinksFromLockfile` with a `readPackage`-only global hook. If the effective setting
 depends on a hook that PNPM hasn't installed yet, Rush leaves that setting check to PNPM.
 If PNPM replaces the global pnpmfile while updating a config dependency, Rush records the installed version.

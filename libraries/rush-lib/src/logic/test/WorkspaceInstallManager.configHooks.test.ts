@@ -1655,12 +1655,16 @@ exports.readPackage = pkg => {
     );
 
     it('does not execute a stale hook pinned by a tarball integrity field', async () => {
+      process.env.PNPM_CONFIG_REGISTRY = 'https://example.invalid/';
       const { config, configDependencyFolder, installConfigDependencyAsync } = await prepareConfigHookAsync(
         '12.24.0',
         '0.9.0',
         {
           configDependencies: {
-            'hook-config': { tarball: 'https://example.invalid/hook.tgz', integrity: '1.0.0+sha512-YQ==' }
+            'hook-config': {
+              tarball: 'https://example.invalid/hook-config/-/hook-config-1.0.0.tgz',
+              integrity: '1.0.0+sha512-YQ=='
+            }
           }
         }
       );
@@ -1674,6 +1678,8 @@ exports.readPackage = pkg => {
       await createInstallManager(config, config.defaultSubspace, undefined, {
         allowShrinkwrapUpdates: false
       }).doInstallAsync();
+      // PNPM elides the registry URL. An update must recognize the repaired package as current.
+      await createInstallManager(config).doInstallAsync();
       expect(install).toHaveBeenCalledTimes(1);
     });
 

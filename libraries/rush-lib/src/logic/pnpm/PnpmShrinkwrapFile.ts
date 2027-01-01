@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import * as os from 'node:os';
 import * as path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -32,7 +31,6 @@ import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { IShrinkwrapFilePolicyValidatorOptions } from '../policy/ShrinkwrapFilePolicy';
 import { PnpmLockfileEditor, type IPnpmYamlCodec } from './PnpmLockfileEditor';
 import { RushConstants } from '../RushConstants';
-import { InstallHelpers } from '../installManager/InstallHelpers';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
 import {
   DependencyType,
@@ -48,15 +46,24 @@ import { tryGetPnpmCatalogVersion, tryResolvePnpmCatalogReference } from './Pnpm
 import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
-  getRealFolder,
+  getPnpmRegistryTarballMatcher,
   type IPnpmInstallSettings,
+  type IPnpmRegistryContext,
   type PnpmLinkExclusion
 } from './PnpmLinkExclusion';
+import {
+  getPnpmHomeFolder,
+  getPnpmProjectPaths,
+  linkTargetMatches,
+  rebasePnpmLocalSpecifier
+} from './PnpmLocalSpecifier';
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
 import { createPnpmProjectTransformerAsync, type TransformPnpmProject } from './PnpmProjectTransformer';
 import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
 import { convertLockfileV9ToLockfileObject } from './PnpmShrinkWrapFileConverters';
+
+export { getPnpmLinkTarget } from './PnpmLocalSpecifier';
 
 const pnpmKitV8: typeof import('@rushstack/rush-pnpm-kit-v8') = Import.lazy(
   '@rushstack/rush-pnpm-kit-v8',
@@ -323,212 +330,6 @@ export function normalizePnpmVersionSpecifier(versionSpecifier: IPnpmVersionSpec
   }
 }
 
-function getPnpmRealPath(folder: string, pnpmVersion: string): string {
-  const physical: string = getRealFolder(folder);
-  // From 12.19 PNPM restores the mapped drive letter but keeps resolved junctions and folder casing.
-  if (
-    process.platform === 'win32' &&
-    physical.startsWith('\\\\') &&
-    /^[a-z]:[\\/]/i.test(folder) &&
-    semver.gte(pnpmVersion, '12.19.0')
-  ) {
-    const driveRoot: string = path.parse(folder).root.toUpperCase();
-    const share: string = getRealFolder(driveRoot);
-    return Path.isUnderOrEqual(physical, share)
-      ? path.join(driveRoot, path.relative(share, physical))
-      : folder;
-  }
-  return physical;
-}
-
-// PNPM canonicalizes its working directory, but keeps the spelling of the importer and link target.
-const realWorkspaceRoots: WeakMap<Subspace, string> = new WeakMap();
-
-function getPnpmProjectPaths(
-  project: RushConfigurationProject,
-  subspace: Subspace,
-  isV6: boolean
-): { workspaceRoot: string; projectFolder: string } {
-  const cwd: string = subspace.getSubspaceTempFolderPath();
-  if (isV6) {
-    return { workspaceRoot: cwd, projectFolder: project.projectFolder };
-  }
-  let workspaceRoot: string | undefined = realWorkspaceRoots.get(subspace);
-  if (!workspaceRoot) {
-    const { rushJsonFolder, packageManagerToolVersion } = project.rushConfiguration;
-    if (FileSystem.exists(cwd)) {
-      workspaceRoot = getPnpmRealPath(cwd, packageManagerToolVersion);
-      realWorkspaceRoots.set(subspace, workspaceRoot);
-    } else {
-      // Standalone checks can run before Rush creates the temporary workspace.
-      workspaceRoot = path.resolve(
-        getPnpmRealPath(rushJsonFolder, packageManagerToolVersion),
-        path.relative(rushJsonFolder, cwd)
-      );
-    }
-  }
-  return {
-    workspaceRoot,
-    projectFolder: path.resolve(workspaceRoot, path.relative(cwd, project.projectFolder))
-  };
-}
-
-function getPnpmHomeFolder(rushConfiguration: RushConfiguration): string {
-  // PNPM resolves "~/" against the home directory in the environment Rush passes to it.
-  const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
-    suppressOutput: true
-  });
-  const isWindows: boolean = process.platform === 'win32';
-  const homeVariable: string = isWindows ? 'USERPROFILE' : 'HOME';
-  const name: string | undefined = Object.keys(environment).find(
-    (key) => (isWindows ? key.toUpperCase() : key) === homeVariable
-  );
-  return (name && environment[name]) || os.homedir();
-}
-
-// After a protocol, PNPM strips leading slashes before a drive, dot or tilde; otherwise it keeps one.
-function normalizePnpmLocalPath(target: string): string {
-  const forward: string = Path.convertToSlashes(target);
-  const trimmed: string = forward.replace(/^\/+/, '');
-  return trimmed === forward || /^(?:[a-z]:|[.~])/i.test(trimmed) ? trimmed : `/${trimmed}`;
-}
-
-function linkTargetMatches(
-  projectFolder: string,
-  homeFolder: string,
-  specifier: string,
-  resolution: string,
-  isPnpm12: boolean
-): boolean {
-  // PNPM 12 ignores drive-letter case, not folder case.
-  const normalizeDrive = (resolved: string): string =>
-    isPnpm12 && process.platform === 'win32'
-      ? resolved.replace(/^[a-z]:/, (drive) => drive.toUpperCase())
-      : resolved;
-  let declared: string = normalizePnpmLocalPath(specifier.slice(5));
-  const recorded: string = resolution.slice(5);
-  if (isPnpm12) {
-    // A drive after "~/" can remain in the specifier, but PNPM resolves it without the home prefix.
-    declared = declared.replace(/^~\/(?=[a-z]:(?:\/|$))/i, '');
-  }
-  // Only the declaration expands "~/" -- a recorded "~/x" can come from a literal "./~/x".
-  const expected: string = declared.startsWith('~/')
-    ? path.resolve(homeFolder, declared.slice(2))
-    : path.resolve(projectFolder, declared);
-  const actual: string = path.resolve(projectFolder, isPnpm12 ? Path.convertToSlashes(recorded) : recorded);
-  return normalizeDrive(expected) === normalizeDrive(actual);
-}
-
-function rebaseEarlyPnpm12Override(target: string, workspaceRoot: string, projectFolder: string): string {
-  const isWindows: boolean = process.platform === 'win32';
-  const specifier: string = isWindows ? Path.convertToSlashes(target) : target;
-  if (path.isAbsolute(target) && (!isWindows || path.parse(target).root.length > 1)) {
-    return specifier;
-  }
-
-  // Before 12.6 PNPM dropped "." components but preserved ".." in the importer specifier.
-  const parts: string[] = specifier.split('/').filter((part) => part !== '' && part !== '.');
-  if (specifier.startsWith('/')) {
-    // For a rooted Windows path without a drive, PNPM compares components case-sensitively.
-    const projectParts: string[] = projectFolder.slice(path.parse(projectFolder).root.length).split(path.sep);
-    let shared: number = 0;
-    while (shared < projectParts.length && projectParts[shared] === parts[shared]) {
-      shared++;
-    }
-    return [...projectParts.slice(shared).map(() => '..'), ...parts.slice(shared)].join('/');
-  }
-  const prefix: string = Path.convertToSlashes(path.relative(projectFolder, workspaceRoot));
-  return [prefix, ...parts].filter(Boolean).join('/');
-}
-
-function normalizePnpm12OverridePath(target: string, pnpmVersion: string): string {
-  // Joining "." drops trailing separators except at a native root.
-  if (target.startsWith('~/')) {
-    if (semver.lt(pnpmVersion, '12.23.0')) {
-      return path.posix.join(target, '.');
-    }
-    // From 12.23 PNPM joins the normalized remainder to "~", unless it is already absolute.
-    target = target.slice(2);
-    if (target.startsWith('/')) {
-      return path.posix.join(target, '.');
-    }
-    if (!path.isAbsolute(target)) {
-      const relativeTarget: string = path.posix.join(target, '.');
-      return relativeTarget === '.' ? '~/' : `~/${relativeTarget}`;
-    }
-  }
-  return Path.convertToSlashes(path.join(target, '.'));
-}
-
-/** Render a workspace-relative override or local catalog entry as PNPM sees it in the importer. */
-function rebasePnpmLocalSpecifier(
-  specifier: string,
-  project: RushConfigurationProject,
-  subspace: Subspace,
-  isV6: boolean
-): string {
-  const pnpmVersion: string = project.rushConfiguration.packageManagerToolVersion;
-  // Starting with 12.6 PNPM recognizes Windows roots and separators even on POSIX.
-  const portablePaths: boolean = semver.gte(pnpmVersion, '12.6.0');
-  const earlyPnpm12: boolean = !portablePaths && semver.gte(pnpmVersion, '12.0.0');
-  const supportsBarePaths: boolean = !earlyPnpm12 && semver.gte(pnpmVersion, '11.27.1');
-  const { isAbsolute, sep } = portablePaths ? path.win32 : path;
-  const isBarePath: boolean =
-    supportsBarePaths && (specifier[0] === '.' || specifier[0] === '/' || specifier[0] === sep);
-  if (!isBarePath && !specifier.startsWith('file:') && !specifier.startsWith('link:')) {
-    return specifier;
-  }
-  const protocol: string = isBarePath ? '' : specifier.slice(0, 5);
-  let target: string = specifier.slice(protocol.length);
-  if (portablePaths) {
-    target = isBarePath ? Path.convertToSlashes(target) : normalizePnpmLocalPath(target);
-  }
-  // PNPM 8 joins even absolute link: targets to the workspace root.
-  const legacyLink: boolean = protocol === 'link:' && isV6;
-  if (
-    !earlyPnpm12 &&
-    ((!legacyLink && isAbsolute(target)) || (supportsBarePaths && /^~[\\/]/.test(target)))
-  ) {
-    if (portablePaths) {
-      return protocol + normalizePnpm12OverridePath(target, pnpmVersion);
-    }
-    return isBarePath ? Path.convertToSlashes(target) : specifier;
-  }
-  const { workspaceRoot, projectFolder } = getPnpmProjectPaths(project, subspace, isV6);
-  if (earlyPnpm12) {
-    return protocol + rebaseEarlyPnpm12Override(target, workspaceRoot, projectFolder);
-  }
-  const absoluteTarget: string = path.join(workspaceRoot, target);
-  // PNPM 8 records an absolute native path for file: overrides, unlike PNPM 9+.
-  if (protocol === 'file:' && isV6) {
-    return `file:${absoluteTarget}`;
-  }
-  const relative: string = path.relative(projectFolder, absoluteTarget).replace(/[\\/]+/g, '/');
-  if (portablePaths && !relative) {
-    return `${protocol}.`;
-  }
-  if (isBarePath && !relative.startsWith('.')) {
-    // A bare child path needs "./" so it cannot be read as a hosted Git shorthand.
-    return relative ? `./${relative}` : '.';
-  }
-  return protocol + relative;
-}
-
-/** The directory PNPM links, before following any symlinks in the target. */
-export function getPnpmLinkTarget(
-  project: RushConfigurationProject,
-  link: string,
-  fromWorkspace: boolean
-): string {
-  const { rushConfiguration, subspace } = project;
-  const isV6: boolean = semver.major(rushConfiguration.packageManagerToolVersion) === 8;
-  const specifier: string = fromWorkspace ? rebasePnpmLocalSpecifier(link, project, subspace, isV6) : link;
-  const target: string = normalizePnpmLocalPath(specifier.slice('link:'.length));
-  return target.startsWith('~/')
-    ? path.resolve(getPnpmHomeFolder(rushConfiguration), target.slice(2))
-    : path.resolve(getPnpmProjectPaths(project, subspace, isV6).projectFolder, target);
-}
-
 /**
  * Copies the `untrackedPnpmfileReadPackageHook` field from the previous lockfile if the new lockfile doesn't
  * have it. Returns `undefined` if nothing changes.
@@ -778,20 +579,25 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return Objects.isRecord(entry) && typeof entry.version === 'string' ? entry.version : undefined;
   }
 
-  public hasOutdatedConfigDependencies(configured: unknown, pnpmVersion: string): boolean {
-    return this.getConfigDependencyGraphChange(configured, pnpmVersion) !== undefined;
+  public hasOutdatedConfigDependencies(
+    configured: unknown,
+    pnpmVersion: string,
+    context?: IPnpmRegistryContext
+  ): boolean {
+    return this.getConfigDependencyGraphChange(configured, pnpmVersion, context) !== undefined;
   }
 
   /**
    * Compares the requested configuration dependencies with the lockfile's configuration document.
    * PNPM 11 and later write the document separately from the workspace importers.
-   * @returns `'retargeted'` if an entry pins a "1.0.0+sha512-..." integrity, including a tarball entry's
-   * integrity, that the lockfile doesn't record for its locked version. PNPM rejects it until a full update,
-   * even after a version change. Returns `'modified'` for other changes; otherwise `undefined`.
+   * @returns `'retargeted'` if a pinned version, integrity or tarball URL differs from the locked
+   * resolution. PNPM can reject the pin or retain the old URL until a full update.
+   * Returns `'modified'` for other changes; otherwise `undefined`.
    */
   public getConfigDependencyGraphChange(
     configured: unknown,
-    pnpmVersion: string
+    pnpmVersion: string,
+    context?: IPnpmRegistryContext
   ): 'modified' | 'retargeted' | undefined {
     if ((!this.#environmentLockfile && configured === undefined) || semver.lt(pnpmVersion, '11.0.0')) {
       return undefined;
@@ -812,29 +618,40 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       semver.satisfies(pnpmVersion, '>=11.28.7 <12 || >=12.15.0')
         ? 'modified'
         : undefined;
+    let matchesRegistryTarball: ReturnType<typeof getPnpmRegistryTarballMatcher> | undefined;
     for (const [name, specifier] of entries) {
       const entry: unknown = Object.hasOwn(locked, name) ? locked[name] : undefined;
-      // PNPM records only the version of a "1.0.0+sha512-..." pin, including a tarball entry's integrity.
-      const pin: unknown = Objects.isRecord(specifier) ? specifier.integrity : specifier;
+      const { integrity: pin, tarball } = Objects.isRecord(specifier) ? specifier : { integrity: specifier };
       if (typeof pin !== 'string' || !Objects.isRecord(entry) || typeof entry.version !== 'string') {
         change = 'modified';
         continue;
       }
       const [, version, integrity] = /^(.+?)\+(sha\d+-.*)$/.exec(pin) ?? [];
-      if (integrity !== undefined) {
-        // PNPM checks the pinned version and integrity against the locked resolution. It keeps a locked
-        // entry whose specifier is a range that resolved to the pinned version.
-        const id: string = PnpmShrinkwrapFile.getLockfileV9PackageId(name, entry.version);
-        const resolution: unknown = this.#environmentLockfile?.packages?.[id]?.resolution;
-        if (
-          version !== entry.version ||
-          !Objects.isRecord(resolution) ||
-          resolution.integrity !== integrity
-        ) {
+      if (integrity === undefined) {
+        if (tarball != null || pin !== entry.specifier) {
+          change = 'modified';
+        }
+        continue;
+      }
+      // PNPM keeps a locked range that resolved to the pinned version and integrity.
+      const id: string = PnpmShrinkwrapFile.getLockfileV9PackageId(name, entry.version);
+      const resolution: unknown = this.#environmentLockfile?.packages?.[id]?.resolution;
+      if (version !== entry.version || !Objects.isRecord(resolution) || resolution.integrity !== integrity) {
+        return 'retargeted';
+      }
+      if (tarball == null) {
+        continue;
+      }
+      if (resolution.tarball !== undefined) {
+        if (resolution.tarball !== tarball) {
           return 'retargeted';
         }
-      } else if (pin !== entry.specifier) {
-        change = 'modified';
+      } else {
+        // PNPM omits the URL only when it can reconstruct it from the registry, package and version.
+        matchesRegistryTarball ??= getPnpmRegistryTarballMatcher(pnpmVersion, context);
+        if (typeof tarball !== 'string' || !matchesRegistryTarball(name, entry.version, tarball)) {
+          return 'retargeted';
+        }
       }
     }
     return change;
@@ -923,10 +740,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     variant?: string,
     pnpmInstallSettings?: IPnpmInstallSettings
   ): void {
-    const pnpmOptions: PnpmOptionsConfiguration = getEffectivePnpmOptions(
-      subspace,
-      rushConfiguration
-    ).pnpmOptions;
+    const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
     const { pnpmLockfilePolicies } = pnpmOptions;
 
     // Use the same effective declarations (including local includes) as the pre-install check.
@@ -936,12 +750,13 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         pnpmInstallSettings
           ? pnpmInstallSettings.configDependencies
           : pnpmOptions.pnpmWorkspaceSettings?.configDependencies,
-        rushConfiguration.packageManagerToolVersion
+        rushConfiguration.packageManagerToolVersion,
+        { rushConfiguration, subspace }
       )
     ) {
       throw new Error(
         `PNPM left outdated configDependencies in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
-          'save it. Check the configured versions and integrity pins, then run "rush update --full".'
+          'save it. Check the configured versions, integrity pins and tarball URLs, then run "rush update --full".'
       );
     }
 

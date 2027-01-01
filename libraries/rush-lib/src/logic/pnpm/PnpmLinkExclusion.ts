@@ -384,6 +384,152 @@ function getWorkspaceSettings(rushConfiguration: RushConfiguration, subspace: Su
     : {};
 }
 
+function getConfigPaths(
+  version: string,
+  env: NodeJS.ProcessEnv,
+  workingDirectory: string
+): { cwd: string; home: string; configDir: string } {
+  const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
+  const cwd: string = getPnpmConfigCwd(workingDirectory);
+  return { cwd, home, configDir: path.resolve(cwd, getConfigDir(version, env, home)) };
+}
+
+export interface IPnpmRegistryContext {
+  rushConfiguration: RushConfiguration;
+  subspace: Subspace;
+  npmrcText?: string;
+}
+
+function getWorkspaceRegistrySettings(workspace: Settings, version: string, folder: string): Settings {
+  const settings: Settings = { registry: workspace.registry, registries: workspace.registries };
+  for (const { source, localYaml, all, names } of getIncludedSources(workspace, version)) {
+    if (!localYaml) {
+      continue;
+    }
+    const keys: string[] = Object.keys(settings).filter((key) => all || names.includes(key));
+    if (keys.length > 0) {
+      const file: string = path.resolve(getRealFolder(folder), source);
+      const included: Settings = parseYamlSettings(FileSystem.readFile(file), file);
+      for (const key of keys) {
+        if (Object.hasOwn(included, key)) {
+          settings[key] = included[key];
+        }
+      }
+    }
+  }
+  return settings;
+}
+
+/** PNPM 11+ leaves a config dependency's canonical registry URL out of the lockfile. */
+export function getPnpmRegistryTarballMatcher(
+  version: string,
+  context?: IPnpmRegistryContext
+): (name: string, packageVersion: string, tarball: string) => boolean {
+  const npmRegistry: string = 'https://registry.npmjs.org/';
+  const routes: Map<string, string> = new Map([
+    ['default', npmRegistry],
+    ['@jsr', 'https://npm.jsr.io/']
+  ]);
+  const serverTypes: Map<string, string> = new Map([[npmRegistry, 'npm']]);
+  const normalize = (url: string): string => {
+    const registry: string = URL.canParse(url) ? new URL(url).href : url;
+    return registry.endsWith('/') ? registry : `${registry}/`;
+  };
+  if (context) {
+    const { rushConfiguration, subspace, npmrcText } = context;
+    const folder: string = subspace.getSubspaceTempFolderPath();
+    const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, folder, npmrcText);
+    const { cwd, configDir } = getConfigPaths(version, env, folder);
+    const globalFile: string = path.join(configDir, 'config.yaml');
+    const globalSettings: Settings = FileSystem.exists(globalFile)
+      ? parseYamlSettings(FileSystem.readFile(globalFile), globalFile)
+      : {};
+    const workspace: Settings = getWorkspaceRegistrySettings(
+      getWorkspaceSettings(rushConfiguration, subspace),
+      version,
+      folder
+    );
+    const userFile: string =
+      env.PNPM_CONFIG_NPMRC_AUTH_FILE ||
+      env.PNPM_CONFIG_USERCONFIG ||
+      (typeof globalSettings.npmrcAuthFile === 'string' && globalSettings.npmrcAuthFile) ||
+      (semver.gte(version, '11.0.9') && env.NPM_CONFIG_USERCONFIG) ||
+      '~/.npmrc';
+    const addNpmrc = (file: string, trusted: boolean, text?: string): void => {
+      if (text === undefined && !FileSystem.exists(file)) {
+        return;
+      }
+      for (const [key, value] of Object.entries(ini.parse(text ?? FileSystem.readFile(file)))) {
+        if (typeof value === 'string' && (key === 'registry' || /^@[^:]+:registry$/.test(key))) {
+          const scope: string = key === 'registry' ? 'default' : key.slice(0, -':registry'.length);
+          routes.set(scope, trusted || semver.lt(version, '11.5.3') ? expandSetting(value, env) : value);
+        }
+      }
+    };
+    const userPath: string = resolvePnpmfilePath(userFile, cwd, env);
+    const projectPath: string = path.join(cwd, '.npmrc');
+    addNpmrc(userPath, true);
+    addNpmrc(path.join(configDir, 'auth.ini'), true);
+    addNpmrc(projectPath, Path.isEqual(userPath, projectPath), npmrcText);
+
+    // A scope route wins over the default registry, including a default from the environment.
+    for (const settings of semver.gte(version, '11.11.0') ? [globalSettings, workspace] : [workspace]) {
+      if (!isMapping(settings.registries)) {
+        continue;
+      }
+      for (const [key, value] of Object.entries(settings.registries)) {
+        if (typeof value === 'string') {
+          routes.set(key, value);
+        } else if (isMapping(value) && semver.gte(version, '11.23.0')) {
+          // URL-keyed declarations route the bare '@' scope to the default registry.
+          if (Array.isArray(value.scopes)) {
+            for (const scope of value.scopes) {
+              if (typeof scope === 'string') {
+                routes.set(scope === '@' ? 'default' : scope, key);
+              }
+            }
+          }
+          if (
+            typeof value.serverType === 'string' &&
+            semver.satisfies(version, '>=11.28.12 <12 || >=12.19.0')
+          ) {
+            serverTypes.set(normalize(key), value.serverType);
+          }
+        }
+      }
+    }
+    const registry: unknown =
+      env.PNPM_CONFIG_REGISTRY ||
+      (semver.gte(version, '11.10.0') && (workspace.registry ?? globalSettings.registry));
+    if (typeof registry === 'string') {
+      routes.set('default', registry);
+    }
+  }
+
+  const withoutProtocol = (url: string): string => url.replace(/^https?:\/\//i, '');
+  return (name, packageVersion, tarball) => {
+    const slash: number = name.indexOf('/');
+    const scope: string = slash < 0 ? 'default' : name.slice(0, slash);
+    const registry: string = normalize(routes.get(scope) ?? routes.get('default')!);
+    const serverType: string | undefined = serverTypes.get(registry);
+    const filename: string = serverType === 'artifactory' ? name : name.slice(slash + 1);
+    const suffix: string =
+      serverType === 'pnpr'
+        ? `${name}@${packageVersion}`
+        : `${name}/-/${filename}-${packageVersion.split('+', 1)[0]}.tgz`;
+    const expected: string = withoutProtocol(registry + suffix);
+    const actual: string = withoutProtocol(tarball);
+    if (expected === actual) {
+      return true;
+    }
+    // From 11.23 only npm-style registries treat an encoded scope separator as canonical.
+    return (
+      (serverType === 'npm' || semver.lt(version, '11.23.0')) &&
+      expected === actual.replace(semver.lt(version, '11.9.0') ? /%2f/g : /%2f/gi, '/')
+    );
+  };
+}
+
 /** Global config.yaml can supply globalPnpmfile, but cannot disable a workspace's hooks. */
 export function isPnpmfileIgnored(
   version: string,
@@ -654,7 +800,10 @@ function isMapping(value: unknown): value is Settings {
 }
 
 async function readYamlAsync(filename: string): Promise<Settings> {
-  const text: string = await FileSystem.readFileAsync(filename);
+  return parseYamlSettings(await FileSystem.readFileAsync(filename), filename);
+}
+
+function parseYamlSettings(text: string, filename: string): Settings {
   let settings: unknown;
   try {
     settings = yaml.load(text) ?? {};
@@ -689,9 +838,7 @@ export function getPnpmConfigCwd(cwd: string): string {
 /** Read the sources below pnpm-workspace.yaml without invoking PNPM or installing config dependencies. */
 export async function readPnpmConfigFilesAsync(options: IPnpmConfigFileOptions): Promise<Settings> {
   const { version, env } = options;
-  const home: string = env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] || os.homedir();
-  const cwd: string = getPnpmConfigCwd(options.cwd);
-  const configDir: string = path.resolve(cwd, getConfigDir(version, env, home));
+  const { cwd, home, configDir } = getConfigPaths(version, env, options.cwd);
   if (semver.major(version) < 11) {
     const workspaceFolder: string = options.cwd === options.workspaceFolder ? cwd : options.workspaceFolder;
     return await readNpmrcAsync({ ...options, cwd, workspaceFolder }, home, configDir);
@@ -706,12 +853,16 @@ interface ILocalPnpmInclude {
   settings: Settings;
 }
 
+function isLocalPnpmInclude(source: string): boolean {
+  return /^\.\.?\//.test(source) && /\.ya?ml$/.test(source);
+}
+
 /** Includes from config dependencies are not available until PNPM installs them. */
 export async function readLocalPnpmIncludeAsync(
   cwd: string,
   source: string
 ): Promise<ILocalPnpmInclude | undefined> {
-  if (/^\.\.?\//.test(source) && /\.ya?ml$/.test(source)) {
+  if (isLocalPnpmInclude(source)) {
     const workspaceFolder: string = getRealFolder(cwd);
     const filename: string = path.resolve(workspaceFolder, source);
     return { workspaceFolder, filename, settings: await readYamlAsync(filename) };
@@ -754,6 +905,24 @@ export function getYamlSetting(
   return value === 'true';
 }
 
+function getIncludedSources(
+  workspace: Settings,
+  version: string
+): { source: string; localYaml: boolean; all: boolean; names: unknown[] }[] {
+  if (!workspace.include || semver.lt(version, '12.15.0')) {
+    return [];
+  }
+  if (!isMapping(workspace.include)) {
+    throw new Error('Expected a mapping for "include" in pnpm-workspace.yaml.');
+  }
+  return Object.entries(workspace.include).map(([source, keys]) => ({
+    source,
+    localYaml: isLocalPnpmInclude(source),
+    all: keys === '*',
+    names: Array.isArray(keys) ? keys : []
+  }));
+}
+
 export async function readIncludedSettingAsync(
   workspace: Settings,
   cwd: string,
@@ -762,12 +931,6 @@ export async function readIncludedSettingAsync(
   name: IncludedSettingName
 ): Promise<IIncludedSetting> {
   const result: IIncludedSetting = { unknown: false, hooks: false };
-  if (!workspace.include || semver.lt(version, '12.15.0')) {
-    return result;
-  }
-  if (!isMapping(workspace.include)) {
-    throw new Error('Expected a mapping for "include" in pnpm-workspace.yaml.');
-  }
   let claimed: boolean = false;
   const claim = (): void => {
     if (claimed || Object.hasOwn(workspace, name)) {
@@ -775,6 +938,7 @@ export async function readIncludedSettingAsync(
     }
     claimed = true;
   };
+  const sources: ReturnType<typeof getIncludedSources> = getIncludedSources(workspace, version);
   // PNPM accepts a package source that the root or a local source declares, in any order.
   let declaredPackages: Set<string> | undefined;
   const isDeclaredPackageAsync = async (packageName: string): Promise<boolean> => {
@@ -782,8 +946,8 @@ export async function readIncludedSettingAsync(
       declaredPackages = new Set(
         isMapping(workspace.configDependencies) ? Object.keys(workspace.configDependencies) : []
       );
-      for (const [source, keys] of Object.entries(workspace.include as Settings)) {
-        if (keys === '*' || (Array.isArray(keys) && keys.includes('configDependencies'))) {
+      for (const { source, all, names } of sources) {
+        if (all || names.includes('configDependencies')) {
           const settings: Settings | undefined = (await readLocalPnpmIncludeAsync(cwd, source))?.settings;
           if (settings && isMapping(settings.configDependencies)) {
             for (const declared of Object.keys(settings.configDependencies)) {
@@ -795,9 +959,7 @@ export async function readIncludedSettingAsync(
     }
     return declaredPackages.has(packageName);
   };
-  for (const [source, keys] of Object.entries(workspace.include)) {
-    const all: boolean = keys === '*';
-    const names: unknown[] = Array.isArray(keys) ? keys : [];
+  for (const { source, all, names } of sources) {
     checkIncludedSettings(source, names);
     const hook: unknown = names.find((key) => key === 'pnpmfile' || key === 'globalPnpmfile');
     if (hook && !/^\.\.?\//.test(source)) {

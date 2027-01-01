@@ -53,6 +53,7 @@ import {
   getPnpmLinkExclusionAsync,
   getRealFolder,
   type IPnpmInstallSettings,
+  type IPnpmRegistryContext,
   isUserPnpmfile,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
@@ -663,9 +664,18 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       shrinkwrapIsUpToDate = false;
     }
     this.pnpmInstallSettings = installSettings;
+    const registryContext: IPnpmRegistryContext = {
+      rushConfiguration: this.rushConfiguration,
+      subspace,
+      npmrcText
+    };
     const configDependencyGraphChange: 'modified' | 'retargeted' | undefined =
       installSettings.configDependenciesKnown
-        ? shrinkwrapFile?.getConfigDependencyGraphChange(installSettings.configDependencies, pnpmVersion)
+        ? shrinkwrapFile?.getConfigDependencyGraphChange(
+            installSettings.configDependencies,
+            pnpmVersion,
+            registryContext
+          )
         : undefined;
     if (configDependencyGraphChange) {
       shrinkwrapWarnings.push('The configDependencies setting does not match the current shrinkwrap.');
@@ -961,9 +971,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       tempFolder
     ).tryLoadStateAsync();
     const configDependencyState: ConfigDependencyState = configDependencies
-      ? await getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile, {
+      ? await getConfigDependencyStateAsync(registryContext, configDependencies, shrinkwrapFile, {
           ...this.options,
-          pnpmVersion,
           installFlag: configDependencyFlag
         })
       : 'current';
@@ -1031,11 +1040,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
     }
     if (configDependencyGraphChange === 'retargeted') {
-      // PNPM checks a pinned integrity against the resolution that the lockfile records.
       recommendFullUpdate = true;
       shrinkwrapWarnings.push(
-        'A configDependencies entry pins an integrity that the shrinkwrap does not record. ' +
-          'If PNPM rejects it, run "rush update --full".'
+        'A configDependencies entry pins a version, integrity or tarball URL that differs from the locked resolution. ' +
+          'Run "rush update --full" to replace it.'
       );
     }
 

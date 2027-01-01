@@ -27,6 +27,7 @@ import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import {
   getPnpmConfigEnvironment,
   getRealFolder,
+  type IPnpmRegistryContext,
   isPnpmfileSetting,
   isPnpmPlugin,
   isUserPnpmfile,
@@ -319,7 +320,6 @@ export async function isConfigDependencyMissingAsync(
 }
 
 export interface IConfigDependencyStateOptions {
-  pnpmVersion: string;
   /** Whether PNPM may resolve the configuration dependencies again, as for "rush update" */
   allowShrinkwrapUpdates: boolean;
   fullUpgrade: boolean;
@@ -335,15 +335,17 @@ export interface IConfigDependencyStateOptions {
  * is absent, which the hook may not need.
  */
 export async function getConfigDependencyStateAsync(
-  subspace: Subspace,
+  context: IPnpmRegistryContext,
   configDependencies: Record<string, unknown>,
   shrinkwrapFile: PnpmShrinkwrapFile | undefined,
-  { pnpmVersion, allowShrinkwrapUpdates, fullUpgrade, installFlag }: IConfigDependencyStateOptions
+  { allowShrinkwrapUpdates, fullUpgrade, installFlag }: IConfigDependencyStateOptions
 ): Promise<ConfigDependencyState> {
+  const { rushConfiguration, subspace } = context;
+  const pnpmVersion: string = rushConfiguration.packageManagerToolVersion;
   // A changed specifier (including a dist-tag) can replace an otherwise matching installed resolution.
   if (
     allowShrinkwrapUpdates &&
-    shrinkwrapFile?.hasOutdatedConfigDependencies(configDependencies, pnpmVersion)
+    shrinkwrapFile?.hasOutdatedConfigDependencies(configDependencies, pnpmVersion, context)
   ) {
     return 'outdated';
   }
@@ -453,11 +455,15 @@ export async function validateEffectiveLockfileSettingsAsync(
     // Check the installed packages now, since a beforeInstall plugin can restore an older one.
     if (
       deferredConfigDependencies &&
-      (await getConfigDependencyStateAsync(subspace, deferredConfigDependencies, shrinkwrapFile, {
-        ...options,
-        pnpmVersion,
-        installFlag
-      })) === 'outdated'
+      (await getConfigDependencyStateAsync(
+        { rushConfiguration, subspace },
+        deferredConfigDependencies,
+        shrinkwrapFile,
+        {
+          ...options,
+          installFlag
+        }
+      )) === 'outdated'
     ) {
       // The pnpmfile could load a configuration package that PNPM is about to replace.
       return undefined;
