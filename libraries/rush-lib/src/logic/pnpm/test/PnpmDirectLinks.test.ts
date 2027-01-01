@@ -540,27 +540,34 @@ describe(PnpmDirectLinks.name, () => {
 
     it('reports entries that it cannot read without failing or losing earlier removals', async () => {
       // A cycle of links makes stat and realpath fail with ELOOP.
-      const createLoop = (name: string): void => {
-        const entry: string = path.join(modules, name);
-        const other: string = path.join(root, `loop-${name}`);
+      const createLoop = (entry: string): void => {
+        const other: string = path.join(root, `loop-${path.relative(root, entry).replace(/[\\/]/g, '-')}`);
         FileSystem.ensureFolder(other);
-        FileSystem.ensureFolder(modules);
+        FileSystem.ensureFolder(path.dirname(entry));
         FileSystem.createSymbolicLinkJunction({ newLinkPath: entry, linkTargetPath: other });
         FileSystem.deleteFolder(other);
         FileSystem.createSymbolicLinkJunction({ newLinkPath: other, linkTargetPath: entry });
       };
-      createLoop('@loop');
+      const unreadable: string = path.join(root, 'unreadable');
+      createLoop(path.join(modules, '@loop'));
       link('library');
-      createLoop('zz');
-      const result = await removeUndeclaredProjectLinksAsync(root, new Map([[app, new Set<string>()]]), [
-        app,
-        library
-      ]);
+      createLoop(path.join(modules, 'zz'));
+      createLoop(path.join(unreadable, 'node_modules'));
+      const result = await removeUndeclaredProjectLinksAsync(
+        root,
+        new Map([
+          [app, new Set<string>()],
+          [unreadable, new Set<string>()]
+        ]),
+        [app, library, unreadable]
+      );
       expect(result.removed).toEqual([path.join(modules, 'library')]);
       expect(result.redirected).toEqual([]);
       expect(result.failed.sort((a, b) => a.path.localeCompare(b.path))).toEqual([
         { path: path.join(modules, '@loop'), reason: 'ELOOP' },
-        { path: path.join(modules, 'zz'), reason: 'ELOOP' }
+        { path: path.join(modules, 'zz'), reason: 'ELOOP' },
+        // The warning names the node_modules folder, not the project folder.
+        { path: path.join(unreadable, 'node_modules'), reason: 'ELOOP' }
       ]);
       expect(isLinked('library')).toBe(false);
     });
@@ -571,12 +578,16 @@ describe(PnpmDirectLinks.name, () => {
       FileSystem.writeFile(path.join(modules, '.bin', 'library.cmd'), '@SETLOCAL\n', {
         ensureFolderExists: true
       });
-      const { deleteFileAsync } = FileSystem;
-      jest
-        .spyOn(FileSystem, 'readFileAsync')
-        .mockRejectedValue(
-          Object.assign(new Error('not found'), { code: 'ENOENT', errno: -2, syscall: 'open' })
-        );
+      // A later command of the same link
+      const command: string = path.join(modules, '.bin', 'library2.cmd');
+      FileSystem.writeFile(command, '@SETLOCAL\r\n"%~dp0\\..\\library\\bin\\cli.js" %*\r\n');
+      const { deleteFileAsync, readFileAsync } = FileSystem;
+      jest.spyOn(FileSystem, 'readFileAsync').mockImplementation(async (filePath, options) => {
+        if (path.basename(filePath) === 'library.cmd') {
+          throw Object.assign(new Error('not found'), { code: 'ENOENT', errno: -2, syscall: 'open' });
+        }
+        return await readFileAsync.call(FileSystem, filePath, options);
+      });
       jest.spyOn(FileSystem, 'deleteFileAsync').mockImplementation(async (filePath, options) => {
         if (filePath === path.join(modules, 'vanished')) {
           // For example, another process removed the link after Rush checked it.
@@ -591,6 +602,7 @@ describe(PnpmDirectLinks.name, () => {
       expect(result).toEqual({ removed: [path.join(modules, 'library')], redirected: [], failed: [] });
       expect(isLinked('library')).toBe(false);
       expect(isLinked('vanished')).toBe(false);
+      expect(FileSystem.exists(command)).toBe(false);
     });
   });
 });

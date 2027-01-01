@@ -357,7 +357,7 @@ export async function removeUndeclaredProjectLinksAsync(
     }
   };
   for (const [projectFolder, declared] of projects) {
-    await tryCheckAsync(projectFolder, async () => {
+    await tryCheckAsync(path.join(projectFolder, RushConstants.nodeModulesFolderName), async () => {
       // PnpmDirectLinks doesn't record a project outside the repository folder, so resolve its own parent folder.
       const project: string = Path.isUnder(projectFolder, repoRoot)
         ? path.resolve(realRoot, path.relative(repoRoot, projectFolder))
@@ -562,31 +562,38 @@ async function removeObsoleteBinsAsync(modules: string, link: string): Promise<v
   }
   for (const entry of await FileSystem.readFolderItemsAsync(bin)) {
     const shim: string = path.join(bin, entry.name);
-    if (entry.isSymbolicLink()) {
-      if (Path.isUnder(path.resolve(bin, await readlink(shim)), link)) {
-        await FileSystem.deleteFileAsync(shim);
+    try {
+      if (entry.isSymbolicLink()) {
+        if (Path.isUnder(path.resolve(bin, await readlink(shim)), link)) {
+          await FileSystem.deleteFileAsync(shim);
+        }
+      } else if (entry.isFile()) {
+        // On Windows, PNPM writes a UTF-8 BOM before PowerShell shims that contain non-ASCII text.
+        const contents: string = (await FileSystem.readFileAsync(shim)).replace(/^\uFEFF/, '');
+        const target: string | undefined = /\n# cmd-shim-target=([^\r\n]+)\s*$/.exec(contents)?.[1];
+        const relative: string = Path.convertToSlashes(path.relative(bin, link));
+        // Older PNPM shims don't have a target footer. Require both generated Node dispatch arms.
+        const legacyCommand: string = `"$basedir/${relative}/`;
+        if (
+          (contents.startsWith('#!/bin/sh') &&
+            (target
+              ? path.isAbsolute(target) && Path.isUnder(target, link)
+              : contents.includes(`\n  exec "$basedir/node"  ${legacyCommand}`) &&
+                contents.includes(`\n  exec node  ${legacyCommand}`))) ||
+          (entry.name.toLowerCase().endsWith('.cmd') &&
+            contents.startsWith('@SETLOCAL') &&
+            contents.includes(`"%~dp0\\${Path.convertToBackslashes(relative)}\\`)) ||
+          (entry.name.endsWith('.ps1') &&
+            contents.startsWith('#!/usr/bin/env pwsh') &&
+            contents.includes(`"$basedir/${relative}/`))
+        ) {
+          await FileSystem.deleteFileAsync(shim);
+        }
       }
-    } else if (entry.isFile()) {
-      // On Windows, PNPM writes a UTF-8 BOM before PowerShell shims that contain non-ASCII text.
-      const contents: string = (await FileSystem.readFileAsync(shim)).replace(/^\uFEFF/, '');
-      const target: string | undefined = /\n# cmd-shim-target=([^\r\n]+)\s*$/.exec(contents)?.[1];
-      const relative: string = Path.convertToSlashes(path.relative(bin, link));
-      // Older PNPM shims don't have a target footer. Require both generated Node dispatch arms.
-      const legacyCommand: string = `"$basedir/${relative}/`;
-      if (
-        (contents.startsWith('#!/bin/sh') &&
-          (target
-            ? path.isAbsolute(target) && Path.isUnder(target, link)
-            : contents.includes(`\n  exec "$basedir/node"  ${legacyCommand}`) &&
-              contents.includes(`\n  exec node  ${legacyCommand}`))) ||
-        (entry.name.toLowerCase().endsWith('.cmd') &&
-          contents.startsWith('@SETLOCAL') &&
-          contents.includes(`"%~dp0\\${Path.convertToBackslashes(relative)}\\`)) ||
-        (entry.name.endsWith('.ps1') &&
-          contents.startsWith('#!/usr/bin/env pwsh') &&
-          contents.includes(`"$basedir/${relative}/`))
-      ) {
-        await FileSystem.deleteFileAsync(shim);
+    } catch (error) {
+      // Skip a command that disappeared, but still check the others.
+      if (!FileSystem.isNotExistError(error)) {
+        throw error;
       }
     }
   }
