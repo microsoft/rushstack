@@ -141,6 +141,53 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       return { config, owner, temp, before, runPnpm, update, initializeAsync, errors, warnings };
     }
 
+    it.each(['10.25.0', '12.24.0'])(
+      'rejects a redirected approval target even with identical contents on PNPM %s',
+      async (version) => {
+        const { initializeAsync, owner, before, errors, update } = setup(version);
+        const parser = await initializeAsync();
+        const shared = `${folder}/common/config/rush/pnpm-config.json`;
+        FileSystem.writeFile(shared, before);
+        const directory = path.dirname(owner);
+        const realpath = fs.promises.realpath;
+        let redirected = false;
+        jest.spyOn(fs.promises, 'realpath').mockImplementation(async (file) => {
+          if (!redirected && file === owner) {
+            fs.renameSync(directory, `${directory}-original`);
+            fs.symlinkSync(path.dirname(shared), directory, 'junction');
+            redirected = true;
+          }
+          return realpath(file);
+        });
+        try {
+          await parser.executeAsync();
+          expect(redirected).toBe(true);
+          expect(process.exitCode).toBe(1);
+          expect(errors()).toMatch(/pnpm-config\.json.*changed/);
+          expect(update).not.toHaveBeenCalled();
+          expect(FileSystem.readFile(shared)).toBe(before);
+        } finally {
+          if (redirected) fs.unlinkSync(directory);
+        }
+      }
+    );
+
+    it('refuses an identical replacement at the checked path during staging', async () => {
+      const { initializeAsync, owner, before, errors, update } = setup();
+      const parser = await initializeAsync();
+      const copy = fs.promises.copyFile;
+      jest.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+        await copy(...args);
+        fs.renameSync(owner, `${owner}.original`);
+        FileSystem.writeFile(owner, before);
+      });
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toMatch(/pnpm-config\.json.*changed/);
+      expect(update).not.toHaveBeenCalled();
+      expect(FileSystem.readFile(owner)).toBe(before);
+    });
+
     it('rejects a PNPM downgrade during initial project enumeration', async () => {
       const { initializeAsync, runPnpm, owner, before, errors, update } = setup();
       const read = FileSystem.readFile;
@@ -1042,6 +1089,17 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       await (await initializeAsync()).executeAsync();
       expect(errors()).toBe('');
       expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
+    });
+
+    it('checks stale PNPM 12 permissions against configured denials before rebuild', async () => {
+      const { initializeAsync, owner, temp, runPnpm, errors } = setup();
+      JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: { probe: false } }, owner);
+      JsonFile.save({ permissions: { rules: { probe: { build: true } } } }, `${temp}/pnpm-workspace.yaml`);
+      process.argv.splice(4, 1, 'rebuild');
+      await (await initializeAsync()).executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toMatch(/probe.*denial.*rush update/);
+      expect(runPnpm).not.toHaveBeenCalled();
     });
 
     it('checks a generated versioned denial against a PNPM 12.17 global grant before recursive rebuild', async () => {

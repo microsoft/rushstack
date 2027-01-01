@@ -1095,6 +1095,60 @@ importers:
       expect(configQuery).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+      ['dangerously-allow-all-builds=true', /dangerouslyAllowAllBuilds/],
+      ['only-built-dependencies[]=probe', /only-built-dependencies.*probe/]
+    ] as const)(
+      'checks PNPM 10 fallback %s after a hook removes the configured map',
+      async (setting, error) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+        const subspace = config.defaultSubspace;
+        await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+        const file = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        FileSystem.writeFile(`${tempFolderPath}/.npmrc`, `${setting}\n`);
+        await expect(
+          validateAfterBuildHookAsync(config, async () => {
+            const settings = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+            delete settings.allowBuilds;
+            await FileSystem.writeFileAsync(file, yaml.dump(settings));
+          })
+        ).rejects.toThrow(error);
+        expect(configQuery).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it.each([
+      ['workspace', []],
+      ['manifest', ['other']],
+      ['generated denial', []],
+      ['generated denial', ['other']]
+    ] as const)(
+      'checks PNPM 10 denylist mode in the %s after a hook (%j)',
+      async (source, neverBuiltDependencies) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+        const subspace = config.defaultSubspace;
+        if (source !== 'generated denial') {
+          await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ 'probe@1.0.0': false });
+        }
+        const folder = subspace.getSubspaceTempFolderPath();
+        await expect(
+          validateAfterBuildHookAsync(config, async () => {
+            const file = `${folder}/pnpm-workspace.yaml`;
+            const settings = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+            delete settings.allowBuilds;
+            if (source === 'manifest') {
+              const pkg = `${folder}/package.json`;
+              await JsonFile.saveAsync({ ...JsonFile.load(pkg), pnpm: { neverBuiltDependencies } }, pkg);
+            } else {
+              settings.neverBuiltDependencies = neverBuiltDependencies;
+              if (source === 'generated denial') settings.ignoredBuiltDependencies = ['probe'];
+            }
+            await FileSystem.writeFileAsync(file, yaml.dump(settings));
+          })
+        ).rejects.toThrow(/neverBuiltDependencies.*probe/);
+      }
+    );
+
     it.each(['10.12.1', '10.19.0'])(
       'checks versioned legacy approvals only when PNPM %s supports them',
       async (pnpmVersion) => {

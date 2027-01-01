@@ -17,8 +17,9 @@ the new field.
    camelCase names (`hoistPattern` and `virtualStoreDirMaxLength`). Use the dedicated
    `globalCatalogs` and `globalAllowBuilds` fields for catalogs and build-script approvals.
    Move the packages from `globalOnlyBuiltDependencies` and `globalNeverBuiltDependencies` into
-   `globalAllowBuilds` (PNPM 10.26 and newer accept it too); Rush rejects a `pnpm-config.json`
-   that specifies both. `globalAllowBuilds` requires `useWorkspaces` and cannot be combined with
+   `globalAllowBuilds` (PNPM 10.26 and newer accept it too). Don't combine the map with either list.
+   For compatibility with older `rush init` files, Rush ignores an empty `globalNeverBuiltDependencies`
+   alongside the map on PNPM 11 and newer. `globalAllowBuilds` requires `useWorkspaces` and cannot be combined with
    `onlyBuiltDependenciesFile`: PNPM 10 can run a script from that file despite an explicit denial.
    `dangerouslyAllowAllBuilds` permits unlisted packages to build. Rush blocks it when PNPM cannot
    enforce individual denials. PNPM 12.12 honors package-name denials, but versions before 12.23
@@ -30,8 +31,10 @@ the new field.
    `pnpmWorkspaceSettings.permissions` and to `rush-pnpm` commands that can install or rebuild dependencies.
    On PNPM 12.11 and newer, Rush rejects a `permissions` build grant that overrides a denial for the
    same selector in `globalAllowBuilds`, including when both rules come from a local YAML file.
-   This includes `permissions.rules` starting in PNPM 12.24. On PNPM 10, Rush also checks approvals
-   in the generated workspace and `package.json` against denials after `beforeInstall` hooks run.
+   This includes `permissions.rules` starting in PNPM 12.24. Rush checks the generated workspace
+   against configured denials after `beforeInstall` hooks run. On PNPM 10, this also covers grants
+   in the generated `package.json`, denylist mode (even an empty `neverBuiltDependencies` permits
+   unlisted packages), and `.npmrc` grants that become active if a hook removes the build policy.
    To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
    and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
    The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
