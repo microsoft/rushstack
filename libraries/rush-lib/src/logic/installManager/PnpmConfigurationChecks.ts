@@ -125,26 +125,6 @@ export async function readWorkspaceSettingsAsync(
     : {};
 }
 
-export async function hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string): Promise<boolean> {
-  let packageJson: Record<string, unknown>;
-  try {
-    packageJson = await JsonFile.loadAsync(packageJsonFilename);
-  } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return false;
-    }
-    // Do not include excerpts of the PNPM configuration in the error.
-    throw new Error(`Unable to read the PNPM settings from ${packageJsonFilename}.`);
-  }
-  const { pnpm } = packageJson;
-  const configDependencies: unknown =
-    pnpm && typeof pnpm === 'object' ? (pnpm as Record<string, unknown>).configDependencies : undefined;
-  return (
-    !!configDependencies &&
-    (typeof configDependencies !== 'object' || Object.keys(configDependencies).length > 0)
-  );
-}
-
 const PNPMFILE_SETTING_NAMES: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
 
 /**

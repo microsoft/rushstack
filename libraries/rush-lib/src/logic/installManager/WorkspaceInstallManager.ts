@@ -66,7 +66,6 @@ import {
   getConfigDependencyStateAsync,
   getUpdateConfigHookSourcesAsync,
   isConfigDependencyMissingAsync,
-  hasPackageJsonConfigDependenciesAsync,
   isMissingConfigImport,
   readWorkspaceSettingsAsync,
   tryGetRealPath
@@ -650,7 +649,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       );
       await FileSystem.deleteFileAsync(esmPnpmfile);
     }
-    // Digest the pnpmfiles before loading them, so that later edits are detected.
+    // Snapshot the settings and pnpmfiles before validating the dependencies they affect.
     const pnpmfileInputDigests: IPnpmfileInputDigests = await getPnpmfileInputDigestsAsync(
       this.rushConfiguration,
       subspace,
@@ -1058,7 +1057,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             await this.#validateEffectiveLockfileSettingsAsync(
               subspace,
               !installSettings.ignorePnpmfile,
-              installSettings.globalPnpmfile,
               configDependencies
             );
           }
@@ -1067,7 +1065,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         await this.#validateEffectiveLockfileSettingsAsync(
           subspace,
           !installSettings.ignorePnpmfile,
-          installSettings.globalPnpmfile,
           configDependencies
         );
       }
@@ -1092,7 +1089,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           ? await this.#validateEffectiveLockfileSettingsAsync(
               subspace,
               !installSettings.ignorePnpmfile,
-              installSettings.globalPnpmfile,
               configDependencies
             )
           : await this.#getInstallEnvironmentAsync(subspace);
@@ -1177,9 +1173,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   /**
    * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
    * installation will use. The effective configuration is not printed, since it can contain credentials.
-   * This check must not change the installation, since Rush keeps the previous installation flag if it fails.
+   * This check must not change the installation: if it fails before a beforeInstall hook runs, Rush keeps the
+   * previous installation flag.
    * @param loadsPnpmfiles - Whether PNPM loads pnpmfiles, so that Rush may load them to inspect their hooks
-   * @param globalPnpmfile - The global pnpmfile that Rush resolved for PNPM
    * @param deferredConfigDependencies - If specified, a global pnpmfile that imports one of these configuration
    * dependencies before PNPM installs it is checked after the installation instead. While PNPM is about to
    * replace one of them, the global pnpmfile is only checked after the installation.
@@ -1187,7 +1183,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   async #validateEffectiveLockfileSettingsAsync(
     subspace: Subspace,
     loadsPnpmfiles: boolean,
-    globalPnpmfile?: string,
     deferredConfigDependencies?: Record<string, unknown>
   ): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
@@ -1205,7 +1200,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (
       pnpmMajor === 10 &&
       semver.gte(pnpmVersion, '10.8.0') &&
-      (await hasPackageJsonConfigDependenciesAsync(`${workingDirectory}/${FileConstants.PackageJson}`))
+      (await InstallHelpers.hasPackageJsonConfigDependenciesAsync(
+        `${workingDirectory}/${FileConstants.PackageJson}`
+      ))
     ) {
       throw new Error(
         `PNPM ${pnpmVersion} installs the "configDependencies" in the "pnpm" field of package.json when Rush ` +
@@ -1215,7 +1212,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
     // Undefined if the pnpmfile has no "updateConfig" hook, or if Rush checks it after the installation.
     const checkedPnpmfiles: Map<string, Promise<string | undefined>> = new Map();
-    let deferredPnpmfile: boolean = false;
     const loadGlobalPnpmfileAsync = async (filename: string): Promise<string | undefined> => {
       // Check the installed packages now, since a beforeInstall plugin can restore an older one.
       if (
@@ -1228,7 +1224,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         )) === 'outdated'
       ) {
         // The pnpmfile could load a configuration package that PNPM is about to replace.
-        deferredPnpmfile = true;
         return undefined;
       }
       try {
@@ -1244,7 +1239,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           isMissingConfigImport(error, subspace, deferredConfigDependencies)
         ) {
           // The check after the installation loads it before Rush accepts the installation.
-          deferredPnpmfile = true;
           return undefined;
         }
         return `Rush cannot load its pnpmfile: ${(error as Error).message}`;
@@ -1258,23 +1252,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
       return result;
     };
-    if (
-      loadsPnpmfiles &&
-      deferredConfigDependencies &&
-      globalPnpmfile &&
-      (await FileSystem.existsAsync(globalPnpmfile))
-    ) {
-      await checkGlobalPnpmfileAsync(globalPnpmfile);
-    }
-    // PNPM 10 and 11 install the config dependencies from pnpm-workspace.yaml even for "pnpm config list".
-    // Clearing them doesn't change the other reported settings.
-    const configArgs: string[] =
-      pnpmMajor === 10 || pnpmMajor === 11 ? ['--config.config-dependencies='] : [];
-    if (deferredPnpmfile && configArgs.length > 0) {
-      // These versions load the pnpmfiles to report the settings, but this one needs the configuration
-      // dependency. Rush checks its hooks itself, and still checks the other reported pnpmfiles.
-      configArgs.push('--config.ignore-pnpmfile=true');
-    }
+    // PNPM 9 to 11 load the pnpmfiles even for "pnpm config list", and PNPM 10 and 11 run their "updateConfig"
+    // hooks before Rush can reject them. The ignore-pnpmfile setting prevents that but still reports the
+    // pnpmfile settings. These versions reject the --ignore-pnpmfile option for this command.
+    // PNPM 10 and 11 also install the config dependencies from pnpm-workspace.yaml. Clearing them doesn't
+    // change the other reported settings.
+    const configArgs: string[] = [
+      '--config.ignore-pnpmfile=true',
+      ...(pnpmMajor === 10 || pnpmMajor === 11 ? ['--config.config-dependencies='] : [])
+    ];
     const settings: Record<string, unknown> = await this.#getPnpmConfigAsync(
       workingDirectory,
       environment,
@@ -1283,7 +1269,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     let sources: IPnpmLockfileSettingSources | undefined;
     if (pnpmMajor <= 10) {
       // PNPM 9 and 10 read some lockfile settings only from .npmrc files and environment variables, and
-      // others only from pnpm-workspace.yaml. Read the hook's edits to either source.
+      // others only from pnpm-workspace.yaml. Read both, since a beforeInstall hook can edit either source.
       sources = {
         npmrcSettings: await this.#getPnpmConfigAsync(workingDirectory, environment, [
           '--ignore-workspace',

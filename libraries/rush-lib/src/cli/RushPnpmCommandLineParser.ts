@@ -926,10 +926,8 @@ export class RushPnpmCommandLineParser {
             workspace: this.#approveBuildsBaseline.workspace
           }
         );
-        const denials: string[] = this.#checkInstalledBuildPolicy(
-          this.#approveBuildsBaseline,
-          await import('semver')
-        );
+        const semver: typeof import('semver') = await import('semver');
+        const denials: string[] = this.#checkInstalledBuildPolicy(this.#approveBuildsBaseline, semver);
         await checkApprovalSelectorsAsync(
           version,
           workspaceFolder,
@@ -938,7 +936,11 @@ export class RushPnpmCommandLineParser {
         );
         // PNPM 10 requires an absolute path to load the generated shim even for an equivalent relative root.
         if (!isPnpm11OrNewer) environment.NPM_CONFIG_LOCKFILE_DIR = workspaceFolder;
-        checkBuildSettingsUnchanged(this.#getApproveBuildsPnpmOptionsOrThrow(), 'before PNPM could start');
+        const pnpmOptions: PnpmOptionsConfiguration = this.#getApproveBuildsPnpmOptionsOrThrow();
+        const settings: PnpmBuildSetting[] = this.#getBuildSettingsToUpdate(pnpmOptions, semver);
+        checkBuildSettingsUnchanged(pnpmOptions, 'before PNPM could start');
+        // Another subspace may have started to inherit the policy since the check during initialization.
+        this.#throwIfSharedBuildConfig(settings, this.#rushConfiguration);
       }
       this.#checkApprovalInputs('before PNPM could start');
       // PNPM may run a pending build even if it fails or the approval was already in the generated policy.

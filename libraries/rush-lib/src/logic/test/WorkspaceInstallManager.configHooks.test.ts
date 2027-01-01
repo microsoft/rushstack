@@ -370,7 +370,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
             );
           }
         }).doInstallAsync()
-      ).rejects.toThrow('The pnpmfiles that PNPM loads, or the settings that select them, changed');
+      ).rejects.toThrow('PNPM settings or pnpmfiles changed');
       expect(install).not.toHaveBeenCalled();
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
     });

@@ -4,7 +4,7 @@
 import * as semver from 'semver';
 
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
-import { type PackageJsonDependency, DependencyType } from '../../api/PackageJsonEditor';
+import { DependencyType } from '../../api/PackageJsonEditor';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import type { Subspace } from '../../api/Subspace';
@@ -84,19 +84,22 @@ export function validateFilteredPnpmUpdate(
   for (const project of subspace.getProjects()) {
     const isSelected: boolean = selectedProjects.has(project);
     const { dependencyList, devDependencyList } = project.packageJsonEditor;
-    const dependencies: PackageJsonDependency[] = [...dependencyList, ...devDependencyList];
-    // With "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the
-    // project also has another kind of dependency on that package.
-    const nonPeerNames: Set<string> = new Set(
-      dependencies
-        .filter(({ dependencyType }) => dependencyType !== DependencyType.Peer)
-        .map(({ name }) => name)
-    );
-    for (const { name, version, dependencyType } of dependencies) {
-      const catalogName: string | undefined =
-        dependencyType === DependencyType.Peer && (!autoInstallPeers || nonPeerNames.has(name))
-          ? undefined
-          : tryParsePnpmCatalogName(version);
+    // Like PNPM, a regular or optional dependency replaces a dev dependency on the same package. With
+    // "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the project
+    // also has another kind of dependency on that package.
+    const specifiers: Map<string, string> = new Map();
+    for (const { name, version, dependencyType } of [...devDependencyList, ...dependencyList]) {
+      if (dependencyType !== DependencyType.Peer) {
+        specifiers.set(name, version);
+      }
+    }
+    for (const { name, version, dependencyType } of dependencyList) {
+      if (autoInstallPeers && dependencyType === DependencyType.Peer && !specifiers.has(name)) {
+        specifiers.set(name, version);
+      }
+    }
+    for (const [name, version] of specifiers) {
+      const catalogName: string | undefined = tryParsePnpmCatalogName(version);
       if (catalogName === undefined) {
         continue;
       } else if (isSelected) {

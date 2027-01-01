@@ -367,6 +367,13 @@ describe(WorkspaceInstallManager.name, () => {
         autoInstallPeers: false,
         error: 'remove that entry'
       },
+      // PNPM uses b's regular dependency on react instead of its dev dependency, so only a uses the entry.
+      {
+        scenario: 'selected shadowed dev',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: false,
+        error: 'remove that entry'
+      },
       // An older filtered update removed the catalog entry that only b uses.
       {
         scenario: 'unrecorded',
@@ -400,6 +407,10 @@ describe(WorkspaceInstallManager.name, () => {
               .getProjectByName('a')!
               .packageJsonEditor.addOrUpdateDependency('is-number', '7.0.0', DependencyType.Regular);
           }
+        } else if (scenario === 'selected shadowed dev') {
+          b.packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Dev);
+          b.packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
+          await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: '^18.0.0' } });
         } else {
           b.packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Peer);
           await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({
@@ -414,7 +425,7 @@ describe(WorkspaceInstallManager.name, () => {
           subspaceHasNoProjects: false
         });
         const selected: RushConfigurationProject = config.getProjectByName(
-          scenario === 'selected peer' ? 'b' : 'a'
+          scenario.startsWith('selected') ? 'b' : 'a'
         )!;
         const installManager: TestWorkspaceInstallManager = createInstallManager(
           config,
@@ -1108,6 +1119,11 @@ describe(WorkspaceInstallManager.name, () => {
             await getShrinkwrapFileAsync('18.2.0')
           )
         ).rejects.toThrow(`"updateConfig" hooks from ${hookSource} can change the lockfile settings`);
+        // Rush rejects the hooks before PNPM runs them, since they could change the installation.
+        expect(configQuery).toHaveBeenCalled();
+        for (const [{ args }] of configQuery.mock.calls) {
+          expect(args).toContain('--config.ignore-pnpmfile=true');
+        }
       }
     );
 
@@ -1241,6 +1257,44 @@ describe(WorkspaceInstallManager.name, () => {
       expect(install).not.toHaveBeenCalled();
       expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toBe(staleLockfile);
     });
+
+    it.each(['throws', 'is refused'])(
+      'invalidates the previous install and link flags when a beforeInstall hook %s',
+      async (outcome) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('12.24.0');
+        const subspace: Subspace = config.defaultSubspace;
+        await FileSystem.writeFileAsync(
+          subspace.getCommittedShrinkwrapFilePath(),
+          getShrinkwrapText('18.2.0')
+        );
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        const flags: string[] = ['last-install.flag', 'last-link.flag'].map(
+          (name) => `${subspace.getSubspaceTempFolderPath()}/${name}`
+        );
+        for (const flag of flags) {
+          await FileSystem.writeFileAsync(flag, '{}');
+        }
+        // The hook may have changed the installed packages before it failed.
+        const beforeInstallAsync = jest.fn(async () => {
+          if (outcome === 'throws') {
+            throw new Error('The hook failed');
+          }
+          configQuery.mockResolvedValue(configResult({ lockfile: false }));
+        });
+
+        await expect(
+          createInstallManager(config, subspace, undefined, { beforeInstallAsync }).doInstallAsync()
+        ).rejects.toThrow(
+          outcome === 'throws' ? 'The hook failed' : 'cannot disable the shared PNPM lockfile'
+        );
+
+        expect(install).not.toHaveBeenCalled();
+        for (const flag of flags) {
+          expect(await FileSystem.existsAsync(flag)).toBe(false);
+        }
+      }
+    );
 
     it.each([
       { variant: undefined, sibling: 'canary' },

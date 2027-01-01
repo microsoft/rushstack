@@ -162,6 +162,15 @@ export interface IPnpmInstallSettings {
   globalPnpmfile: string | undefined;
 }
 
+/** BaseInstallManager only omits "--config.auto-install-peers" when delegating to legacy PNPM settings. */
+export function usesNpmrcAutoInstallPeers(rushConfiguration: RushConfiguration, subspace: Subspace): boolean {
+  return (
+    rushConfiguration.pnpmOptions.autoInstallPeers === undefined &&
+    semver.major(rushConfiguration.packageManagerToolVersion) < 11 &&
+    isVariableSetInNpmrcFile(subspace.getSubspaceConfigFolderPath(), 'auto-install-peers', true)
+  );
+}
+
 /**
  * Resolves the settings that change which dependencies PNPM reads from a manifest. Before PNPM 11, a project
  * .npmrc can set them, and Rush lets PNPM read "auto-install-peers" from .npmrc when its subspace .npmrc sets it.
@@ -208,16 +217,10 @@ export async function getPnpmInstallSettingsAsync(
     'configDependencies'
   );
 
-  let autoInstallPeers: boolean | undefined = rushConfiguration.pnpmOptions.autoInstallPeers;
-  if (autoInstallPeers === undefined) {
+  let autoInstallPeers: boolean | undefined;
+  if (usesNpmrcAutoInstallPeers(rushConfiguration, subspace)) {
     const fromNpmrc: unknown = npmrc['auto-install-peers'];
     if (
-      !legacyNpmrc ||
-      !isVariableSetInNpmrcFile(subspace.getSubspaceConfigFolderPath(), 'auto-install-peers', true)
-    ) {
-      // BaseInstallManager passes "--config.auto-install-peers=false".
-      autoInstallPeers = false;
-    } else if (
       (typeof fromNpmrc === 'boolean' || typeof fromNpmrc === 'string') &&
       !(
         semver.gte(version, '10.8.0') &&
@@ -227,6 +230,8 @@ export async function getPnpmInstallSettingsAsync(
       // npm-conf parses boolean literals before interpolation, so even an interpolated "false" is truthy.
       autoInstallPeers = !!fromNpmrc;
     }
+  } else {
+    autoInstallPeers = rushConfiguration.pnpmOptions.autoInstallPeers ?? false;
   }
   return {
     autoInstallPeers,
