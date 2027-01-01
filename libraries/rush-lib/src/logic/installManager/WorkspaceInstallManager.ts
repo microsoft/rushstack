@@ -12,7 +12,6 @@ import {
   AlreadyReportedError,
   Async,
   type IDependenciesMetaTable,
-  Import,
   InternalError,
   Objects,
   Path,
@@ -25,7 +24,7 @@ import {
   Terminal
 } from '@rushstack/terminal';
 
-import { BaseInstallManager, getPnpmfileDigestAsync } from '../base/BaseInstallManager';
+import { BaseInstallManager } from '../base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
@@ -35,9 +34,7 @@ import {
   DependencyType,
   type PackageJsonDependencyMeta
 } from '../../api/PackageJsonEditor';
-import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
-import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -58,7 +55,13 @@ import {
   PnpmShrinkwrapFile,
   type TransformPnpmProject
 } from '../pnpm/PnpmShrinkwrapFile';
-import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
+import {
+  ESM_PNPMFILE_FILENAME,
+  getChangedPnpmfileInputs,
+  getPnpmfileInputDigestsAsync,
+  type IPnpmfileInputDigests,
+  readWorkspaceSettingsAsync
+} from '../pnpm/PnpmfileInputs';
 import {
   getPnpmfileShimName,
   getPnpmInstallSettingsAsync,
@@ -69,7 +72,6 @@ import {
   isUserPnpmfile,
   mayDefineUpdateConfigHookAsync,
   resolvePnpmfilePath,
-  usesNpmrcAutoInstallPeers,
   type IPnpmInstallSettings,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
@@ -88,10 +90,6 @@ import {
   tryResolvePnpmCatalogReference
 } from '../pnpm/PnpmCatalogReference';
 import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfiguration';
-
-// PNPM 11+ loads this file instead of the generated .pnpmfile.cjs shim when both exist.
-const ESM_PNPMFILE_FILENAME: '.pnpmfile.mjs' = '.pnpmfile.mjs';
-const ini: typeof import('ini') = Import.lazy('ini', require);
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -1757,23 +1755,6 @@ async function createObjectChecksumAsync(obj: Record<string, unknown>): Promise<
   return `${defaultOptions.algorithm}-${packageExtensionsChecksum}`;
 }
 
-async function readWorkspaceSettingsAsync(workspaceFilename: string): Promise<Record<string, unknown>> {
-  let workspaceYaml: unknown;
-  try {
-    const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
-    workspaceYaml = yaml.parse(await FileSystem.readFileAsync(workspaceFilename));
-  } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return {};
-    }
-    // Do not include excerpts of the user's PNPM configuration in the error.
-    throw new Error(`Unable to read the lockfile settings from ${workspaceFilename}.`);
-  }
-  return workspaceYaml && typeof workspaceYaml === 'object' && !Array.isArray(workspaceYaml)
-    ? (workspaceYaml as Record<string, unknown>)
-    : {};
-}
-
 async function hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string): Promise<boolean> {
   const { pnpm } = await InstallHelpers.readCommonPackageJsonAsync(packageJsonFilename);
   const configDependencies: unknown = pnpm?.configDependencies;
@@ -1783,155 +1764,11 @@ async function hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string
   );
 }
 
-interface IPnpmfileInputDigests {
-  /** Digests of settings that affect dependency validation, by description */
-  settings: Map<string, string>;
-  /** Digests of the pnpmfiles that PNPM loads, by path */
-  files: Map<string, string>;
-}
-
 function getWarningLines(provider: StringBufferTerminalProvider): string[] {
   return provider
     .getWarningOutput({ normalizeSpecialCharacters: false })
     .split(/\r?\n/)
     .filter((line) => line.trim());
-}
-
-/**
- * Serializes a setting with sorted object keys, so that reformatting a settings file doesn't change it.
- * Arrays keep their order.
- */
-function stringifySetting(value: unknown): string {
-  return (
-    JSON.stringify(value, (key: string, item: unknown) =>
-      item && typeof item === 'object' && !Array.isArray(item)
-        ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-        : item
-    ) ?? 'undefined'
-  );
-}
-
-/**
- * Digests the dependency settings and the pnpmfiles that PNPM loads, so that Rush can detect changes
- * after it validated their effects. Modules that the pnpmfiles load are not included.
- * @param npmrcText - The .npmrc file in the workspace folder
- */
-async function getPnpmfileInputDigestsAsync(
-  rushConfiguration: RushConfiguration,
-  subspace: Subspace,
-  variant: string | undefined,
-  { autoInstallPeers, ignorePnpmfile, globalPnpmfile }: IPnpmInstallSettings,
-  npmrcText: string | undefined
-): Promise<IPnpmfileInputDigests> {
-  const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-  const version: string = rushConfiguration.packageManagerToolVersion;
-  const pnpmMajor: number = semver.major(version);
-  const settings: Map<string, string> = new Map();
-  const addSetting = (name: string, value: unknown): void => {
-    settings.set(name, createHash('sha256').update(stringifySetting(value)).digest('hex'));
-  };
-  addSetting('the effective "autoInstallPeers" setting', autoInstallPeers);
-  addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
-  addSetting('the effective "globalPnpmfile" setting', globalPnpmfile);
-  const exclusion: unknown = await getPnpmLinkExclusionAsync(
-    rushConfiguration,
-    subspace,
-    npmrcText ?? '',
-    undefined,
-    { beforeHooks: true }
-  );
-  addSetting('the effective "excludeLinksFromLockfile" setting', exclusion);
-  // Check the generated files that PNPM reads. Unrelated settings, such as credentials, can change.
-  let readWorkspaceOverrides: boolean = semver.gte(version, '10.5.1');
-  if (pnpmMajor < 11) {
-    // A nonempty package.json override map wins over workspace overrides. Use entries in both files
-    // because stringifySetting sorts object keys, but overlapping selectors can depend on order.
-    const filename: string = `${workingDirectory}/${FileConstants.PackageJson}`;
-    const overrides: [string, string][] = Object.entries(
-      InstallHelpers.getPackageJsonOverrides(await InstallHelpers.readCommonPackageJsonAsync(filename))
-    );
-    if (overrides.length) {
-      addSetting(`"overrides" in ${filename} (including "resolutions")`, overrides);
-      readWorkspaceOverrides = false;
-    }
-    const npmrcFilename: string = `${workingDirectory}/.npmrc`;
-    // Digest the values that ini parses, since a later or quoted key can override a key, and keys can
-    // move into sections.
-    const addNpmrcSettings = (fields: Record<string, unknown>, sections: string[]): void => {
-      for (const [key, value] of Object.entries(fields)) {
-        if (/pnpmfile/i.test(key)) {
-          const section: string = sections.length ? `the ${JSON.stringify(sections)} section of ` : '';
-          addSetting(`${JSON.stringify(key)} in ${section}${npmrcFilename}`, value);
-        } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-          addNpmrcSettings(value as Record<string, unknown>, [...sections, key]);
-        }
-      }
-    };
-    addNpmrcSettings(ini.parse(npmrcText ?? ''), []);
-  }
-  const workspaceFilename: string = `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`;
-  for (const [key, value] of Object.entries(await readWorkspaceSettingsAsync(workspaceFilename))) {
-    if (key === 'overrides' && readWorkspaceOverrides && value && typeof value === 'object') {
-      addSetting(`"overrides" in ${workspaceFilename}`, Object.entries(value));
-    } else if (
-      /pnpmfile/i.test(key) ||
-      key === 'include' ||
-      key === 'excludeLinksFromLockfile' ||
-      key === 'configDependencies' ||
-      ((key === 'catalog' || key === 'catalogs') && semver.gte(version, '9.5.0')) ||
-      (key === 'autoInstallPeers' &&
-        semver.gte(version, '10.6.0') &&
-        usesNpmrcAutoInstallPeers(rushConfiguration, subspace))
-    ) {
-      addSetting(`"${key}" in ${workspaceFilename}`, value);
-    }
-  }
-  for (const [name, value] of Object.entries(process.env)) {
-    if (/^p?npm_config_.*pnpmfile$/i.test(name)) {
-      // Windows variable names are case-insensitive.
-      addSetting(
-        `the ${process.platform === 'win32' ? name.toUpperCase() : name} environment variable`,
-        value
-      );
-    }
-  }
-
-  const files: Map<string, string> = new Map();
-  if (!ignorePnpmfile) {
-    const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
-    // Rush's shims load their settings and the user's pnpmfile.
-    const filenames: (string | undefined)[] = [
-      globalPnpmfile,
-      subspace.getPnpmfilePath(variant),
-      ...[
-        pnpmfileFilename,
-        RushConstants.pnpmfileGlobalFilename,
-        'pnpmfileSettings.json',
-        ...(pnpmMajor >= 11 ? [ESM_PNPMFILE_FILENAME] : [])
-      ].map((filename) => `${workingDirectory}/${filename}`)
-    ];
-    for (const filename of filenames.filter((name): name is string => !!name)) {
-      files.set(filename, await getPnpmfileDigestAsync(filename));
-    }
-  }
-  return { settings, files };
-}
-
-/**
- * Lists the settings and pnpmfiles whose digests differ. A changed setting can select or ignore pnpmfiles,
- * so pnpmfiles that only one of the digests includes are listed only if no setting changed.
- */
-function getChangedPnpmfileInputs(previous: IPnpmfileInputDigests, current: IPnpmfileInputDigests): string[] {
-  const getChangedKeys = (a: Map<string, string>, b: Map<string, string>): string[] =>
-    [...new Set([...a.keys(), ...b.keys()])].filter((key) => a.get(key) !== b.get(key));
-  const changedSettings: string[] = getChangedKeys(previous.settings, current.settings);
-  const changedFiles: string[] = getChangedKeys(previous.files, current.files);
-  return changedSettings.length > 0
-    ? [
-        ...changedSettings,
-        ...changedFiles.filter((file) => previous.files.has(file) && current.files.has(file))
-      ]
-    : changedFiles;
 }
 
 /**
