@@ -12,7 +12,7 @@
     },
     {
       "packageName": "@microsoft/rush",
-      "comment": "Read pnpm lockfiles that include a configuration dependency document. A change to that document changes every project's dependency fingerprint, so Rush rebuilds projects instead of reusing their cached outputs. The `omitImportersFromPreventManualShrinkwrapChanges` experiment omits only the workspace document's importers from the shrinkwrap hash.",
+      "comment": "Read pnpm lockfiles that include a configuration dependency document. Check `configDependencies` versions, integrity pins and explicit tarball URLs before installing or saving an update. A change to that document changes every project's dependency fingerprint, so Rush rebuilds projects instead of reusing their cached outputs. The `omitImportersFromPreventManualShrinkwrapChanges` experiment omits only the workspace document's importers from the shrinkwrap hash.",
       "type": "patch"
     },
     {

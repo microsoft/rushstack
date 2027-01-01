@@ -913,6 +913,42 @@ importers:
       }
     );
 
+    it.each(['before', 'during'])(
+      'keeps a frozen variant pending when the global pnpmfile changes %s another variant update',
+      async (when) => {
+        const { config, hook, install, runAsync } = await preparePnpmfileLifecycleAsync('12.24.0');
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        const variant = 'canary';
+        jest.replaceProperty(config, 'variants', new Set([variant]));
+        await FileSystem.writeFileAsync(
+          config.defaultSubspace.getCommittedShrinkwrapFilePath(variant),
+          getShrinkwrapText('18.3.1'),
+          { ensureFolderExists: true }
+        );
+        await runAsync({ variant });
+        const changeHookAsync = (): Promise<void> =>
+          FileSystem.appendToFileAsync(hook, '\n// changed transitive dependencies');
+        if (when === 'before') {
+          await changeHookAsync();
+        } else {
+          install.mockImplementationOnce(changeHookAsync);
+        }
+        await runAsync();
+        install.mockClear();
+        await runAsync({ variant, allowShrinkwrapUpdates: false });
+        await runAsync({ variant, allowShrinkwrapUpdates: false });
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(install.mock.lastCall![0].args).toContain('--frozen-lockfile');
+        await runAsync({ variant });
+        expect(install).toHaveBeenCalledTimes(2);
+        expect(install.mock.lastCall![0].args).toEqual(
+          expect.arrayContaining(['--no-prefer-frozen-lockfile', '--config.optimistic-repeat-install=false'])
+        );
+        await runAsync({ variant });
+        expect(install).toHaveBeenCalledTimes(2);
+      }
+    );
+
     it.each(['readPackage', 'updateConfig'])(
       'checks link exclusion with a global %s hook without running PNPM',
       async (hookName) => {
@@ -981,6 +1017,68 @@ ${getShrinkwrapText('18.3.1')}`;
       await expect(runAsync()).rejects.toThrow(/outdated configDependencies.*rush update --full/);
       expect(await recordedAsync()).toBeUndefined();
     });
+
+    it.each([
+      ['12.24.0', '.npmrc', 'shared'],
+      ['12.24.0', 'trusted .npmrc', 'shared'],
+      ['12.24.0', 'include', 'shared'],
+      ['11.28.6', 'artifactory', 'shared'],
+      ['11.29.1', 'artifactory', '@team/shared'],
+      ['12.17.0', 'artifactory', 'shared'],
+      ['12.24.0', 'artifactory', '@team/shared']
+    ])(
+      'checks an implicit scoped config tarball on PNPM %s (%s) before and after updating',
+      async (pnpmVersion, source, filename) => {
+        const { config, runAsync, recordedAsync } = await preparePnpmfileLifecycleAsync(pnpmVersion);
+        const subspace = config.defaultSubspace;
+        const registry = 'https://example.invalid/feed/';
+        const mirror = 'https://example.invalid/mirror/';
+        const dependency = {
+          integrity: '1.0.0+sha512-YQ==',
+          tarball: `${registry}@team/shared/-/${filename}-1.0.0.tgz`
+        };
+        const settings: Record<string, unknown> = { configDependencies: { '@team/shared': dependency } };
+        Object.defineProperty(subspace.getPnpmOptions(), 'pnpmWorkspaceSettings', { value: settings });
+        process.env.PNPM_CONFIG_REGISTRY = mirror;
+        process.env.PNPM_CONFIG_NPMRC_AUTH_FILE = `${tempFolderPath}/.npmrc`;
+        const folder = subspace.getSubspaceTempFolderPath();
+        let scoped = registry;
+        if (source === 'include') {
+          settings.include = { './shared.yaml': ['registries'] };
+          await FileSystem.writeFileAsync(`${folder}/shared.yaml`, `registries:\n  '@team': ${registry}`);
+          scoped = mirror;
+        } else if (source === 'artifactory') {
+          settings.registries = { [registry]: { scopes: ['@team'], serverType: source } };
+          scoped = mirror;
+        } else if (source === 'trusted .npmrc') {
+          process.env.PNPM_CONFIG_NPMRC_AUTH_FILE = `${folder}/.npmrc`;
+          process.env.TEAM_REGISTRY = registry;
+          scoped = '${TEAM_REGISTRY}';
+        }
+        await FileSystem.writeFileAsync(
+          `${subspace.getSubspaceConfigFolderPath()}/.npmrc`,
+          `@team:registry=${scoped}`
+        );
+        const lockfile = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      '@team/shared': {specifier: 1.0.0, version: 1.0.0}
+packages:
+  '@team/shared@1.0.0': {resolution: {integrity: sha512-YQ==}}
+---
+${getShrinkwrapText('18.3.1')}`;
+        await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), lockfile);
+        const check = { allowShrinkwrapUpdates: false, checkOnly: true };
+        await runAsync(check);
+        await runAsync({ recheckShrinkwrap: true });
+        dependency.tarball = dependency.tarball.replace(registry, mirror);
+        await expect(runAsync(check)).rejects.toThrow(AlreadyReportedError);
+        await expect(runAsync()).rejects.toThrow(/outdated configDependencies.*rush update --full/);
+        expect(await recordedAsync()).toBeUndefined();
+      }
+    );
 
     it.each([false, true])(
       'accepts check-only after a fresh frozen install with a global pnpmfile (bootstrapped: %s)',

@@ -71,11 +71,38 @@ snapshots:
     const lockfile = await load(environment + workspace);
     const integrity = '1.0.0+sha512-config';
     const config = { 'shared-config': integrity };
-    const tarball = { tarball: 'https://example.invalid/shared.tgz', integrity };
     expect(lockfile.hasOutdatedConfigDependencies(config, '12.24.0')).toBe(false);
-    expect(lockfile.hasOutdatedConfigDependencies({ 'shared-config': tarball }, '11.29.1')).toBe(false);
+    expect(lockfile.hasOutdatedConfigDependencies({ 'shared-config': { integrity } }, '11.29.1')).toBe(false);
     expect((await load(changedConfig)).hasOutdatedConfigDependencies(config, '12.24.0')).toBe(true);
   });
+
+  it.each(['11.29.1', '12.24.0'])(
+    'checks the URL as well as the pin for a PNPM %s config tarball',
+    async (version) => {
+      const integrity = '1.0.0+sha512-config';
+      const tarball = 'https://example.invalid/shared.tgz';
+      const declared = { 'shared-config': { tarball, integrity } };
+      const explicit = await load(
+        environment.replace('sha512-config', `sha512-config, tarball: ${tarball}`) + workspace
+      );
+      expect(explicit.hasOutdatedConfigDependencies(declared, version)).toBe(false);
+      expect(explicit.hasOutdatedConfigDependencies({ 'shared-config': integrity }, version)).toBe(false);
+      expect(
+        explicit.hasOutdatedConfigDependencies(
+          { 'shared-config': { tarball, integrity: '1.0.0+sha512-other' } },
+          version
+        )
+      ).toBe(true);
+      const implicit = await load(environment + workspace);
+      expect(implicit.hasOutdatedConfigDependencies(declared, version)).toBe(true);
+      declared['shared-config'].tarball =
+        'https://registry.npmjs.org/shared-config/-/shared-config-1.0.0.tgz';
+      expect(implicit.hasOutdatedConfigDependencies(declared, version)).toBe(false);
+      expect(explicit.hasOutdatedConfigDependencies(declared, version)).toBe(true);
+      declared['shared-config'].tarball = 'https://mirror.invalid/shared-config/-/shared-config-1.0.0.tgz';
+      expect(implicit.hasOutdatedConfigDependencies(declared, version)).toBe(true);
+    }
+  );
 
   it('uses only the workspace document for importers, settings and package resolution', async () => {
     const lockfile: PnpmShrinkwrapFile = await load(bomCrlf);
