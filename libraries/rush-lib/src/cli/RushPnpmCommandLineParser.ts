@@ -872,13 +872,7 @@ export class RushPnpmCommandLineParser {
         purgeManager,
         installManagerOptions
       );
-    const { clearSubspaceInstallFlagsAfterVariantRemovalAsync } = await import(
-      /* webpackChunkName: 'InstallManagerFactory' */
-      '../api/LastInstallFlag'
-    );
     try {
-      // This install updates current-variants.json without installing the other subspaces.
-      await clearSubspaceInstallFlagsAfterVariantRemovalAsync(this.#rushConfiguration);
       await installManager.doInstallAsync();
     } finally {
       await purgeManager.startDeleteAllAsync();

@@ -201,6 +201,13 @@ describe(LastInstallFlag.name, () => {
       // Every subspace must install again, including subspaces that a filtered install doesn't select.
       for (const subspace of rushConfiguration.subspaces) {
         expect(FileSystem.exists(getCommonTempFlag(rushConfiguration, subspace).path)).toBe(!cleared);
+        await getCommonTempFlag(rushConfiguration, subspace).createAsync();
+      }
+
+      // Flags that later subspaces of the same command write must be kept.
+      await clearSubspaceInstallFlagsAfterVariantRemovalAsync(rushConfiguration);
+      for (const subspace of rushConfiguration.subspaces) {
+        expect(FileSystem.exists(getCommonTempFlag(rushConfiguration, subspace).path)).toBe(true);
       }
     }
   );
