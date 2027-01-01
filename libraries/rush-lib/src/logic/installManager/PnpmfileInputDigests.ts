@@ -38,6 +38,21 @@ function getDigest(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+async function getFileDigestAsync(filename: string): Promise<string> {
+  try {
+    return getDigest(await FileSystem.readFileToBufferAsync(filename));
+  } catch (error) {
+    if (!FileSystem.isNotExistError(error)) {
+      throw error;
+    }
+    return 'missing';
+  }
+}
+
+export async function getGlobalPnpmfileHashAsync(filename: string, digest?: string): Promise<string> {
+  return getDigest(JSON.stringify([filename, digest ?? (await getFileDigestAsync(filename))]));
+}
+
 export function getWarningLines(provider: StringBufferTerminalProvider): string[] {
   return provider
     .getWarningOutput({ normalizeSpecialCharacters: false })
@@ -168,20 +183,12 @@ export async function getPnpmfileInputDigestsAsync(
       ].map((filename) => `${workingDirectory}/${filename}`)
     ];
     for (const filename of filenames.filter((name): name is string => !!name)) {
-      let contents: Buffer | undefined;
-      try {
-        contents = await FileSystem.readFileToBufferAsync(filename);
-      } catch (error) {
-        if (!FileSystem.isNotExistError(error)) {
-          throw error;
-        }
-      }
-      files.set(filename, contents ? getDigest(contents) : 'missing');
+      files.set(filename, await getFileDigestAsync(filename));
     }
   }
   const globalPnpmfileHash: string | undefined =
     globalPnpmfile && !ignorePnpmfile
-      ? getDigest(JSON.stringify([globalPnpmfile, files.get(globalPnpmfile)]))
+      ? await getGlobalPnpmfileHashAsync(globalPnpmfile, files.get(globalPnpmfile))
       : undefined;
   return { settings, files, globalPnpmfileHash };
 }

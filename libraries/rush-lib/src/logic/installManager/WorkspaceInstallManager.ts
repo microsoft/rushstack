@@ -96,6 +96,7 @@ import { validateFilteredPnpmUpdate } from './PnpmFilteredUpdateValidation';
 import {
   checkPnpmfileInputsAsync,
   ESM_PNPMFILE_FILENAME,
+  getGlobalPnpmfileHashAsync,
   getPnpmfileInputDigestsAsync,
   getWarningLines,
   type IPnpmfileInputDigests
@@ -187,7 +188,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #configDependencyShrinkwrap: PnpmShrinkwrapFile | undefined;
   #configDependencyFlag: Partial<ILastInstallFlagJson> | undefined;
   #checkProjectsAfterInstallAsync:
-    | ((links?: PnpmDirectLinks) => Promise<ITransformedProjectsCheck>)
+    | ((environment: NodeJS.ProcessEnv, links?: PnpmDirectLinks) => Promise<ITransformedProjectsCheck>)
     | undefined;
   #needsConfigDependencyInstall: boolean = false;
   #mayAddConfigDependencyDocument: boolean = false;
@@ -717,34 +718,32 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         (catalogVersion === undefined || semver.gte(pnpmVersion, '12.23.0'))
       );
     };
-    const loadsPnpmfilesAsync = async (): Promise<boolean> =>
-      !installSettings.ignorePnpmfile &&
-      (!!(installSettings.globalPnpmfile && (await FileSystem.existsAsync(installSettings.globalPnpmfile))) ||
+    const { globalPnpmfile, ignorePnpmfile } = installSettings;
+    // Rush's own global pnpmfile only loads the subspace pnpmfile and links projects in other subspaces.
+    const rushGlobalPnpmfile: string = path.join(tempFolder, RushConstants.pnpmfileGlobalFilename);
+    const loadsPnpmfilesAsync = async (userOnly: boolean = false): Promise<boolean> =>
+      !ignorePnpmfile &&
+      ((!!globalPnpmfile &&
+        (!userOnly || !Path.isEqual(globalPnpmfile, rushGlobalPnpmfile)) &&
+        (await FileSystem.existsAsync(globalPnpmfile))) ||
         (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))));
+    this.#loadsUserPnpmfilesAsync = () => loadsPnpmfilesAsync(true);
     const loadsPnpmfiles: boolean = await loadsPnpmfilesAsync();
     // PNPM installs the configuration dependencies before it loads a global pnpmfile inside one of them.
-    const pendingGlobalPnpmfile: boolean =
-      !installSettings.ignorePnpmfile &&
-      !!installSettings.globalPnpmfile &&
-      !!installSettings.configDependencies &&
-      !(await FileSystem.existsAsync(installSettings.globalPnpmfile)) &&
-      isInConfigDependency(subspace, installSettings.configDependencies, installSettings.globalPnpmfile);
-    // Rush's own global pnpmfile only loads the subspace pnpmfile and links projects in other subspaces.
-    const rushGlobalPnpmfile: string = path.join(
-      subspace.getSubspaceTempFolderPath(),
-      RushConstants.pnpmfileGlobalFilename
-    );
-    this.#loadsUserPnpmfilesAsync = async () =>
-      !installSettings.ignorePnpmfile &&
-      ((!!installSettings.globalPnpmfile &&
-        !Path.isEqual(installSettings.globalPnpmfile, rushGlobalPnpmfile) &&
-        (await FileSystem.existsAsync(installSettings.globalPnpmfile))) ||
-        (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))));
+    const pendingGlobalPnpmfile: string | undefined =
+      !ignorePnpmfile &&
+      globalPnpmfile &&
+      installSettings.configDependencies &&
+      !(await FileSystem.existsAsync(globalPnpmfile)) &&
+      isInConfigDependency(subspace, installSettings.configDependencies, globalPnpmfile)
+        ? globalPnpmfile
+        : undefined;
     // A local or global pnpmfile can load its hooks from a configuration dependency.
     const configDependencies: Record<string, unknown> | undefined =
       loadsPnpmfiles || pendingGlobalPnpmfile ? installSettings.configDependencies : undefined;
     // Apply the pnpmfiles to each project, then check its links and compare it with the shrinkwrap.
     const checkTransformedProjectsAsync = async (
+      environment?: NodeJS.ProcessEnv,
       links?: PnpmDirectLinks
     ): Promise<ITransformedProjectsCheck> => {
       const result: ITransformedProjectsCheck = {
@@ -753,7 +752,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         editors: new Map(),
         dependencyNames: new Map()
       };
-      const workspaceFolder: string = subspace.getSubspaceTempFolderPath();
       const transformProject: TransformPnpmProject = await createPnpmProjectTransformerAsync(
         this.rushConfiguration,
         subspace,
@@ -761,19 +759,20 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         installSettings,
         // Like PNPM, run the hooks from the workspace with its configuration environment.
         {
-          cwd: workspaceFolder,
+          cwd: tempFolder,
           // Only a hook needs the environment, which can't be computed if PNPM's build policy rejects it.
           env: (await loadsPnpmfilesAsync())
             ? this.#getHookEnvironment(
-                await getPnpmWorkspaceInstallEnvironmentAsync(this.rushConfiguration, subspace, {
-                  ...this.options,
-                  suppressOutput: true
-                })
+                environment ??
+                  (await getPnpmWorkspaceInstallEnvironmentAsync(this.rushConfiguration, subspace, {
+                    ...this.options,
+                    suppressOutput: true
+                  }))
               )
             : getPnpmConfigEnvironment(
                 InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, {
                   suppressOutput: true,
-                  npmrcFolder: workspaceFolder
+                  npmrcFolder: tempFolder
                 }),
                 InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration)
               )
@@ -941,6 +940,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
       if (invalidProjectLink) {
         throw new AlreadyReportedError();
+      }
+      // Record the hook PNPM just bootstrapped, but never accept an edit on a frozen reinstall.
+      if (environment && pendingGlobalPnpmfile && (allowShrinkwrapUpdates || !this.#configDependencyFlag)) {
+        this.pnpmfileHash = await getGlobalPnpmfileHashAsync(pendingGlobalPnpmfile);
       }
       return result;
     };
@@ -1685,7 +1688,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     let check: ITransformedProjectsCheck | undefined;
     try {
-      check = await this.#checkProjectsAfterInstallAsync?.(this.#directLinks);
+      check = await this.#checkProjectsAfterInstallAsync?.(packageManagerEnv, this.#directLinks);
       // "rush update" saves the lockfile that PNPM resolved with these hooks.
       this.#projectsChangedDuringInstall = !!check?.warnings.length;
       if (check?.warnings.length && !this.options.allowShrinkwrapUpdates) {

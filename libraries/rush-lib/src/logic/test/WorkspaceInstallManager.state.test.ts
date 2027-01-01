@@ -534,6 +534,42 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
+  it.each(['settings query', 'full update hook'])(
+    'isolates the retained lockfile from its hard-linked cache before a %s',
+    async (writer) => {
+      const { config, subspace } = await prepareVariantSwitchAsync('11.29.0');
+      const fullUpgrade = writer === 'full update hook';
+      const file = fullUpgrade
+        ? subspace.getTempShrinkwrapPreinstallFilePath()
+        : subspace.getTempShrinkwrapFilename();
+      const cache = `${tempFolderPath}/cached-lockfile`;
+      const original = await FileSystem.readFileAsync(file);
+      await FileSystem.createHardLinkAsync({ linkTargetPath: file, newLinkPath: cache });
+      const overwriteAsync = async (): Promise<never> => {
+        expect(await FileSystem.readFileAsync(file)).toBe(original);
+        await FileSystem.writeFileAsync(file, 'new content');
+        throw new Error('writer failed');
+      };
+      if (!fullUpgrade) {
+        await FileSystem.writeFileAsync(
+          subspace.getCommittedShrinkwrapFilePath('canary'),
+          getShrinkwrapText('catalog:')
+        );
+        configQuery.mockImplementation(async ({ command }) =>
+          command === config.packageManagerToolFilename ? overwriteAsync() : configResult({})
+        );
+      }
+      await expect(
+        createInstallManager(config, subspace, 'canary', {
+          fullUpgrade,
+          beforeInstallAsync: fullUpgrade ? overwriteAsync : undefined
+        }).doInstallAsync()
+      ).rejects.toThrow('writer failed');
+      expect(await FileSystem.readFileAsync(file)).toBe(original);
+      expect(await FileSystem.readFileAsync(cache)).toBe(original);
+    }
+  );
+
   it.each(['frozen install', 'resolution-only', 'settings query'])(
     'invalidates both flags when PNPM can change config dependencies: %s',
     async (scenario) => {

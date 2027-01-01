@@ -693,6 +693,34 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
       }
     );
 
+    it('skips an unchanged install after bootstrapping the global pnpmfile from a configuration dependency', async () => {
+      const { config, subspace, configDependencyFolder, installConfigDependencyAsync } =
+        await prepareConfigHookAsync('12.24.0', undefined, {
+          configDependencies: { 'hook-config': '1.0.0' }
+        });
+      await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
+      const hook = `${configDependencyFolder}/pnpmfile.cjs`;
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        await installConfigDependencyAsync();
+        if (!(await FileSystem.existsAsync(hook))) {
+          await FileSystem.writeFileAsync(hook, "module.exports = { hooks: require('./index.js') };");
+        }
+      });
+      const runAsync = (): Promise<void> =>
+        createInstallManager(config, subspace, undefined, { allowShrinkwrapUpdates: false }).doInstallAsync();
+      await runAsync();
+      const flag = getCommonTempFlag(config, subspace);
+      const hash = (await flag.tryLoadStateAsync())?.pnpmfileHash;
+      expect(hash).toBeDefined();
+      await runAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+      await FileSystem.writeFileAsync(hook, 'module.exports = { hooks: {} };');
+      await runAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+      expect((await flag.tryLoadStateAsync())?.pnpmfileHash).toBe(hash);
+    });
+
     it.each(['missing', 'linked to an older version'] as const)(
       'checks a global pnpmfile inside a configuration dependency after PNPM installs the dependency (%s)',
       async (installed) => {
@@ -1208,6 +1236,47 @@ exports.readPackage = pkg => {
         }).doInstallAsync();
         expect(install).toHaveBeenCalledTimes(1);
         expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
+      }
+    );
+
+    it.each(['11.29.0', '12.24.0'])(
+      'checks the post-install hook with the generated ignoreScripts setting passed to PNPM %s',
+      async (pnpmVersion) => {
+        const { config, subspace } = await prepareConfigHookAsync(pnpmVersion, undefined, {
+          excludeLinksFromLockfile: true
+        });
+        await FileSystem.writeFileAsync(
+          subspace.getPnpmfilePath(),
+          `exports.hooks = { readPackage(pkg) {
+  if (pkg.name === 'a' && process.env.PNPM_CONFIG_IGNORE_SCRIPTS === 'true') pkg.dependencies.b = 'link:../b';
+  return pkg;
+} };`
+        );
+        const install = jest
+          .spyOn(Utilities, 'executeCommandWithRetryAsync')
+          .mockImplementation(async ({ environment }) => {
+            expect(environment?.PNPM_CONFIG_IGNORE_SCRIPTS).toBe('true');
+            await FileSystem.writeFileAsync(
+              subspace.getTempShrinkwrapFilename(),
+              getShrinkwrapText('catalog:')
+            );
+          });
+        const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        await expect(
+          createInstallManager(config, subspace, undefined, {
+            fullUpgrade: true,
+            beforeInstallAsync: async () => {
+              const file = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+              await FileSystem.writeFileAsync(
+                file,
+                `${await FileSystem.readFileAsync(file)}\nignoreScripts: true\n`
+              );
+            }
+          }).doInstallAsync()
+        ).rejects.toThrow(AlreadyReportedError);
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('"a" links to the Rush project "b"'));
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
       }
     );
 
