@@ -1,17 +1,20 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { FileSystem, JsonFile } from '@rushstack/node-core-library';
+import { AlreadyReportedError, FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
+import { Utilities } from '../../utilities/Utilities';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
+import { InstallHelpers } from '../installManager/InstallHelpers';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
+import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import type { IPnpmOptionsJson, PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
-import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { PurgeManager } from '../PurgeManager';
 
 export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
@@ -158,4 +161,132 @@ export function createInstallManager(
     new PurgeManager(rushConfiguration, rushGlobalFolder),
     { ...getInstallOptions(rushConfiguration), subspace, variant, ...overrides }
   );
+}
+
+export const loadLockfileAsync = (lockfile: object, prefix: string = ''): Promise<PnpmShrinkwrapFile> => {
+  const text = prefix + JSON.stringify({ lockfileVersion: '9.0', ...lockfile });
+  return PnpmShrinkwrapFile.loadFromStringAsync(text, { subspaceHasNoProjects: false });
+};
+
+export const linkImporters = {
+  '.': {},
+  '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
+  '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } },
+  '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
+};
+
+export async function expectLinkExclusionAsync(
+  configuration: RushConfiguration,
+  expected: boolean
+): Promise<void> {
+  const subspace = configuration.defaultSubspace;
+  await subspace.getRepoState().refreshStateAsync(configuration, subspace);
+  const manager = createInstallManager(configuration, subspace, undefined, {
+    allowShrinkwrapUpdates: false
+  });
+  for (const recorded of [true, false]) {
+    const lockfile = await loadLockfileAsync({
+      settings: { excludeLinksFromLockfile: recorded },
+      catalogs: { default: { react: { specifier: '^18.0.0', version: '18.0.0' } } },
+      importers: linkImporters
+    });
+    const { shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
+    expect(shrinkwrapWarnings).toEqual(
+      recorded === expected ? [] : [expect.stringContaining('excludeLinksFromLockfile')]
+    );
+  }
+}
+
+export async function expectProjectLinkGuardAsync(
+  config: RushConfiguration,
+  rejected: boolean,
+  npmrcText?: string,
+  lockfile?: PnpmShrinkwrapFile
+): Promise<void> {
+  const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  const result = createInstallManager(config).prepareCommonTempForTestAsync(
+    config.defaultSubspace,
+    lockfile,
+    npmrcText
+  );
+  if (rejected) {
+    await expect(result).rejects.toThrow(AlreadyReportedError);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('links to the Rush project "b"'));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
+  } else {
+    await expect(result).resolves.toBeDefined();
+  }
+}
+
+export async function expectIgnoredPnpmfileAsync(
+  config: RushConfiguration,
+  ignored: boolean,
+  npmrcText?: string
+): Promise<void> {
+  const initialize = jest.spyOn(PnpmfileConfiguration, 'initializeAsync');
+  jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation((pkg) => ({
+    ...pkg,
+    dependencies: { ...pkg.dependencies, ...(pkg.name === 'a' && { alias: 'link:../b' }) }
+  }));
+  await expectProjectLinkGuardAsync(config, !ignored, npmrcText);
+  // An ignored pnpmfile might require a config dependency that is not installed yet.
+  expect(initialize).toHaveBeenCalledTimes(ignored ? 0 : 1);
+}
+
+export const inputsChanged: string = 'PNPM settings or pnpmfiles changed';
+
+/**
+ * Runs a stale update whose "beforeInstall" hook calls `change`. When Rush rejects the change, it must
+ * invalidate the install and link flags but keep the temporary lockfile and the installed variant.
+ * The error must name the `changedInputs`.
+ * @returns The error message and the warnings that Rush wrote
+ */
+export async function expectBeforeInstallChangeAsync(
+  config: RushConfiguration,
+  change: () => Promise<void>,
+  rejected: boolean,
+  changedInputs: string[] = [],
+  expectedError: string = inputsChanged
+): Promise<{ message: string; warnings: string }> {
+  jest.spyOn(console, 'log').mockImplementation(() => undefined);
+  jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+  const install = jest
+    .spyOn(Utilities, 'executeCommandWithRetryAsync')
+    .mockRejectedValue(new Error('PNPM ran'));
+  const subspace = config.defaultSubspace;
+  const temp = subspace.getSubspaceTempFolderPath();
+  const flags = [`${temp}/last-install.flag`, `${temp}/last-link.flag`];
+  const tempShrinkwrap = subspace.getTempShrinkwrapFilename();
+  for (const file of [...flags, tempShrinkwrap]) {
+    await FileSystem.writeFileAsync(file, 'previous');
+  }
+  const beforeInstallAsync = jest.fn(change);
+  const output: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+
+  const error: Error = await createInstallManager(config, undefined, undefined, {
+    beforeInstallAsync,
+    terminal: new Terminal(output)
+  })
+    .doInstallAsync()
+    .then(
+      () => new Error('Expected the installation to fail'),
+      (e: Error) => e
+    );
+  expect(error.message).toContain(rejected ? expectedError : 'PNPM ran');
+  for (const input of changedInputs) {
+    expect(error.message).toContain(input);
+  }
+  expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
+  expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
+  if (rejected) {
+    for (const flag of flags) {
+      await expect(FileSystem.existsAsync(flag)).resolves.toBe(false);
+    }
+    await expect(FileSystem.readFileAsync(tempShrinkwrap)).resolves.toBe('previous');
+    await expect(FileSystem.existsAsync(config.currentVariantJsonFilePath)).resolves.toBe(false);
+  }
+  return {
+    message: error.message,
+    warnings: output.getWarningOutput({ normalizeSpecialCharacters: false })
+  };
 }

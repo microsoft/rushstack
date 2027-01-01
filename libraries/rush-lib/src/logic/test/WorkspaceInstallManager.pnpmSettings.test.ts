@@ -6,23 +6,27 @@ import * as path from 'node:path';
 
 import yaml from 'js-yaml';
 
-import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
-import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
+import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
-import { InstallHelpers } from '../installManager/InstallHelpers';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { getPnpmInstallSettingsAsync, resolvePnpmfilePath } from '../pnpm/PnpmLinkExclusion';
-import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { Utilities } from '../../utilities/Utilities';
 import {
   type IFixtureRepoOptions,
   createFixtureRepoAsync,
   createInstallManager,
-  isolatePnpmSettings
+  expectBeforeInstallChangeAsync,
+  expectIgnoredPnpmfileAsync,
+  expectLinkExclusionAsync,
+  expectProjectLinkGuardAsync,
+  inputsChanged,
+  isolatePnpmSettings,
+  linkImporters,
+  loadLockfileAsync
 } from './WorkspaceInstallManagerTestUtilities';
 
 describe(WorkspaceInstallManager.name, () => {
@@ -60,17 +64,6 @@ describe(WorkspaceInstallManager.name, () => {
 
     const prepareFixtureRepoAsync = (options: IFixtureRepoOptions): Promise<RushConfiguration> =>
       createFixtureRepoAsync(tempFolderPath, options);
-
-    const loadLockfileAsync = (lockfile: object, prefix: string = ''): Promise<PnpmShrinkwrapFile> => {
-      const text = prefix + JSON.stringify({ lockfileVersion: '9.0', ...lockfile });
-      return PnpmShrinkwrapFile.loadFromStringAsync(text, { subspaceHasNoProjects: false });
-    };
-    const linkImporters = {
-      '.': {},
-      '../../../a': { dependencies: { react: { specifier: 'catalog:', version: '18.0.0' } } },
-      '../../../b': { dependencies: { foo: { specifier: '~1.0.0', version: '1.0.1' } } },
-      '../../../c': { dependencies: { b: { specifier: 'workspace:*', version: 'link:../b' } } }
-    };
 
     it.each([
       ['10.27.0', 1, {}, 1],
@@ -459,28 +452,6 @@ describe(WorkspaceInstallManager.name, () => {
       });
     });
 
-    async function expectLinkExclusionAsync(
-      configuration: RushConfiguration,
-      expected: boolean
-    ): Promise<void> {
-      const subspace = configuration.defaultSubspace;
-      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
-      const manager = createInstallManager(configuration, subspace, undefined, {
-        allowShrinkwrapUpdates: false
-      });
-      for (const recorded of [true, false]) {
-        const lockfile = await loadLockfileAsync({
-          settings: { excludeLinksFromLockfile: recorded },
-          catalogs: { default: { react: { specifier: '^18.0.0', version: '18.0.0' } } },
-          importers: linkImporters
-        });
-        const { shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
-        expect(shrinkwrapWarnings).toEqual(
-          recorded === expected ? [] : [expect.stringContaining('excludeLinksFromLockfile')]
-        );
-      }
-    }
-
     (process.platform === 'win32' ? it.each : it.skip.each)([
       ['UserProfile', '.npmrc'],
       ['Xdg_Config_Home', 'pnpm/rc']
@@ -544,27 +515,6 @@ describe(WorkspaceInstallManager.name, () => {
         /Unable to resolve an environment variable/
       );
     });
-
-    async function expectProjectLinkGuardAsync(
-      config: RushConfiguration,
-      rejected: boolean,
-      npmrcText?: string,
-      lockfile?: PnpmShrinkwrapFile
-    ): Promise<void> {
-      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      const result = createInstallManager(config).prepareCommonTempForTestAsync(
-        config.defaultSubspace,
-        lockfile,
-        npmrcText
-      );
-      if (rejected) {
-        await expect(result).rejects.toThrow(AlreadyReportedError);
-        expect(log).toHaveBeenCalledWith(expect.stringContaining('links to the Rush project "b"'));
-        expect(log).toHaveBeenCalledWith(expect.stringContaining('Use the "workspace:" protocol'));
-      } else {
-        await expect(result).resolves.toBeDefined();
-      }
-    }
 
     it.each([
       ['9.15.9', 'overrides', true],
@@ -765,21 +715,6 @@ describe(WorkspaceInstallManager.name, () => {
       }));
       await expectLinkExclusionAsync(config, false);
     });
-
-    async function expectIgnoredPnpmfileAsync(
-      config: RushConfiguration,
-      ignored: boolean,
-      npmrcText?: string
-    ): Promise<void> {
-      const initialize = jest.spyOn(PnpmfileConfiguration, 'initializeAsync');
-      jest.spyOn(PnpmfileConfiguration.prototype, 'transform').mockImplementation((pkg) => ({
-        ...pkg,
-        dependencies: { ...pkg.dependencies, ...(pkg.name === 'a' && { alias: 'link:../b' }) }
-      }));
-      await expectProjectLinkGuardAsync(config, !ignored, npmrcText);
-      // An ignored pnpmfile might require a config dependency that is not installed yet.
-      expect(initialize).toHaveBeenCalledTimes(ignored ? 0 : 1);
-    }
 
     it.each([
       ['9.15.9', 'ignore-pnpmfile=true', undefined, true],
@@ -1184,63 +1119,6 @@ describe(WorkspaceInstallManager.name, () => {
         '"updateConfig" hooks from the "globalPnpmfile"'
       );
     });
-
-    const inputsChanged: string = 'PNPM settings or pnpmfiles changed';
-    /**
-     * Runs a stale update whose "beforeInstall" hook calls `change`. When Rush rejects the change, it must
-     * invalidate the install and link flags but keep the temporary lockfile and the installed variant.
-     * The error must name the `changedInputs`.
-     * @returns The error message and the warnings that Rush wrote
-     */
-    async function expectBeforeInstallChangeAsync(
-      config: RushConfiguration,
-      change: () => Promise<void>,
-      rejected: boolean,
-      changedInputs: string[] = [],
-      expectedError: string = inputsChanged
-    ): Promise<{ message: string; warnings: string }> {
-      jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
-      const install = jest
-        .spyOn(Utilities, 'executeCommandWithRetryAsync')
-        .mockRejectedValue(new Error('PNPM ran'));
-      const subspace = config.defaultSubspace;
-      const temp = subspace.getSubspaceTempFolderPath();
-      const flags = [`${temp}/last-install.flag`, `${temp}/last-link.flag`];
-      const tempShrinkwrap = subspace.getTempShrinkwrapFilename();
-      for (const file of [...flags, tempShrinkwrap]) {
-        await FileSystem.writeFileAsync(file, 'previous');
-      }
-      const beforeInstallAsync = jest.fn(change);
-      const output: StringBufferTerminalProvider = new StringBufferTerminalProvider();
-
-      const error: Error = await createInstallManager(config, undefined, undefined, {
-        beforeInstallAsync,
-        terminal: new Terminal(output)
-      })
-        .doInstallAsync()
-        .then(
-          () => new Error('Expected the installation to fail'),
-          (e: Error) => e
-        );
-      expect(error.message).toContain(rejected ? expectedError : 'PNPM ran');
-      for (const input of changedInputs) {
-        expect(error.message).toContain(input);
-      }
-      expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
-      expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
-      if (rejected) {
-        for (const flag of flags) {
-          await expect(FileSystem.existsAsync(flag)).resolves.toBe(false);
-        }
-        await expect(FileSystem.readFileAsync(tempShrinkwrap)).resolves.toBe('previous');
-        await expect(FileSystem.existsAsync(config.currentVariantJsonFilePath)).resolves.toBe(false);
-      }
-      return {
-        message: error.message,
-        warnings: output.getWarningOutput({ normalizeSpecialCharacters: false })
-      };
-    }
 
     it.each([
       ['11.29.0', 'link-adding', true],
