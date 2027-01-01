@@ -657,7 +657,9 @@ async function checkScriptSettingsAsync(
     ];
     for (const [source, selection] of Object.entries(workspace.include)) {
       if (selection === '*') {
-        const included: Settings | undefined = await readLocalPnpmIncludeAsync(files.workspaceFolder, source);
+        const included: Settings | undefined = (
+          await readLocalPnpmIncludeAsync(files.workspaceFolder, source)
+        )?.settings;
         if (included && !keys.some((key) => Object.hasOwn(included, key))) continue;
       } else if (!Array.isArray(selection) || !selection.some((key) => keys.includes(key))) {
         continue;

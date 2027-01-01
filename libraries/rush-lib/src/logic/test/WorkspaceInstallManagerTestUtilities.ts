@@ -23,6 +23,10 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     return super.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText);
   }
 
+  public prepareForTestAsync(subspace: Subspace): Promise<{ variantIsUpToDate: boolean }> {
+    return super.prepareAsync(subspace, this.options.variant, undefined);
+  }
+
   public installForTestAsync(subspace: Subspace): Promise<void> {
     return super.installAsync(false, subspace);
   }

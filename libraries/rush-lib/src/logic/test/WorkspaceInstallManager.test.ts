@@ -9,6 +9,7 @@ import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/En
 import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
+import { getCommonTempFlag } from '../../api/LastInstallFlag';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
@@ -139,6 +140,8 @@ describe(WorkspaceInstallManager.name, () => {
       EnvironmentConfiguration.reset();
       EnvironmentConfiguration.validate({ doNotNormalizePaths: true });
       await FileSystem.ensureEmptyFolderAsync(tempFolderPath);
+      // A cached lockfile would keep the pnpmfile settings of an earlier test's repo.
+      PnpmShrinkwrapFile.clearCache();
       configQuery = jest
         .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
         .mockResolvedValue(configResult({}));
@@ -443,6 +446,20 @@ importers:
         autoInstallPeers: false,
         error: 'remove that entry'
       },
+      // PNPM reads b's manifest after the readPackage hook replaces its catalog reference with a version.
+      {
+        scenario: 'selected hook-pinned',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: false,
+        error: 'remove that entry'
+      },
+      // The readPackage hook replaces b's version with a catalog reference, so the entry stays.
+      {
+        scenario: 'selected hook-cataloged',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: false,
+        error: undefined
+      },
       // An older filtered update removed the catalog entry that only b uses.
       {
         scenario: 'unrecorded',
@@ -476,6 +493,22 @@ importers:
               .getProjectByName('a')!
               .packageJsonEditor.addOrUpdateDependency('is-number', '7.0.0', DependencyType.Regular);
           }
+        } else if (scenario.startsWith('selected hook')) {
+          b.packageJsonEditor.addOrUpdateDependency(
+            'react',
+            scenario === 'selected hook-pinned' ? 'catalog:' : '18.3.1',
+            DependencyType.Regular
+          );
+          // Jest caches a module's source by path, so both rows use the same hook.
+          await FileSystem.writeFileAsync(
+            subspace.getPnpmfilePath(),
+            'module.exports = { hooks: { readPackage: (pkg) => {\n' +
+              "  if (pkg.name === 'b') {\n" +
+              "    pkg.dependencies.react = pkg.dependencies.react === 'catalog:' ? '18.3.1' : 'catalog:';\n" +
+              '  }\n' +
+              '  return pkg;\n' +
+              '} } };\n'
+          );
         } else if (scenario === 'selected shadowed dev') {
           b.packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Dev);
           b.packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
@@ -934,7 +967,7 @@ importers:
       ['12.24.0', ['allowBuilds'], undefined],
       ['12.30.1', ['permissions'], undefined]
     ] as const)(
-      'lets PNPM %s resolve config dependency selection %j without a vulnerable denial',
+      'checks PNPM %s config dependency selection %j without a vulnerable denial',
       async (pnpmVersion, selection, denied) => {
         const config = await prepareFixtureRepoAsync({
           pnpmVersion,
@@ -945,7 +978,13 @@ importers:
         });
         if (denied)
           await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ [denied]: false });
-        // PNPM, not the build policy check, validates the include syntax (including '*').
+        if (selection === '*') {
+          await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(
+            'must be delegated a list of settings'
+          );
+          expect(configQuery).not.toHaveBeenCalled();
+          return;
+        }
         await prepareWithBuildPolicyAsync(config);
         expect(configQuery).toHaveBeenCalledTimes(1);
       }
@@ -1213,6 +1252,42 @@ importers:
       await subspace.getRepoState().refreshStateAsync(config, subspace);
       return config;
     }
+
+    it.each([{ checkOnly: false }, { checkOnly: true }])(
+      'makes every subspace install again before a single-subspace install resets the variant (checkOnly: $checkOnly)',
+      async ({ checkOnly }) => {
+        const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('10.27.0');
+        const subspace: Subspace = config.defaultSubspace;
+        await FileSystem.writeFileAsync(
+          subspace.getCommittedShrinkwrapFilePath(),
+          getShrinkwrapText('18.3.1')
+        );
+        for (const s of config.subspaces) {
+          await FileSystem.ensureFolderAsync(s.getSubspaceTempFolderPath());
+          // Older Rush versions wrote subspace flags without the variant.
+          await getCommonTempFlag(config, s).createAsync();
+        }
+        // The last named variant was installed, then removed from rush.json.
+        await JsonFile.saveAsync({ variant: 'canary' }, config.currentVariantJsonFilePath);
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+
+        // Like "rush add" or "rush build --install", which install one subspace and update current-variants.json.
+        const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          checkOnly
+        });
+        const { variantIsUpToDate } = await manager.prepareForTestAsync(subspace);
+
+        expect(config.subspaces.length).toBeGreaterThan(1);
+        for (const s of config.subspaces) {
+          expect(FileSystem.exists(getCommonTempFlag(config, s).path)).toBe(checkOnly);
+        }
+        expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({
+          variant: checkOnly ? 'canary' : null
+        });
+        expect(variantIsUpToDate).toBe(false);
+      }
+    );
 
     it.each([
       ['10.27.0', 'link:../vendor/react', true],

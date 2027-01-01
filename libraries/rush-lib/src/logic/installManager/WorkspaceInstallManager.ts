@@ -741,9 +741,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       installSettings
     );
     let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
+    // PNPM resolves the manifests after the pnpmfile hooks change them. The filtered-update check uses them too.
+    const editors: Map<RushConfigurationProject, PackageJsonEditor> = new Map();
     for (const rushProject of subspace.getProjects()) {
       // Validate the same post-hook dependencies even for "update --full" or a missing importer.
       const editor: PackageJsonEditor = await transformProject(rushProject);
+      editors.set(rushProject, editor);
       const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
       const validateLink = (
         dependency: PackageJsonDependency,
@@ -892,6 +895,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       this.#validateFilteredUpdate(
         subspace,
         shrinkwrapFile,
+        editors,
         catalogs,
         catalogsChanged,
         !!injectedHash && injectedInputsChanged
@@ -939,6 +943,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #validateFilteredUpdate(
     subspace: Subspace,
     shrinkwrapFile: PnpmShrinkwrapFile | undefined,
+    editors: ReadonlyMap<RushConfigurationProject, PackageJsonEditor>,
     catalogs: PnpmCatalogs | undefined,
     catalogsChanged: boolean,
     injectedInputsChanged: boolean
@@ -969,7 +974,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     })[] = [];
     for (const project of subspace.getProjects()) {
       const isSelected: boolean = selectedProjects.has(project);
-      const { dependencyList, devDependencyList } = project.packageJsonEditor;
+      const { dependencyList, devDependencyList } = editors.get(project)!;
       // Like PNPM, a regular or optional dependency replaces a dev dependency on the same package. With
       // "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the project
       // also has another kind of dependency on that package.
@@ -1233,6 +1238,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // Example: "C:\MyRepo\common\temp\npm-local\node_modules\.bin\npm"
     const packageManagerFilename: string = this.rushConfiguration.packageManagerToolFilename;
+    const workingDirectory: string = subspace.getSubspaceTempFolderPath();
 
     const packageManagerEnv: NodeJS.ProcessEnv =
       this.#validatedEnvironment ??
@@ -1241,9 +1247,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         subspace,
         this.options,
         this.options.beforeInstallAsync
-          ? await readWorkspaceSettingsAsync(
-              `${subspace.getSubspaceTempFolderPath()}/${RushConstants.pnpmWorkspaceFileName}`
-            )
+          ? await readWorkspaceSettingsAsync(`${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`)
           : undefined
       ));
     const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
@@ -1252,10 +1256,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       packageManagerEnv.FORCE_COLOR = '1';
     }
 
-    const commonNodeModulesFolder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`;
+    const commonNodeModulesFolder: string = `${workingDirectory}/${RushConstants.nodeModulesFolderName}`;
 
     if (this.#directLinks && semver.major(this.rushConfiguration.packageManagerToolVersion) === 12) {
-      const workingDirectory: string = subspace.getSubspaceTempFolderPath();
       await checkExternalVirtualStoreLayoutAsync(workingDirectory, (key) =>
         Utilities.executeCommandAndCaptureOutputAsync({
           command: packageManagerFilename,
@@ -1296,10 +1299,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       // eslint-disable-next-line no-console
       console.log(
         '\n' +
-          Colorize.bold(
-            `Running "${this.rushConfiguration.packageManager} install" in` +
-              ` ${subspace.getSubspaceTempFolderPath()}`
-          ) +
+          Colorize.bold(`Running "${this.rushConfiguration.packageManager} install" in ${workingDirectory}`) +
           '\n'
       );
 
@@ -1363,7 +1363,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           {
             command: packageManagerFilename,
             args: installArgs,
-            workingDirectory: subspace.getSubspaceTempFolderPath(),
+            workingDirectory,
             environment: packageManagerEnv,
             ...executionOptions,
             suppressOutput: false,
@@ -1472,7 +1472,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Ensure that node_modules folders exist after install, since the timestamps on these folders are used
     // to determine if the install can be skipped
     const projectNodeModulesFolders: string[] = [
-      `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`,
+      commonNodeModulesFolder,
       ...this.rushConfiguration.projects.map((project) => {
         return `${project.projectFolder}/${RushConstants.nodeModulesFolderName}`;
       })
@@ -1828,6 +1828,8 @@ async function getPnpmfileInputDigestsAsync(
   addSetting('the effective "autoInstallPeers" setting', autoInstallPeers);
   addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
   addSetting('the effective "globalPnpmfile" setting', globalPnpmfile);
+  const exclusion: unknown = await getPnpmLinkExclusionAsync(rushConfiguration, subspace, npmrcText ?? '');
+  addSetting('the effective "excludeLinksFromLockfile" setting', exclusion);
   // Check the generated files that PNPM reads. Unrelated settings, such as credentials, can change.
   let readWorkspaceOverrides: boolean = semver.gte(version, '10.5.1');
   if (pnpmMajor < 11) {
@@ -1863,6 +1865,7 @@ async function getPnpmfileInputDigestsAsync(
     } else if (
       /pnpmfile/i.test(key) ||
       key === 'include' ||
+      key === 'excludeLinksFromLockfile' ||
       key === 'configDependencies' ||
       ((key === 'catalog' || key === 'catalogs') && semver.gte(version, '9.5.0')) ||
       (key === 'autoInstallPeers' &&
@@ -1896,18 +1899,16 @@ async function getPnpmfileInputDigestsAsync(
         ...(pnpmMajor >= 11 ? [ESM_PNPMFILE_FILENAME] : [])
       ].map((filename) => `${workingDirectory}/${filename}`)
     ];
-    for (const filename of filenames) {
-      if (filename) {
-        let contents: Buffer | undefined;
-        try {
-          contents = await FileSystem.readFileToBufferAsync(filename);
-        } catch (error) {
-          if (!FileSystem.isNotExistError(error)) {
-            throw error;
-          }
+    for (const filename of filenames.filter((name): name is string => !!name)) {
+      let contents: Buffer | undefined;
+      try {
+        contents = await FileSystem.readFileToBufferAsync(filename);
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
         }
-        files.set(filename, contents ? getDigest(contents) : 'missing');
       }
+      files.set(filename, contents ? getDigest(contents) : 'missing');
     }
   }
   return { settings, files };

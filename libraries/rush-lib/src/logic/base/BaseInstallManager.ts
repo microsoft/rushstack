@@ -36,6 +36,7 @@ import { Git } from '../Git';
 import {
   type LastInstallFlag,
   getCommonTempFlag,
+  clearSubspaceInstallFlagsAfterVariantRemovalAsync,
   type ILastInstallFlagJson
 } from '../../api/LastInstallFlag';
 import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
@@ -780,6 +781,8 @@ export abstract class BaseInstallManager {
     shrinkwrapFile: BaseShrinkwrapFile | undefined
   ): Promise<boolean> {
     this.#syncTempShrinkwrap(subspace, variant, shrinkwrapFile);
+    // Runs before the subspace's last-install flag is checked, and before current-variants.json is updated.
+    await clearSubspaceInstallFlagsAfterVariantRemovalAsync(this.rushConfiguration);
     if (this.options.skipVariantUpdate) {
       // The subspace's last-install flag checks its own variant.
       return true;
