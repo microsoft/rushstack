@@ -54,9 +54,17 @@ describe(getPnpmCommandIndex.name, () => {
       excludeRushWorkspaceFromPack(args, getPnpmCommandIndex(args, version), folder, parseInt(version, 10));
       return args;
     };
-    for (const command of ['m -w true pack', 'm -wr true pack', 'recursive -rw false pack']) {
+    for (const command of ['m -w true pack', 'm -wr true pack', 'recursive -wr false pack']) {
       expect(() => guard(command)).toThrow('Cannot pack the generated Rush workspace');
     }
+    // "-rw false" turns only -w off, so the workspace is excluded instead.
+    expect(guard('recursive -rw false pack')).toEqual([
+      'recursive',
+      '-rw',
+      'false',
+      'pack',
+      '--filter=!generated'
+    ]);
     expect(guard('m -r false pack')).toEqual(['m', '-r', 'false', 'pack', '--filter=!generated']);
     expect(guard('recursive -p true pack')).toEqual([
       'recursive',
@@ -122,5 +130,81 @@ describe(getPnpmCommandIndex.name, () => {
     for (const command of ['m -w true pack', 'm -r false pack', 'm -wr true pack']) {
       expect(getPnpmCommandIndex(command.split(' '), '12.30.1')).toBe(2);
     }
+  });
+
+  // nopt splits "-r=false" into "-r" and "false" before it reads either, so a value attached with "=" acts
+  // like the following word. PNPM 12 rejects "-r=true" instead.
+  it.each(['9.15.9', '10.34.10', '11.29.1'])(
+    'resolves "pack" after a flag with an attached value on PNPM %s',
+    (version) => {
+      for (const command of ['m -r=true pack', 'm -w=false pack', 'm -rw=false pack', 'm -sr=false pack']) {
+        const args: string[] = command.split(' ');
+        expect(getPnpmCommandIndex(args, version)).toBe(args.indexOf('pack'));
+      }
+      // The attached value is the flag's value, so the next word is the command.
+      expect(getPnpmCommandIndex('m -r=true true pack'.split(' '), version)).toBe(2);
+    }
+  );
+
+  describe('pack guard flags on JS PNPM', () => {
+    const guard = (command: string, version: string): string[] => {
+      const args: string[] = command.split(' ');
+      excludeRushWorkspaceFromPack(args, getPnpmCommandIndex(args, version), folder, parseInt(version, 10));
+      return args;
+    };
+    const excluded: string = '--filter=!generated';
+
+    // Verified natively on PNPM 10.34.10 and 11.29.1: the value applies to the last flag of a cluster,
+    // except -s, -d and -q, which take a log level, so "false" after them is only a word.
+    it.each(['10.34.10', '11.29.1'])(
+      'packs recursively, so it excludes the workspace, on PNPM %s',
+      (version) => {
+        for (const command of [
+          'pack -r=true',
+          'pack -rw=false',
+          'pack -rw false',
+          'pack -sr=true',
+          'pack -sr true',
+          'pack -rs false',
+          'pack -rs=false',
+          'pack -rq false',
+          'pack -r=x',
+          'pack -r=-w false',
+          'pack -r -w false'
+        ]) {
+          expect(guard(command, version)).toEqual([...command.split(' '), excluded]);
+        }
+      }
+    );
+
+    it.each(['10.34.10', '11.29.1'])('does not recurse after a false value on PNPM %s', (version) => {
+      for (const command of ['pack -r=false', 'pack -sr=false', 'pack -sr false', 'pack -r=--no-recursive']) {
+        expect(guard(command, version)).toEqual(command.split(' '));
+      }
+    });
+
+    it.each(['9.15.9', '10.34.10', '11.29.1'])('refuses to pack the workspace root on PNPM %s', (version) => {
+      for (const command of [
+        'pack -w=true',
+        'pack -w=x',
+        'pack -wr false',
+        'pack -ws false',
+        'pack -ws=false'
+      ]) {
+        expect(() => guard(command, version)).toThrow('Cannot pack the generated Rush workspace');
+      }
+      if (version !== '9.15.9') {
+        expect(() => guard('pack -r=-w', version)).toThrow('Cannot pack the generated Rush workspace');
+      }
+    });
+
+    it.each(['9.15.9', '10.34.10', '11.29.1'])(
+      'packs the project after "-w" is false on PNPM %s',
+      (version) => {
+        for (const command of ['pack -w=false', 'pack -w false', 'pack -sw false']) {
+          expect(guard(command, version)).toEqual(command.split(' '));
+        }
+      }
+    );
   });
 });

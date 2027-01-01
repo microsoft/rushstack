@@ -214,8 +214,19 @@ export function excludeRushWorkspaceFromPack(
       break;
     }
     if (major >= 12 && flags.includes('h')) return;
-    if (flags.includes('r')) recursiveFlag = true;
-    if (flags.includes('w')) workspaceRoot = true;
+    // JS PNPM gives a following or attached "false" to the last flag of a cluster, except -s, -d and -q.
+    const disabled: string =
+      major < 12 &&
+      option?.name === 'flags' &&
+      (option.value ?? args[i + 1]) === 'false' &&
+      !/[sdq]$/.test(option.flags ?? '')
+        ? flags.slice(-1)
+        : '';
+    const enabled: string = disabled ? flags.slice(0, -1) : flags;
+    if (enabled.includes('r')) recursiveFlag = true;
+    if (disabled === 'r') recursiveFlag = false;
+    if (enabled.includes('w')) workspaceRoot = true;
+    if (disabled === 'w') workspaceRoot = false;
     if (option && option.name !== 'flags') {
       let { value } = option;
       if (value === undefined) {

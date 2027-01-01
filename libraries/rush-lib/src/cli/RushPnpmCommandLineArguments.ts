@@ -114,7 +114,10 @@ function getPnpmWorkspaceOption(arg: string, major: number): IPnpmWorkspaceOptio
       value: major < 12 ? value : cluster[3] ? cluster[3].replace(/^=/, '') : undefined
     };
   }
-  if (cluster?.[1] && value === undefined) return { name: 'flags', flags: cluster[1] };
+  if (cluster?.[1] && (value === undefined || major < 12)) {
+    // JS PNPM also reads a value attached to a flag cluster, e.g. "-r=false".
+    return { name: 'flags', flags: cluster[1], value };
+  }
 }
 
 /** Resolve workspace options both before and after the verb, without rewriting PNPM's arguments. */
@@ -140,7 +143,7 @@ export function getPnpmWorkspaceArgument(
       const name: string = arg.slice(0, equals);
       if (option?.name === 'dir' && (major === 11 || !name.startsWith('--config.'))) {
         emptyDir = true;
-      } else if (!JS_EMPTY_STRING_OPTIONS.has(name)) {
+      } else if (option?.name !== 'flags' && !JS_EMPTY_STRING_OPTIONS.has(name)) {
         break;
       }
       arg = arg.slice(equals + 1);
@@ -291,11 +294,13 @@ function getPackPrefixOptionLength(
     return PNPM_SEPARATOR.test(next ?? '') ? 0 : 1;
   }
   // JS PNPM reads a following "true" or "false" as the value of a boolean option, so it is not the
-  // verb. A cluster takes the value of its last flag, but -s, -d and -q expand to "--loglevel <level>".
+  // verb, unless the cluster already has an attached value. A cluster takes the value of its last flag,
+  // but -s, -d and -q expand to "--loglevel <level>".
   if (
     major < 12 &&
     (next === 'true' || next === 'false') &&
-    (name === '--yes' || (option?.name === 'flags' && !/[sdq]$/.test(option.flags ?? '')))
+    (name === '--yes' ||
+      (option?.name === 'flags' && option.value === undefined && !/[sdq]$/.test(option.flags ?? '')))
   ) {
     return 1;
   }
