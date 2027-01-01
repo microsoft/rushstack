@@ -8,23 +8,42 @@ import * as semver from 'semver';
 import { FileConstants, FileSystem, Import } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
+import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
-import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
-import { RushConstants } from '../RushConstants';
 import { getPnpmfileDigestAsync } from '../base/BaseInstallManager';
+import { InstallHelpers } from '../installManager/InstallHelpers';
+import { RushConstants } from '../RushConstants';
 import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
   type IPnpmInstallSettings,
   usesNpmrcAutoInstallPeers
-} from '../pnpm/PnpmLinkExclusion';
-import { InstallHelpers } from './InstallHelpers';
-import { readWorkspaceSettingsAsync } from './PnpmConfigurationChecks';
+} from './PnpmLinkExclusion';
+import { PnpmLockfileEditor, type IPnpmYamlCodec } from './PnpmLockfileEditor';
 
 // PNPM 11+ loads this file instead of the generated .pnpmfile.cjs shim when both exist.
 export const ESM_PNPMFILE_FILENAME: '.pnpmfile.mjs' = '.pnpmfile.mjs';
 const ini: typeof import('ini') = Import.lazy('ini', require);
+
+export async function readWorkspaceSettingsAsync(
+  workspaceFilename: string
+): Promise<Record<string, unknown>> {
+  let workspaceYaml: unknown;
+  try {
+    const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
+    workspaceYaml = yaml.parse(await FileSystem.readFileAsync(workspaceFilename));
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) {
+      return {};
+    }
+    // Do not include excerpts of the user's PNPM configuration in the error.
+    throw new Error(`Unable to read the lockfile settings from ${workspaceFilename}.`);
+  }
+  return workspaceYaml && typeof workspaceYaml === 'object' && !Array.isArray(workspaceYaml)
+    ? (workspaceYaml as Record<string, unknown>)
+    : {};
+}
 
 export interface IPnpmfileInputDigests {
   /** Digests of settings that affect dependency validation, by description */

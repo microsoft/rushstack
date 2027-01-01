@@ -48,13 +48,21 @@ import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../a
 import { getPnpmLinkTarget, PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { createPnpmProjectTransformerAsync, type TransformPnpmProject } from '../pnpm/PnpmProjectTransformer';
 import {
+  checkPnpmfileInputsAsync,
+  ESM_PNPMFILE_FILENAME,
+  getPnpmfileInputDigestsAsync,
+  getWarningLines,
+  type IPnpmfileInputDigests,
+  readWorkspaceSettingsAsync
+} from '../pnpm/PnpmfileInputs';
+import {
   getPnpmConfigEnvironment,
+  getPnpmfileShimName,
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
   getRealFolder,
   type IPnpmInstallSettings,
   type IPnpmRegistryContext,
-  isUserPnpmfile,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
@@ -65,11 +73,10 @@ import {
   getHookEnvironment,
   isConfigDependencyMissingAsync,
   isMissingConfigImport,
-  readWorkspaceSettingsAsync,
   validateEffectiveLockfileSettingsAsync
 } from './PnpmConfigurationChecks';
 import { hasReorderedOverrides, PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
-import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifier';
+import { getProjectDependencySpecifier, tryGetProjectDependency } from '../pnpm/ProjectDependencySpecifier';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
@@ -91,13 +98,6 @@ import {
 import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 import { tryResolvePnpmCatalogReference } from '../pnpm/PnpmCatalogReference';
 import { validateFilteredPnpmUpdate } from './PnpmFilteredUpdateValidation';
-import {
-  checkPnpmfileInputsAsync,
-  ESM_PNPMFILE_FILENAME,
-  getPnpmfileInputDigestsAsync,
-  getWarningLines,
-  type IPnpmfileInputDigests
-} from './PnpmfileInputDigests';
 
 interface ITransformedProjectsCheck {
   warnings: string[];
@@ -646,11 +646,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText
     );
     const { globalPnpmfile, ignorePnpmfile } = installSettings;
-    // Rush's subspace shim comes from the committed configuration, not from the user.
-    const userPnpmfile: string | undefined =
-      globalPnpmfile && !ignorePnpmfile && isUserPnpmfile(globalPnpmfile, tempFolder)
-        ? globalPnpmfile
-        : undefined;
+    const shimName: string | undefined = globalPnpmfile && getPnpmfileShimName(globalPnpmfile, tempFolder);
+    const userPnpmfile: string | undefined = ignorePnpmfile || shimName ? undefined : globalPnpmfile;
+    const subspaceShimDisabled: boolean =
+      this.rushConfiguration.subspacesFeatureEnabled &&
+      (ignorePnpmfile || shimName !== RushConstants.pnpmfileGlobalFilename);
     // A global readPackage hook can change only transitive edges. Save those changes on update too.
     const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(
       userPnpmfile,
@@ -882,9 +882,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           const catalogVersion: string | undefined = getCatalogVersion(dependency);
           const declared: string = catalogVersion ?? version;
           const declaredLink: boolean = declared.startsWith('link:');
+          // The subspace shim also rewrites direct npm aliases, but not optional or catalog npm aliases.
+          const checkSubspaceTarget: boolean =
+            subspaceShimDisabled &&
+            dependencyType !== DependencyType.Peer &&
+            (declared.startsWith('workspace:') ||
+              (dependencyType !== DependencyType.Optional && version.startsWith('npm:')));
           const override: string | undefined =
-            hasLinkOverrides || declaredLink ? resolveOverride(dependency) : undefined;
-          if (!declaredLink && !override?.startsWith('link:')) {
+            hasLinkOverrides || declaredLink || checkSubspaceTarget ? resolveOverride(dependency) : undefined;
+          if (!declaredLink && !override?.startsWith('link:') && !checkSubspaceTarget) {
             continue;
           }
           const fallbackLink: boolean = isFallbackLink(dependency);
@@ -909,6 +915,20 @@ export class WorkspaceInstallManager extends BaseInstallManager {
                 validateLink(dependency, declared, catalogVersion !== undefined);
               }
               continue;
+            }
+          }
+          if (checkSubspaceTarget && override === undefined) {
+            const target: RushConfigurationProject | undefined = tryGetProjectDependency(
+              rushProject,
+              name,
+              version
+            );
+            if (target && target.subspace !== subspace) {
+              throw new Error(
+                `Rush's global pnpmfile subspace shim is required for "${rushProject.packageName}" to depend on ` +
+                  `"${target.packageName}" in subspace "${target.subspace.subspaceName}". ` +
+                  'Remove "ignorePnpmfile" and any "globalPnpmfile" override, including PNPM_CONFIG_GLOBAL_PNPMFILE.'
+              );
             }
           }
           const type: DependencyType | undefined = overrides.getDependencyType(dependency, override);

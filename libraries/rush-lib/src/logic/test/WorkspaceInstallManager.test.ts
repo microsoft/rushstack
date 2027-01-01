@@ -580,6 +580,81 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
+    it('runs the frozen install hook only when installing and still restores the lockfile on a skip', async () => {
+      const config = await prepareRepoWithoutCatalogsAsync('12.24.0');
+      const subspace = config.defaultSubspace;
+      const lockfile = getShrinkwrapText('18.3.1');
+      await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), lockfile);
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      jest.spyOn(Utilities, 'isFileTimestampCurrentAsync').mockResolvedValue(true);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      const beforeInstallAsync = jest.fn(async () => {});
+      const runAsync = (): Promise<void> =>
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          beforeInstallAsync
+        }).doInstallAsync();
+      await runAsync();
+      await FileSystem.deleteFileAsync(subspace.getTempShrinkwrapFilename());
+      await runAsync();
+      expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe(lockfile);
+    });
+
+    it.each([
+      ['env', DependencyType.Regular, 'd', 'workspace:*', true],
+      ['ignore', DependencyType.Optional, 'alias', 'workspace:d@*', true],
+      ['env', DependencyType.Dev, 'alias', 'workspace:../d', true],
+      ['ignore', DependencyType.Regular, 'react', 'catalog:', true],
+      ['npmrc', DependencyType.Dev, 'alias', 'npm:d@*', true],
+      ['empty', DependencyType.Regular, 'd', 'workspace:*', true],
+      ['project', DependencyType.Regular, 'd', 'workspace:*', true],
+      ['generated', DependencyType.Regular, 'd', 'workspace:*', false],
+      ['ignore', DependencyType.Regular, 'alias', 'workspace:b@*', false],
+      ['env', DependencyType.Peer, 'd', 'workspace:*', false],
+      ['env', DependencyType.Optional, 'alias', 'npm:d@*', false],
+      ['env', DependencyType.Dev, 'react', 'workspace:d@*', false],
+      ['removed', DependencyType.Regular, 'd', 'workspace:*', false]
+    ] as const)(
+      'checks if the subspace shim displaced by %s is needed for %s %s@%s',
+      async (source, type, name, version, requiresShim) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: source === 'npmrc' || source === 'empty' ? '10.27.0' : '12.24.0',
+          globalOverrides: source === 'removed' ? { d: '-' } : undefined
+        });
+        const subspace = config.defaultSubspace;
+        if (version === 'catalog:') {
+          await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: 'workspace:d@*' } });
+        }
+        config.getProjectByName('a')!.packageJsonEditor.addOrUpdateDependency(name, version, type);
+        const hook = `${tempFolderPath}/custom.cjs`;
+        await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: p => p };');
+        if (source === 'ignore') {
+          process.env.PNPM_CONFIG_IGNORE_PNPMFILE = 'true';
+        } else if (source === 'npmrc' || source === 'empty') {
+          await FileSystem.writeFileAsync(
+            `${subspace.getSubspaceConfigFolderPath()}/.npmrc`,
+            `global-pnpmfile=${source === 'empty' ? '' : hook}`
+          );
+        } else if (source === 'project') {
+          process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = './.pnpmfile.cjs';
+        } else if (source !== 'generated') {
+          process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        }
+        jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+        const preparation = createInstallManager(config).prepareForTestAsync(subspace);
+        if (requiresShim) {
+          await expect(preparation).rejects.toThrow(/subspace shim.*"a".*"d"/);
+          expect(configQuery).not.toHaveBeenCalledWith(
+            expect.objectContaining({ args: expect.arrayContaining(['list']) })
+          );
+        } else {
+          await expect(preparation).resolves.toBeDefined();
+        }
+      }
+    );
+
     it('rejects a beforeInstall hook disabling lockfile writes after an injected catalog edit', async () => {
       const config: RushConfiguration = await prepareFixtureRepoAsync({
         injected: true,

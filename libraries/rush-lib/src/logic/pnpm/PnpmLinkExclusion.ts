@@ -297,7 +297,7 @@ export async function getPnpmInstallSettingsAsync(
 
 /**
  * Resolves the global pnpmfile without loading it. Rush sets its own only for subspaces: in the generated .npmrc
- * after the copied lines, or from PNPM 11 in the generated pnpm-workspace.yaml.
+ * before the subspace's own lines, or from PNPM 11 in the generated pnpm-workspace.yaml.
  */
 async function getGlobalPnpmfileAsync(
   rushConfiguration: RushConfiguration,
@@ -633,13 +633,18 @@ export function isUserPnpmfile(value: unknown, cwd: string, base: string = cwd):
   if (!value || typeof value !== 'string') {
     return !!value;
   }
-  const file: string = path.resolve(base, value);
+  return !getPnpmfileShimName(value, cwd, base);
+}
+
+/** The project and global shims are both generated, but only the latter rewrites subspace dependencies. */
+export function getPnpmfileShimName(filename: string, cwd: string, base: string = cwd): string | undefined {
+  const file: string = path.resolve(base, filename);
   // Rush writes absolute shim paths, but PNPM resolves relative settings from the physical workspace.
-  const isShim = (folder: string): boolean =>
-    [RushConstants.pnpmfileV6Filename, RushConstants.pnpmfileGlobalFilename].some((name) =>
+  const findShim = (folder: string): string | undefined =>
+    [RushConstants.pnpmfileV6Filename, RushConstants.pnpmfileGlobalFilename].find((name) =>
       Path.isEqual(file, path.join(folder, name))
     );
-  return !isShim(cwd) && !isShim(getRealFolder(cwd));
+  return findShim(cwd) ?? findShim(getRealFolder(cwd));
 }
 
 export function isPnpmPlugin(name: string): boolean {

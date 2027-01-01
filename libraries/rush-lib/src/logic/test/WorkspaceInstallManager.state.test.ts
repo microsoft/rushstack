@@ -1053,6 +1053,31 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
+  it('preserves the previous variant and both temporary lockfiles when a frozen install hook fails validation', async () => {
+    const { config, subspace, installedLockfile } = await prepareInstalledSubspaceAsync();
+    await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
+    await FileSystem.writeFileAsync(
+      subspace.getCommittedShrinkwrapFilePath('canary'),
+      installedInjectedLockfile
+    );
+    const backup = subspace.getTempShrinkwrapPreinstallFilePath();
+    await FileSystem.writeFileAsync(backup, 'previous backup');
+    const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+    const manager = createInstallManager(config, subspace, 'canary', {
+      allowShrinkwrapUpdates: false,
+      beforeInstallAsync: async () => {
+        await FileSystem.writeFileAsync(`${subspace.getSubspaceTempFolderPath()}/.pnpmfile.cjs`, 'changed');
+      }
+    });
+
+    await expect(manager.doInstallAsync()).rejects.toThrow('PNPM settings or pnpmfiles changed');
+    expect(install).not.toHaveBeenCalled();
+    expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
+    expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
+    expect(await FileSystem.readFileAsync(backup)).toBe('previous backup');
+    expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
+  });
+
   it.each(['before', 'during'])(
     'preserves the installed variant and lockfiles when writes are disabled %s the full update hook',
     async (when) => {

@@ -24,6 +24,7 @@ import { RushConstants } from '../RushConstants';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
+import { readWorkspaceSettingsAsync } from '../pnpm/PnpmfileInputs';
 import {
   getPnpmConfigEnvironment,
   getRealFolder,
@@ -34,7 +35,6 @@ import {
   readIncludedSettingAsync,
   resolvePnpmfilePath
 } from '../pnpm/PnpmLinkExclusion';
-import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
 import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { InstallHelpers, type IPnpmLockfileSettingSources } from './InstallHelpers';
 
@@ -138,25 +138,6 @@ export function getConfigDependencyFolder(
     }
   }
   return undefined;
-}
-
-export async function readWorkspaceSettingsAsync(
-  workspaceFilename: string
-): Promise<Record<string, unknown>> {
-  let workspaceYaml: unknown;
-  try {
-    const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
-    workspaceYaml = yaml.parse(await FileSystem.readFileAsync(workspaceFilename));
-  } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return {};
-    }
-    // Do not include excerpts of the user's PNPM configuration in the error.
-    throw new Error(`Unable to read the lockfile settings from ${workspaceFilename}.`);
-  }
-  return workspaceYaml && typeof workspaceYaml === 'object' && !Array.isArray(workspaceYaml)
-    ? (workspaceYaml as Record<string, unknown>)
-    : {};
 }
 
 /**

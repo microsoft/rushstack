@@ -23,6 +23,7 @@ import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import type { IPnpmOptionsJson, PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { PurgeManager } from '../PurgeManager';
+import { RushConstants } from '../RushConstants';
 
 export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
   /** The checks that the last preparation returned. */
@@ -37,10 +38,18 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     shrinkwrapFile?: PnpmShrinkwrapFile,
     npmrcText?: string
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[]; recommendFullUpdate?: boolean }> {
+    // BaseInstallManager prepends this line even when a subspace has no committed .npmrc.
+    if (this.rushConfiguration.subspacesFeatureEnabled && npmrcText === undefined) {
+      npmrcText = `global-pnpmfile=${subspace.getSubspaceTempFolderPath()}/${RushConstants.pnpmfileGlobalFilename}`;
+    }
     const { validation, ...result } = await super.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText);
     this.validation = validation;
     await validation?.validateBeforeSyncAsync?.();
     return result;
+  }
+
+  public prepareForTestAsync(subspace: Subspace): Promise<{ variantIsUpToDate: boolean }> {
+    return super.prepareAsync(subspace, this.options.variant, undefined);
   }
 
   public installForTestAsync(subspace: Subspace): Promise<void> {

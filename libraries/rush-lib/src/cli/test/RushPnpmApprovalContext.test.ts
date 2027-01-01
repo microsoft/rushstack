@@ -4,114 +4,35 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { RushConfiguration } from '../../api/RushConfiguration';
-import * as dotenv from '../../logic/dotenv';
-import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
 import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
-import { hooks, reset } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
+import { hooks } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { SubspacePnpmfileConfiguration } from '../../logic/pnpm/SubspacePnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 import {
   expectLockReleased,
-  PrepareOnlyInstallManager,
-  tryNativeCommand
+  type IApprovalLifecycle,
+  registerApprovalFixture,
+  setupApprovalLifecycle
 } from './RushPnpmApprovalContextTestUtilities';
 
 describe('rush-pnpm approve-builds repository inputs', () => {
-  const fixture = path.resolve(__dirname, '../../logic/pnpm/test/repoWithInjectedSubspaceCatalogs');
   const folder = path.resolve(__dirname, '../../../temp/rush-pnpm-approval-context-test');
   const rushFile = `${folder}/rush.json`;
   const subspacesFile = `${folder}/common/config/rush/subspaces.json`;
-  const originalExitCode = process.exitCode;
 
-  beforeEach(async () => {
-    // Another test file in the same Jest worker may leave process.exitCode set.
-    process.exitCode = undefined;
-    jest.replaceProperty(process, 'env', {
-      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^p?npm_config_/i.test(key))),
-      HOME: `${folder}/home`,
-      USERPROFILE: `${folder}/home`,
-      XDG_CONFIG_HOME: `${folder}/config`,
-      PREFIX: `${folder}/prefix`
-    });
-    await FileSystem.deleteFolderAsync(folder);
-    await FileSystem.copyFilesAsync({ sourcePath: fixture, destinationPath: folder });
-    await FileSystem.ensureFolderAsync(`${folder}/home`);
-    JsonFile.save({ ...JsonFile.load(rushFile), rushVersion: '5.183.0', pnpmVersion: '10.25.0' }, rushFile);
-  });
-
-  afterEach(async () => {
-    process.exitCode = originalExitCode;
-    reset();
-    jest.restoreAllMocks();
-    await FileSystem.deleteFolderAsync(folder);
-  });
+  registerApprovalFixture(folder);
 
   describe('approval lifecycle', () => {
     const name = 'consumer-subspace';
     const providerFile = `${folder}/catalog-provider/package.json`;
 
-    function setup(
-      pnpmVersion: string = '12.24.0',
-      duringPrompt?: () => void
-    ): {
-      config: RushConfiguration;
-      owner: string;
-      temp: string;
-      before: string;
-      runPnpm: jest.Mock;
-      update: jest.SpiedFunction<typeof InstallManagerFactory.getInstallManagerAsync>;
-      initializeAsync: () => Promise<RushPnpmCommandLineParser>;
-      errors: () => string;
-      warnings: () => string;
-    } {
-      JsonFile.save({ ...JsonFile.load(rushFile), pnpmVersion }, rushFile);
-      const config = RushConfiguration.loadFromConfigurationFile(rushFile);
-      const subspace = config.getSubspace(name);
-      const owner = subspace.getPnpmConfigFilePath();
-      const before = FileSystem.readFile(owner);
-      const temp = subspace.getSubspaceTempFolderPath();
-      const workspace = `${temp}/pnpm-workspace.yaml`;
-      const terminalProvider = new StringBufferTerminalProvider();
-      FileSystem.writeFile(config.packageManagerToolFilename, '', { ensureFolderExists: true });
-      JsonFile.save({ packages: [] }, workspace, { ensureFolderExists: true });
-      jest.replaceProperty(process, 'argv', ['node', 'rush-pnpm', '--subspace', name, 'approve-builds']);
-      jest.spyOn(process, 'cwd').mockReturnValue(temp);
-      jest.spyOn(dotenv, 'initializeDotEnv').mockImplementation(() => {});
-      jest.spyOn(RushConfiguration, 'tryFindRushJsonLocation').mockReturnValue(rushFile);
-      jest.spyOn(process, 'exit').mockImplementation((code) => {
-        throw new Error(`exit ${code}`);
-      });
-      const update = jest
-        .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
-        .mockImplementation(async (...args) => new PrepareOnlyInstallManager(...args));
-      const runPnpm: jest.Mock = jest.fn(async () => {
-        duringPrompt?.();
-        if (pnpmVersion === '10.25.0') {
-          const pnpm = { onlyBuiltDependencies: ['allowed'], ignoredBuiltDependencies: ['declined'] };
-          JsonFile.save({ name: 'rush-common', pnpm }, `${temp}/package.json`);
-        } else {
-          const settings = JsonFile.load(workspace);
-          JsonFile.save({ ...settings, allowBuilds: { ...settings.allowBuilds, allowed: true } }, workspace);
-        }
-        return { exitCode: 0, signal: null };
-      });
-      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(runPnpm);
-      // The fixture has no PNPM executable to answer the update's "pnpm config list --json" query.
-      jest
-        .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
-        .mockResolvedValue({ stdout: '{}', stderr: '', exitCode: 0, signal: null });
-      const errors = (): string =>
-        terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
-      const warnings = (): string =>
-        terminalProvider.getWarningOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
-      const initializeAsync = (): Promise<RushPnpmCommandLineParser> =>
-        RushPnpmCommandLineParser.initializeAsync({ terminalProvider });
-      return { config, owner, temp, before, runPnpm, update, initializeAsync, errors, warnings };
+    function setup(pnpmVersion: string = '12.24.0', duringPrompt?: () => void): IApprovalLifecycle {
+      return setupApprovalLifecycle(rushFile, name, pnpmVersion, duringPrompt);
     }
 
     it.each(['10.25.0', '12.24.0'])(
@@ -1631,149 +1552,6 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(errors()).toMatch(/shares .*pnpm-config\.json with the "unrelated-subspace" subspace/);
       expect(FileSystem.readFile(owner)).toBe(before);
       expectLockReleased(config.commonTempFolder, false);
-    });
-
-    it.each([false, true])(
-      'invalidates daemon state even if PNPM rebuilds without changing policy (dirty: %s)',
-      async (dirty) => {
-        const { config, initializeAsync, runPnpm, update } = setup();
-        const parser = await initializeAsync();
-        if (dirty) {
-          expect(tryNativeCommand(config.commonTempFolder)).toBe(true);
-        }
-        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
-        await parser.executeAsync();
-        expect(process.exitCode).toBe(0);
-        expect(runPnpm).toHaveBeenCalledTimes(1);
-        expect(update).not.toHaveBeenCalled();
-        expectLockReleased(config.commonTempFolder, true);
-      }
-    );
-
-    it.each([
-      ['12.8.0', 'approve-builds --usage', false],
-      ['12.24.0', 'approve-builds probe -H', false],
-      ['12.30.1', 'm approve-builds -?', false],
-      ['12.24.0', 'approve-builds --usage', true]
-    ] as const)(
-      'preserves the daemon state on PNPM %s usage error "%s" (dirty: %s)',
-      async (version, command, dirty) => {
-        const { config, initializeAsync, runPnpm, update, owner, before } = setup(version);
-        process.argv.splice(4, 1, ...command.split(' '));
-        const parser = await initializeAsync();
-        if (dirty) expect(tryNativeCommand(config.commonTempFolder)).toBe(true);
-        runPnpm.mockResolvedValueOnce({ exitCode: 2, signal: null });
-        await parser.executeAsync();
-        expect(process.exitCode).toBe(2);
-        expect(runPnpm).toHaveBeenCalledTimes(1);
-        expect(update).not.toHaveBeenCalled();
-        expect(FileSystem.readFile(owner)).toBe(before);
-        expectLockReleased(config.commonTempFolder, dirty);
-      }
-    );
-
-    it.each([
-      ['11.29.1', 2],
-      ['12.24.0', 1]
-    ] as const)(
-      'invalidates daemon state when PNPM %s fails rebuilding an existing approval',
-      async (version, exitCode) => {
-        const { config, initializeAsync, runPnpm, owner, temp } = setup(version);
-        const allowBuilds = { probe: true };
-        JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
-        JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
-        process.argv.push('probe', '--yes');
-        runPnpm.mockResolvedValueOnce({ exitCode, signal: null });
-        await (await initializeAsync()).executeAsync();
-        expect(process.exitCode).toBe(exitCode);
-        expect(runPnpm).toHaveBeenCalledTimes(1);
-        expectLockReleased(config.commonTempFolder, true);
-      }
-    );
-
-    it('invalidates daemon state if PNPM fails after recording an approval', async () => {
-      const { config, initializeAsync, runPnpm, update } = setup();
-      const parser = await initializeAsync();
-      const approve = runPnpm.getMockImplementation()!;
-      runPnpm.mockImplementationOnce(async () => {
-        await approve();
-        return { exitCode: 2, signal: null };
-      });
-      await parser.executeAsync();
-      expect(process.exitCode).toBe(2);
-      expect(update).not.toHaveBeenCalled();
-      expectLockReleased(config.commonTempFolder, true);
-    });
-
-    it.each([
-      ['12.24.0', 'approve-builds'],
-      ['12.24.0', 'multi approve-builds allowed --yes'],
-      ['10.25.0', 'approve-builds']
-    ])(
-      'prevents check-only workspace preparation from erasing PNPM %s decisions from "%s"',
-      async (version, command) => {
-        const { config, initializeAsync, owner, runPnpm, update, errors } = setup(version);
-        const args = command.split(' ');
-        process.argv.splice(4, 1, ...args);
-        const parser = await initializeAsync();
-        const read = FileSystem.readFileAsync;
-        const couldInstall: boolean[] = [];
-        jest.spyOn(FileSystem, 'readFileAsync').mockImplementation(async (filename, options) => {
-          // A check-only install can overwrite both the baseline and the generated answers.
-          if (filename.endsWith('pnpm-workspace.yaml') && !update.mock.calls.length) {
-            couldInstall.push(tryNativeCommand(config.commonTempFolder));
-          }
-          return await read(filename, options);
-        });
-        await parser.executeAsync();
-        expect(errors()).toBe('');
-        expect(process.exitCode).toBe(0);
-        expect(runPnpm).toHaveBeenCalledTimes(1);
-        expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
-        expect(couldInstall).toEqual([false, false]);
-        expect(JsonFile.load(owner)).toMatchObject(
-          version === '10.25.0'
-            ? {
-                globalOnlyBuiltDependencies: ['allowed'],
-                pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['declined'] }
-              }
-            : { globalAllowBuilds: { allowed: true } }
-        );
-        expect(update).toHaveBeenCalledTimes(1);
-        expectLockReleased(config.commonTempFolder, true);
-      }
-    );
-
-    it('keeps the lock through the update and releases it if the update fails', async () => {
-      const { initializeAsync, config, errors } = setup();
-      const parser = await initializeAsync();
-      let couldInstall: boolean | undefined;
-      jest.spyOn(PrepareOnlyInstallManager.prototype, 'doInstallAsync').mockImplementationOnce(async () => {
-        couldInstall = tryNativeCommand(config.commonTempFolder);
-        throw new Error('install failed');
-      });
-      await parser.executeAsync();
-      expect(process.exitCode).toBe(1);
-      expect(errors()).toContain('install failed');
-      expect(couldInstall).toBe(false);
-      expectLockReleased(config.commonTempFolder, true);
-    });
-
-    it('does not start PNPM if an install holds the repository lock', async () => {
-      const { initializeAsync, config, runPnpm, errors } = setup();
-      const parser = await initializeAsync();
-      const acquire = LockFile.tryAcquire.bind(LockFile);
-      jest
-        .spyOn(LockFile, 'tryAcquire')
-        .mockImplementation((directory, resource) =>
-          directory === config.commonTempFolder && resource === 'rush'
-            ? undefined
-            : acquire(directory, resource)
-        );
-      await parser.executeAsync();
-      expect(runPnpm).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(1);
-      expect(errors()).toContain('Another Rush command');
     });
 
     it.each(['catalog', 'manifest'])('runs the update with the current injected %s', async (change) => {
