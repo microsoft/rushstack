@@ -332,7 +332,8 @@ export class InstallHelpers {
         throw new Error(
           `The "globalAllowBuilds" field in ${pnpmConfigLocation} requires "useWorkspaces": true, ` +
             `because PNPM reads it from pnpm-workspace.yaml and Rush would otherwise not pass it to PNPM. ` +
-            `Enable "useWorkspaces", or use "globalOnlyBuiltDependencies" and "globalNeverBuiltDependencies" instead.`
+            `Enable "useWorkspaces", or instead use "globalOnlyBuiltDependencies" to allow builds or ` +
+            `"globalNeverBuiltDependencies" to deny them, but not both.`
         );
       } else {
         allowBuilds = globalAllowBuilds;

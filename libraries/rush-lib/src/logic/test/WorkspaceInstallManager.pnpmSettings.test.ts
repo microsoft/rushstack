@@ -947,6 +947,32 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
+    // PNPM 11 and newer let an inherited environment variable override the workspace file, which a
+    // "beforeInstall" hook can change after Rush loaded the settings.
+    it.each([
+      ['12.24.0', {}, 'ignoreScripts: true', 'false', 'true'],
+      ['11.29.0', { ignoreScripts: true }, 'ignoreScripts: false', undefined, undefined]
+    ] as const)(
+      'applies the PNPM %s script suppression of the workspace after a beforeInstall hook (configured %j, hook %s)',
+      async (pnpmVersion, workspaceSettings, setting, override, expected) => {
+        if (override !== undefined) process.env.PNPM_CONFIG_IGNORE_SCRIPTS = override;
+        const config = await prepareFixtureRepoAsync({ pnpmVersion, workspaceSettings });
+        const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        await expectBeforeInstallChangeAsync(
+          config,
+          async () => {
+            const lines: string[] = (await FileSystem.readFileAsync(file))
+              .split('\n')
+              .filter((line) => !line.startsWith('ignoreScripts:'));
+            await FileSystem.writeFileAsync(file, [...lines, setting, ''].join('\n'));
+          },
+          false
+        );
+        const [[{ environment }]] = jest.mocked(Utilities.executeCommandWithRetryAsync).mock.calls;
+        expect(environment?.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
     it.each([
       ['9.15.9', '.npmrc', 'global-pnpmfile=HOOK', true],
       ['10.27.0', '.npmrc', 'global-pnpmfile=HOOK', true],
