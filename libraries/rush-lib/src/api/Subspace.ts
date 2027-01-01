@@ -543,6 +543,11 @@ export class Subspace {
     const collator: Intl.Collator = new Intl.Collator('en');
     allPackageJson.sort((pa, pb) => collator.compare(pa.name, pb.name));
     const hash: crypto.Hash = crypto.createHash('sha1');
+    if (!variant && this.#rushConfiguration.variants.size > 0) {
+      // Older Rush versions wrote the last updated variant's hash into the default field.
+      // Distinguish a verified default update without invalidating repos that don't use variants.
+      hash.update('default-variant:');
+    }
     for (const packageFile of allPackageJson) {
       hash.update(JSON.stringify(packageFile));
     }

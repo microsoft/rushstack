@@ -22,6 +22,7 @@ import type { RushConfigurationProject } from '../../api/RushConfigurationProjec
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
+import type { PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 import * as npmrcUtilities from '../../utilities/npmrcUtilities';
 import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
@@ -555,9 +556,11 @@ snapshots:
     allowShrinkwrapUpdates: boolean;
     tempShrinkwrap: string | undefined;
     committedShrinkwrap?: string;
+    globalCatalogs?: PnpmCatalogs;
     enforcePolicy?: boolean;
     shrinkwrapIsUpToDate?: boolean;
     pnpmFilterArgumentValues?: string[];
+    variant?: string;
   }
 
   beforeEach(async () => {
@@ -575,9 +578,11 @@ snapshots:
     allowShrinkwrapUpdates,
     tempShrinkwrap,
     committedShrinkwrap = COMMITTED_SHRINKWRAP,
+    globalCatalogs,
     enforcePolicy = false,
     shrinkwrapIsUpToDate = true,
-    pnpmFilterArgumentValues = []
+    pnpmFilterArgumentValues = [],
+    variant
   }: IShrinkwrapScenario): Promise<{ committedShrinkwrap: string; output: string; warnings: string }> {
     if (tempShrinkwrap !== undefined) {
       await FileSystem.writeFileAsync(TEMP_SHRINKWRAP_PATH, tempShrinkwrap, { ensureFolderExists: true });
@@ -608,7 +613,7 @@ snapshots:
       packageManager: 'pnpm',
       isPnpm: true,
       packageManagerToolVersion: pnpmVersion,
-      pnpmOptions: { useWorkspaces: true },
+      pnpmOptions: { useWorkspaces: true, globalCatalogs },
       shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)',
       customTipsConfiguration: { _showErrorTip: () => undefined },
       subspacesFeatureEnabled: false
@@ -626,7 +631,7 @@ snapshots:
       } as unknown as IInstallManagerOptions
     );
 
-    await manager.saveShrinkwrapAfterInstallAsync(subspace, undefined, shrinkwrapIsUpToDate);
+    await manager.saveShrinkwrapAfterInstallAsync(subspace, variant, shrinkwrapIsUpToDate);
 
     return {
       committedShrinkwrap: await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH),
@@ -693,16 +698,50 @@ snapshots:
     expect(warnings).toContain('Run "rush update"');
   });
 
-  it('preserves the committed lockfile when PNPM 12 generates no shared lockfile', async () => {
-    await expect(
-      saveShrinkwrapAsync({
-        pnpmVersion: '12.15.0',
-        allowShrinkwrapUpdates: true,
-        shrinkwrapIsUpToDate: false,
-        tempShrinkwrap: undefined
-      })
-    ).rejects.toThrow('PNPM did not generate the shared workspace lockfile');
+  it.each(['9.15.9', '10.27.0', '11.29.0', '12.15.0'])(
+    'preserves the committed lockfile when PNPM %s generates no shared lockfile',
+    async (pnpmVersion) => {
+      await expect(
+        saveShrinkwrapAsync({
+          pnpmVersion,
+          allowShrinkwrapUpdates: true,
+          shrinkwrapIsUpToDate: false,
+          tempShrinkwrap: undefined
+        })
+      ).rejects.toThrow('PNPM did not generate the shared workspace lockfile');
+      expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
+    }
+  );
+
+  it('rejects stale catalog specifiers before saving the lockfile on update', async () => {
+    const tempShrinkwrap: string = `lockfileVersion: '9.0'
+catalogs:
+  tools:
+    typescript: {specifier: ~5.8.2, version: 5.8.3}
+importers:
+  .: {}
+  ../../project:
+    devDependencies:
+      typescript: {specifier: 'catalog:tools', version: 5.8.3}
+`;
+    const scenario: IShrinkwrapScenario = {
+      pnpmVersion: '12.24.0',
+      allowShrinkwrapUpdates: true,
+      shrinkwrapIsUpToDate: false,
+      tempShrinkwrap,
+      globalCatalogs: { tools: { typescript: '~5.9.0', unused: '1.0.0' } },
+      variant: 'canary'
+    };
+    await expect(saveShrinkwrapAsync(scenario)).rejects.toThrow(
+      /^PNPM left outdated catalog specifiers in ".+", so Rush did not save it\. Update every project that uses the catalogs by running "rush update --variant canary"\.$/
+    );
     expect(await FileSystem.readFileAsync(COMMITTED_SHRINKWRAP_PATH)).toEqual(COMMITTED_SHRINKWRAP);
+
+    const { committedShrinkwrap } = await saveShrinkwrapAsync({
+      ...scenario,
+      globalCatalogs: { tools: { typescript: '~5.8.2', unused: '1.0.0' } }
+    });
+    expect(committedShrinkwrap).toEqual(tempShrinkwrap);
   });
 
   it('does not warn about unselected changes during a filtered "rush install"', async () => {
@@ -730,6 +769,64 @@ snapshots:
     expect(committedShrinkwrap).toEqual(LINKED_SHRINKWRAP);
     expect(warnings).toContain('Run "rush update"');
   });
+
+  it.each([
+    {
+      pnpmVersion: '12.30.1',
+      pnpmFilterArgumentValues: ['project'],
+      shrinkwrapIsUpToDate: true,
+      keepsField: true
+    },
+    {
+      pnpmVersion: '12.30.1',
+      pnpmFilterArgumentValues: ['project'],
+      shrinkwrapIsUpToDate: false,
+      keepsField: true
+    },
+    // Only filtered installations omit the field, so a full installation that omits it is authoritative.
+    { pnpmVersion: '12.30.1', pnpmFilterArgumentValues: [], shrinkwrapIsUpToDate: false, keepsField: false },
+    // PNPM 10 doesn't write the field, even if a newer PNPM version wrote the committed lockfile.
+    {
+      pnpmVersion: '10.34.10',
+      pnpmFilterArgumentValues: ['project'],
+      shrinkwrapIsUpToDate: false,
+      keepsField: false
+    }
+  ])(
+    'keeps untrackedPnpmfileReadPackageHook=$keepsField after "rush update" with PNPM $pnpmVersion, filters $pnpmFilterArgumentValues and shrinkwrapIsUpToDate=$shrinkwrapIsUpToDate',
+    async ({ pnpmVersion, pnpmFilterArgumentValues, shrinkwrapIsUpToDate, keepsField }) => {
+      const hookField: string = 'untrackedPnpmfileReadPackageHook: true\n\n';
+      const committed: string = `lockfileVersion: '9.0'
+
+pnpmfileChecksum: sha256-o9NWnyJr1q7uvZDA/GBXqzQXKe/uhkwf3RRQVbdXP+4=
+
+${hookField}importers:
+
+  .: {}
+
+  ../../project:
+    dependencies:
+      ms:
+        specifier: 2.1.3
+        version: 2.1.3
+`;
+      const resolved: string = shrinkwrapIsUpToDate ? committed : committed.replace(/2\.1\.3/g, '2.1.2');
+      const { committedShrinkwrap, output } = await saveShrinkwrapAsync({
+        pnpmVersion,
+        allowShrinkwrapUpdates: true,
+        shrinkwrapIsUpToDate,
+        pnpmFilterArgumentValues,
+        // Git can check out the committed lockfile with CRLF line endings.
+        committedShrinkwrap: committed.replace(/\n/g, '\r\n'),
+        tempShrinkwrap: resolved.replace(hookField, '')
+      });
+
+      expect(committedShrinkwrap.replace(/\r\n/g, '\n')).toEqual(
+        keepsField ? resolved : resolved.replace(hookField, '')
+      );
+      expect(output).toEqual('');
+    }
+  );
 
   it.each([true, false])(
     'validates the new lockfile rather than the old lockfile when the new lockfile is insecure=%s',
@@ -943,6 +1040,22 @@ importers:
       reruns: false
     },
     {
+      description: 'default install when only another subspace switched to canary',
+      installLockfile: COMMITTED_SHRINKWRAP,
+      filtered: false,
+      nextVariant: 'canary',
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'canary install when only another subspace switched to default',
+      installLockfile: COMMITTED_SHRINKWRAP,
+      filtered: false,
+      installedVariant: 'canary',
+      markerExists: true,
+      reruns: true
+    },
+    {
       description: 'filtered install that pruned an unrelated importer',
       committedLockfile: LINKED_SHRINKWRAP,
       installLockfile: LINKED_SHRINKWRAP.replace('  ../../other: {}\n', ''),
@@ -960,7 +1073,16 @@ importers:
     }
   ])(
     'handles the next update after a $description',
-    async ({ committedLockfile, installLockfile, filtered, legacyMarker, markerExists, reruns }) => {
+    async ({
+      committedLockfile,
+      installLockfile,
+      filtered,
+      legacyMarker,
+      markerExists,
+      reruns,
+      installedVariant,
+      nextVariant
+    }) => {
       await FileSystem.writeFileAsync(COMMITTED_SHRINKWRAP_PATH, committedLockfile ?? COMMITTED_SHRINKWRAP, {
         ensureFolderExists: true
       });
@@ -995,7 +1117,9 @@ importers:
         commonRushConfigFolder: `${TEST_FOLDER}/common/config/rush`,
         rushConfigurationJson: { suppressRushIsPublicVersionCheck: true },
         experimentsConfiguration: { configuration: {} },
-        subspacesFeatureEnabled: false,
+        subspacesFeatureEnabled: !!(installedVariant || nextVariant),
+        subspaces: [subspace],
+        variants: new Set(['canary']),
         shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)'
       } as unknown as RushConfiguration;
       const commonOptions = {
@@ -1010,7 +1134,6 @@ importers:
         offline: false,
         networkConcurrency: undefined,
         collectLogFile: false,
-        variant: undefined,
         maxInstallAttempts: 1,
         selectedProjects: new Set([
           { packageName: 'project', projectFolder, subspace } as RushConfigurationProject
@@ -1024,6 +1147,7 @@ importers:
           {
             ...commonOptions,
             allowShrinkwrapUpdates,
+            variant: allowShrinkwrapUpdates ? nextVariant : installedVariant,
             pnpmFilterArgumentValues: isFiltered ? ['project'] : []
           }
         );

@@ -3,7 +3,12 @@
 
 import * as path from 'node:path';
 import { type DependencySpecifier, DependencySpecifierType } from '../../DependencySpecifier';
-import { PnpmShrinkwrapFile, parsePnpm9DependencyKey, parsePnpmDependencyKey } from '../PnpmShrinkwrapFile';
+import {
+  PnpmShrinkwrapFile,
+  parsePnpm9DependencyKey,
+  parsePnpmDependencyKey,
+  restoreUntrackedPnpmfileReadPackageHook
+} from '../PnpmShrinkwrapFile';
 import { RushConfiguration } from '../../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../../api/RushConfigurationProject';
 import type { Subspace } from '../../../api/Subspace';
@@ -322,6 +327,56 @@ importers:
         expect(parsedSpecifier!.packageName).toBe(SCOPED_DEPENDENCY_NAME);
         expect(parsedSpecifier!.versionSpecifier).toBe(specifier.replace(`${SCOPED_DEPENDENCY_NAME}@`, ''));
       }
+    });
+  });
+
+  describe(restoreUntrackedPnpmfileReadPackageHook.name, () => {
+    it('restores the field in the workspace lockfile that follows the lockfile of config dependencies', () => {
+      // The layout that PNPM 12.30.1 writes for a workspace with a config dependency.
+      const lockfile: string = `---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies:
+      config-package:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  config-package@1.0.0:
+    resolution: {integrity: sha512-AAAA}
+
+snapshots:
+
+  config-package@1.0.0: {}
+
+---
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+pnpmfileChecksum: sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+
+untrackedPnpmfileReadPackageHook: true
+
+importers:
+
+  .: {}
+
+  ../a:
+    dependencies:
+      ms:
+        specifier: 2.1.3
+        version: 2.1.3
+`;
+      const withoutField: string = lockfile.replace('untrackedPnpmfileReadPackageHook: true\n\n', '');
+
+      expect(restoreUntrackedPnpmfileReadPackageHook(withoutField, lockfile)).toEqual(lockfile);
     });
   });
 
