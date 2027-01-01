@@ -36,6 +36,7 @@ import { Git } from '../Git';
 import {
   type LastInstallFlag,
   getCommonTempFlag,
+  clearSubspaceInstallFlagsAfterVariantRemovalAsync,
   type ILastInstallFlagJson
 } from '../../api/LastInstallFlag';
 import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
@@ -799,13 +800,16 @@ export abstract class BaseInstallManager {
       // An early exit or rollback must not leave the requested variant's preferred versions and
       // pnpmfile for rush-pnpm.
       this.#previousPnpmfileSettings = undefined;
+      const pnpmfileSettingsPath: string = this.#getPnpmfileSettingsPath(subspace);
       try {
-        this.#previousPnpmfileSettings = await readFile(this.#getPnpmfileSettingsPath(subspace));
+        this.#previousPnpmfileSettings = await readFile(pnpmfileSettingsPath);
       } catch (error) {
         if (!FileSystem.isNotExistError(error)) {
           throw error;
         }
       }
+      // A previous cache restore may have linked the settings to its cache. Detach before either shim writes.
+      await FileSystem.deleteFileAsync(pnpmfileSettingsPath);
 
       await PnpmfileConfiguration.writeCommonTempPnpmfileShimAsync(
         this.rushConfiguration,
@@ -880,6 +884,8 @@ export abstract class BaseInstallManager {
   }
 
   async #publishInstallStateAsync(subspace: Subspace, hasShrinkwrap: boolean): Promise<void> {
+    // Only a validated installation may invalidate the other subspaces before resetting the variant.
+    await clearSubspaceInstallFlagsAfterVariantRemovalAsync(this.rushConfiguration);
     if (!hasShrinkwrap && this.rushConfiguration.isPnpm) {
       // Only remove it once validation has passed.
       this.#deleteInstalledPnpmLockfile(subspace);

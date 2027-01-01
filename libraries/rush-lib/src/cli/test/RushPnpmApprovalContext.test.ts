@@ -201,6 +201,25 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       }
     );
 
+    it.each([
+      ['package.json', ['old-denial']],
+      ['pnpm-workspace.yaml', []]
+    ] as const)(
+      'rejects a stale PNPM 10 denylist in %s after switching to an allowlist',
+      async (file, list) => {
+        const { config, initializeAsync, owner, temp, runPnpm, errors } = setup('10.27.0');
+        JsonFile.save({ ...JsonFile.load(owner), globalOnlyBuiltDependencies: ['allowed'] }, owner);
+        const policy = { neverBuiltDependencies: list };
+        JsonFile.save(file === 'package.json' ? { pnpm: policy } : policy, `${temp}/${file}`);
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(errors()).toMatch(/neverBuiltDependencies.*rush update/);
+        expect(process.exitCode).toBe(1);
+        expect(runPnpm).not.toHaveBeenCalled();
+        expectLockReleased(config.commonTempFolder, false);
+      }
+    );
+
     it.each([true, false])(
       'checks whether a local PNPM 12 wildcard include supplies build policy (delegated: %s)',
       async (delegated) => {
@@ -388,7 +407,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
 
     it('passes denials, option values and disjoint named versions through unchanged', async () => {
       const { config, initializeAsync, owner, runPnpm, errors } = setup();
-      const allowBuilds = { 'probe@1.0.0': false, silent: false };
+      const allowBuilds = { 'probe@1.0.0': false, 'probe@file:../../pkg(test).tgz': false, silent: false };
       JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
       const workspace = `${config.getSubspace(name).getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
       JsonFile.save({ packages: [], allowBuilds }, workspace);
@@ -397,7 +416,14 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         `${path.dirname(workspace)}/node_modules/.modules.yaml`,
         { ensureFolderExists: true }
       );
-      const args = ['--reporter', 'silent', '!probe', 'probe@2.0.0', '--yes'];
+      const args = [
+        '--reporter',
+        'silent',
+        '!probe',
+        'probe@2.0.0',
+        'probe@file:../../pkg(other).tgz',
+        '--yes'
+      ];
       process.argv.push(...args);
       runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
       const parser = await initializeAsync();
@@ -1006,6 +1032,44 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
       }
     );
+
+    it.each([
+      ['12.8.0', 'rebuild', '--config.allow-builds={"probe":true}'],
+      ['12.8.0', 'rebuild', '--config.allow-builds', '{"probe":true}'],
+      ['12.24.0', 'update', '--config.allowBuilds={}'],
+      ['12.24.0', 'update', '--config.allowBuilds', '{}'],
+      ['12.31.0', 'm rb', '--config.ALLOW_BUILDS={"probe":true}'],
+      ['12.31.0', 'run', '--config.allow.builds={"probe":true}', 'task'],
+      ['12.31.0', 'exec', '--config.allow:builds={"probe":true}', 'task'],
+      ['12.31.0', 'exec', '--config.allow-builds', '{"probe":true}', 'task']
+    ])('blocks PNPM %s map replacements before %s (%s)', async (version, command, ...args) => {
+      const { initializeAsync, owner, temp, runPnpm, errors } = setup(version);
+      const allowBuilds = { probe: false };
+      JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
+      JsonFile.save({ allowBuilds }, `${temp}/pnpm-workspace.yaml`);
+      process.argv.splice(4, 1, ...command.split(' '), ...args);
+      await (await initializeAsync()).executeAsync();
+      expect(errors()).toContain('--config.allow-builds');
+      expect(process.exitCode).toBe(1);
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['10.27.0', 'rebuild'],
+      ['11.29.1', 'update'],
+      ['12.31.0', 'run task'],
+      ['12.31.0', 'exec node'],
+      ['12.31.0', 'rebuild --'],
+      ['12.31.0', 'list']
+    ])('passes through an inactive PNPM %s map argument after %s', async (version, command) => {
+      const { initializeAsync, runPnpm, errors } = setup(version);
+      const args = [...command.split(' '), '--config.allow-builds={"probe":true}'];
+      process.argv.splice(4, 1, ...args);
+      runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+      await (await initializeAsync()).executeAsync();
+      expect(errors()).toBe('');
+      expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
+    });
 
     it('checks a generated versioned denial against a PNPM 12.17 global grant before recursive rebuild', async () => {
       const { initializeAsync, temp, runPnpm, errors } = setup('12.17.0');

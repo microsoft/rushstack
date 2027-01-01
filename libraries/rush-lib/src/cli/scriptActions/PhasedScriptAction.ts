@@ -87,6 +87,7 @@ import { LegacySkipInvalidationPlugin, LegacySkipPlugin } from '../../logic/oper
 import { ValidateOperationsPlugin } from '../../logic/operations/ValidateOperationsPlugin';
 import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhaseOperationPlugin';
 import { FlagFile } from '../../api/FlagFile';
+import { LastInstallFlag } from '../../api/LastInstallFlag';
 import { getVariantAsync, VARIANT_PARAMETER } from '../../api/Variants';
 import { Selection } from '../../logic/Selection';
 import { NodeDiagnosticDirPlugin } from '../../logic/operations/NodeDiagnosticDirPlugin';
@@ -1442,34 +1443,43 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
   async #validateInstallStateAsync(subspaces: Iterable<Subspace>): Promise<void> {
     if (!this._runsBeforeInstall) {
       await measureAsyncFn(`${PERF_PREFIX}:checkInstallFlag`, async () => {
+        const { subspacesFeatureEnabled } = this.rushConfiguration;
+        let variant: string | undefined;
+        if (subspacesFeatureEnabled) {
+          // Another command may have switched variants between requests to the same engine.
+          this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
+          variant = await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
+        }
         for (const subspace of subspaces) {
           // TODO: Replace with last-install.flag when "rush link" and "rush unlink" are removed
-          const lastLinkFlag: FlagFile = new FlagFile(
-            subspace.getSubspaceTempFolderPath(),
+          const folder: string = subspace.getSubspaceTempFolderPath();
+          const linked: boolean = await new FlagFile(
+            folder,
             RushConstants.lastLinkFlagFilename,
             {}
-          );
+          ).isValidAsync();
           // A terminated command may have modified node_modules without reaching its flag cleanup.
-          if (
-            await FileSystem.existsAsync(
-              `${subspace.getSubspaceTempFolderPath()}/${RUSH_PNPM_ROLLBACK_FILENAME}`
-            )
-          ) {
-            const selection: string = this.rushConfiguration.subspacesFeatureEnabled
-              ? ` --subspace ${subspace.subspaceName}`
-              : '';
+          if (await FileSystem.existsAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`)) {
+            const selection: string = subspacesFeatureEnabled ? ` --subspace ${subspace.subspaceName}` : '';
             throw new Error(
               `A "rush-pnpm" command is in progress or was interrupted. ` +
                 `Wait for it to finish and run "rush install${selection}" before building.`
             );
           }
-          if (!(await lastLinkFlag.isValidAsync())) {
-            if (this.rushConfiguration.subspacesFeatureEnabled) {
+          if (subspacesFeatureEnabled) {
+            // A partial switch can leave a linked subspace on the previous variant. Only an explicit
+            // null identifies a default install, not a missing or legacy flag.
+            if (
+              !linked ||
+              (await new LastInstallFlag(folder).tryLoadStateAsync())?.variant !== (variant ?? null)
+            ) {
+              const variantArgument: string = variant ? ` --variant ${variant}` : '';
               throw new Error(
-                `Link flag invalid for subspace "${subspace.subspaceName}".\n` +
-                  `Run "rush install --subspace ${subspace.subspaceName}" before building.`
+                `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".\n` +
+                  `Run "rush install --subspace ${subspace.subspaceName}${variantArgument}" before building.`
               );
             }
+          } else if (!linked) {
             if (this.rushConfiguration.pnpmOptions.useWorkspaces) {
               throw new Error('Link flag invalid.\nDid you run "rush install" or "rush update"?');
             }

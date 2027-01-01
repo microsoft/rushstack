@@ -11,6 +11,8 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
 import { InstallHelpers } from '../installManager/InstallHelpers';
+import { captureLinkIdentitiesAsync } from '../pnpm/PnpmDirectLinks';
+import { PnpmPendingLinkCheck } from '../pnpm/PnpmPendingLinkCheck';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -84,6 +86,17 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
         configDependencyFolder: folder,
         installConfigDependencyAsync: () => writeConfigDependencyAsync('1.0.0')
       };
+    }
+
+    async function recordFailedInstallAsync(subspace: Subspace, interrupted: boolean = false): Promise<void> {
+      const added = await captureLinkIdentitiesAsync(
+        subspace.getProjects().map(({ projectFolder }) => projectFolder)
+      );
+      await JsonFile.saveAsync(
+        { added: [...added], interrupted, retry: false },
+        `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`,
+        { ensureFolderExists: true }
+      );
     }
 
     it.each([
@@ -253,18 +266,27 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       }
     );
 
-    it('removes a project link that a hook added before PNPM failed, after the hook is removed', async () => {
+    it('removes only the links added by a failed install, even after the hook is removed', async () => {
       const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
       const a: string = config.getProjectByName('a')!.projectFolder;
       const link: string = `${a}/node_modules/b`;
+      const addLink = async (name: string): Promise<void> => {
+        await FileSystem.writeFileAsync(
+          `${a}/node_modules/.bin/${name}.cmd`,
+          `@SETLOCAL\r\n"%~dp0\\..\\${name}\\bin\\cli.js" %*\r\n`,
+          { ensureFolderExists: true }
+        );
+        FileSystem.createSymbolicLinkJunction({
+          linkTargetPath: config.getProjectByName('b')!.projectFolder,
+          newLinkPath: `${a}/node_modules/${name}`
+        });
+      };
+      await addLink('before');
       process.env.CONFIG_HOOK = 'link';
       const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
         await installConfigDependencyAsync();
-        await FileSystem.ensureFolderAsync(`${a}/node_modules`);
-        FileSystem.createSymbolicLinkJunction({
-          linkTargetPath: config.getProjectByName('b')!.projectFolder,
-          newLinkPath: link
-        });
+        await addLink('replaced');
+        await addLink('b');
         // For example, a lifecycle script fails after PNPM creates the links.
         throw new Error('postinstall failed');
       });
@@ -274,13 +296,102 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       await expect(runInstallAsync()).rejects.toThrow('postinstall failed');
       expect(await FileSystem.existsAsync(link)).toBe(true);
 
+      await FileSystem.moveAsync({
+        sourcePath: `${a}/node_modules/replaced`,
+        destinationPath: `${a}/node_modules/renamed`
+      });
+      await addLink('after');
+      await addLink('replaced');
       delete process.env.CONFIG_HOOK;
       install.mockImplementation(installConfigDependencyAsync);
       await runInstallAsync();
       expect(install).toHaveBeenCalledTimes(2);
       expect(await FileSystem.existsAsync(link)).toBe(false);
+      expect(await FileSystem.existsAsync(`${a}/node_modules/.bin/b.cmd`)).toBe(false);
+      expect(await FileSystem.existsAsync(`${a}/node_modules/renamed`)).toBe(true);
+      for (const name of ['before', 'after', 'replaced']) {
+        expect(await FileSystem.existsAsync(`${a}/node_modules/${name}`)).toBe(true);
+        expect(await FileSystem.existsAsync(`${a}/node_modules/.bin/${name}.cmd`)).toBe(true);
+      }
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
     });
+
+    it.each([
+      ['interrupted', 'failed'],
+      ['interrupted', 'filtered'],
+      ['interrupted', 'none'],
+      ['legacy errors', 'none'],
+      ['truncated', 'none'],
+      ['invalid', 'none']
+    ])(
+      'reports unverified links when the marker is %s and the intervening retry is %s',
+      async (kind, retry) => {
+        const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
+        const a: string = config.getProjectByName('a')!.projectFolder;
+        const link: string = path.join(a, 'node_modules', 'manual');
+        const marker: string = path.join(
+          subspace.getSubspaceTempFolderPath(),
+          'rush-pnpm-link-check.pending'
+        );
+        await FileSystem.ensureFolderAsync(subspace.getSubspaceTempFolderPath());
+        const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+        const terminal = new Terminal(terminalProvider);
+        if (kind === 'interrupted') {
+          // Only the marker written before PNPM ran survives an abrupt exit.
+          const check = await PnpmPendingLinkCheck.loadAsync(subspace, terminal);
+          await check.runAsync(
+            async () => {
+              await FileSystem.copyFileAsync({
+                sourcePath: marker,
+                destinationPath: `${marker}.in-progress`
+              });
+            },
+            [a],
+            terminal
+          );
+          await FileSystem.copyFileAsync({ sourcePath: `${marker}.in-progress`, destinationPath: marker });
+        } else if (kind === 'legacy errors') {
+          await FileSystem.writeFileAsync(marker, `${link} (EPERM)\n`);
+        } else {
+          await FileSystem.writeFileAsync(marker, kind === 'truncated' ? '{' : '{"added":true}');
+        }
+        await FileSystem.ensureFolderAsync(path.dirname(link));
+        FileSystem.createSymbolicLinkJunction({
+          linkTargetPath: config.getProjectByName('b')!.projectFolder,
+          newLinkPath: link
+        });
+        const install = jest
+          .spyOn(Utilities, 'executeCommandWithRetryAsync')
+          .mockImplementation(installConfigDependencyAsync);
+        const options = { allowShrinkwrapUpdates: false, terminal };
+        if (retry === 'failed') {
+          install.mockRejectedValueOnce(new Error('retry failed'));
+          await expect(
+            createInstallManager(config, subspace, undefined, options).doInstallAsync()
+          ).rejects.toThrow('retry failed');
+        } else if (retry === 'filtered') {
+          await createInstallManager(config, subspace, undefined, {
+            ...options,
+            pnpmFilterArgumentValues: ['c'],
+            selectedProjects: new Set([config.getProjectByName('c')!])
+          }).doInstallAsync();
+        }
+        if (retry !== 'none') {
+          expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: true, added: [] });
+          expect(terminalProvider.getWarningOutput()).not.toContain(link);
+        }
+        await createInstallManager(config, subspace, undefined, options).doInstallAsync();
+        expect(await FileSystem.existsAsync(link)).toBe(true);
+        const warnings = terminalProvider.getWarningOutput();
+        expect(warnings).toContain(link);
+        if (kind === 'truncated' || kind === 'invalid') {
+          expect(warnings).toContain(marker);
+        } else {
+          expect(warnings).not.toContain('could not parse');
+        }
+        expect(await FileSystem.existsAsync(marker)).toBe(false);
+      }
+    );
 
     it('checks the projects again after PNPM runs when beforeInstall changes a module that a pnpmfile loads', async () => {
       const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
@@ -424,7 +535,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
       'a redirected node_modules folder',
       'a redirected @scope folder'
     ])(
-      'removes a project link left by an interrupted install that recorded no receipt, opened through %s',
+      'checks a project link left by a failed install that recorded no receipt, opened through %s',
       async (layout) => {
         const prepared = await prepareConfigHookAsync('12.24.0');
         const { installConfigDependencyAsync } = prepared;
@@ -470,8 +581,6 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
           await installConfigDependencyAsync();
         });
         jest.spyOn(console, 'log').mockImplementation(() => undefined);
-        // For example, Rush was killed after PNPM created a link that a hook added.
-        await FileSystem.writeFileAsync(marker, '', { ensureFolderExists: true });
         const redirect: string | undefined = {
           'a redirected node_modules folder': `${ownerFolder}/node_modules`,
           'a redirected @scope folder': `${ownerFolder}/node_modules/@scope`
@@ -490,6 +599,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
           linkTargetPath: config.getProjectByName(target)!.projectFolder,
           newLinkPath: link
         });
+        await recordFailedInstallAsync(subspace, !!redirect);
         const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
         await createInstallManager(config, subspace, undefined, {
           allowShrinkwrapUpdates: false,
@@ -501,6 +611,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         expect(await FileSystem.existsAsync(`${ownerFolder}/node_modules`)).toBe(true);
         expect(await FileSystem.existsAsync(marker)).toBe(!!redirect);
         if (redirect) {
+          expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: false });
           expect(terminalProvider.getWarningOutput()).toContain(path.join('node_modules', name));
         } else {
           expect(terminalProvider.getWarningOutput()).toBe('');
@@ -544,13 +655,12 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
           .spyOn(Utilities, 'executeCommandWithRetryAsync')
           .mockImplementation(installConfigDependencyAsync);
         jest.spyOn(console, 'log').mockImplementation(() => undefined);
-        // For example, Rush was killed after PNPM created a link to a Rush project that a hook added.
-        await FileSystem.writeFileAsync(marker, '', { ensureFolderExists: true });
         await FileSystem.ensureFolderAsync(path.dirname(link));
         FileSystem.createSymbolicLinkJunction({
           linkTargetPath: config.getProjectByName('b')!.projectFolder,
           newLinkPath: link
         });
+        await recordFailedInstallAsync(subspace);
         await createInstallManager(config, subspace, undefined, {
           allowShrinkwrapUpdates: false
         }).doInstallAsync();
@@ -559,6 +669,129 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         expect(await FileSystem.existsAsync(marker)).toBe(false);
       }
     );
+
+    it.each(['missing', 'linked to an older version'] as const)(
+      'checks a global pnpmfile inside a configuration dependency after PNPM installs the dependency (%s)',
+      async (installed) => {
+        const { config, subspace, configDependencyFolder, installConfigDependencyAsync } =
+          await prepareConfigHookAsync('12.24.0');
+        // A clean checkout has neither the configuration package nor the global pnpmfile inside it.
+        await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
+        if (installed !== 'missing') {
+          // PNPM 12 links the package to its global virtual store. An older version may lack the pnpmfile.
+          const storeFolder: string = `${tempFolderPath}/global-store/hook-config`;
+          await JsonFile.saveAsync({ name: 'hook-config', version: '0.9.0' }, `${storeFolder}/package.json`, {
+            ensureFolderExists: true
+          });
+          await FileSystem.ensureFolderAsync(path.dirname(configDependencyFolder));
+          await FileSystem.createSymbolicLinkJunctionAsync({
+            linkTargetPath: storeFolder,
+            newLinkPath: configDependencyFolder
+          });
+        }
+        const globalPnpmfile: string = `${configDependencyFolder}/pnpmfile.cjs`;
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = globalPnpmfile;
+        process.env.CONFIG_HOOK = 'link';
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          await installConfigDependencyAsync();
+          await FileSystem.writeFileAsync(
+            globalPnpmfile,
+            "module.exports = { hooks: require('./index.js') };"
+          );
+        });
+        const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        await expect(
+          createInstallManager(config, subspace, undefined, {
+            allowShrinkwrapUpdates: false
+          }).doInstallAsync()
+        ).rejects.toThrow(AlreadyReportedError);
+        expect(install).toHaveBeenCalledTimes(1);
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('"a" links to the Rush project "b"'));
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
+      }
+    );
+
+    it('treats a dependency that a "-" override removes as undeclared', async () => {
+      const prepared = await prepareConfigHookAsync('12.24.0');
+      const { installConfigDependencyAsync } = prepared;
+      const subspacePnpmConfig: string = `${prepared.subspace.getSubspaceConfigFolderPath()}/pnpm-config.json`;
+      await JsonFile.saveAsync(
+        { ...(await JsonFile.loadAsync(subspacePnpmConfig)), globalOverrides: { foo: '-' } },
+        subspacePnpmConfig,
+        { updateExistingFile: true }
+      );
+      const config: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        prepared.config.rushJsonFile
+      );
+      const subspace: Subspace = config.defaultSubspace;
+      // PNPM doesn't install "foo" for "b".
+      await FileSystem.writeFileAsync(
+        subspace.getCommittedShrinkwrapFilePath(),
+        getShrinkwrapText('catalog:')
+          .replace("lockfileVersion: '9.0'", "lockfileVersion: '9.0'\noverrides:\n  foo: '-'")
+          .replace(
+            '../../../b:\n    dependencies:\n      foo: { specifier: ~1.0.0, version: 1.0.0 }',
+            '../../../b: {}'
+          )
+      );
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const link: string = `${config.getProjectByName('b')!.projectFolder}/node_modules/foo`;
+      const marker: string = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockImplementation(installConfigDependencyAsync);
+      jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      await FileSystem.ensureFolderAsync(path.dirname(link));
+      FileSystem.createSymbolicLinkJunction({
+        linkTargetPath: config.getProjectByName('a')!.projectFolder,
+        newLinkPath: link
+      });
+      await recordFailedInstallAsync(subspace);
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.existsAsync(link)).toBe(false);
+      expect(await FileSystem.existsAsync(marker)).toBe(false);
+    });
+
+    it('leaves the projects that a filtered installation does not install for a later installation', async () => {
+      const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
+      const selectedLink: string = `${config.getProjectByName('c')!.projectFolder}/node_modules/a`;
+      const otherLink: string = `${config.getProjectByName('a')!.projectFolder}/node_modules/b`;
+      const marker: string = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockImplementation(installConfigDependencyAsync);
+      jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      for (const [link, target] of [
+        [selectedLink, 'a'],
+        [otherLink, 'b']
+      ] as const) {
+        await FileSystem.ensureFolderAsync(path.dirname(link));
+        FileSystem.createSymbolicLinkJunction({
+          linkTargetPath: config.getProjectByName(target)!.projectFolder,
+          newLinkPath: link
+        });
+      }
+      await recordFailedInstallAsync(subspace);
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false,
+        pnpmFilterArgumentValues: ['c'],
+        selectedProjects: new Set([config.getProjectByName('c')!])
+      }).doInstallAsync();
+      expect(await FileSystem.existsAsync(selectedLink)).toBe(false);
+      // PNPM didn't install "a", so a later installation checks it.
+      expect(await FileSystem.existsAsync(otherLink)).toBe(true);
+      expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: false });
+      const filteredCalls: number = install.mock.calls.length;
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      }).doInstallAsync();
+      expect(install.mock.calls.length).toBeGreaterThan(filteredCalls);
+      expect(await FileSystem.existsAsync(otherLink)).toBe(false);
+      expect(await FileSystem.existsAsync(marker)).toBe(false);
+    });
 
     it('runs PNPM and checks again during the next installation if it could not remove a link left by an interrupted install', async () => {
       const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
@@ -569,13 +802,12 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         .spyOn(Utilities, 'executeCommandWithRetryAsync')
         .mockImplementation(installConfigDependencyAsync);
       jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      // For example, Rush was killed after PNPM created a link that a hook added.
-      await FileSystem.writeFileAsync(marker, '', { ensureFolderExists: true });
       await FileSystem.ensureFolderAsync(`${a}/node_modules`);
       FileSystem.createSymbolicLinkJunction({
         linkTargetPath: config.getProjectByName('b')!.projectFolder,
         newLinkPath: link
       });
+      await recordFailedInstallAsync(subspace);
       const { deleteFileAsync } = FileSystem;
       const deleteFile = jest
         .spyOn(FileSystem, 'deleteFileAsync')
@@ -841,6 +1073,18 @@ exports.readPackage = pkg => {
       expect(install).not.toHaveBeenCalled();
     });
 
+    it('does not guess catalog references for a filtered update when the hook is not installed', async () => {
+      const { config, subspace } = await prepareConfigHookAsync('10.27.0');
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      await expect(
+        createInstallManager(config, subspace, undefined, {
+          pnpmFilterArgumentValues: ['b'],
+          selectedProjects: new Set([config.getProjectByName('b')!])
+        }).doInstallAsync()
+      ).rejects.toThrow('Rush cannot check catalog references for a filtered update');
+      expect(install).not.toHaveBeenCalled();
+    });
+
     it('reports a broken local import inside the installed hook before running PNPM', async () => {
       const { config, configDependencyFolder } = await prepareConfigHookAsync('10.27.0', '1.0.0');
       await FileSystem.writeFileAsync(`${configDependencyFolder}/index.js`, "require('./broken-helper');");
@@ -1007,14 +1251,27 @@ ${getShrinkwrapText('catalog:')}`;
       expect(await FileSystem.existsAsync(`${child}/index.js`)).toBe(true);
     });
 
-    it('propagates imports still missing after PNPM runs', async () => {
-      const { config, subspace } = await prepareConfigHookAsync('12.24.0');
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+    it('propagates a missing import after PNPM succeeds and recovers links the hook check could not record', async () => {
+      const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
+      const link = `${config.rushJsonFolder}/a/node_modules/b`;
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        await FileSystem.ensureFolderAsync(path.dirname(link));
+        FileSystem.createSymbolicLinkJunction({
+          newLinkPath: link,
+          linkTargetPath: `${config.rushJsonFolder}/b`
+        });
+      });
       await expect(
         createInstallManager(config, subspace, undefined, { allowShrinkwrapUpdates: false }).doInstallAsync()
       ).rejects.toThrow('Cannot find module');
       expect(install).toHaveBeenCalledTimes(1);
       expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
+      expect(await FileSystem.existsAsync(link)).toBe(true);
+      install.mockImplementation(installConfigDependencyAsync);
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      }).doInstallAsync();
+      expect(await FileSystem.existsAsync(link)).toBe(false);
     });
 
     it('does not require configuration dependencies to check an ignored pnpmfile', async () => {

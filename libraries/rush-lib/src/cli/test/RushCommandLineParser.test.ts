@@ -193,6 +193,8 @@ describe('RushCommandLineParser', () => {
           FileSystem.ensureFolder(`${repoPath}/common/config/subspaces/${name}`);
         }
         JsonFile.save({}, `${repoPath}/common/temp/default/last-link.flag`, { ensureFolderExists: true });
+        JsonFile.save({ variant: null }, `${repoPath}/common/temp/default/last-install.flag`);
+        JsonFile.save({ variant: null }, `${repoPath}/common/temp/current-variants.json`);
       });
 
       afterEach(() => {
@@ -285,6 +287,23 @@ describe('RushCommandLineParser', () => {
             'rush install --subspace tools'
           );
           JsonFile.save({}, `${repoPath}/common/temp/tools/last-link.flag`, { ensureFolderExists: true });
+          const installFlag: string = `${repoPath}/common/temp/tools/last-install.flag`;
+          // Link creation can succeed even when the lockfile changed and Rush withheld the install flag.
+          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
+            'rush install --subspace tools'
+          );
+          // A partial variant switch can leave a successfully installed subspace on another variant.
+          JsonFile.save({ variant: 'canary' }, installFlag);
+          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
+            'rush install --subspace tools'
+          );
+          JsonFile.save({ variant: null }, installFlag);
+          expect((await buildA.selectOperationsAsync(operationGraph)).size).toBe(1);
+          JsonFile.save({ variant: 'canary' }, `${repoPath}/common/temp/current-variants.json`);
+          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
+            'rush install --subspace tools --variant canary'
+          );
+          JsonFile.save({ variant: 'canary' }, installFlag);
           expect((await buildA.selectOperationsAsync(operationGraph)).size).toBe(1);
         } finally {
           snapshotSpy.mockRestore();

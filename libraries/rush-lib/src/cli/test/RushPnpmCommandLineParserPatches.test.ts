@@ -1507,7 +1507,7 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
 
   it.each([
     { version: '12.31.0', yaml: 'patchedDependencies:\n  unused: warn\n', include: ['patchedDependencies'] },
-    { version: '12.31.0', yaml: 'patchedDependencies:\n  unused: prune\n', include: ['catalog'] },
+    { version: '12.31.0', yaml: 'patchedDependencies:\n  unused: prune\n', include: ['minimumReleaseAge'] },
     { version: '12.14.0', yaml: 'patchedDependencies:\n  unused: prune\n', include: ['patchedDependencies'] }
   ])('runs PNPM for an include that does not prune patches: $version $include', async (scenario) => {
     await setPnpmVersionAsync(scenario.version);

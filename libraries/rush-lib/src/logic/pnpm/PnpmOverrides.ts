@@ -128,7 +128,7 @@ export function resolvePnpmOverrideEntries(
       (protocol === 'workspace' && !semver.satisfies(pnpmVersion, '>=11.26.0 <12 || >=12.2.0'))
     ) {
       throw new Error(
-        `PNPM ${pnpmVersion} cannot resolve "${value}" in globalOverrides for "${key}": ` +
+        `PNPM ${pnpmVersion} cannot resolve "${value}" for the override "${key}": ` +
           (resolved === undefined
             ? `missing catalog entry for "${name}".`
             : `unsupported catalog value "${resolved}".`)
@@ -150,7 +150,7 @@ export function resolvePnpmOverrideEntries(
     // Like PNPM, reject an invalid wildcard selector before expanding it. A wildcard cannot be a fallback pin ("pkg@"),
     // so expanding "m*@" would otherwise produce the valid "ms@". A range cannot contain ":", even as "@:prod".
     if (target.range === '' || target.range?.includes(':')) {
-      throw new Error(`PNPM ${pnpmVersion} cannot parse the globalOverrides selector "${key}".`);
+      throw new Error(`PNPM ${pnpmVersion} cannot parse the override selector "${key}".`);
     }
     const catalog: Record<string, string> | undefined = catalogs?.[tryParsePnpmCatalogName(value)!];
     const names: string[] = Object.keys(catalog ?? {}).filter(
@@ -158,7 +158,7 @@ export function resolvePnpmOverrideEntries(
     );
     if (!names.length) {
       throw new Error(
-        `PNPM ${pnpmVersion} cannot resolve "${value}" in globalOverrides for "${key}": ` +
+        `PNPM ${pnpmVersion} cannot resolve "${value}" for the override "${key}": ` +
           `no catalog entry matches "${target.name}".`
       );
     }
@@ -237,13 +237,29 @@ function parentsCanTie(a: ISelector | undefined, b: ISelector | undefined): bool
   );
 }
 
-/** PNPM writes the resolved catalog value, not the catalog reference, in lockfile.overrides. */
+/**
+ * PNPM writes the resolved catalog value, not the catalog reference, in lockfile.overrides. Selectors that
+ * PNPM records under the same key must agree: PNPM applies the first one but records the last one, so the
+ * lockfile could not show a change to the rule that applies.
+ */
 export function getLockfileOverrides(
   entries: Iterable<[string, string]>,
   pnpmVersion: string
 ): Record<string, string> {
   const trimKeys: boolean = trimsSelectors(pnpmVersion);
-  return Object.fromEntries(Array.from(entries, ([key, value]) => [trimKeys ? key.trim() : key, value]));
+  const recorded: Map<string, [string, string]> = new Map();
+  for (const [key, value] of entries) {
+    const lockfileKey: string = trimKeys ? key.trim() : key;
+    const previous: [string, string] | undefined = recorded.get(lockfileKey);
+    if (previous && previous[1] !== value) {
+      throw new Error(
+        `The override selectors "${previous[0]}" and "${key}" are both recorded as "${lockfileKey}" ` +
+          `in the PNPM ${pnpmVersion} lockfile, which cannot record which value applies. Remove one of them.`
+      );
+    }
+    recorded.set(lockfileKey, [key, value]);
+  }
+  return Object.fromEntries(Array.from(recorded, ([lockfileKey, [, value]]) => [lockfileKey, value]));
 }
 
 function matchesRange(range: string | undefined, specifier: string, subset: boolean): boolean {

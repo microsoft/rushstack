@@ -15,7 +15,7 @@ import type { IConfigurationEnvironment } from '../base/BasePackageManagerOption
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
 import type { IPnpmOptionsJson, PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
-import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { PurgeManager } from '../PurgeManager';
 import { Utilities } from '../../utilities/Utilities';
 
@@ -87,6 +87,8 @@ export async function setupWorkspaceTestAsync(tempFolderPath: string): Promise<j
   EnvironmentConfiguration.reset();
   EnvironmentConfiguration.validate({ doNotNormalizePaths: true });
   await FileSystem.ensureEmptyFolderAsync(tempFolderPath);
+  // A cached lockfile would keep the pnpmfile settings of an earlier test's repo.
+  PnpmShrinkwrapFile.clearCache();
   return jest.spyOn(Utilities, 'executeCommandAndCaptureOutputAsync').mockResolvedValue(configResult({}));
 }
 

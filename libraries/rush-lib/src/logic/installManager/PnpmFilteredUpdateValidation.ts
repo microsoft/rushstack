@@ -4,7 +4,7 @@
 import * as semver from 'semver';
 
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
-import { DependencyType } from '../../api/PackageJsonEditor';
+import { DependencyType, type PackageJsonEditor } from '../../api/PackageJsonEditor';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import type { Subspace } from '../../api/Subspace';
@@ -53,6 +53,7 @@ export function validateFilteredPnpmUpdate(
   options: Pick<IInstallManagerOptions, 'pnpmFilterArgumentValues' | 'selectedProjects' | 'variant'>,
   subspace: Subspace,
   shrinkwrapFile: PnpmShrinkwrapFile | undefined,
+  editors: ReadonlyMap<RushConfigurationProject, PackageJsonEditor> | undefined,
   catalogs: PnpmCatalogs | undefined,
   catalogsChanged: boolean,
   injectedInputsChanged: boolean
@@ -72,6 +73,16 @@ export function validateFilteredPnpmUpdate(
   const advice: string =
     `Run "rush update --subspace ${subspace.subspaceName}${variantParameter}", or run ` +
     `"rush update${variantParameter}" without selecting projects.`;
+  if (
+    !editors &&
+    (catalogs || catalogsChanged) &&
+    subspace.getProjects().some((project) => !selectedProjects.has(project))
+  ) {
+    throw new Error(
+      'Rush cannot check catalog references for a filtered update until PNPM installs the configuration ' +
+        `dependencies that the pnpmfiles can load. ${advice}`
+    );
+  }
   // Like pushConfigurationArgs(), which passes the "autoInstallPeers" setting of pnpm-config.json. If only
   // .npmrc enables "auto-install-peers", PNPM decides, and ignoring the peer dependencies of the selected
   // projects can only refuse an update unnecessarily.
@@ -81,9 +92,10 @@ export function validateFilteredPnpmUpdate(
     project: RushConfigurationProject;
     isInLockfile: boolean;
   })[] = [];
-  for (const project of subspace.getProjects()) {
+  // Only the post-hook manifests describe which catalog references PNPM resolves.
+  for (const [project, editor] of editors ?? []) {
     const isSelected: boolean = selectedProjects.has(project);
-    const { dependencyList, devDependencyList } = project.packageJsonEditor;
+    const { dependencyList, devDependencyList } = editor;
     // Like PNPM, a regular or optional dependency replaces a dev dependency on the same package. With
     // "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the project
     // also has another kind of dependency on that package.

@@ -16,7 +16,7 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
-import { resolvePnpmfilePath } from '../pnpm/PnpmLinkExclusion';
+import { getPnpmInstallSettingsAsync, resolvePnpmfilePath } from '../pnpm/PnpmLinkExclusion';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -184,6 +184,7 @@ describe(WorkspaceInstallManager.name, () => {
       ['12.24.0', 'include-env', false],
       ['12.24.0', 'config-include', undefined],
       ['12.24.0', 'config-include-env', false],
+      ['12.24.0', 'local-config-include', undefined],
       ['12.24.0', 'included-plugin', undefined],
       ['12.14.0', 'included-plugin', false]
     ] as const)('checks PNPM %s %s exclusion even without links', async (pnpmVersion, source, expected) => {
@@ -248,6 +249,12 @@ describe(WorkspaceInstallManager.name, () => {
         if (source === 'config-include-env') {
           process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'false';
         }
+      } else if (source === 'local-config-include') {
+        // PNPM accepts a package source that a local file declares, even if the package source comes first.
+        workspaceSettings.include = {
+          'shared-config': ['excludeLinksFromLockfile'],
+          './settings.yaml': ['configDependencies']
+        };
       } else if (source === 'include' || source === 'wildcard' || source === 'include-env') {
         workspaceSettings.include = {
           './settings.yaml': source === 'wildcard' ? '*' : ['excludeLinksFromLockfile']
@@ -294,7 +301,9 @@ describe(WorkspaceInstallManager.name, () => {
           `${workingDirectory}/settings.yaml`,
           source === 'included-plugin'
             ? `configDependencies: { ${plugin}: '1.0.0+sha512-YQ==' }`
-            : 'excludeLinksFromLockfile: true'
+            : source === 'local-config-include'
+              ? "configDependencies: { shared-config: '1.0.0+sha512-YQ==' }"
+              : 'excludeLinksFromLockfile: true'
         );
       }
       if (npmrcText) {
@@ -387,33 +396,31 @@ describe(WorkspaceInstallManager.name, () => {
     });
 
     it.each([
-      [{ foo: '1.0.1', ' foo ': '1.0.2' }, '1.0.1', '1.0.2'],
-      [{ ' foo ': '1.0.2', foo: '1.0.1' }, '1.0.2', '1.0.1']
-    ])(
-      'matches PNPM 11.29.0 overrides %j that trim to one key in declaration order',
-      async (globalOverrides, expected, last) => {
-        const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '11.29.0', globalOverrides });
-        const subspace = configuration.defaultSubspace;
-        await subspace.getRepoState().refreshStateAsync(configuration, subspace);
-        const manager = createInstallManager(configuration, subspace, undefined, {
-          allowShrinkwrapUpdates: false
-        });
-        for (const specifier of [expected, last]) {
-          // PNPM applies the first rule, but records the last value under the trimmed key.
-          const lockfile = await loadLockfileAsync({
-            overrides: { foo: last },
-            importers: {
-              ...linkImporters,
-              '../../../b': { dependencies: { foo: { specifier, version: specifier } } }
-            }
-          });
-          const { shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
-          expect(shrinkwrapWarnings).toEqual(
-            specifier === expected ? [] : ['Dependencies of project "b" do not match the current shrinkwrap.']
-          );
+      [{ foo: '1.0.1', ' foo ': '1.0.2' }, 'selectors "foo" and " foo " are both recorded as "foo"'],
+      [{ ' foo ': '1.0.2', foo: '1.0.1' }, 'selectors " foo " and "foo" are both recorded as "foo"'],
+      [{ ' foo ': '1.0.1', foo: '1.0.1' }, undefined]
+    ])('checks PNPM 11.29.0 overrides %j that trim to one lockfile key', async (globalOverrides, error) => {
+      const configuration = await prepareFixtureRepoAsync({ pnpmVersion: '11.29.0', globalOverrides });
+      const subspace = configuration.defaultSubspace;
+      await subspace.getRepoState().refreshStateAsync(configuration, subspace);
+      const manager = createInstallManager(configuration, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      });
+      // PNPM applies the first rule, but records only the last value under the trimmed key.
+      const lockfile = await loadLockfileAsync({
+        overrides: { foo: '1.0.1' },
+        importers: {
+          ...linkImporters,
+          '../../../b': { dependencies: { foo: { specifier: '1.0.1', version: '1.0.1' } } }
         }
+      });
+      const result = manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
+      if (error) {
+        await expect(result).rejects.toThrow(error);
+      } else {
+        await expect(result).resolves.toMatchObject({ shrinkwrapWarnings: [] });
       }
-    );
+    });
 
     async function expectLinkExclusionAsync(
       configuration: RushConfiguration,
@@ -521,6 +528,56 @@ describe(WorkspaceInstallManager.name, () => {
         await expect(result).resolves.toBeDefined();
       }
     }
+
+    it.each([
+      ['9.15.9', 'overrides', true],
+      ['10.27.0', 'resolutions', true],
+      ['10.27.0', 'overrides', true],
+      ['11.29.1', 'overrides', false],
+      ['12.24.0', 'resolutions', false]
+    ] as const)('checks links in PNPM %s generated package.json %s', async (pnpmVersion, field, rejected) => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion, globalOverrides: { other: '1.0.0' } });
+      const overrides = { 'a>alias': 'link:../../../b' };
+      jest.replaceProperty(
+        config.defaultSubspace.getPnpmOptions()!,
+        'unsupportedPackageJsonSettings',
+        field === 'overrides' ? { pnpm: { overrides } } : { resolutions: overrides }
+      );
+      config
+        .getProjectByName('a')!
+        .packageJsonEditor.addOrUpdateDependency('alias', '1.0.0', DependencyType.Regular);
+      await expectProjectLinkGuardAsync(config, rejected);
+    });
+
+    it('checks both the overrides and the importer against the merged PNPM 10 manifest', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.27.0',
+        globalOverrides: { foo: '1.0.3', other: '2.0.0' }
+      });
+      const subspace = config.defaultSubspace;
+      jest.replaceProperty(subspace.getPnpmOptions()!, 'unsupportedPackageJsonSettings', {
+        resolutions: { foo: 'link:../../../b', fallback: '3.0.0' },
+        pnpm: { overrides: { foo: '1.0.2' } }
+      });
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      const manager = createInstallManager(config, subspace, undefined, { allowShrinkwrapUpdates: false });
+      for (const [foo, specifier, warnings] of [
+        ['1.0.2', '1.0.2', []],
+        ['1.0.3', '1.0.2', [expect.stringContaining('overrides settings')]],
+        ['1.0.2', '1.0.3', ['Dependencies of project "b" do not match the current shrinkwrap.']]
+      ] as const) {
+        const lockfile = await loadLockfileAsync({
+          overrides: { foo, fallback: '3.0.0', other: '2.0.0' },
+          importers: {
+            ...linkImporters,
+            '../../../b': { dependencies: { foo: { specifier, version: specifier } } }
+          }
+        });
+        const { shrinkwrapWarnings } = await manager.prepareCommonTempForTestAsync(subspace, lockfile, '');
+        expect(shrinkwrapWarnings).toEqual(warnings);
+      }
+      expect(subspace.getPnpmOptions()!.globalOverrides?.foo).toBe('1.0.3');
+    });
 
     it('resolves a catalog link against the physical workspace before following ".."', async () => {
       const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
@@ -691,6 +748,14 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
+    it('lets a null PNPM 10 workspace ignorePnpmfile override .npmrc', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.27.0',
+        workspaceSettings: { ignorePnpmfile: null }
+      });
+      await expectIgnoredPnpmfileAsync(config, false, 'ignore-pnpmfile=true');
+    });
+
     it.each([
       ['12.14.0', ['ignorePnpmfile'], true, undefined, false],
       ['12.15.0', ['ignorePnpmfile'], true, undefined, true],
@@ -713,6 +778,120 @@ describe(WorkspaceInstallManager.name, () => {
           process.env.pnpm_config_ignore_pnpmfile = environment;
         }
         await expectIgnoredPnpmfileAsync(config, ignored);
+      }
+    );
+
+    it.each([
+      ['12.24.0', { './shared.yaml': ['catalog'] }, '', 'catalog'],
+      ['12.24.0', { './shared.yaml': ['catalogs.tools'] }, '', 'catalogs.tools'],
+      ['12.30.1', { 'shared-config': ['overrides'] }, '', 'overrides'],
+      ['12.15.0', { './shared.yaml': '*' }, 'catalogs: {default: {alias: "link:../../../b"}}', 'catalogs'],
+      ['12.24.0', { './shared.yaml': '*' }, 'excludeLinksFromLockfile: false', undefined],
+      ['12.14.0', { './shared.yaml': ['catalog'] }, '', undefined]
+    ] as const)(
+      'checks whether PNPM %s includes %j with a setting that Rush provides',
+      async (pnpmVersion, include, text, rejected) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: {
+            include,
+            ...('shared-config' in include && {
+              configDependencies: { 'shared-config': '1.0.0+sha512-YQ==' }
+            })
+          }
+        });
+        await FileSystem.writeFileAsync(
+          `${config.defaultSubspace.getSubspaceTempFolderPath()}/shared.yaml`,
+          text
+        );
+        const result = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
+        if (rejected) {
+          await expect(result).rejects.toThrow(`The "${rejected}" setting cannot be included`);
+        } else {
+          await expect(result).resolves.toBeDefined();
+        }
+      }
+    );
+
+    it.each([undefined, 'true'])(
+      'checks a PNPM 12 ignorePnpmfile setting from a config dependency with pnpm_config_ignore_pnpmfile=%s',
+      async (environment) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          workspaceSettings: {
+            configDependencies: { 'shared-config': '1.0.0+sha512-YQ==' },
+            include: { 'shared-config': ['ignorePnpmfile'] }
+          }
+        });
+        if (environment === undefined) {
+          await expect(
+            createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace)
+          ).rejects.toThrow('Rush cannot determine the "ignorePnpmfile" setting');
+        } else {
+          process.env.pnpm_config_ignore_pnpmfile = environment;
+          await expectIgnoredPnpmfileAsync(config, true);
+        }
+      }
+    );
+
+    it.each([undefined, 'true'])(
+      'rejects a wildcard config dependency include even with pnpm_config_ignore_pnpmfile=%s',
+      async (environment) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.15.0',
+          workspaceSettings: {
+            configDependencies: { '@org/pnpm-config': '1.0.0+sha512-YQ==' },
+            include: { '@org/pnpm-config': '*' }
+          }
+        });
+        if (environment !== undefined) {
+          process.env.pnpm_config_ignore_pnpmfile = environment;
+        }
+        await expect(getPnpmInstallSettingsAsync(config, config.defaultSubspace, '')).rejects.toThrow(
+          'The config dependency "@org/pnpm-config" must be delegated a list of settings, not "*"'
+        );
+      }
+    );
+
+    it.each(['${HOOK_FOLDER}/hook.cjs', '~/hook.cjs', '~hooks.cjs'])(
+      'keeps the included PNPM 12 globalPnpmfile path %s literal under the workspace',
+      async (value) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          workspaceSettings: { include: { './config/shared.yaml': ['globalPnpmfile'] } }
+        });
+        Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
+        const folder = config.defaultSubspace.getSubspaceTempFolderPath();
+        process.env.HOOK_FOLDER = Path.convertToSlashes(`${folder}/config`);
+        await FileSystem.writeFileAsync(`${folder}/config/shared.yaml`, `globalPnpmfile: '${value}'`, {
+          ensureFolderExists: true
+        });
+        await expect(getPnpmInstallSettingsAsync(config, config.defaultSubspace, '')).resolves.toMatchObject({
+          globalPnpmfile: path.resolve(realpathSync.native(folder), value)
+        });
+      }
+    );
+
+    it.each(['./hook-dot.cjs', 'hook-bare.cjs'])(
+      'resolves the PNPM 12 globalPnpmfile %s from the folder of its included file',
+      async (value) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          workspaceSettings: { include: { './config/shared.yaml': ['globalPnpmfile'] } }
+        });
+        Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
+        const folder = config.defaultSubspace.getSubspaceTempFolderPath();
+        const hook = path.basename(value);
+        await FileSystem.writeFileAsync(`${folder}/config/shared.yaml`, `globalPnpmfile: '${value}'`, {
+          ensureFolderExists: true
+        });
+        // PNPM doesn't load the file with the same name in the workspace folder.
+        await FileSystem.writeFileAsync(`${folder}/${hook}`, 'exports.hooks = {};');
+        await FileSystem.writeFileAsync(
+          `${folder}/config/${hook}`,
+          "exports.hooks = { readPackage: (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p };"
+        );
+        await expectProjectLinkGuardAsync(config, true);
       }
     );
 
@@ -999,6 +1178,8 @@ describe(WorkspaceInstallManager.name, () => {
       ['11.29.0', 'pnpm-workspace.yaml', 'globalPnpmfile: HOOK', true],
       ['12.24.0', 'pnpm-workspace.yaml', 'ignorePnpmfile: true', true],
       ['12.24.0', 'pnpm-workspace.yaml', 'pnpmfile: HOOK', true],
+      // PNPM 12 then omits a link that the link guard allowed because PNPM records it.
+      ['12.24.0', 'pnpm-workspace.yaml', 'excludeLinksFromLockfile: true', true],
       ['12.24.0', 'pnpm-workspace.yaml', 'fetchRetries: 5', false],
       // PNPM 11 and newer load an ES module pnpmfile instead of Rush's shim.
       ['10.27.0', '.pnpmfile.mjs', 'export const hooks = {};', false],
@@ -1032,6 +1213,21 @@ describe(WorkspaceInstallManager.name, () => {
         await expectBeforeInstallChangeAsync(config, changeSettingAsync, rejected, changedInputs);
       }
     );
+
+    it('checks an included excludeLinksFromLockfile setting that a beforeInstall hook changes', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        workspaceSettings: { include: { './shared.yaml': ['excludeLinksFromLockfile'] } }
+      });
+      const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/shared.yaml`;
+      await FileSystem.writeFileAsync(file, 'excludeLinksFromLockfile: false');
+      await expectBeforeInstallChangeAsync(
+        config,
+        () => FileSystem.writeFileAsync(file, 'excludeLinksFromLockfile: true'),
+        true,
+        ['the effective "excludeLinksFromLockfile" setting']
+      );
+    });
 
     it.each([
       ['9.15.9', '.npmrc', undefined],
@@ -1087,6 +1283,42 @@ describe(WorkspaceInstallManager.name, () => {
           },
           rejected,
           rejected ? [`"${setting}"`, file] : []
+        );
+      }
+    );
+
+    it.each(['catalog', 'catalogs', 'catalog-valued override'])(
+      'stops a beforeInstall change to %s before PNPM 12 installs a project link',
+      async (source) => {
+        const override = source === 'catalog-valued override';
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          globalOverrides: override ? { foo: 'catalog:tools' } : undefined
+        });
+        const subspace = config.defaultSubspace;
+        if (override) {
+          await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({
+            default: { react: '^18.0.0' },
+            tools: { foo: '1.0.1' }
+          });
+        }
+        const file = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        await expectBeforeInstallChangeAsync(
+          config,
+          async () => {
+            const workspace = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+            if (source === 'catalog') {
+              delete workspace.catalogs;
+              workspace.catalog = { react: 'link:../../../b' };
+            } else {
+              workspace.catalogs = override
+                ? { default: { react: '^18.0.0' }, tools: { foo: 'link:../../../a' } }
+                : { default: { react: 'link:../../../b' } };
+            }
+            await FileSystem.writeFileAsync(file, yaml.dump(workspace));
+          },
+          true,
+          [`"${source === 'catalog' ? 'catalog' : 'catalogs'}" in ${file}`]
         );
       }
     );
@@ -1283,8 +1515,9 @@ describe(WorkspaceInstallManager.name, () => {
       ['PNPM_CONFIG_IGNORE_PNPMFILE', true],
       ['pnpmfile setting in pnpm-workspace.yaml', true],
       ['link override', true],
+      ['catalogs', true],
       ['.pnpmfile.mjs', true]
-    ])('checks a %s again before a frozen install: %s', async (changed, rejected) => {
+    ])('rechecks %s before a frozen install: %s', async (changed, rejected) => {
       const hook = `${tempFolderPath}/frozen-${changed.replace(/ /g, '-')}.cjs`;
       await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
       process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
@@ -1309,12 +1542,14 @@ describe(WorkspaceInstallManager.name, () => {
       } else if (changed === '.pnpmfile.mjs') {
         changedInput = `${temp}/.pnpmfile.mjs`;
         await FileSystem.writeFileAsync(changedInput, 'export const hooks = {};');
-      } else if (changed === 'link override') {
+      } else if (changed === 'link override' || changed === 'catalogs') {
         const file = `${temp}/pnpm-workspace.yaml`;
         const workspace = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
-        workspace.overrides = { foo: 'link:../../../a' };
+        const key = changed === 'catalogs' ? 'catalogs' : 'overrides';
+        workspace[key] =
+          changed === 'catalogs' ? { default: { react: '^19.0.0' } } : { foo: 'link:../../../a' };
         await FileSystem.writeFileAsync(file, yaml.dump(workspace));
-        changedInput = `"overrides" in ${file}`;
+        changedInput = `"${key}" in ${file}`;
       } else if (changed.startsWith('pnpmfile setting')) {
         const file = `${temp}/pnpm-workspace.yaml`;
         const text: string = await FileSystem.readFileAsync(file);
@@ -1345,7 +1580,14 @@ describe(WorkspaceInstallManager.name, () => {
       // PNPM replaces an installed package that the request no longer matches, before it loads the hook.
       ['update', '12.24.0', false, 'outdated'],
       ['update', '11.29.0', false, 'outdated'],
-      ['check-only', '12.24.0', true, 'outdated']
+      ['check-only', '12.24.0', true, 'outdated'],
+      // PNPM installs the configuration dependencies before it loads a global pnpmfile from one of them.
+      ['update', '12.24.0', false, 'inside'],
+      ['update', '11.29.0', false, 'inside'],
+      ['check-only', '12.24.0', true, 'inside'],
+      // PNPM 12 links the package to its global virtual store. An older version may lack the pnpmfile.
+      ['update', '12.24.0', false, 'inside-linked'],
+      ['check-only', '12.24.0', true, 'inside-linked']
     ])(
       'checks a global pnpmfile that loads a missing or outdated configuration dependency after the installation: %s (PNPM %s, check-only=%s, %s)',
       async (command, pnpmVersion, checkOnly, format) => {
@@ -1354,20 +1596,35 @@ describe(WorkspaceInstallManager.name, () => {
           workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
         });
         const configPackage = `${config.defaultSubspace.getSubspaceTempFolderPath()}/node_modules/.pnpm-config/cfg`;
-        const hook = `${tempFolderPath}/bootstrap.${format === 'mjs' ? 'mjs' : 'cjs'}`;
+        const hook =
+          format === 'inside' || format === 'inside-linked'
+            ? `${configPackage}/pnpmfile.cjs`
+            : `${tempFolderPath}/bootstrap.${format === 'mjs' ? 'mjs' : 'cjs'}`;
         if (format === 'outdated') {
           await JsonFile.saveAsync({ name: 'cfg', version: '0.9.0' }, `${configPackage}/package.json`, {
             ensureFolderExists: true
           });
         }
-        await FileSystem.writeFileAsync(
-          hook,
-          format === 'outdated'
-            ? `if (require(${JSON.stringify(`${configPackage}/package.json`)}).version !== '1.0.0') throw new Error('old cfg');\nexports.hooks = {};`
-            : format === 'cjs'
-              ? `require(${JSON.stringify(configPackage)});\nexports.hooks = {};`
-              : `import ${JSON.stringify(pathToFileURL(`${configPackage}/index.js`).href)};\nexport const hooks = {};`
-        );
+        if (format === 'inside-linked') {
+          const storeFolder = `${tempFolderPath}/global-store/cfg`;
+          await JsonFile.saveAsync({ name: 'cfg', version: '0.9.0' }, `${storeFolder}/package.json`, {
+            ensureFolderExists: true
+          });
+          await FileSystem.ensureFolderAsync(path.dirname(configPackage));
+          await FileSystem.createSymbolicLinkJunctionAsync({
+            linkTargetPath: storeFolder,
+            newLinkPath: configPackage
+          });
+        } else if (format !== 'inside') {
+          await FileSystem.writeFileAsync(
+            hook,
+            format === 'outdated'
+              ? `if (require(${JSON.stringify(`${configPackage}/package.json`)}).version !== '1.0.0') throw new Error('old cfg');\nexports.hooks = {};`
+              : format === 'cjs'
+                ? `require(${JSON.stringify(configPackage)});\nexports.hooks = {};`
+                : `import ${JSON.stringify(pathToFileURL(`${configPackage}/index.js`).href)};\nexport const hooks = {};`
+          );
+        }
         process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
         mockPnpmConfig({ globalPnpmfile: hook });
         const result = createInstallManager(config, undefined, undefined, {
@@ -1595,6 +1852,24 @@ describe(WorkspaceInstallManager.name, () => {
         await expectProjectLinkGuardAsync(config, rejected, npmrcText, lockfile);
       }
     );
+
+    it('uses an interpolated PNPM 10 autoInstallPeers workspace key instead of .npmrc', async () => {
+      // Rush reserves "autoInstallPeers", but PNPM 10.7 and newer also expand variables in setting names.
+      process.env.PEERS_SETTING = 'autoInstallPeers';
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.27.0',
+        workspaceSettings: { '${PEERS_SETTING}': true }
+      });
+      jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', undefined);
+      const npmrcText = 'auto-install-peers=false';
+      await FileSystem.writeFileAsync(
+        `${config.defaultSubspace.getSubspaceConfigFolderPath()}/.npmrc`,
+        npmrcText
+      );
+      await expect(
+        getPnpmInstallSettingsAsync(config, config.defaultSubspace, npmrcText)
+      ).resolves.toMatchObject({ autoInstallPeers: true });
+    });
 
     it('preserves a workspace reference when the override links to the same project', async () => {
       const config = await prepareFixtureRepoAsync({

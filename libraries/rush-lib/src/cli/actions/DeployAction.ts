@@ -162,7 +162,8 @@ export class DeployAction extends BaseRushAction {
     }
 
     const projects: RushConfigurationProject[] = this.rushConfiguration.projects;
-    if (this.rushConfiguration.isPnpm) {
+    // The extractor only selects a transform for packages under a PNPM install folder.
+    if (this.rushConfiguration.isPnpm && !scenarioConfiguration.json.omitPnpmWorkaroundLinks) {
       const currentlyInstalledVariant: string | undefined =
         await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
       for (const project of projects) {
@@ -170,9 +171,10 @@ export class DeployAction extends BaseRushAction {
         if (subspaces.has(subspaceName)) {
           continue;
         }
-        const subspace: IExtractorSubspace = { subspaceName };
         const tempFolder: string = project.subspace.getSubspaceTempFolderPath();
-        let npmrcText: string | undefined;
+        const subspace: IExtractorSubspace = { subspaceName, pnpmInstallFolder: tempFolder };
+        // Like installation, treat a missing .npmrc file as empty, since PNPM still reads the user settings.
+        let npmrcText: string = '';
         try {
           npmrcText = await FileSystem.readFileAsync(`${tempFolder}/.npmrc`);
         } catch (error) {
@@ -193,9 +195,6 @@ export class DeployAction extends BaseRushAction {
           )
         );
 
-        if (!scenarioConfiguration.json.omitPnpmWorkaroundLinks) {
-          subspace.pnpmInstallFolder = tempFolder;
-        }
         subspaces.set(subspaceName, subspace);
       }
     }

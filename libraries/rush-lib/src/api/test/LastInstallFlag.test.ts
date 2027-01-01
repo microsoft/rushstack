@@ -2,9 +2,14 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
-import { FileSystem } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
-import { LastInstallFlag } from '../LastInstallFlag';
+import {
+  LastInstallFlag,
+  clearSubspaceInstallFlagsAfterVariantRemovalAsync,
+  getCommonTempFlag
+} from '../LastInstallFlag';
+import { RushConfiguration } from '../RushConfiguration';
 
 const TEMP_DIR_PATH: string = `${__dirname}/temp-${LastInstallFlag.name}`;
 
@@ -163,4 +168,47 @@ describe(LastInstallFlag.name, () => {
     await expect(flag2.checkValidAndReportStoreIssuesAsync({ rushVerb: 'install' })).resolves.not.toThrow();
     await expect(flag2.checkValidAndReportStoreIssuesAsync({ rushVerb: 'install' })).resolves.toEqual(false);
   });
+
+  it.each([
+    { installedVariant: 'canary', variants: [], cleared: true },
+    { installedVariant: null, variants: [], cleared: false },
+    { installedVariant: 'canary', variants: [{ variantName: 'canary', description: '' }], cleared: false }
+  ])(
+    'clears every subspace flag: $cleared when $installedVariant is installed and variants are $variants',
+    async ({ installedVariant, variants, cleared }) => {
+      const repoPath: string = `${TEMP_DIR_PATH}/repo`;
+      await FileSystem.copyFilesAsync({
+        sourcePath: `${__dirname}/../../logic/test/repoWithSubspaces`,
+        destinationPath: repoPath
+      });
+      const rushJson: Record<string, unknown> = await JsonFile.loadAsync(`${repoPath}/rush.json`);
+      await JsonFile.saveAsync({ ...rushJson, variants }, `${repoPath}/rush.json`, {
+        updateExistingFile: true
+      });
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${repoPath}/rush.json`
+      );
+      expect(rushConfiguration.subspaces).toHaveLength(2);
+      for (const subspace of rushConfiguration.subspaces) {
+        await FileSystem.ensureFolderAsync(subspace.getSubspaceTempFolderPath());
+        // Older Rush versions wrote subspace flags without the variant.
+        await getCommonTempFlag(rushConfiguration, subspace).createAsync();
+      }
+      await JsonFile.saveAsync({ variant: installedVariant }, rushConfiguration.currentVariantJsonFilePath);
+
+      await clearSubspaceInstallFlagsAfterVariantRemovalAsync(rushConfiguration);
+
+      // Every subspace must install again, including subspaces that a filtered install doesn't select.
+      for (const subspace of rushConfiguration.subspaces) {
+        expect(FileSystem.exists(getCommonTempFlag(rushConfiguration, subspace).path)).toBe(!cleared);
+        await getCommonTempFlag(rushConfiguration, subspace).createAsync();
+      }
+
+      // Flags that later subspaces of the same command write must be kept.
+      await clearSubspaceInstallFlagsAfterVariantRemovalAsync(rushConfiguration);
+      for (const subspace of rushConfiguration.subspaces) {
+        expect(FileSystem.exists(getCommonTempFlag(rushConfiguration, subspace).path)).toBe(true);
+      }
+    }
+  );
 });

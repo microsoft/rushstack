@@ -28,6 +28,10 @@ the new field.
    denials, keep grants in the workspace rather than delegating them to a config dependency via
    `include`. Rush cannot check that dependency before installing it. These checks also apply to
    `pnpmWorkspaceSettings.permissions` and to `rush-pnpm` commands that can install or rebuild dependencies.
+   On PNPM 12.11 and newer, Rush rejects a `permissions` build grant that overrides a denial for the
+   same selector in `globalAllowBuilds`, including when both rules come from a local YAML file.
+   This includes `permissions.rules` starting in PNPM 12.24. On PNPM 10, Rush also checks approvals
+   in the generated workspace and `package.json` against denials after `beforeInstall` hooks run.
    To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
    and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
    The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
@@ -78,6 +82,7 @@ the new field.
    saved decisions, such as `lockfileDir`, `modulesDir` or PNPM 11's `settingsDir`.
    On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
    `npm_config_allow_builds` alias: they replace the workspace policy, even during a regular install.
+   For the same reason, `rush-pnpm` rejects `--config.allow-builds` on commands that can install or rebuild.
    PNPM 12.15+ installs honor `ignoreScripts: true` in local YAML includes even if the environment
    sets it to `false`. Remove that override if the setting comes from a config dependency that Rush
    cannot read before installing. Keep build settings and hooks out of `include` when using
@@ -210,6 +215,8 @@ removed such an entry, any catalog change stops the update, because Rush can't t
 changed. Run `rush update --subspace <name>` or `rush update` without selecting projects instead, adding
 `--variant <name>` for a named variant. Those updates don't always record a removed entry again;
 `rush update --full --subspace <name>` does, but it also upgrades the other dependencies of the subspace.
+Rush checks catalog references after applying pnpmfile hooks. On PNPM 10 and 11, if a hook needs a
+configuration dependency that isn't installed yet, update the whole subspace before filtering by project.
 
 When PNPM 10 or 11 installs a copy of an injected project from the same subspace, it doesn't update that
 copy if only a catalog entry that the injected project uses changed, even if `rush update` selects every
@@ -238,18 +245,23 @@ PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check,
 or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both
 the install and link flags if PNPM could have changed these configuration packages or if Rush started
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
-building again in these cases. Builds check the link flag for each selected subspace. To repair one
-subspace, run `rush install --subspace <name>`. If Rush was interrupted or could not restore the files,
-run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
+building again in these cases. Builds check the link flag and require an install flag matching the
+repository's installed variant in each selected subspace. To repair one subspace, run
+`rush install --subspace <name>`, adding `--variant <variant>` for a named variant. If Rush was interrupted
+or could not restore the files, run `rush install --purge` instead: the remaining success flags may not
+describe the installed packages.
 
 A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
 Rush checks how these hooks change the projects using the packages PNPM actually installed, before accepting
 the installation or saving an updated lockfile. Like PNPM, Rush runs pnpmfile hooks, with or without configuration
 dependencies, in the subspace's temporary folder with PNPM's environment, including `environmentVariables` from
 `pnpm-config.json` and the settings that Rush passes to PNPM, such as `ignoreScripts`. When a `beforeInstall` plugin or a
-configuration dependency can change the hooks, for example through a module that a pnpmfile loads, Rush checks the projects again after PNPM runs. If PNPM fails or is
-interrupted after it creates project links that a hook added, the next installation removes the links to Rush projects
-that the installation no longer declares. If a folder in a link's path is redirected, Rush names the link instead of
+configuration dependency can change the hooks, for example through a module that a pnpmfile loads, Rush checks the
+projects again after PNPM runs. If PNPM fails or Rush rejects the result, the next installation removes
+undeclared links to Rush projects only if they appeared during the failed installation and have not been
+replaced since. If Rush was interrupted before it could record those links or the record is corrupt, it
+reports unverified links for manual review instead of deleting them.
+If a folder in a link's path is redirected, Rush names the link instead of
 removing it, and checks again during the next installation that runs PNPM. If Rush cannot read or remove an entry, it
 names the entry instead of failing the installation, and the next installation runs PNPM so that Rush checks again. Run `rush install` before `rush purge`, which removes the record of an
 interrupted installation but not the project links. Rush does not check pnpmfiles that PNPM 10.13 or newer loads from plugin configuration
@@ -455,15 +467,28 @@ instead. It doesn't load a global pnpmfile when `ignorePnpmfile` is set, so the 
 also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
 `configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 
-Change pnpmfiles, overrides and `autoInstallPeers` before running `rush install` or `rush update`. Rush stops
-if a `beforeInstall` plugin changes these inputs or the settings that select pnpmfiles after Rush checks the
-dependencies. The plugin may still change other settings, such as credentials. On PNPM 11 and newer, Rush
-deletes a `.pnpmfile.mjs` file in its temporary workspace folder, since PNPM would load it instead of Rush's
-pnpmfile.
+Change pnpmfiles, overrides, catalogs, `autoInstallPeers` and `excludeLinksFromLockfile` before running
+`rush install` or `rush update`.
+Rush stops if a `beforeInstall` plugin changes these inputs or the settings that select pnpmfiles after Rush
+checks the dependencies. The plugin may still change other settings, such as credentials. On PNPM 9 and 10,
+Rush checks the generated `package.json` overrides, including `resolutions` and `pnpm.overrides` from
+`unsupportedPackageJsonSettings`. On PNPM 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary
+workspace folder, since PNPM would load it instead of Rush's pnpmfile.
 
-For packages under a subspace's PNPM install folder, `rush deploy` applies the global pnpmfile before the
-workspace pnpmfile, including asynchronous `readPackage` hooks. The extractor does not apply these transforms
-to projects outside that folder or when `omitPnpmWorkaroundLinks` is enabled.
+Rush checks dependencies with the catalogs and overrides that it provides to PNPM. On PNPM 12.15 and newer,
+`pnpmWorkspaceSettings` can't `include` the `catalog`, `catalogs` or `overrides` settings; use `globalCatalogs`
+and `globalOverrides` instead. PNPM requires an explicit list of settings for a config dependency, not `'*'`.
+Omit `ignorePnpmfile` from that list and set it in `pnpmWorkspaceSettings` instead, unless the
+`PNPM_CONFIG_IGNORE_PNPMFILE` environment variable sets it. In an included `globalPnpmfile` path, PNPM treats
+`$` and `~` literally and resolves paths starting with either from the workspace root, not the included file.
+On PNPM 11.28 through 11.x and PNPM 12.7 and newer,
+override selectors that differ only by surrounding whitespace must have the same value, because the lockfile
+records only one of them.
+
+For packages under a subspace's PNPM install folder, `rush deploy` applies the global pnpmfile before that
+subspace's workspace pnpmfile and preferred versions, including asynchronous `readPackage` hooks. The extractor
+does not apply these transforms to projects outside that folder. With `omitPnpmWorkaroundLinks` enabled,
+`rush deploy` skips loading pnpmfiles entirely.
 
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 

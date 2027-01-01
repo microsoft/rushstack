@@ -66,8 +66,8 @@ interface ICommonPackageJson extends IPackageJson {
  */
 export interface IResolvedPnpmSettings {
   /**
-   * The "pnpm" field to write into `common/temp/package.json`, or `undefined` for pnpm 11+ (which
-   * no longer reads that field — all settings are placed on {@link workspaceFile} instead).
+   * The "pnpm" field to write into `common/temp/package.json`. PNPM 11+ ignores this field,
+   * so Rush places its settings on {@link workspaceFile} instead.
    */
   packageJsonPnpmSection: ICommonPackageJsonPnpmSection | undefined;
 
@@ -85,7 +85,7 @@ export interface IResolvedPnpmSettings {
   workspaceFile: PnpmWorkspaceFile;
 
   /**
-   * The configured pnpm `globalOverrides` with catalog values resolved as in the lockfile.
+   * The effective pnpm overrides with catalog values resolved as in the lockfile.
    * Used to verify that the shrinkwrap file is up to date.
    */
   configuredOverrides: Record<string, string>;
@@ -176,6 +176,14 @@ export class InstallHelpers {
       !!configDependencies &&
       (typeof configDependencies !== 'object' || Object.keys(configDependencies).length > 0)
     );
+  }
+
+  /** Before PNPM 11, package.json resolutions apply first, then pnpm.overrides takes precedence. */
+  public static getPackageJsonOverrides({
+    resolutions,
+    pnpm
+  }: Partial<ICommonPackageJson>): Record<string, string> {
+    return { ...resolutions, ...pnpm?.overrides };
   }
 
   /**
@@ -456,7 +464,7 @@ export class InstallHelpers {
       packageJsonPnpmSection = {
         neverBuiltDependencies,
         onlyBuiltDependencies,
-        overrides: globalOverrides,
+        overrides: { ...globalOverrides },
         packageExtensions: globalPackageExtensions,
         peerDependencyRules: globalPeerDependencyRules,
         allowedDeprecatedVersions: globalAllowedDeprecatedVersions,
@@ -469,14 +477,20 @@ export class InstallHelpers {
       };
     }
 
+    // Merge pnpm overrides before checking links and the lockfile, not just when writing package.json.
+    const manifest: Partial<ICommonPackageJson> = { pnpm: packageJsonPnpmSection };
+    if (unsupportedPackageJsonSettings) {
+      merge(manifest, unsupportedPackageJsonSettings);
+    }
+    const { pnpm, ...additionalPackageJsonProperties } = manifest;
     const configuredOverrideEntries: [string, string][] = resolvePnpmOverrideEntries(
-      globalOverrides,
+      isPnpm11 ? globalOverrides : InstallHelpers.getPackageJsonOverrides(manifest),
       globalCatalogs,
       pnpmVersion
     );
     return {
-      packageJsonPnpmSection,
-      additionalPackageJsonProperties: unsupportedPackageJsonSettings,
+      packageJsonPnpmSection: pnpm,
+      additionalPackageJsonProperties,
       workspaceFile,
       // The configured overrides/packageExtensions are needed to verify the shrinkwrap is up to
       // date, regardless of the pnpm version.
@@ -1067,6 +1081,27 @@ export function getNamedRegistryVersion(
   return semver.valid(match[2]) ?? undefined;
 }
 
+function removeBuildSelectorSuffix(version: string): string {
+  // Unlike a lockfile ID, a selector can end in literal parentheses. Check each trailing
+  // group separately so file:pkg(test)(react@18.2.0) keeps the directory name.
+  let end: number = version.length;
+  while (version[end - 1] === ')') {
+    let start: number = end - 1;
+    let depth: number = 1;
+    while (start > 0 && depth > 0) {
+      start--;
+      if (version[start] === '(') depth--;
+      else if (version[start] === ')') depth++;
+    }
+    if (depth !== 0) break;
+    const group: string = version.slice(start + 1, end - 1);
+    // Peers can be nested or represented by a compact hash.
+    if (!/^(?:patch_hash=.+|[^()]+@.+|[a-f0-9]{32}|[a-z2-7]{26})$/.test(group)) break;
+    end = start;
+  }
+  return version.slice(0, end);
+}
+
 export function parseBuildSelector(selector: string): IBuildSelector {
   // The "@" of a scope is the first character, so the version starts after the next "@"
   const versionIndex: number = selector.indexOf('@', 1);
@@ -1077,9 +1112,7 @@ export function parseBuildSelector(selector: string): IBuildSelector {
     .slice(versionIndex + 1)
     .split('||')
     .map((version: string) => {
-      // A dependency path can end with its peers or patch hash, such as "1.0.0(react@18.2.0)"
-      const suffixIndex: number = version.indexOf('(');
-      const trimmedVersion: string = (suffixIndex < 0 ? version : version.slice(0, suffixIndex)).trim();
+      const trimmedVersion: string = removeBuildSelectorSuffix(version.trim());
       return semver.valid(trimmedVersion) ?? trimmedVersion;
     });
   return { name: selector.slice(0, versionIndex), versions };
