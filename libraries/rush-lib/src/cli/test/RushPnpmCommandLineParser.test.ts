@@ -840,6 +840,46 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   });
 
+  // Rush passes npm_config_dir to PNPM 11 as PNPM_CONFIG_DIR, which selects the directory to pack.
+  it.each(['10.34.10', '11.29.1', '12.30.1'])(
+    'checks the pack directory that PNPM %s reads from the environment',
+    async (version) => {
+      await setPnpmVersionAsync(version);
+      const pnpmConfigFilename = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+      const value = path.relative(process.cwd(), `${TEST_TEMP_FOLDER}/common/temp`);
+      await JsonFile.saveAsync(
+        {
+          ...(await JsonFile.loadAsync(pnpmConfigFilename)),
+          environmentVariables: { ['npm_config_dir']: { value, override: true } }
+        },
+        pnpmConfigFilename
+      );
+      const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'pack');
+      await FileSystem.ensureFolderAsync(parserOptions.rushConfiguration.commonTempFolder);
+      const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+      const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const originalExitCode = process.exitCode;
+      try {
+        const refused = version.startsWith('11.');
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, []);
+        expect(process.exitCode).toBe(refused ? 1 : 0);
+        expect(execute).toHaveBeenCalledTimes(refused ? 0 : 1);
+        if (refused) {
+          expect(error).toHaveBeenLastCalledWith(
+            expect.stringContaining('Cannot pack the generated Rush workspace')
+          );
+        }
+        // An option selects the directory instead.
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['--dir', '.']);
+        expect(process.exitCode).toBe(0);
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
   it.each(['9.15.9', '10.34.10', '11.29.1', '12.24.0', '12.30.1'])(
     'does not pack the generated workspace through PNPM %s directory aliases',
     async (version) => {

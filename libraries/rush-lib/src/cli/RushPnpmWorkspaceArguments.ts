@@ -243,6 +243,8 @@ function getJsPnpmDirectory(name: DirectorySetting, value: string, environment: 
 /**
  * --dir wins over --prefix in PNPM 12 and recent JS versions, but not in older ones, e.g. PNPM 10.27,
  * so check both for JS PNPM. On POSIX, PNPM follows symlinks before ".." in --dir and in PNPM 12's --prefix.
+ * Without them, PNPM 11.0.6 and later read the directory from PNPM_CONFIG_DIR or pnpm_config_dir as is,
+ * matching case. Earlier versions only read the latter, which Rush renames, so also check the current folder.
  */
 function getPackWorkingDirectories(
   directories: Partial<Record<DirectorySetting, string>>,
@@ -259,13 +261,22 @@ function getPackWorkingDirectories(
   if (prefix !== undefined && (dir === undefined || major < 12)) {
     folders.push(resolvePnpmPath(prefix, process.cwd(), posix && major >= 12, major));
   }
-  return folders.length ? folders : [resolvePnpmPath(configPrefix ?? '.', process.cwd(), false, major)];
+  if (folders.length) return folders;
+  const values: string[] = [configPrefix ?? '.'];
+  if (major === 11) {
+    for (const [name, value] of Object.entries(environment)) {
+      if (value !== undefined && (name === 'PNPM_CONFIG_DIR' || name === 'pnpm_config_dir')) {
+        values.push(value);
+      }
+    }
+  }
+  return values.map((value) => resolvePnpmPath(value, process.cwd(), false, major));
 }
 
 /**
  * Recursive pack includes the generated workspace root even with --no-include-workspace-root.
  * It contains Rush's private inputs and locks that Windows won't let PNPM open. The environment
- * is PNPM's, which JS PNPM can use to read a directory option.
+ * is PNPM's, which can also select the directory to pack.
  */
 export function excludeRushWorkspaceFromPack(
   args: string[],

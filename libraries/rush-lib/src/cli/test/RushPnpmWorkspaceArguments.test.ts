@@ -284,4 +284,52 @@ describe(excludeRushWorkspaceFromPack.name, () => {
       cwd.mockRestore();
     }
   });
+
+  // Unless an option sets it, PNPM 11.0.6 and later read the directory to pack from PNPM_CONFIG_DIR or
+  // pnpm_config_dir as is: they don't trim or expand it, or follow a symlink before "..". Other spellings
+  // and versions don't select it.
+  it.each([9, 10, 11, 12])('checks the pack directory from the environment of PNPM %i', async (major) => {
+    const home = path.resolve(TEST_TEMP_FOLDER);
+    const folder = path.join(home, 'common', 'temp');
+    JsonFile.save({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+    const alias = path.join(home, 'alias');
+    await symlink(folder, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const reads = major === 11;
+    const cases: [NodeJS.ProcessEnv, string[], boolean][] = [
+      [{ PNPM_CONFIG_DIR: folder }, [], reads],
+      [{ ['pnpm_config_dir']: 'common/temp' }, [], reads],
+      [{ PNPM_CONFIG_DIR: alias }, [], reads],
+      [{ PNPM_CONFIG_DIR: 'common/temp' }, ['--config.prefix=.'], reads],
+      [{ PNPM_CONFIG_DIR: '.' }, ['--prefix', folder], true],
+      [{ PNPM_CONFIG_DIR: `${alias}/../temp` }, [], false],
+      [{ PNPM_CONFIG_DIR: ' common/temp' }, [], false],
+      [{ PNPM_CONFIG_DIR: '~/common/temp', HOME: home, USERPROFILE: home }, [], false],
+      [{ ['Pnpm_Config_Dir']: folder, ['PNPM_CONFIG_Dir']: folder, ['pnpm_config_DIR']: folder }, [], false],
+      [{ NPM_CONFIG_DIR: folder, ['npm_config_dir']: folder, PNPM_CONFIG_PREFIX: folder }, [], false]
+    ];
+    for (const args of [['--dir', '.'], ['-C', '.'], ['--dir='], ['--prefix', '.'], ['--config.dir=.']]) {
+      cases.push([{ PNPM_CONFIG_DIR: folder }, args, false]);
+    }
+    if (major < 12) cases.push([{ PNPM_CONFIG_DIR: folder }, ['--pre', '.'], false]);
+    const refused = (env: NodeJS.ProcessEnv, args: string[]): boolean => {
+      try {
+        excludeRushWorkspaceFromPack(['pack', ...args], 0, folder, major, env);
+        return false;
+      } catch (error) {
+        expect((error as Error).message).toContain('Cannot pack the generated Rush workspace');
+        return true;
+      }
+    };
+    const cwd = jest.spyOn(process, 'cwd').mockReturnValue(home);
+    try {
+      expect(cases.map(([env, args]) => [env, ...args, refused(env, args)])).toEqual(
+        cases.map(([env, args, expected]) => [env, ...args, expected])
+      );
+      // PNPM 11 before 11.0.6 reads only pnpm_config_dir, which Rush passes as PNPM_CONFIG_DIR.
+      cwd.mockReturnValue(folder);
+      expect(refused({ PNPM_CONFIG_DIR: home }, [])).toBe(true);
+    } finally {
+      cwd.mockRestore();
+    }
+  });
 });
