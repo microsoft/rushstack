@@ -695,8 +695,8 @@ export class RushPnpmCommandLineParser {
         );
         if (protectedPatchFiles) rollback.protectedPatchFiles = protectedPatchFiles;
         this.#savedPatchedDependencies =
-          normalizePatchedDependencies(
-            this.#loadLatestPnpmOptions(this.#getRequiredPnpmOptions(), folder).globalPatchedDependencies,
+          this.#getEffectiveSavedPatches(
+            this.#loadLatestPnpmOptions(this.#getRequiredPnpmOptions(), folder),
             folder
           ) ?? {};
         this.#committedPatchFiles =
@@ -1296,6 +1296,20 @@ export class RushPnpmCommandLineParser {
       : pnpmOptions;
   }
 
+  /** The mappings as PNPM reads them, which before PNPM 11 includes "unsupportedPackageJsonSettings". */
+  #getEffectiveSavedPatches(
+    pnpmOptions: PnpmOptionsConfiguration,
+    tempFolder: string
+  ): Record<string, string> | undefined {
+    return normalizePatchedDependencies(
+      getEffectivePatchedDependencies(
+        pnpmOptions,
+        parseInt(this.#rushConfiguration.packageManagerToolVersion, 10)
+      ),
+      tempFolder
+    );
+  }
+
   async #postExecuteAsync(before?: IPnpmSyncSettings): Promise<void> {
     const commandName: string | undefined = this.#commandName;
     if (!commandName) {
@@ -1312,8 +1326,8 @@ export class RushPnpmCommandLineParser {
           this.#getRequiredPnpmOptions(),
           subspaceTempFolder
         );
-        const current: Record<string, string> | undefined = normalizePatchedDependencies(
-          pnpmOptions.globalPatchedDependencies,
+        const current: Record<string, string> | undefined = this.#getEffectiveSavedPatches(
+          pnpmOptions,
           subspaceTempFolder
         );
         // Edits saved while PNPM ran must not be mistaken for the starting point of its changes.
@@ -1472,9 +1486,8 @@ export class RushPnpmCommandLineParser {
           if (contents !== this.#committedPatchFiles?.[name]) editedFiles.push(name);
         }
         checkConflicts(
-          normalizePatchedDependencies(
-            this.#loadLatestPnpmOptions(this.#getRequiredPnpmOptions(), subspaceTempFolder)
-              .globalPatchedDependencies,
+          this.#getEffectiveSavedPatches(
+            this.#loadLatestPnpmOptions(this.#getRequiredPnpmOptions(), subspaceTempFolder),
             subspaceTempFolder
           ),
           pnpmOptions.jsonFilename,
@@ -1520,7 +1533,7 @@ export class RushPnpmCommandLineParser {
           latest.globalPatchedDependencies,
           subspaceTempFolder
         );
-        checkConflicts(latestCurrent, latest.jsonFilename);
+        checkConflicts(this.#getEffectiveSavedPatches(latest, subspaceTempFolder), latest.jsonFilename);
         checkPatchOverrides(latest, pnpmMajor, subspaceTempFolder, previous, patchedDependencies);
         const updated: Record<string, string> = { ...latestCurrent };
         for (const [name, file] of changes) {

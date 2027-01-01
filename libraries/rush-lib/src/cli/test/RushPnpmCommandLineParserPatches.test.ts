@@ -618,6 +618,50 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
   );
 
   it.each([
+    { where: 'only by unsupportedPackageJsonSettings', global: undefined },
+    {
+      where: 'by unsupportedPackageJsonSettings and to another patch by globalPatchedDependencies',
+      global: { 'a@1.0.0': 'patches/global.patch' }
+    }
+  ])('publishes a PNPM 10 rewrite of a patch that is mapped $where', async ({ global }) => {
+    await setPnpmVersionAsync('10.27.0');
+    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-commit');
+    const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+    const committed = `${TEST_TEMP_FOLDER}/common/pnpm-patches`;
+    const mappings = { 'a@1.0.0': 'patches/a.patch' };
+    const config: Record<string, unknown> = {
+      ...(await JsonFile.loadAsync(pnpmConfigFilename)),
+      unsupportedPackageJsonSettings: { pnpm: { patchedDependencies: mappings } },
+      ...(global && { globalPatchedDependencies: global })
+    };
+    await JsonFile.saveAsync(config, pnpmConfigFilename);
+    // PNPM 10 reads the mapping of unsupportedPackageJsonSettings from the merged manifest.
+    await JsonFile.saveAsync({ pnpm: { patchedDependencies: mappings } }, `${temp}/package.json`);
+    for (const folder of [committed, `${temp}/patches`]) {
+      await FileSystem.writeFileAsync(`${folder}/a.patch`, 'V1', { ensureFolderExists: true });
+      if (global) await FileSystem.writeFileAsync(`${folder}/global.patch`, 'G');
+    }
+    // PNPM rewrites the contents of the patch, but not its mapping.
+    const execute: jest.Mock = jest.fn(async () => {
+      await FileSystem.writeFileAsync(`${temp}/patches/a.patch`, 'V2');
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const doRushUpdateAsync = jest.fn();
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, ['edit']);
+      expect(process.exitCode).toBe(0);
+      expect(await FileSystem.readFileAsync(`${committed}/a.patch`)).toBe('V2');
+      expect(await JsonFile.loadAsync(pnpmConfigFilename)).toEqual(config);
+      expect(doRushUpdateAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it.each([
     { change: 'remapped', mappings: { 'a@1.0.0': 'patches/manual.patch' }, edit: undefined },
     { change: 'removed', mappings: undefined, edit: undefined },
     { change: 'edited', mappings: { 'a@1.0.0': 'patches/a.patch' }, edit: 'USER' }
