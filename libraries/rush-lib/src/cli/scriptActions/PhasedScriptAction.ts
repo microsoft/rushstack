@@ -76,7 +76,10 @@ import { CobuildConfiguration } from '../../api/CobuildConfiguration';
 import { CacheableOperationPlugin } from '../../logic/operations/CacheableOperationPlugin';
 import { DeferredCacheEntryWrites } from '../../logic/buildCache/DeferredCacheEntryWrites';
 import type { IInputsSnapshot, GetInputsSnapshotAsyncFn } from '../../logic/incremental/InputsSnapshot';
-import { hasProjectConfigurationFile, RushProjectConfiguration } from '../../api/RushProjectConfiguration';
+import {
+  getProjectsForConfigurationInstallAsync,
+  RushProjectConfiguration
+} from '../../api/RushProjectConfiguration';
 import { LegacySkipInvalidationPlugin, LegacySkipPlugin } from '../../logic/operations/LegacySkipPlugin';
 import { ValidateOperationsPlugin } from '../../logic/operations/ValidateOperationsPlugin';
 import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhaseOperationPlugin';
@@ -787,12 +790,12 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
               generateFullGraph ? this.rushConfiguration.projects : getBuildProjects(projects)
             )
           );
-          if (!generateFullGraph) {
-            // Disabled dependencies can still supply a rig or extended configuration for input hashing.
-            for (const project of getConfigurationProjects(projects)) {
-              if (!installSubspaces.has(project.subspace) && hasProjectConfigurationFile(project)) {
-                installSubspaces.add(project.subspace);
-              }
+          if (!generateFullGraph && installSubspaces.size < this.rushConfiguration.subspaces.length) {
+            // Input hashing also loads the configurations of disabled dependencies.
+            const configurationProjects: ReadonlySet<RushConfigurationProject> =
+              await getProjectsForConfigurationInstallAsync(getConfigurationProjects(projects));
+            for (const project of configurationProjects) {
+              installSubspaces.add(project.subspace);
             }
           }
           subspaces = installSubspaces;

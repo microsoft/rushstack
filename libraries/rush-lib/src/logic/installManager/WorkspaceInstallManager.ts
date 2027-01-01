@@ -729,7 +729,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         (await FileSystem.existsAsync(globalPnpmfile))) ||
         (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))));
     this.#loadsUserPnpmfilesAsync = () => loadsPnpmfilesAsync(true);
-    const loadsPnpmfiles: boolean = await loadsPnpmfilesAsync();
+    const loadsUserPnpmfiles: boolean = await this.#loadsUserPnpmfilesAsync();
     // PNPM installs the configuration dependencies before it loads a global pnpmfile inside one of them.
     const pendingGlobalHookFolder: string | undefined =
       !ignorePnpmfile &&
@@ -740,7 +740,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         : undefined;
     // A local or global pnpmfile can load its hooks from a configuration dependency.
     const configDependencies: Record<string, unknown> | undefined =
-      loadsPnpmfiles || pendingGlobalHookFolder ? installSettings.configDependencies : undefined;
+      loadsUserPnpmfiles || pendingGlobalHookFolder ? installSettings.configDependencies : undefined;
     // Apply the pnpmfiles to each project, then check its links and compare it with the shrinkwrap.
     const checkProjectsAsync = async (
       environment?: NodeJS.ProcessEnv,
@@ -1004,7 +1004,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         (await isConfigDependencyMissingAsync(subspace, installSettings.configDependencies)));
     // PNPM may replace the configuration graph even if an earlier hook was loadable.
     this.#configDependencyHooks = !!configDependencies;
-    // An earlier installation that didn't finish may have created links that a hook no longer adds.
+    // An earlier installation that didn't finish may have created links no longer declared by the projects.
     const tracksLinks: boolean =
       this.rushConfiguration.isPnpm &&
       pnpmMajor >= 8 &&
@@ -1485,10 +1485,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       // The beforeInstall plugin left no pnpmfile that could change the projects.
       this.#checkProjectsAfterInstallAsync = undefined;
     }
-    const linkCheck: PnpmPendingLinkCheck | undefined =
-      this.#directLinks && this.#checkProjectsAfterInstallAsync ? this.#linkCheck : undefined;
+    // Even without a hook to recheck, PNPM can create project links before a lifecycle script fails.
+    const linkCheck: PnpmPendingLinkCheck | undefined = this.#linkCheck;
     const { pnpmFilterArgumentValues, selectedProjects } = this.options;
-    const installedProjectFolders: string[] = this.#directLinks
+    const installedProjectFolders: string[] = linkCheck
       ? subspace
           .getProjects()
           .filter((project) => !pnpmFilterArgumentValues.length || selectedProjects.has(project))
@@ -1547,19 +1547,18 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       throw error;
     }
     await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders);
-    if (linkCheck && check) {
-      const remaining: IPendingLinkCheck | undefined = linkCheck.previous
-        ? await removeUndeclaredProjectLinksAfterInstallAsync(
-            this.rushConfiguration,
-            subspace,
-            linkCheck.previous,
-            check.dependencyNames,
-            new Set(installedProjectFolders),
-            this._terminal
-          )
-        : undefined;
-      await linkCheck.finishAsync(remaining);
+    let remaining: IPendingLinkCheck | undefined = linkCheck?.previous;
+    if (remaining && check) {
+      remaining = await removeUndeclaredProjectLinksAfterInstallAsync(
+        this.rushConfiguration,
+        subspace,
+        remaining,
+        check.dependencyNames,
+        new Set(installedProjectFolders),
+        this._terminal
+      );
     }
+    await linkCheck?.finishAsync(remaining);
 
     // eslint-disable-next-line no-console
     console.log('');

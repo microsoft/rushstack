@@ -23,6 +23,8 @@ import {
 
 import type { RushConfigurationProject } from './RushConfigurationProject';
 import { RushConstants } from '../logic/RushConstants';
+import { Selection } from '../logic/Selection';
+import { tryGetProjectDependency } from '../logic/pnpm/ProjectDependencySpecifier';
 import type { IPhase } from './CommandLineConfiguration';
 import { OverlappingPathAnalyzer } from '../utilities/OverlappingPathAnalyzer';
 import schemaJson from '../schemas/rush-project.schema.json';
@@ -960,11 +962,70 @@ function getOwnConfigurationFilePath(project: RushConfigurationProject): string 
   return path.resolve(project.projectFolder, RUSH_PROJECT_CONFIGURATION_FILE.projectRelativeFilePath);
 }
 
-/** Check for configuration inputs without resolving a rig or an "extends" package before installation. */
-export function hasProjectConfigurationFile(project: RushConfigurationProject): boolean {
-  return (
-    FileSystem.exists(getRigJsonPath(project)) || FileSystem.exists(getOwnConfigurationFilePath(project))
+interface IConfigurationInstallInput {
+  project: RushConfigurationProject;
+  provider?: RushConfigurationProject;
+}
+
+async function tryGetConfigurationInstallInputAsync(
+  project: RushConfigurationProject
+): Promise<IConfigurationInstallInput | undefined> {
+  let file: string = getOwnConfigurationFilePath(project);
+  let specifier: unknown;
+  if (await FileSystem.existsAsync(file)) {
+    // Follow local "extends" paths until we reach another project or a package reference.
+    const visited: Set<string> = new Set();
+    for (;;) {
+      visited.add(file);
+      specifier = (await JsonFile.loadAsync(file))?.extends;
+      if (typeof specifier !== 'string' || (!specifier.startsWith('.') && !path.isAbsolute(specifier))) {
+        break;
+      }
+      file = path.resolve(path.dirname(file), specifier);
+      const { rushConfiguration } = project;
+      const { rushJsonFolder } = rushConfiguration;
+      const provider: RushConfigurationProject | undefined = rushConfiguration
+        .getProjectLookupForRoot(rushJsonFolder)
+        .findChildPath(Path.convertToSlashes(path.relative(rushJsonFolder, file)));
+      if (provider !== project) return { project, provider };
+      // The configuration loader diagnoses cycles and missing files after installation.
+      if (visited.has(file) || !(await FileSystem.existsAsync(file))) return { project };
+    }
+  } else {
+    // As in the configuration loader, the rig profile is a fallback for a missing project file.
+    const rigFile: string = getRigJsonPath(project);
+    if (!(await FileSystem.existsAsync(rigFile))) return undefined;
+    specifier = (await JsonFile.loadAsync(rigFile))?.rigPackageName;
+  }
+  if (typeof specifier === 'string' && specifier) {
+    const packageName: string = specifier.split('/', specifier.startsWith('@') ? 2 : 1).join('/');
+    const provider: RushConfigurationProject | undefined = tryGetProjectDependency(project, packageName);
+    if (provider && project.dependencyProjects.has(provider)) {
+      return { project, provider };
+    }
+  }
+  return { project };
+}
+
+/** Find the installations needed to load project configurations before node_modules is available. */
+export async function getProjectsForConfigurationInstallAsync(
+  projects: Iterable<RushConfigurationProject>
+): Promise<ReadonlySet<RushConfigurationProject>> {
+  const inputs: (IConfigurationInstallInput | undefined)[] = await Async.mapAsync(
+    projects,
+    tryGetConfigurationInstallInputAsync,
+    { concurrency: 50 }
   );
+  const configured: Set<RushConfigurationProject> = new Set();
+  const providers: Set<RushConfigurationProject> = new Set();
+  for (const input of inputs) {
+    if (input) {
+      configured.add(input.project);
+      if (input.provider) providers.add(input.provider);
+    }
+  }
+  // A linked profile can itself extend another package from the provider's node_modules.
+  return Selection.union(configured, Selection.expandAllDependencies(providers));
 }
 
 interface IConfigurationFileStat {

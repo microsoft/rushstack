@@ -282,6 +282,28 @@ describe('RushCommandLineParser', () => {
           builds: 1
         },
         {
+          selection: '--only b',
+          alwaysInstall: false,
+          subspaces: ['default', 'rigs', 'tools'],
+          dependencyConfig: 'local rig',
+          builds: 1
+        },
+        {
+          selection: '--only b',
+          alwaysInstall: true,
+          subspaces: ['default', 'rigs', 'tools'],
+          dependencyConfig: 'local extends',
+          builds: 1
+        },
+        {
+          selection: '--only b',
+          alwaysInstall: false,
+          subspaces: ['default', 'rigs', 'tools'],
+          dependencyConfig: 'local relative',
+          builds: 1
+        },
+        { selection: '--only b', alwaysInstall: false, subspaces: ['default'], dependencyConfig: 'own' },
+        {
           selection: '--only b --include-phase-deps',
           alwaysInstall: true,
           subspaces: ['default'],
@@ -292,7 +314,7 @@ describe('RushCommandLineParser', () => {
         { selection: '--watch --only a', alwaysInstall: false, subspaces: ['tools', 'default'], builds: 1 },
         { selection: '--watch', alwaysInstall: true, subspaces: ['tools', 'default'], builds: 0 }
       ])(
-        'installs $subspaces for $selection (alwaysInstall: $alwaysInstall)',
+        'installs $subspaces for $selection (alwaysInstall: $alwaysInstall, config: $dependencyConfig)',
         async ({
           selection,
           alwaysInstall,
@@ -303,16 +325,62 @@ describe('RushCommandLineParser', () => {
           builds = subspaces.length
         }) => {
           const phase = '_phase:compile';
-          if (dependencyConfig === 'rig') {
+          const localProvider = dependencyConfig?.startsWith('local');
+          const providerName = '@scope/local-rig';
+          const profile = 'profiles/default/config/rush-project.json';
+          if (localProvider) {
+            const rushJson = JsonFile.load(`${repoPath}/rush.json`);
+            rushJson.projects.push({ packageName: providerName, projectFolder: 'rig', subspaceName: 'rigs' });
+            JsonFile.save(rushJson, `${repoPath}/rush.json`);
+            JsonFile.save(
+              { subspacesEnabled: true, subspaceNames: ['tools', 'rigs'] },
+              `${repoPath}/common/config/rush/subspaces.json`
+            );
+            FileSystem.ensureFolder(`${repoPath}/common/config/subspaces/rigs`);
+            const b = JsonFile.load(`${repoPath}/b/package.json`);
+            b.dependencies = { [providerName]: 'workspace:*' };
+            JsonFile.save(b, `${repoPath}/b/package.json`);
+            JsonFile.save(
+              {
+                name: providerName,
+                version: '1.0.0',
+                dependencies: { a: 'workspace:*' },
+                scripts: { [phase]: 'echo rig' }
+              },
+              `${repoPath}/rig/package.json`,
+              { ensureFolderExists: true }
+            );
+            // Neither provider has its own project configuration. The profile needs a's installation.
+            JsonFile.save({ extends: 'a/base.json' }, `${repoPath}/rig/${profile}`, {
+              ensureFolderExists: true
+            });
+            JsonFile.save({ extends: `fixture-rig/${profile}` }, `${repoPath}/a/base.json`);
+            const configFolder = `${repoPath}/b/config`;
+            FileSystem.ensureFolder(configFolder);
+            if (dependencyConfig === 'local rig') {
+              JsonFile.save({ rigPackageName: providerName }, `${configFolder}/rig.json`);
+            } else if (dependencyConfig === 'local relative') {
+              JsonFile.save({ extends: `../../rig/${profile}` }, `${configFolder}/rush-project.json`);
+            } else {
+              JsonFile.save({ extends: './base.json' }, `${configFolder}/rush-project.json`);
+              JsonFile.save({ extends: `${providerName}/${profile}` }, `${configFolder}/base.json`);
+            }
+          } else if (dependencyConfig === 'own') {
+            JsonFile.save(
+              { incrementalBuildIgnoredGlobs: ['ignored.txt'] },
+              `${repoPath}/b/config/rush-project.json`,
+              {
+                ensureFolderExists: true
+              }
+            );
+          } else if (dependencyConfig === 'rig') {
             JsonFile.save({ rigPackageName: 'fixture-rig' }, `${repoPath}/a/config/rig.json`, {
               ensureFolderExists: true
             });
           } else if (dependencyConfig === 'extends') {
-            JsonFile.save(
-              { extends: 'fixture-rig/profiles/default/config/rush-project.json' },
-              `${repoPath}/a/config/rush-project.json`,
-              { ensureFolderExists: true }
-            );
+            JsonFile.save({ extends: `fixture-rig/${profile}` }, `${repoPath}/a/config/rush-project.json`, {
+              ensureFolderExists: true
+            });
           }
           if (selection === '--to-version-policy sdk') {
             const rushJson = JsonFile.load(`${repoPath}/rush.json`);
@@ -373,16 +441,28 @@ describe('RushCommandLineParser', () => {
                 const folder = subspace.getSubspaceTempFolderPath();
                 JsonFile.save({}, `${folder}/last-link.flag`, { ensureFolderExists: true });
                 JsonFile.save({ variant: null }, `${folder}/last-install.flag`);
+                if (localProvider && subspace.subspaceName === 'default') {
+                  FileSystem.ensureFolder(`${repoPath}/b/node_modules/@scope`);
+                  FileSystem.createSymbolicLinkJunction({
+                    newLinkPath: `${repoPath}/b/node_modules/${providerName}`,
+                    linkTargetPath: `${repoPath}/rig`
+                  });
+                }
+                if (localProvider && subspace.subspaceName === 'rigs') {
+                  FileSystem.ensureFolder(`${repoPath}/rig/node_modules`);
+                  FileSystem.createSymbolicLinkJunction({
+                    newLinkPath: `${repoPath}/rig/node_modules/a`,
+                    linkTargetPath: `${repoPath}/a`
+                  });
+                }
                 if (dependencyConfig && subspace.subspaceName === 'tools') {
                   const rig = `${repoPath}/a/node_modules/fixture-rig`;
                   JsonFile.save({ name: 'fixture-rig', version: '1.0.0' }, `${rig}/package.json`, {
                     ensureFolderExists: true
                   });
-                  JsonFile.save(
-                    { incrementalBuildIgnoredGlobs: ['ignored.txt'] },
-                    `${rig}/profiles/default/config/rush-project.json`,
-                    { ensureFolderExists: true }
-                  );
+                  JsonFile.save({ incrementalBuildIgnoredGlobs: ['ignored.txt'] }, `${rig}/${profile}`, {
+                    ensureFolderExists: true
+                  });
                 }
               };
               return manager;
@@ -399,8 +479,9 @@ describe('RushCommandLineParser', () => {
             expect(options.filter((o) => !o.skipVariantUpdate)).toEqual([options[options.length - 1]]);
             if (dependencyConfig) {
               const configurations = snapshotSpy!.mock.calls[0][0];
+              const configuredProject = localProvider || dependencyConfig === 'own' ? 'b' : 'a';
               expect(
-                configurations.get(parser.rushConfiguration.getProjectByName('a')!)
+                configurations.get(parser.rushConfiguration.getProjectByName(configuredProject)!)
                   ?.incrementalBuildIgnoredGlobs
               ).toContain('ignored.txt');
             }

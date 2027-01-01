@@ -622,7 +622,7 @@ class PhasedRequestBatchCoordinator {
             await this.#workspaceSession.validateInstallStateAsync(entry.selection.activeOperations);
           } catch (error) {
             // The last rejection, like any single-request failure, follows lease release.
-            if (batch.length === 1) throw error;
+            if (!this.#hasOtherBatchParticipant(entry)) throw error;
             batch.splice(batch.indexOf(entry), 1);
             await this.#rejectEntryAsync(entry, error);
           }

@@ -86,6 +86,47 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
+  it.each(['11.29.0', '12.24.0'])(
+    'removes a project link left by PNPM %s after a failed install without a user hook',
+    async (pnpmVersion) => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion });
+      const subspace = config.defaultSubspace;
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      await FileSystem.writeFileAsync(
+        subspace.getCommittedShrinkwrapFilePath(),
+        getShrinkwrapText('catalog:')
+      );
+      const a = config.getProjectByName('a')!;
+      const link = `${a.projectFolder}/node_modules/b`;
+      const marker = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+      a.packageJsonEditor.addOrUpdateDependency('b', 'workspace:*', DependencyType.Regular);
+      await a.packageJsonEditor.saveIfModifiedAsync();
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockImplementationOnce(async () => {
+          await FileSystem.ensureFolderAsync(path.dirname(link));
+          FileSystem.createSymbolicLinkJunction({
+            newLinkPath: link,
+            linkTargetPath: config.getProjectByName('b')!.projectFolder
+          });
+          throw new Error('postinstall failed');
+        })
+        .mockResolvedValueOnce(undefined);
+      await expect(createInstallManager(config).doInstallAsync()).rejects.toThrow('postinstall failed');
+      expect(await FileSystem.existsAsync(link)).toBe(true);
+
+      a.packageJsonEditor.removeDependency('b', DependencyType.Regular);
+      await a.packageJsonEditor.saveIfModifiedAsync();
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(await FileSystem.existsAsync(link)).toBe(false);
+      expect(await FileSystem.existsAsync(marker)).toBe(false);
+    }
+  );
+
   async function prepareInstalledSubspaceAsync(pnpmVersion?: string): Promise<{
     config: RushConfiguration;
     subspace: Subspace;

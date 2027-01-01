@@ -265,11 +265,13 @@ building again in these cases. Builds check the link flag and require an install
 repository's installed variant in each selected subspace. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
 install the selected subspaces and those of dependencies with `config/rig.json` or `config/rush-project.json`.
-Rush needs those configurations to hash inputs even when `--only` skips building the dependencies. In watch mode
-with `includeAllProjectsInWatchGraph`, they install every project's subspace so Rush can load all rigs,
-even when no projects are initially selected.
-The daemon checks each request under the repository lock
-so that an install can finish first and an invalid subspace does not block unrelated requests in the same batch.
+If a local project provides a rig or extended configuration, Rush also installs its subspace and those
+of its dependencies. Rush needs those configurations to hash inputs even when `--only` skips building
+the dependencies. In watch mode with `includeAllProjectsInWatchGraph`, automatic installation covers
+every project's subspace so Rush can load all rigs, even when no projects are initially selected.
+The daemon checks each request under the repository lock so that an install can finish first and an
+invalid subspace does not block unrelated requests in the same batch. `daemon graph resume` checks
+enabled operations under the same lock and leaves the iteration paused if installation needs repair.
 A filtered install that is already up-to-date preserves the previous installation's full set of projects.
 To repair one subspace, run `rush install --subspace <name>`, adding `--variant <variant>` only if the
 installed variant is still defined in `rush.json`. If Rush was interrupted or could not restore the files,
@@ -281,8 +283,8 @@ the installation or saving an updated lockfile. Like PNPM, Rush runs pnpmfile ho
 dependencies, in the subspace's temporary folder with PNPM's environment, including `environmentVariables` from
 `pnpm-config.json` and the settings that Rush passes to PNPM, such as `ignoreScripts`. When a `beforeInstall` plugin or a
 configuration dependency can change the hooks, for example through a module that a pnpmfile loads, Rush checks the
-projects again after PNPM runs, using the environment passed to PNPM after the plugin ran. If PNPM fails or
-Rush rejects the result, the next installation removes
+projects again after PNPM runs, using the environment passed to PNPM after the plugin ran.
+Even without a pnpmfile, if PNPM fails or Rush rejects the result, the next installation removes
 undeclared links to Rush projects only if they appeared during the failed installation and have not been
 replaced since. If Rush was interrupted before it could record those links or the record is corrupt, it
 reports unverified links for manual review instead of deleting them. Rush remembers the interruption
@@ -300,6 +302,7 @@ bundled or optional dependencies. PNPM doesn't install a configuration package's
 Rush reports those missing imports directly. Rush also waits to check the hooks until after installation
 when the installed configuration doesn't match the requested resolution, including a changed specifier on
 `rush update` or a range or dist-tag that `rush update --full` resolves again.
+A generated subspace shim alone does not require an install flag for `--check-only`.
 A missing configuration package that the pnpmfile doesn't import does not prevent
 a lockfile check, and `rush install` still runs PNPM to restore it, even without a pnpmfile. With PNPM 10.8 or newer,
 Rush rejects a global pnpmfile with an `updateConfig` hook, which could change PNPM's settings after Rush checks them. If Rush can

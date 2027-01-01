@@ -257,6 +257,25 @@ ${getShrinkwrapText('catalog:')}`;
       );
     });
 
+    it.each(['missing', 'legacy'])(
+      'checks the lockfile with just the subspace shim and a %s install flag',
+      async (state) => {
+        const { config, subspace } = await prepareConfigHookAsync('12.24.0', '1.0.0');
+        await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
+        const flag = getCommonTempFlag(config, subspace);
+        if (state === 'legacy') {
+          await JsonFile.saveAsync({ variant: null }, flag.path);
+        }
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        await createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          checkOnly: true
+        }).doInstallAsync();
+        expect(install).not.toHaveBeenCalled();
+        expect(await flag.tryLoadStateAsync()).toEqual(state === 'legacy' ? { variant: null } : undefined);
+      }
+    );
+
     it.each(['a pnpmfile', 'no pnpmfile'])(
       'restores a missing configuration package that is not used by %s',
       async (scenario) => {
@@ -663,7 +682,7 @@ ${getShrinkwrapText('catalog:')}`;
         expect(
           await FileSystem.existsAsync(`${subspace.getSubspaceTempFolderPath()}/global-pnpmfile.cjs`)
         ).toBe(true);
-        expect(await FileSystem.existsAsync(marker)).toBe(false);
+        expect(await FileSystem.existsAsync(marker)).toBe(true);
       });
       const transform = jest.spyOn(PnpmfileConfiguration.prototype, 'transformInWorkerAsync');
       await createInstallManager(config, subspace, undefined, {
@@ -671,6 +690,7 @@ ${getShrinkwrapText('catalog:')}`;
         beforeInstallAsync: async () => undefined
       }).doInstallAsync();
       expect(install).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.existsAsync(marker)).toBe(false);
       // Only the check before PNPM runs.
       expect(transform).toHaveBeenCalledTimes(1);
     });

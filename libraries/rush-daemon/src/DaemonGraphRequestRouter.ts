@@ -156,6 +156,10 @@ export class DaemonGraphRequestRouter {
     setPauseNextIteration(graph, true);
     const nativeLease: AsyncDisposable | undefined = await this.#session.acquireExecutionLeaseAsync?.();
     try {
+      // Leave the iteration paused and available for a retry if its installation needs repair.
+      await this.#session.validateInstallStateAsync?.(
+        Array.from(graph.operations).filter((operation) => operation.enabled !== false)
+      );
       graph.discardScheduledIteration();
       await this.#session.reconcileInvalidationsAsync();
       const scheduled: boolean = await graph.scheduleIterationAsync({
