@@ -218,6 +218,16 @@ function getCatalogVersion(
   }
 }
 
+// A specifier that is not a SemVer range, such as a dist-tag, does not rule out the local project.
+function isSatisfiedByLocalVersion(localVersion: string, versionRange: string): boolean {
+  return (
+    !semver!.validRange(versionRange) ||
+    semver!.satisfies(localVersion, versionRange, {
+      includePrerelease: true
+    })
+  );
+}
+
 // Rewrite rush project referenced in split workspace.
 // For example: "project-a": "workspace:*" --> "project-a": "link:../../project-a"
 function rewriteRushProjectVersions(
@@ -308,10 +318,14 @@ function rewriteRushProjectVersions(
       const nameEndsAt: number =
         packageSpec[0] === '@' ? packageSpec.slice(1).indexOf('@') + 1 : packageSpec.indexOf('@');
       const aliasedPackageName: string = nameEndsAt > 0 ? packageSpec.slice(0, nameEndsAt) : packageSpec;
-      // const depVersion: string = nameEndsAt > 0 ? packageSpec.slice(nameEndsAt + 1) : '';
+      const versionRange: string = nameEndsAt > 0 ? packageSpec.slice(nameEndsAt + 1) : '';
       const aliasedWorkspaceProjectInfo: IWorkspaceProjectInfo | undefined =
         settings.workspaceProjects[aliasedPackageName];
-      if (aliasedWorkspaceProjectInfo) {
+      // If the local project cannot satisfy the requested version range, install it from the registry
+      if (
+        aliasedWorkspaceProjectInfo &&
+        isSatisfiedByLocalVersion(aliasedWorkspaceProjectInfo.packageVersion, versionRange)
+      ) {
         const relativePath: string = path.normalize(
           path.relative(
             workspaceProject.projectRelativeFolder,
