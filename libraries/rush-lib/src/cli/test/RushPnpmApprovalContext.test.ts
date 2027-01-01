@@ -772,7 +772,13 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['11.29.1', '-vh task', true],
       ['12.24.0', '--help add dep', true],
       ['12.30.1', '-h --filter app install', true],
-      ['12.30.1', '-hv task', true]
+      ['12.30.1', '-hv task', true],
+      // JS PNPM can turn a flag off again (`--help false`), Rust PNPM 12 cannot.
+      ['10.27.0', '-h -- --no-help install', true],
+      ['11.29.1', 'm --help false rebuild', false],
+      ['11.29.1', 'm -v false rebuild', false],
+      ['12.24.0', '-h false install', true],
+      ['12.30.1', '--help --no-help install', true]
     ] as const)('checks whether PNPM %s treats "%s" as help', async (version, command, help) => {
       const { initializeAsync, owner, runPnpm, errors } = setup(version);
       // PNPM 12.23+ enforces the denial itself, but not an explicit opt-out that the environment overrides.
@@ -795,12 +801,28 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['11.29.1', '--version add dep'],
       // PNPM 12 rejects these flags.
       ['12.24.0', '-? add dep'],
-      ['12.30.1', '--usage add dep']
+      ['12.30.1', '--usage add dep'],
+      // JS PNPM turns help off again here, and PNPM 9-10 then run the script in "-h false task".
+      ['10.27.0', '-h false task'],
+      ['10.27.0', '-vh false task'],
+      ['10.27.0', '--help false -v task'],
+      ['10.27.0', '-h false install'],
+      ['10.27.0', '--help false rebuild'],
+      ['11.29.1', '--help --no-help install'],
+      ['11.29.1', '-h --help=false add dep']
     ] as const)('still requires a verb before PNPM %s "%s"', async (version, command) => {
       const { initializeAsync, runPnpm, errors } = setup(version);
       process.argv.splice(4, 1, ...command.split(' '));
       await expect(initializeAsync()).rejects.toThrow('exit 1');
       expect(errors()).toContain(`expects a command verb before "${command.split(' ')[0]}"`);
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it('checks the command after a JS PNPM help flag is turned off', async () => {
+      const { initializeAsync, runPnpm, errors } = setup('11.29.1');
+      process.argv.splice(4, 1, 'm', '--help', 'false', 'install');
+      await expect(initializeAsync()).rejects.toThrow('exit 1');
+      expect(errors()).toContain('"pnpm install" command is incompatible');
       expect(runPnpm).not.toHaveBeenCalled();
     });
 

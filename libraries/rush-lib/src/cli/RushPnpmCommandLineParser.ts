@@ -69,8 +69,8 @@ import {
   addDefaultRecursiveFlagIfNeeded,
   getPnpmBuildArgs,
   getPnpmCommandIndex,
-  isPnpmHelpFlag,
-  isPnpmInformationalRequest
+  isPnpmInformationalRequest,
+  isPnpmLeadingHelpRequest
 } from './RushPnpmCommandLineArguments';
 import { getApprovalOperands } from './RushPnpmApprovalOperands';
 import {
@@ -477,7 +477,7 @@ export class RushPnpmCommandLineParser {
 
     // A leading version flag is informational only on its own: JS PNPM 9-10 runs the script for `-v task`.
     if (
-      isPnpmHelpFlag(firstArg, version) ||
+      isPnpmLeadingHelpRequest(pnpmArgs, version) ||
       (pnpmArgs.length === 1 && isPnpmInformationalRequest(pnpmArgs, 0, version))
     ) {
       return;

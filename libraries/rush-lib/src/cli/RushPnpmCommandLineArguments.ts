@@ -41,6 +41,9 @@ export const PNPM_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
 const ATTACHED_OPTION: RegExp =
   /^--(?:filter|filter-prod|dir|workspace-concurrency|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/;
 export const PNPM_SEPARATOR: RegExp = /^-{2,}$/;
+// Later JS PNPM arguments that can turn a help or version flag off again, e.g. `--no-help` or `-vh false`.
+const HELP_RESET: RegExp = /^(-+(no-)*(help|usage)(=|$)|-[^-=]*[hH?])/i;
+const VERSION_RESET: RegExp = /^(-+(no-)*version(=|$)|-[^-=]*v)/i;
 
 // PNPM handles help itself for these commands. For `exec`, `test` and implicit scripts, `--help`
 // can instead be forwarded to a program after PNPM has already installed its dependencies.
@@ -146,11 +149,29 @@ function isInformationalFlag(arg: string, version: string, allowVersion: boolean
   return /^(-[hH?v]+|--(help|usage|version)(=true)?)$/.test(arg);
 }
 
-/** PNPM prints help for a leading help flag such as `--help add` without running the command, even a script. */
-export function isPnpmHelpFlag(arg: string, version: string): boolean {
+function isHelpFlag(arg: string, version: string): boolean {
   return parseInt(version, 10) >= 12
     ? /^(-h[hv]*|--help)$/.test(arg)
     : /^(-[hH?v]*[hH?][hH?v]*|--(help|usage)(=true)?)$/.test(arg);
+}
+
+/**
+ * JS PNPM reads `-h false` as turning help off, and the last of repeated flags wins. PNPM 9-10 then run
+ * the script in `-h false task`. Rust PNPM acts on the first informational flag.
+ */
+function isFinalFlag(args: readonly string[], index: number, version: string): boolean {
+  if (parseInt(version, 10) >= 12) return true;
+  const end: number = args.findIndex((arg, i) => i > index && PNPM_SEPARATOR.test(arg));
+  const reset: RegExp = isHelpFlag(args[index], version) ? HELP_RESET : VERSION_RESET;
+  return (
+    !/^(true|false)$/.test(args[index + 1] ?? '') &&
+    !args.slice(index + 1, end < 0 ? undefined : end).some((arg) => reset.test(arg))
+  );
+}
+
+/** PNPM prints help for a leading help flag such as `--help add` without running the command, even a script. */
+export function isPnpmLeadingHelpRequest(args: readonly string[], version: string): boolean {
+  return isHelpFlag(args[0], version) && isFinalFlag(args, 0, version);
 }
 
 // Before PNPM introduced a verb it could be a project script, even with a trailing --help.
@@ -189,14 +210,10 @@ export function getPnpmCommandIndex(args: readonly string[], pnpmVersion: string
       i++;
     } else if (!separated && isPnpmFlag(arg)) {
       if (takesSeparateFlagValue(arg, next, pnpmVersion)) i++;
-    } else if (
-      separated ||
-      !(
-        isInformationalFlag(arg, pnpmVersion, true) ||
-        ATTACHED_OPTION.test(arg) ||
-        isAttachedFilter(arg, pnpmVersion)
-      )
-    ) {
+    } else if (!separated && isInformationalFlag(arg, pnpmVersion, true)) {
+      // JS PNPM reads `m --help false install` as help=false, not as a `false` command.
+      if (parseInt(pnpmVersion, 10) < 12 && (next === 'true' || next === 'false')) i++;
+    } else if (separated || !(ATTACHED_OPTION.test(arg) || isAttachedFilter(arg, pnpmVersion))) {
       // An unknown option might consume the next word. Do not mistake a value for the verb, or
       // let PNPM run a later verb without its Rush checks and write-back. For programs we also
       // need to know whether a later option (e.g. `git -C`) belongs to PNPM or the program.
@@ -240,7 +257,7 @@ export function isPnpmInformationalRequest(
     } else if (
       isInformationalFlag(arg, version, i < commandIndex || command === 'pm' || command === 'with')
     ) {
-      return i === args.length - 1 || i < commandIndex;
+      return (i === args.length - 1 || i < commandIndex) && isFinalFlag(args, i, version);
     } else if (
       arg.startsWith('-') &&
       !isPnpmFlag(arg) &&
