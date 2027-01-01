@@ -679,8 +679,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const advice: string =
       `Run "rush update --subspace ${subspace.subspaceName}${variantParameter}", or run ` +
       `"rush update${variantParameter}" without selecting projects.`;
-    // Like pushConfigurationArgs(). If only .npmrc enables "auto-install-peers", PNPM decides, and ignoring
-    // the peer dependencies of the selected projects can only refuse an update unnecessarily.
+    // Like pushConfigurationArgs(), which passes the "autoInstallPeers" setting of pnpm-config.json. If only
+    // .npmrc enables "auto-install-peers", PNPM decides, and ignoring the peer dependencies of the selected
+    // projects can only refuse an update unnecessarily.
     const autoInstallPeers: boolean = this.rushConfiguration.pnpmOptions.autoInstallPeers === true;
     const selectedEntries: Set<string> = new Set();
     const unselectedReferences: (ICatalogEntryReference & {
@@ -726,13 +727,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         // Like hasOutdatedCatalogs(), ignore the entries that PNPM didn't record, such as overridden ones.
         // A filtered update with PNPM before 11.28.6 removed the entries that only unselected projects use.
         // PNPM doesn't always add them again, even for a full update, so only refuse if they could be outdated.
+        // Repo state only has a hash of all catalogs, so any catalog change counts, even a reordering.
         if (!isInLockfile || !catalogsChanged) {
           continue;
         }
         throw new Error(
           `The PNPM catalogs changed, and project "${project.packageName}", which uses the "${name}" entry ` +
             `of the "${catalogName}" PNPM catalog, is not selected. The lockfile doesn't record that entry, so ` +
-            `with PNPM ${pnpmVersion}, a filtered "rush update" could leave that project out of date. ${advice}`
+            `with PNPM ${pnpmVersion}, a filtered "rush update" could leave that project out of date. ${advice} ` +
+            'If later catalog changes still stop filtered updates, run ' +
+            `"rush update --full --subspace ${subspace.subspaceName}${variantParameter}", which records that ` +
+            'entry again but also upgrades the other dependencies of the subspace.'
         );
       }
 

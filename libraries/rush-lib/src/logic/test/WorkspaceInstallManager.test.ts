@@ -471,7 +471,12 @@ importers:
         error: 'remove that entry'
       },
       // An older filtered update removed the catalog entry that only b uses.
-      { scenario: 'unrecorded', pnpmVersion: '11.29.0', autoInstallPeers: false, error: "doesn't record" },
+      {
+        scenario: 'unrecorded',
+        pnpmVersion: '11.29.0',
+        autoInstallPeers: false,
+        error: 'run "rush update --full --subspace default", which records that entry again'
+      },
       // Without a catalog change, the entry is still current, and a full update might not add it again.
       { scenario: 'unrecorded unchanged', pnpmVersion: '11.29.0', autoInstallPeers: false, error: undefined }
     ])(
