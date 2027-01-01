@@ -965,7 +965,8 @@ importers:
       ['12.17.0', ['permissions'], undefined],
       ['12.17.0', ['dangerouslyAllowAllBuilds'], 'probe'],
       ['12.24.0', ['allowBuilds'], undefined],
-      ['12.30.1', ['permissions'], undefined]
+      ['12.30.1', ['permissions'], undefined],
+      ['12.30.1', ['dangerouslyAllowAllBuilds'], 'probe']
     ] as const)(
       'checks PNPM %s config dependency selection %j without a vulnerable denial',
       async (pnpmVersion, selection, denied) => {
@@ -1178,21 +1179,33 @@ importers:
       }
     );
 
-    it.each(['10.12.1', '10.19.0'])(
-      'checks versioned legacy approvals only when PNPM %s supports them',
-      async (pnpmVersion) => {
+    it.each([
+      ['10.12.1', 'workspace'],
+      ['10.19.0', 'workspace'],
+      ['10.12.1', '.npmrc'],
+      ['10.19.0', '.npmrc']
+    ])(
+      'checks versioned legacy approvals only when PNPM %s supports them (%s)',
+      async (pnpmVersion, source) => {
         const config = await prepareFixtureRepoAsync({
           pnpmVersion,
           workspaceSettings: { ignoredBuiltDependencies: ['probe'] }
         });
         const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
-        const validated = validateAfterBuildHookAsync(config, () =>
-          FileSystem.appendToFileAsync(file, 'onlyBuiltDependencies: [probe@1.0.0]\n')
-        );
+        if (source === '.npmrc') {
+          FileSystem.writeFile(`${tempFolderPath}/.npmrc`, 'only-built-dependencies[]=probe@1.0.0\n');
+        }
+        const validated = validateAfterBuildHookAsync(config, async () => {
+          if (source === 'workspace') {
+            await FileSystem.appendToFileAsync(file, 'onlyBuiltDependencies: [probe@1.0.0]\n');
+          }
+        });
         if (pnpmVersion === '10.12.1') {
           await validated;
         } else {
-          await expect(validated).rejects.toThrow(/probe@1\.0\.0.*conflicts with "probe"/);
+          await expect(validated).rejects.toThrow(
+            /probe@1\.0\.0.*conflicts with "probe"|only-built-dependencies.*overrides the denial for "probe"/
+          );
         }
       }
     );

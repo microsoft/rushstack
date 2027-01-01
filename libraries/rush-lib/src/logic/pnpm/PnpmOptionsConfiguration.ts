@@ -77,12 +77,28 @@ interface IBuildFileOwner {
 
 const checkedBuildFiles: WeakMap<PnpmOptionsConfiguration, IBuildFileOwner> = new WeakMap();
 
-/** Retain the exact file being checked for shared ownership until the approval is saved. */
-export function pinBuildFile(options: PnpmOptionsConfiguration, filename: string): IBuildFileOwner {
+/**
+ * Retain the exact file being checked for shared ownership until the approval is saved.
+ * Later checks must find the same file, even if a replacement has identical contents.
+ */
+export function pinBuildFile(
+  options: PnpmOptionsConfiguration,
+  filename: string,
+  initial: boolean
+): IBuildFileOwner {
   const target: string = fs.realpathSync.native(filename);
-  const checked: IBuildFileOwner = { target, owner: fs.statSync(target, { bigint: true }) };
-  checkedBuildFiles.set(options, checked);
-  return checked;
+  const owner: fs.BigIntStats = fs.statSync(target, { bigint: true });
+  const pinned: IBuildFileOwner | undefined = initial ? undefined : checkedBuildFiles.get(options);
+  if (!pinned) {
+    checkedBuildFiles.set(options, { target, owner });
+  } else if (
+    !Path.isEqual(target, pinned.target) ||
+    owner.dev !== pinned.owner.dev ||
+    owner.ino !== pinned.owner.ino
+  ) {
+    throw new Error(`${filename} was replaced or redirected after Rush checked its ownership.`);
+  }
+  return { target, owner };
 }
 
 // The new values of the settings, after pnpm-config.json was merged with the files that it extends.
