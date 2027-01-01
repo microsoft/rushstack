@@ -1,6 +1,8 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as path from 'node:path';
+
 import type { IPackageJson } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../../../api/RushConfiguration';
@@ -101,9 +103,7 @@ describe('SubspaceGlobalPnpmfileShim', () => {
       settings.catalogsBySubspaceName!.default.default.archive = 'file:./tarballs/archive.tgz';
       const pkg: IPackageJson = getPackageJson('catalog-provider');
       pkg.dependencies!.archive = 'catalog:';
-      expect(readPackage(pkg).dependencies!.archive).toBe(
-        'file:../common/temp/default/tarballs/archive.tgz'
-      );
+      expect(readPackage(pkg).dependencies!.archive).toBe('file:../common/temp/default/tarballs/archive.tgz');
     });
 
     it('injects workspace aliases resolved from a catalog', () => {
@@ -153,8 +153,7 @@ describe('SubspaceGlobalPnpmfileShim', () => {
       consumer.dependencies!.alias = 'catalog:';
       expect(readPackage(consumer).dependencies!.alias).toBe('file:../catalog-provider');
 
-      settings.catalogsBySubspaceName!.default.default.other =
-        'workspace:../../../transitive-provider';
+      settings.catalogsBySubspaceName!.default.default.other = 'workspace:../../../transitive-provider';
       settings.workspaceProjects['catalog-provider'].injectedDependencies.push('other');
       const provider: IPackageJson = getPackageJson('catalog-provider');
       provider.dependencies!.other = 'catalog:';
@@ -166,9 +165,32 @@ describe('SubspaceGlobalPnpmfileShim', () => {
         'workspace:../../../missing-project';
       const provider: IPackageJson = getPackageJson('catalog-provider');
       provider.dependencies!['transitive-provider'] = 'catalog:';
-      expect(readPackage(provider).dependencies!['transitive-provider']).toBe(
-        'workspace:../missing-project'
-      );
+      expect(readPackage(provider).dependencies!['transitive-provider']).toBe('workspace:../missing-project');
+    });
+
+    it('links an npm alias to another subspace project whose version satisfies the alias', () => {
+      for (const versionSpecifier of [
+        'npm:catalog-provider',
+        'npm:catalog-provider@*',
+        'npm:catalog-provider@^1.0.0',
+        'npm:catalog-provider@latest'
+      ]) {
+        const pkg: IPackageJson = getPackageJson('catalog-consumer');
+        pkg.devDependencies = { 'provider-alias': versionSpecifier };
+        // The shim writes this path with the separator of the platform
+        expect(readPackage(pkg).devDependencies!['provider-alias']).toBe(
+          `link:${path.join('..', 'catalog-provider')}`
+        );
+      }
+    });
+
+    it('keeps an npm alias that the version of the local project does not satisfy', () => {
+      const pkg: IPackageJson = getPackageJson('catalog-consumer');
+      pkg.dependencies = { 'provider-alias': 'npm:catalog-provider@^10.4.0' };
+      pkg.devDependencies = { 'provider-dev-alias': 'npm:catalog-provider@10.4.0' };
+      readPackage(pkg);
+      expect(pkg.dependencies['provider-alias']).toBe('npm:catalog-provider@^10.4.0');
+      expect(pkg.devDependencies['provider-dev-alias']).toBe('npm:catalog-provider@10.4.0');
     });
   });
 });

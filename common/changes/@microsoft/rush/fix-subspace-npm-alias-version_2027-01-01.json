@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix an issue with subspaces where an `npm:` alias was linked to a local project even though the local version did not satisfy the requested version range.",
+      "type": "none"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "45858897+carlosrobert0@users.noreply.github.com"
+}
