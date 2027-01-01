@@ -326,9 +326,11 @@ only load it after PNPM installs its configuration dependencies, Rush rejects th
 installation as successful or saves the lockfile.
 
 PNPM 11 and later record configuration dependencies in a separate document at the start of the lockfile.
-Rush compares this document with `configDependencies`, including entries from a local file in `include`,
-before installing and before saving an updated lockfile. If the document is missing, or after adding,
-changing or removing a configuration dependency, run `rush update` to save the new graph. PNPM removes
+Rush compares this document with `configDependencies` before installing and before saving an updated lockfile.
+On PNPM 12.15 and newer, `include` can select `configDependencies` from a local YAML file instead of
+the workspace root. Resolve the file path relative to the generated `pnpm-workspace.yaml`.
+If the document is missing, or after adding, changing or removing a configuration dependency, run
+`rush update` to save the new graph. PNPM removes
 undeclared entries starting with 11.28.7 in the 11.x line and 12.15.0 in the 12.x line. Older versions
 can retain them. If an entry pins an integrity (`1.0.0+sha512-...`, also in the `integrity` of a `tarball`
 entry) that the lockfile doesn't record, PNPM rejects it even after a version change. PNPM can also retain
@@ -367,10 +369,12 @@ On PNPM 10.13 and newer, it also stops for PNPM plugins in `configDependencies`.
 updating the lockfile. On PNPM 10, specify
 `configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 
-Change pnpmfiles, overrides, catalogs, `autoInstallPeers` and `excludeLinksFromLockfile` before running
-`rush install` or `rush update`.
+Change pnpmfiles, overrides, catalogs, `configDependencies`, `autoInstallPeers` and `excludeLinksFromLockfile`
+before running `rush install` or `rush update`.
 Rush stops if a `beforeInstall` plugin changes these inputs or the settings that select pnpmfiles after Rush
-checks the dependencies. The plugin may still change other settings, such as credentials. On PNPM 9 and 10,
+checks the dependencies. This includes `auto-install-peers` when Rush delegates it to `.npmrc` and workspace
+keys expanded from environment variables on PNPM 10.7 through 11.x.
+The plugin may still change other settings, such as credentials. On PNPM 9 and 10,
 Rush checks the generated `package.json` overrides, including `resolutions` and `pnpm.overrides` from
 `unsupportedPackageJsonSettings`. On PNPM 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary
 workspace folder, since PNPM would load it instead of Rush's pnpmfile. Do not replace Rush's generated

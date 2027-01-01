@@ -1235,9 +1235,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       subspace,
       this.options,
       this.options.beforeInstallAsync
-        ? await readWorkspaceSettingsAsync(
-            `${subspace.getSubspaceTempFolderPath()}/${RushConstants.pnpmWorkspaceFileName}`
-          )
+        ? await readWorkspaceSettingsAsync(subspace.getSubspaceTempFolderPath(), this.rushConfiguration)
         : undefined
     );
   }

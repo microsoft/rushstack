@@ -32,7 +32,6 @@ import {
   isPnpmfileSetting,
   isPnpmPlugin,
   isUserPnpmfile,
-  readIncludedSettingAsync,
   resolvePnpmfilePath
 } from '../pnpm/PnpmLinkExclusion';
 import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
@@ -278,15 +277,8 @@ export async function getUpdateConfigHookSourcesAsync(
     }
   }
   // PNPM 10.13 added config dependency plugins. PNPM 12.15 also loads them from local includes.
-  const { value: included } = await readIncludedSettingAsync(
-    workspaceSettings,
-    workingDirectory,
-    pnpmVersion,
-    environment,
-    'configDependencies'
-  );
-  const configDependencies: unknown = included ?? workspaceSettings.configDependencies;
-  if (semver.gte(pnpmVersion, '10.13.0') && configDependencies && typeof configDependencies === 'object') {
+  const { configDependencies } = workspaceSettings;
+  if (semver.gte(pnpmVersion, '10.13.0') && Objects.isRecord(configDependencies)) {
     for (const name of Object.keys(configDependencies)) {
       if (isPnpmPlugin(name)) {
         sources.push(`the "${name}" config dependency`);
@@ -430,7 +422,8 @@ export async function validateEffectiveLockfileSettingsAsync(
   const { subspace } = options;
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
-    `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
+    workingDirectory,
+    rushConfiguration
   );
   const environment: NodeJS.ProcessEnv = await getPnpmWorkspaceInstallEnvironmentAsync(
     rushConfiguration,

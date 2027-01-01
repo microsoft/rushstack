@@ -49,7 +49,8 @@ import {
   getPnpmRegistryTarballMatcher,
   type IPnpmInstallSettings,
   type IPnpmRegistryContext,
-  type PnpmLinkExclusion
+  type PnpmLinkExclusion,
+  resolveLocalPnpmConfig
 } from './PnpmLinkExclusion';
 import {
   getPnpmHomeFolder,
@@ -742,6 +743,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   ): void {
     const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
     const { pnpmLockfilePolicies } = pnpmOptions;
+    const pnpmVersion: string = rushConfiguration.packageManagerToolVersion;
 
     // Use the same effective declarations (including local includes) as the pre-install check.
     if (
@@ -749,8 +751,12 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       this.hasOutdatedConfigDependencies(
         pnpmInstallSettings
           ? pnpmInstallSettings.configDependencies
-          : pnpmOptions.pnpmWorkspaceSettings?.configDependencies,
-        rushConfiguration.packageManagerToolVersion,
+          : resolveLocalPnpmConfig(
+              pnpmOptions.pnpmWorkspaceSettings,
+              pnpmVersion,
+              subspace.getSubspaceTempFolderPath()
+            ).configDependencies,
+        pnpmVersion,
         { rushConfiguration, subspace }
       )
     ) {

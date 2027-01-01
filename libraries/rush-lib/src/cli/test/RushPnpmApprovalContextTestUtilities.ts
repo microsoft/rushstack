@@ -15,6 +15,13 @@ import { TestWorkspaceInstallManager } from '../../logic/test/WorkspaceInstallMa
 import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 
+// The post-prompt checks reload rush.json, so the version must also be correct on disk.
+export function loadApprovalConfiguration(folder: string, pnpmVersion: string): RushConfiguration {
+  const filename = `${folder}/rush.json`;
+  JsonFile.save({ ...JsonFile.load(filename), pnpmVersion }, filename);
+  return RushConfiguration.loadFromConfigurationFile(filename);
+}
+
 export class PrepareOnlyInstallManager extends TestWorkspaceInstallManager {
   public override async doInstallAsync(): Promise<void> {
     const { subspace } = this.options;

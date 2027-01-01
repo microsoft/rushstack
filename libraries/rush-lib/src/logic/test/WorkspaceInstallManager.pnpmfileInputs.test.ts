@@ -1,0 +1,264 @@
+// Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
+// See LICENSE in the project root for license information.
+
+import yaml from 'js-yaml';
+
+import { FileSystem, Path } from '@rushstack/node-core-library';
+
+import { DependencyType } from '../../api/PackageJsonEditor';
+import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
+import {
+  cleanupWorkspaceTestAsync,
+  createFixtureRepoAsync,
+  createInstallManager,
+  expectBeforeInstallChangeAsync,
+  setupWorkspaceTestAsync
+} from './WorkspaceInstallManagerTestUtilities';
+
+describe(`${WorkspaceInstallManager.name} PNPM settings before installation`, () => {
+  const tempFolderPath = `${__dirname}/temp/${WorkspaceInstallManager.name}PnpmfileInputs`;
+  const prepareFixtureRepoAsync = createFixtureRepoAsync.bind(undefined, tempFolderPath);
+
+  beforeEach(async () => {
+    await setupWorkspaceTestAsync(tempFolderPath);
+  });
+
+  afterEach(async () => {
+    await cleanupWorkspaceTestAsync(tempFolderPath);
+  });
+
+  it.each(['env', 'include', 'unrelated', 'include without hook'])(
+    'rechecks link exclusion from %s before PNPM runs',
+    async (source) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        workspaceSettings: { include: { './shared.yaml': ['excludeLinksFromLockfile'] } }
+      });
+      const folder = config.defaultSubspace.getSubspaceTempFolderPath();
+      const file = `${folder}/shared.yaml`;
+      const hook = `${folder}/global.cjs`;
+      if (source !== 'include without hook') {
+        await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      }
+      await FileSystem.writeFileAsync(file, 'excludeLinksFromLockfile: false');
+      await expectBeforeInstallChangeAsync(
+        config,
+        async () => {
+          if (source === 'env') {
+            process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'true';
+          } else {
+            await FileSystem.writeFileAsync(
+              file,
+              source === 'unrelated'
+                ? 'fetchRetries: 1\nexcludeLinksFromLockfile: false'
+                : 'excludeLinksFromLockfile: true'
+            );
+          }
+        },
+        source !== 'unrelated',
+        source === 'unrelated' ? [] : ['the effective "excludeLinksFromLockfile" setting']
+      );
+    }
+  );
+
+  it.each([
+    ['9.15.9', '.npmrc', undefined],
+    ['9.15.9', '.npmrc', false],
+    ['10.27.0', '.npmrc', undefined],
+    ['10.27.0', 'pnpm-workspace.yaml', undefined],
+    ['10.27.0', 'pnpm-workspace.yaml', false]
+  ] as const)(
+    'checks a beforeInstall peer setting change on PNPM %s in %s with autoInstallPeers=%s',
+    async (pnpmVersion, filename, configured) => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion });
+      const subspace = config.defaultSubspace;
+      jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', configured);
+      const peer = pnpmVersion === '9.15.9' ? 'link:../b' : 'workspace:*';
+      config.getProjectByName('a')!.packageJsonEditor.addOrUpdateDependency('b', peer, DependencyType.Peer);
+      await FileSystem.writeFileAsync(
+        `${subspace.getSubspaceConfigFolderPath()}/.npmrc`,
+        'auto-install-peers=false'
+      );
+      const file = `${subspace.getSubspaceTempFolderPath()}/${filename}`;
+      const setting = filename === '.npmrc' ? 'auto-install-peers=true' : 'autoInstallPeers: true';
+      // An explicit pnpm-config.json setting overrides .npmrc on the command line.
+      await expectBeforeInstallChangeAsync(
+        config,
+        () => FileSystem.appendToFileAsync(file, `\n${setting}\n`),
+        configured === undefined,
+        configured === undefined ? ['"autoInstallPeers"'] : []
+      );
+    }
+  );
+
+  it.each([
+    ['auto-install-peers', undefined],
+    ['${PEER_KEY}', undefined],
+    ['auto-install-peers', false]
+  ] as const)(
+    'checks .npmrc %s with a user global pnpmfile and autoInstallPeers=%s',
+    async (key, configured) => {
+      process.env.PEER_KEY = 'auto-install-peers';
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+      const subspace = config.defaultSubspace;
+      jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', configured);
+      const hook = `${tempFolderPath}/global.cjs`;
+      await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
+      await FileSystem.writeFileAsync(
+        `${subspace.getSubspaceConfigFolderPath()}/.npmrc`,
+        `global-pnpmfile=${Path.convertToSlashes(hook)}\nauto-install-peers=false`
+      );
+      const file = `${subspace.getSubspaceTempFolderPath()}/.npmrc`;
+      await expectBeforeInstallChangeAsync(
+        config,
+        () => FileSystem.appendToFileAsync(file, `\n${key}=true\n`),
+        configured === undefined,
+        configured === undefined ? ['"auto-install-peers"', file] : []
+      );
+    }
+  );
+
+  it.each([
+    ['10.6.0', 'excludeLinksFromLockfile', false],
+    ['10.7.0', 'excludeLinksFromLockfile', true],
+    ['10.27.0', 'autoInstallPeers', true],
+    ['11.29.1', 'autoInstallPeers', false],
+    ['11.29.1', 'excludeLinksFromLockfile', true],
+    ['11.29.1', 'preferOffline', false],
+    ['12.24.0', 'excludeLinksFromLockfile', false]
+  ] as const)(
+    'checks beforeInstall edits to an interpolated workspace key on PNPM %s (%s)',
+    async (pnpmVersion, setting, rejected) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        workspaceSettings: { '${WORKSPACE_KEY}': false },
+        environmentVariables: { WORKSPACE_KEY: { value: setting, override: true } }
+      });
+      const subspace = config.defaultSubspace;
+      jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', undefined);
+      await FileSystem.writeFileAsync(
+        `${subspace.getSubspaceConfigFolderPath()}/.npmrc`,
+        'auto-install-peers=false'
+      );
+      const file = `${subspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+      await expectBeforeInstallChangeAsync(
+        config,
+        async () => {
+          const workspace = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+          workspace['${WORKSPACE_KEY}'] = true;
+          await FileSystem.writeFileAsync(file, yaml.dump(workspace));
+        },
+        rejected,
+        rejected ? [`"${setting}" in ${file}`] : []
+      );
+    }
+  );
+
+  it('uses the last spelling of a PNPM 11 setting in the edited YAML', async () => {
+    process.env.LINK_SETTING = 'excludeLinksFromLockfile';
+    const config = await prepareFixtureRepoAsync({
+      pnpmVersion: '11.29.1',
+      workspaceSettings: { '${LINK_SETTING}': true, excludeLinksFromLockfile: false }
+    });
+    const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+    await expectBeforeInstallChangeAsync(
+      config,
+      async () => {
+        const workspace = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+        await FileSystem.writeFileAsync(
+          file,
+          yaml.dump(Object.fromEntries(Object.entries(workspace).reverse()))
+        );
+      },
+      true,
+      [`"excludeLinksFromLockfile" in ${file}`]
+    );
+  });
+
+  it.each([
+    ['reorders', false, false],
+    ['adds an entry to', false, true],
+    ['reorders', true, false],
+    ['adds an entry to', true, true]
+  ] as const)(
+    'checks configDependencies after a beforeInstall hook %s them (included: %s)',
+    async (change, included, rejected) => {
+      const settings = { configDependencies: { alpha: '1.0.0', beta: '2.0.0' } };
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        workspaceSettings: included ? { include: { './shared.yaml': ['configDependencies'] } } : settings
+      });
+      const folder = config.defaultSubspace.getSubspaceTempFolderPath();
+      const file = `${folder}/${included ? 'shared.yaml' : 'pnpm-workspace.yaml'}`;
+      if (included) {
+        await FileSystem.writeFileAsync(file, yaml.dump(settings));
+      }
+      const reverseKeys = (value: unknown): unknown =>
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? Object.fromEntries(
+              Object.entries(value)
+                .reverse()
+                .map(([k, v]) => [k, reverseKeys(v)])
+            )
+          : value;
+      await expectBeforeInstallChangeAsync(
+        config,
+        async () => {
+          const text: string = await FileSystem.readFileAsync(file);
+          const edited = reverseKeys(yaml.load(text)) as { configDependencies: Record<string, string> };
+          if (rejected) {
+            edited.configDependencies.gamma = '3.0.0';
+          }
+          const changed: string = yaml.dump(edited);
+          expect(changed).not.toBe(text);
+          await FileSystem.writeFileAsync(file, changed);
+        },
+        rejected,
+        rejected ? [`"configDependencies" in ${folder}/pnpm-workspace.yaml`] : []
+      );
+    }
+  );
+
+  it.each([
+    ['shared-config', undefined],
+    ['pnpm-plugin-a', '"updateConfig" hooks from the "pnpm-plugin-a" config dependency']
+  ] as const)('checks local declarations before loading the config dependency %s', async (name, error) => {
+    const config = await prepareFixtureRepoAsync({
+      pnpmVersion: '12.24.0',
+      workspaceSettings: {
+        include: { './shared.yaml': ['configDependencies'], [name]: ['excludeLinksFromLockfile'] }
+      }
+    });
+    const subspace = config.defaultSubspace;
+    await FileSystem.writeFileAsync(
+      `${subspace.getSubspaceTempFolderPath()}/shared.yaml`,
+      `configDependencies:\n  ${name}: 1.0.0`
+    );
+    const result = createInstallManager(config).prepareCommonTempForTestAsync(subspace);
+    if (error) {
+      await expect(result).rejects.toThrow(error);
+    } else {
+      await expect(result).resolves.toBeDefined();
+    }
+  });
+
+  it.each([
+    [['configDependencies'], '{}', true],
+    ['*', '{}', false],
+    ['*', 'configDependencies: { other: 1.0.0 }', true]
+  ] as const)('checks ownership of configDependencies for include %j of %s', async (keys, text, rejected) => {
+    const config = await prepareFixtureRepoAsync({
+      pnpmVersion: '12.15.0',
+      workspaceSettings: { configDependencies: { shared: '1.0.0' }, include: { './shared.yml': keys } }
+    });
+    const subspace = config.defaultSubspace;
+    await FileSystem.writeFileAsync(`${subspace.getSubspaceTempFolderPath()}/shared.yml`, text);
+    const result = createInstallManager(config).prepareCommonTempForTestAsync(subspace);
+    if (rejected) {
+      await expect(result).rejects.toThrow('Multiple sources own "configDependencies"');
+    } else {
+      await expect(result).resolves.toBeDefined();
+    }
+  });
+});
