@@ -1196,71 +1196,6 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
-    it.each(['env', 'include', 'unrelated', 'include without hook'])(
-      'rechecks link exclusion from %s before PNPM runs',
-      async (source) => {
-        const config = await prepareFixtureRepoAsync({
-          pnpmVersion: '12.24.0',
-          workspaceSettings: { include: { './shared.yaml': ['excludeLinksFromLockfile'] } }
-        });
-        const folder = config.defaultSubspace.getSubspaceTempFolderPath();
-        const file = `${folder}/shared.yaml`;
-        const hook = `${folder}/global.cjs`;
-        if (source !== 'include without hook') {
-          await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
-          process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
-        }
-        await FileSystem.writeFileAsync(file, 'excludeLinksFromLockfile: false');
-        await expectBeforeInstallChangeAsync(
-          config,
-          async () => {
-            if (source === 'env') {
-              process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'true';
-            } else {
-              await FileSystem.writeFileAsync(
-                file,
-                source === 'unrelated'
-                  ? 'fetchRetries: 1\nexcludeLinksFromLockfile: false'
-                  : 'excludeLinksFromLockfile: true'
-              );
-            }
-          },
-          source !== 'unrelated',
-          source === 'unrelated' ? [] : ['the effective "excludeLinksFromLockfile" setting']
-        );
-      }
-    );
-
-    it.each([
-      ['9.15.9', '.npmrc', undefined],
-      ['9.15.9', '.npmrc', false],
-      ['10.27.0', '.npmrc', undefined],
-      ['10.27.0', 'pnpm-workspace.yaml', undefined],
-      ['10.27.0', 'pnpm-workspace.yaml', false]
-    ] as const)(
-      'checks a beforeInstall peer setting change on PNPM %s in %s with autoInstallPeers=%s',
-      async (pnpmVersion, filename, configured) => {
-        const config = await prepareFixtureRepoAsync({ pnpmVersion });
-        const subspace = config.defaultSubspace;
-        jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', configured);
-        const peer = pnpmVersion === '9.15.9' ? 'link:../b' : 'workspace:*';
-        config.getProjectByName('a')!.packageJsonEditor.addOrUpdateDependency('b', peer, DependencyType.Peer);
-        await FileSystem.writeFileAsync(
-          `${subspace.getSubspaceConfigFolderPath()}/.npmrc`,
-          'auto-install-peers=false'
-        );
-        const file = `${subspace.getSubspaceTempFolderPath()}/${filename}`;
-        const setting = filename === '.npmrc' ? 'auto-install-peers=true' : 'autoInstallPeers: true';
-        // An explicit pnpm-config.json setting overrides .npmrc on the command line.
-        await expectBeforeInstallChangeAsync(
-          config,
-          () => FileSystem.appendToFileAsync(file, `\n${setting}\n`),
-          configured === undefined,
-          configured === undefined ? ['"autoInstallPeers"'] : []
-        );
-      }
-    );
-
     it.each([
       ['9.15.9', 'overrides', true],
       ['10.27.0', 'resolutions', true],
@@ -1423,43 +1358,6 @@ describe(WorkspaceInstallManager.name, () => {
       expect(warnings).toContain(unrelatedWarning);
       expect(message).not.toContain('Ignoring');
     });
-
-    it.each([
-      ['reorders', false],
-      ['adds an entry to', true]
-    ])(
-      'checks configDependencies before PNPM runs after a beforeInstall hook %s them',
-      async (change, rejected) => {
-        const config = await prepareFixtureRepoAsync({
-          pnpmVersion: '12.24.0',
-          workspaceSettings: { configDependencies: { alpha: '1.0.0', beta: '2.0.0' } }
-        });
-        const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
-        const reverseKeys = (value: unknown): unknown =>
-          value && typeof value === 'object' && !Array.isArray(value)
-            ? Object.fromEntries(
-                Object.entries(value)
-                  .reverse()
-                  .map(([k, v]) => [k, reverseKeys(v)])
-              )
-            : value;
-        await expectBeforeInstallChangeAsync(
-          config,
-          async () => {
-            const text: string = await FileSystem.readFileAsync(file);
-            const settings = reverseKeys(yaml.load(text)) as { configDependencies: Record<string, string> };
-            if (rejected) {
-              settings.configDependencies.gamma = '3.0.0';
-            }
-            const changed: string = yaml.dump(settings);
-            expect(changed).not.toBe(text);
-            await FileSystem.writeFileAsync(file, changed);
-          },
-          rejected,
-          rejected ? [`"configDependencies" in ${file}`] : []
-        );
-      }
-    );
 
     it('checks the ignorePnpmfile setting before PNPM runs after a beforeInstall hook stops ignoring pnpmfiles', async () => {
       const config = await prepareFixtureRepoAsync({

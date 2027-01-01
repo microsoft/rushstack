@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 
 import * as semver from 'semver';
 
-import { FileConstants, FileSystem, Import } from '@rushstack/node-core-library';
+import { FileConstants, FileSystem, Import, Objects } from '@rushstack/node-core-library';
 
 import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import type { RushConfiguration } from '../../api/RushConfiguration';
@@ -14,8 +14,11 @@ import { getPnpmfileDigestAsync } from '../base/BaseInstallManager';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
 import {
+  expandPnpmWorkspaceKeys,
   getPnpmLinkExclusionAsync,
   type IPnpmInstallSettings,
+  isPnpmfileSetting,
+  resolveLocalPnpmConfig,
   usesNpmrcAutoInstallPeers
 } from './PnpmLinkExclusion';
 import { PnpmLockfileEditor, type IPnpmYamlCodec } from './PnpmLockfileEditor';
@@ -25,8 +28,10 @@ export const ESM_PNPMFILE_FILENAME: '.pnpmfile.mjs' = '.pnpmfile.mjs';
 const ini: typeof import('ini') = Import.lazy('ini', require);
 
 export async function readWorkspaceSettingsAsync(
-  workspaceFilename: string
+  workingDirectory: string,
+  rushConfiguration: RushConfiguration
 ): Promise<Record<string, unknown>> {
+  const workspaceFilename: string = `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`;
   let workspaceYaml: unknown;
   try {
     const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
@@ -38,9 +43,15 @@ export async function readWorkspaceSettingsAsync(
     // Do not include excerpts of the user's PNPM configuration in the error.
     throw new Error(`Unable to read the lockfile settings from ${workspaceFilename}.`);
   }
-  return workspaceYaml && typeof workspaceYaml === 'object' && !Array.isArray(workspaceYaml)
-    ? (workspaceYaml as Record<string, unknown>)
-    : {};
+  if (!Objects.isRecord(workspaceYaml)) {
+    return {};
+  }
+  const settings: Record<string, unknown> = expandPnpmWorkspaceKeys(
+    workspaceYaml,
+    rushConfiguration,
+    workingDirectory
+  );
+  return resolveLocalPnpmConfig(settings, rushConfiguration.packageManagerToolVersion, workingDirectory);
 }
 
 export interface IPnpmfileInputDigests {
@@ -73,7 +84,7 @@ export async function getPnpmfileInputDigestsAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   variant: string | undefined,
-  { autoInstallPeers, ignorePnpmfile, globalPnpmfile }: IPnpmInstallSettings,
+  { autoInstallPeers, npmrcAutoInstallPeers, ignorePnpmfile, globalPnpmfile }: IPnpmInstallSettings,
   npmrcText: string | undefined
 ): Promise<IPnpmfileInputDigests> {
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
@@ -108,6 +119,10 @@ export async function getPnpmfileInputDigestsAsync(
       readWorkspaceOverrides = false;
     }
     const npmrcFilename: string = `${workingDirectory}/.npmrc`;
+    if (npmrcAutoInstallPeers !== undefined) {
+      // The parsed input also accounts for interpolated keys, even when a hook makes the result unknown.
+      addSetting(`"auto-install-peers" in ${npmrcFilename}`, npmrcAutoInstallPeers);
+    }
     // Digest the values that ini parses, since a later or quoted key can override a key, and keys can
     // move into sections.
     const addNpmrcSettings = (fields: Record<string, unknown>, sections: string[]): void => {
@@ -123,11 +138,16 @@ export async function getPnpmfileInputDigestsAsync(
     addNpmrcSettings(ini.parse(npmrcText ?? ''), []);
   }
   const workspaceFilename: string = `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`;
-  for (const [key, value] of Object.entries(await readWorkspaceSettingsAsync(workspaceFilename))) {
+  const workspace: Record<string, unknown> = await readWorkspaceSettingsAsync(
+    workingDirectory,
+    rushConfiguration
+  );
+  for (const [key, value] of Object.entries(workspace)) {
     if (key === 'overrides' && readWorkspaceOverrides && value && typeof value === 'object') {
       addSetting(`"overrides" in ${workspaceFilename}`, Object.entries(value));
     } else if (
-      /pnpmfile/i.test(key) ||
+      isPnpmfileSetting(key) ||
+      /^ignore[-_]?pnpmfile$/i.test(key) ||
       key === 'include' ||
       key === 'excludeLinksFromLockfile' ||
       key === 'configDependencies' ||
