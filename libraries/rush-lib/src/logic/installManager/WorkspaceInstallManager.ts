@@ -53,6 +53,7 @@ import {
   getPnpmLinkExclusionAsync,
   getRealFolder,
   type IPnpmInstallSettings,
+  isUserPnpmfile,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
@@ -92,7 +93,6 @@ import { validateFilteredPnpmUpdate } from './PnpmFilteredUpdateValidation';
 import {
   checkPnpmfileInputsAsync,
   ESM_PNPMFILE_FILENAME,
-  getGlobalPnpmfileHashAsync,
   getPnpmfileInputDigestsAsync,
   getWarningLines,
   type IPnpmfileInputDigests
@@ -659,8 +659,18 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       installSettings,
       npmrcText
     );
+    const { globalPnpmfile, ignorePnpmfile } = installSettings;
+    // Rush's subspace shim comes from the committed configuration, not from the user.
+    const userPnpmfile: string | undefined =
+      globalPnpmfile && !ignorePnpmfile && isUserPnpmfile(globalPnpmfile, tempFolder)
+        ? globalPnpmfile
+        : undefined;
     // A global readPackage hook can change only transitive edges. Save those changes on update too.
-    if ((await this.trackPnpmfileAsync(pnpmfileInputDigests.globalPnpmfileHash)) && allowShrinkwrapUpdates) {
+    const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(userPnpmfile, pnpmfileInputDigests.files);
+    if (refreshPnpmfile && (allowShrinkwrapUpdates || this.options.checkOnly)) {
+      if (this.options.checkOnly) {
+        shrinkwrapWarnings.push('The dependencies were not resolved with the current global pnpmfile.');
+      }
       shrinkwrapIsUpToDate = false;
     }
     const configDependencyGraphChange: 'modified' | 'retargeted' | undefined =
@@ -713,13 +723,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         (catalogVersion === undefined || semver.gte(pnpmVersion, '12.23.0'))
       );
     };
-    const { globalPnpmfile, ignorePnpmfile } = installSettings;
     // Rush's own global pnpmfile only loads the subspace pnpmfile and links projects in other subspaces.
-    const rushGlobalPnpmfile: string = path.join(tempFolder, RushConstants.pnpmfileGlobalFilename);
     const loadsPnpmfilesAsync = async (userOnly: boolean = false): Promise<boolean> =>
       !ignorePnpmfile &&
       ((!!globalPnpmfile &&
-        (!userOnly || !Path.isEqual(globalPnpmfile, rushGlobalPnpmfile)) &&
+        (!userOnly || !!userPnpmfile) &&
         (await FileSystem.existsAsync(globalPnpmfile))) ||
         (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))));
     this.#loadsUserPnpmfilesAsync = () => loadsPnpmfilesAsync(true);
@@ -1044,10 +1052,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       this.#checkProjectsAfterInstallAsync = async (environment) => {
         const check: ITransformedProjectsCheck = await checkProjectsAsync(environment, this.#directLinks);
         validateFilteredUpdate(check);
-        // Record the hook PNPM just bootstrapped, but never accept an edit on a frozen reinstall.
-        if (pendingGlobalPnpmfile && (allowShrinkwrapUpdates || !this.#configDependencyFlag)) {
-          this.pnpmfileHash = await getGlobalPnpmfileHashAsync(pendingGlobalPnpmfile);
-        }
         return check;
       };
     }

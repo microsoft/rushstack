@@ -1905,6 +1905,31 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     }
   );
 
+  it.each([true, false])(
+    'does not save to an identical copy redirected during PNPM (subspaces: %s)',
+    async (subspaces) => {
+      if (!subspaces) FileSystem.deleteFile(subspacesFile);
+      const directory = `${folder}/common/config/${subspaces ? 'subspaces/consumer-subspace' : 'rush'}`;
+      const copy = `${folder}/elsewhere`;
+      try {
+        const { before, error, doRushUpdateAsync } = await approveAsync(() => {
+          FileSystem.copyFiles({ sourcePath: directory, destinationPath: copy });
+          fs.renameSync(directory, `${directory}-original`);
+          fs.symlinkSync(copy, directory, 'junction');
+        });
+        expect(process.exitCode).toBe(1);
+        expect(error).toMatch(
+          /approvals are blocked because .*pnpm-config\.json was replaced or redirected.*"declined"/
+        );
+        expect(doRushUpdateAsync).not.toHaveBeenCalled();
+        expect(FileSystem.readFile(`${copy}/pnpm-config.json`)).toBe(before);
+        expect(FileSystem.readFile(`${directory}-original/pnpm-config.json`)).toBe(before);
+      } finally {
+        if (fs.lstatSync(directory).isSymbolicLink()) fs.unlinkSync(directory);
+      }
+    }
+  );
+
   it('accepts a byte-identical rewrite of both files', async () => {
     const { owner, doRushUpdateAsync } = await approveAsync(() => {
       for (const filename of [rushFile, subspacesFile]) {

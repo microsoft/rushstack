@@ -752,7 +752,7 @@ export class RushPnpmCommandLineParser {
             );
           }
           const settings: PnpmBuildSetting[] = this.#getBuildSettingsToUpdate(pnpmOptions, semver);
-          this.#throwIfSharedBuildConfig(settings, this.#rushConfiguration);
+          this.#throwIfSharedBuildConfig(settings, this.#rushConfiguration, true);
           await pnpmOptions._checkCanSaveAsync();
           const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
           if (settings.includes('globalAllowBuilds')) {
@@ -1201,12 +1201,9 @@ export class RushPnpmCommandLineParser {
 
   #throwIfSharedBuildConfig(
     settings: readonly PnpmBuildSetting[],
-    rushConfiguration: RushConfiguration
+    rushConfiguration: RushConfiguration,
+    initial: boolean = false
   ): void {
-    if (!rushConfiguration.subspacesFeatureEnabled && !this.#rushConfiguration.subspacesFeatureEnabled) {
-      return;
-    }
-
     const subspace: Subspace = rushConfiguration.getSubspace(this.#subspace.subspaceName);
     const filename: string = subspace.getPnpmConfigFilePath();
     if (!Path.isEqual(filename, this.#subspace.getPnpmConfigFilePath())) {
@@ -1217,7 +1214,10 @@ export class RushPnpmCommandLineParser {
 
     // stat follows symlinks and also identifies hard links. Check the current paths, not cached subspace
     // settings: another subspace can start or stop using the common fallback while PNPM waits for answers.
-    const { target, owner } = pinBuildFile(this.#getApproveBuildsPnpmOptionsOrThrow(), filename);
+    const { target, owner } = pinBuildFile(this.#getApproveBuildsPnpmOptionsOrThrow(), filename, initial);
+    if (!rushConfiguration.subspacesFeatureEnabled && !this.#rushConfiguration.subspacesFeatureEnabled) {
+      return;
+    }
     const isOwner = (source: string, file: fs.BigIntStats): boolean => {
       if (hasFileId(owner) && hasFileId(file)) {
         return file.dev === owner.dev && file.ino === owner.ino;

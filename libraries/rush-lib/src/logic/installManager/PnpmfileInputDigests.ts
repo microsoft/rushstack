@@ -12,6 +12,7 @@ import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { RushConstants } from '../RushConstants';
+import { getPnpmfileDigestAsync } from '../base/BaseInstallManager';
 import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
@@ -30,27 +31,6 @@ export interface IPnpmfileInputDigests {
   settings: Map<string, string>;
   /** Digests of the pnpmfiles that PNPM loads, by path */
   files: Map<string, string>;
-  /** Fingerprint of the active global pnpmfile's path and contents for the install flag. */
-  globalPnpmfileHash: string | undefined;
-}
-
-function getDigest(value: string | Buffer): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-async function getFileDigestAsync(filename: string): Promise<string> {
-  try {
-    return getDigest(await FileSystem.readFileToBufferAsync(filename));
-  } catch (error) {
-    if (!FileSystem.isNotExistError(error)) {
-      throw error;
-    }
-    return 'missing';
-  }
-}
-
-export async function getGlobalPnpmfileHashAsync(filename: string, digest?: string): Promise<string> {
-  return getDigest(JSON.stringify([filename, digest ?? (await getFileDigestAsync(filename))]));
 }
 
 export function getWarningLines(provider: StringBufferTerminalProvider): string[] {
@@ -97,7 +77,7 @@ export async function getPnpmfileInputDigestsAsync(
   const pnpmMajor: number = semver.major(version);
   const settings: Map<string, string> = new Map();
   const addSetting = (name: string, value: unknown): void => {
-    settings.set(name, getDigest(stringifySetting(value)));
+    settings.set(name, createHash('sha256').update(stringifySetting(value)).digest('hex'));
   };
   addSetting('the effective "autoInstallPeers" setting', autoInstallPeers);
   addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
@@ -183,14 +163,10 @@ export async function getPnpmfileInputDigestsAsync(
       ].map((filename) => `${workingDirectory}/${filename}`)
     ];
     for (const filename of filenames.filter((name): name is string => !!name)) {
-      files.set(filename, await getFileDigestAsync(filename));
+      files.set(filename, await getPnpmfileDigestAsync(filename));
     }
   }
-  const globalPnpmfileHash: string | undefined =
-    globalPnpmfile && !ignorePnpmfile
-      ? await getGlobalPnpmfileHashAsync(globalPnpmfile, files.get(globalPnpmfile))
-      : undefined;
-  return { settings, files, globalPnpmfileHash };
+  return { settings, files };
 }
 
 /**

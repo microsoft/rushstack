@@ -916,24 +916,20 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       }
     );
 
-    it.each([
-      ['rejects', {}],
-      ['allows an environment override for', { PNPM_CONFIG_GLOBAL_PNPMFILE: 'global.cjs' }],
-      ['allows ignored hooks for', { PNPM_CONFIG_IGNORE_PNPMFILE: 'true' }]
-    ])('%s a globalPnpmfile that a configuration dependency can include', async (outcome, env) => {
-      Object.assign(process.env, env);
-      const config = await prepareFixtureRepoAsync({
-        pnpmVersion: '12.24.0',
-        workspaceSettings: { configDependencies: { cfg: '1.0.0' }, include: { cfg: ['globalPnpmfile'] } }
-      });
-      Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
-      const result = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
-      if (outcome === 'rejects') {
-        await expect(result).rejects.toThrow('can set "globalPnpmfile", which Rush cannot read');
-      } else {
-        await expect(result).resolves.toBeDefined();
+    it.each([{}, { PNPM_CONFIG_GLOBAL_PNPMFILE: 'global.cjs' }, { PNPM_CONFIG_IGNORE_PNPMFILE: 'true' }])(
+      'rejects a globalPnpmfile delegated to a configuration dependency with environment %j',
+      async (env) => {
+        Object.assign(process.env, env);
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.24.0',
+          workspaceSettings: { configDependencies: { cfg: '1.0.0' }, include: { cfg: ['globalPnpmfile'] } }
+        });
+        Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
+        await expect(
+          createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace)
+        ).rejects.toThrow('"globalPnpmfile" cannot be delegated to the config dependency "cfg".');
       }
-    });
+    );
 
     it('checks the global pnpmfile of a current configuration package again after the beforeInstall hook', async () => {
       const { config, subspace, configDependencyFolder } = await prepareConfigHookAsync('12.24.0', '1.0.0', {

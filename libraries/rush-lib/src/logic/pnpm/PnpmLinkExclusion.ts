@@ -286,8 +286,7 @@ export async function getPnpmInstallSettingsAsync(
       npmrc,
       npmrcText !== undefined,
       env,
-      workingDirectory,
-      ignorePnpmfile
+      workingDirectory
     )
   };
 }
@@ -302,8 +301,7 @@ async function getGlobalPnpmfileAsync(
   npmrc: Settings,
   prepared: boolean,
   env: NodeJS.ProcessEnv,
-  workingDirectory: string,
-  ignorePnpmfile: boolean
+  workingDirectory: string
 ): Promise<string | undefined> {
   const version: string = rushConfiguration.packageManagerToolVersion;
   const rushPnpmfile: string | undefined = rushConfiguration.subspacesFeatureEnabled
@@ -324,13 +322,6 @@ async function getGlobalPnpmfileAsync(
     if (rushPnpmfile && included.value !== undefined) {
       // Rush writes its own globalPnpmfile to pnpm-workspace.yaml. PNPM reports ERR_PNPM_DUPLICATE_SETTING.
       throw new Error('Multiple sources own "globalPnpmfile" in pnpm-workspace.yaml.');
-    }
-    if (included.unknown && !ignorePnpmfile && !env.PNPM_CONFIG_GLOBAL_PNPMFILE && !rushPnpmfile) {
-      // Rush cannot check the hooks of a global pnpmfile that it cannot find.
-      throw new Error(
-        'A PNPM "include" from a configuration dependency can set "globalPnpmfile", which Rush cannot read. ' +
-          'Include "globalPnpmfile" from a local file, or list the included settings without it.'
-      );
     }
     // The environment overrides pnpm-workspace.yaml, which overrides the global config.yaml.
     value =
@@ -493,9 +484,12 @@ export function isUserPnpmfile(value: unknown, cwd: string, base: string = cwd):
     return !!value;
   }
   const file: string = path.resolve(base, value);
-  return ![RushConstants.pnpmfileV6Filename, RushConstants.pnpmfileGlobalFilename].some((name) =>
-    Path.isEqual(file, path.join(cwd, name))
-  );
+  // Rush writes absolute shim paths, but PNPM resolves relative settings from the physical workspace.
+  const isShim = (folder: string): boolean =>
+    [RushConstants.pnpmfileV6Filename, RushConstants.pnpmfileGlobalFilename].some((name) =>
+      Path.isEqual(file, path.join(folder, name))
+    );
+  return !isShim(cwd) && !isShim(getRealFolder(cwd));
 }
 
 export function isPnpmPlugin(name: string): boolean {
@@ -798,6 +792,11 @@ export async function readIncludedSettingAsync(
     const all: boolean = keys === '*';
     const names: unknown[] = Array.isArray(keys) ? keys : [];
     checkIncludedSettings(source, names);
+    const hook: unknown = names.find((key) => key === 'pnpmfile' || key === 'globalPnpmfile');
+    if (hook && !/^\.\.?\//.test(source)) {
+      // PNPM reports ERR_PNPM_INVALID_WORKSPACE_INCLUDE, since a config dependency can't select hooks.
+      throw new Error(`"${hook}" cannot be delegated to the config dependency "${source}".`);
+    }
     const owns: boolean = all || names.includes(name);
     // PNPM merges these maps before selecting either name from an included file.
     const pairedBuildSetting: boolean =

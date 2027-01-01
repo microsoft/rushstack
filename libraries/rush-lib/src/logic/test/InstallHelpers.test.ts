@@ -505,6 +505,21 @@ describe(InstallHelpers.name, () => {
       await getChildEnvironmentAsync('12.24.0', { globalAllowBuilds: { 'probe@1.0.0': false } }, generated);
     });
 
+    it.each(['12.24.0', '12.30.1'])(
+      'checks a locally included blanket grant when the generated PNPM %s policy drops a denial',
+      async (version) => {
+        const include = { './shared.yaml': ['dangerouslyAllowAllBuilds'] };
+        FileSystem.writeFile(`${folder}/common/temp/shared.yaml`, 'dangerouslyAllowAllBuilds: true\n', {
+          ensureFolderExists: true
+        });
+        const options = { globalAllowBuilds: { probe: false }, pnpmWorkspaceSettings: { include } };
+        await getChildEnvironmentAsync(version, options, { include, allowBuilds: { probe: false } });
+        await expect(getChildEnvironmentAsync(version, options, { include })).rejects.toThrow(
+          /cannot enforce individual build denials with "dangerouslyAllowAllBuilds"/
+        );
+      }
+    );
+
     it.each(['11.0.5', '11.0.6'])(
       'passes the ignoreScripts spelling that PNPM %s reads through child environment filtering',
       async (pnpmVersion) => {
@@ -1165,6 +1180,7 @@ describe(InstallHelpers.name, () => {
 
     it.each([
       ['10.12.1', 'esbuild', 'esbuild'],
+      ['10.19.0', 'probe@1.0.0', 'probe'],
       ['10.27.0', '@scope/probe@1.0.0 || 2.0.0', '@scope/probe@2.0.0'],
       ['10.34.9', 'probe@file:../../probe.tgz', 'probe']
     ])('rejects overlapping legacy build lists on PNPM %s: %s and %s', (version, approved, denied) => {
@@ -1174,6 +1190,14 @@ describe(InstallHelpers.name, () => {
           pnpmWorkspaceSettings: { ignoredBuiltDependencies: [denied] }
         })
       ).toThrow(/globalOnlyBuiltDependencies.*ignoredBuiltDependencies/);
+    });
+
+    it('ignores versioned legacy approvals that PNPM 10.12 does not apply', () => {
+      const { resolved } = resolveWithBuildSettings('10.12.1', {
+        globalOnlyBuiltDependencies: ['probe@1.0.0'],
+        pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['probe'] }
+      });
+      expect(resolved.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['probe@1.0.0']);
     });
 
     it('keeps disjoint versions in the legacy PNPM 10 build lists', () => {
