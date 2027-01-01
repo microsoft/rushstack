@@ -846,6 +846,142 @@ importers:
       };
     }
 
+    it.each(['another variant', 'another branch'])(
+      'resolves a lockfile from %s on update even after check-only succeeds',
+      async (source) => {
+        const { config, hook, install, runAsync } = await preparePnpmfileLifecycleAsync('11.29.1');
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        jest.replaceProperty(config, 'variants', new Set(['canary']));
+        const subspace = config.defaultSubspace;
+        const variant = source === 'another variant' ? 'canary' : undefined;
+        const path = subspace.getCommittedShrinkwrapFilePath(variant);
+        const original = getShrinkwrapText('18.3.1');
+        await FileSystem.writeFileAsync(path, original, { ensureFolderExists: true });
+        await runAsync({ variant });
+        await FileSystem.appendToFileAsync(hook, '\n// changed transitive dependencies');
+        install.mockImplementationOnce(() =>
+          FileSystem.writeFileAsync(
+            subspace.getTempShrinkwrapFilename(),
+            original.replace('version: 1.0.0', 'version: 1.0.1')
+          )
+        );
+        await runAsync();
+        const check = { allowShrinkwrapUpdates: false, checkOnly: true };
+        await runAsync(check);
+        if (!variant) {
+          await FileSystem.writeFileAsync(path, original);
+        }
+        await runAsync({ ...check, variant });
+        await runAsync({ variant });
+        expect(install).toHaveBeenCalledTimes(3);
+        expect(install.mock.lastCall![0].args).toContain('--no-prefer-frozen-lockfile');
+        await runAsync({ ...check, variant });
+        await runAsync(check);
+      }
+    );
+
+    it.each([undefined, 'canary'])(
+      'checks a new lockfile without installing it when the global pnpmfile is unchanged (variant: %s)',
+      async (variant) => {
+        const { config, hook, install, runAsync } = await preparePnpmfileLifecycleAsync('12.24.0');
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        jest.replaceProperty(config, 'variants', new Set(['canary']));
+        await runAsync();
+        const path = config.defaultSubspace.getCommittedShrinkwrapFilePath(variant);
+        const original = getShrinkwrapText('18.3.1');
+        await FileSystem.writeFileAsync(path, original.replace('version: 1.0.0', 'version: 1.0.1'), {
+          ensureFolderExists: true
+        });
+        const check = { allowShrinkwrapUpdates: false, checkOnly: true, variant };
+        const flag = getCommonTempFlag(config, config.defaultSubspace);
+        const previous = await flag.tryLoadStateAsync();
+        await runAsync(check);
+        expect(await flag.tryLoadStateAsync()).toEqual(previous);
+        expect(install).toHaveBeenCalledTimes(1);
+        await runAsync({ allowShrinkwrapUpdates: false, variant });
+        expect(install.mock.lastCall![0].args).toContain('--frozen-lockfile');
+        await runAsync(check);
+        await runAsync({ variant });
+        expect(install).toHaveBeenCalledTimes(2);
+
+        await FileSystem.appendToFileAsync(hook, '\n// changed hook');
+        await FileSystem.writeFileAsync(path, original);
+        await runAsync({ allowShrinkwrapUpdates: false, variant });
+        await expect(runAsync(check)).rejects.toThrow(AlreadyReportedError);
+        await runAsync({ variant });
+        expect(install.mock.lastCall![0].args).toContain('--no-prefer-frozen-lockfile');
+      }
+    );
+
+    it.each(['readPackage', 'updateConfig'])(
+      'checks link exclusion with a global %s hook without running PNPM',
+      async (hookName) => {
+        const { config, hook, install, runAsync } = await preparePnpmfileLifecycleAsync('12.24.0');
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        const body = hookName === 'readPackage' ? 'p' : '({ ...p, excludeLinksFromLockfile: false })';
+        await FileSystem.writeFileAsync(hook, `exports.hooks = { ${hookName}: (p) => ${body} };`);
+        const subspace = config.defaultSubspace;
+        const lockfile = getShrinkwrapText('18.3.1').replace(
+          'importers:',
+          'settings: { excludeLinksFromLockfile: false }\nimporters:'
+        );
+        await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), lockfile);
+        const checkAsync = (): Promise<void> => runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
+        await checkAsync();
+        process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'true';
+        if (hookName === 'readPackage') {
+          await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
+        } else {
+          // Only PNPM can tell whether updateConfig overrides the environment setting.
+          await checkAsync();
+        }
+        expect(install).not.toHaveBeenCalled();
+        expect(configQuery).not.toHaveBeenCalledWith(
+          expect.objectContaining({ args: expect.arrayContaining(['list']) })
+        );
+      }
+    );
+
+    it.each(['10.27.0', '11.29.1', '12.24.0'])(
+      'checks for a missing configDependencies document starting with PNPM 11 (%s)',
+      async (pnpmVersion) => {
+        const { config, runAsync } = await preparePnpmfileLifecycleAsync(pnpmVersion);
+        Object.defineProperty(config.defaultSubspace.getPnpmOptions(), 'pnpmWorkspaceSettings', {
+          value: { configDependencies: { shared: '1.0.0+sha512-YQ==' } }
+        });
+        const check = runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
+        if (pnpmVersion === '10.27.0') {
+          await check;
+        } else {
+          await expect(check).rejects.toThrow(AlreadyReportedError);
+        }
+        expect(configQuery).not.toHaveBeenCalledWith(
+          expect.objectContaining({ args: expect.arrayContaining(['list']) })
+        );
+      }
+    );
+
+    it('does not certify a lockfile when PNPM retains a previous config dependency pin', async () => {
+      const { config, runAsync, recordedAsync } = await preparePnpmfileLifecycleAsync('12.8.0');
+      const subspace = config.defaultSubspace;
+      Object.defineProperty(subspace.getPnpmOptions(), 'pnpmWorkspaceSettings', {
+        value: { configDependencies: { shared: '1.0.1+sha512-Yg==' } }
+      });
+      const lockfile = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      shared: {specifier: 1.0.0, version: 1.0.0}
+packages:
+  shared@1.0.0: {resolution: {integrity: sha512-YQ==}}
+---
+${getShrinkwrapText('18.3.1')}`;
+      await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), lockfile);
+      await expect(runAsync()).rejects.toThrow(/outdated configDependencies.*rush update --full/);
+      expect(await recordedAsync()).toBeUndefined();
+    });
+
     it.each([false, true])(
       'accepts check-only after a fresh frozen install with a global pnpmfile (bootstrapped: %s)',
       async (bootstrapped) => {
@@ -859,6 +995,7 @@ importers:
         }
         const checkAsync = (): Promise<void> => runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
         await checkAsync();
+        expect(install).not.toHaveBeenCalled();
         await runAsync({ allowShrinkwrapUpdates: false });
         await checkAsync();
         await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => ({ ...p }) };');

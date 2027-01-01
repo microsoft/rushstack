@@ -7,7 +7,7 @@ import * as path from 'node:path';
 
 import * as semver from 'semver';
 
-import { FileSystem, Import, PackageName, Path } from '@rushstack/node-core-library';
+import { Executable, FileSystem, Import, PackageName, Path } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
@@ -68,14 +68,14 @@ interface IIncludedSetting {
  * setting, for example because an updateConfig hook or a config dependency may change it.
  * PNPM itself then verifies the recorded setting during installation.
  * Standalone importer checks have no prepared .npmrc and can fall back to the recorded setting.
- * @param beforeHooks - Capture the input to configuration hooks, even if their output is unknown.
+ * @param options - Inspect the selected user global pnpmfile, or capture the input before configuration hooks.
  */
 export async function getPnpmLinkExclusionAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   npmrcText?: string,
   terminal?: ITerminal,
-  beforeHooks: boolean = false
+  options: { beforeHooks?: boolean; globalPnpmfile?: string } = {}
 ): Promise<PnpmLinkExclusion | undefined> {
   const version: string = rushConfiguration.packageManagerToolVersion;
   const major: number = semver.major(version);
@@ -130,14 +130,29 @@ export async function getPnpmLinkExclusionAsync(
     value = false;
   }
   // Read everything first, so that invalid configuration is still reported.
-  if (
-    (included.unknown && override === undefined) ||
-    (!beforeHooks &&
-      semver.gte(version, '10.8.0') &&
-      (included.hooks ||
-        hasConfigHooks(rushConfiguration, workspace, npmrc, globalSettings, workingDirectory, env)))
-  ) {
+  if (included.unknown && override === undefined) {
     return undefined;
+  }
+  if (!options.beforeHooks && semver.gte(version, '10.8.0')) {
+    const { globalPnpmfile } = options;
+    // The prepared install has already ruled out included project hooks replacing Rush's shim.
+    if (
+      (globalPnpmfile
+        ? await mayDefineUpdateConfigHookAsync(globalPnpmfile, version, workingDirectory, env)
+        : included.hooks) ||
+      hasConfigHooks(
+        rushConfiguration,
+        workspace,
+        npmrc,
+        globalSettings,
+        workingDirectory,
+        env,
+        workingDirectory,
+        !!globalPnpmfile
+      )
+    ) {
+      return undefined;
+    }
   }
   if (value == null || typeof value === 'boolean' || typeof value === 'string' || typeof value === 'number') {
     return value;
@@ -468,6 +483,44 @@ export function isPnpmPlugin(name: string): boolean {
   );
 }
 
+// Like PNPM, import an ES module that can't be required. PNPM 12 also reads the hooks of its default export.
+// Exits with 0 only if the pnpmfile loads without an "updateConfig" hook.
+const UPDATE_CONFIG_HOOK_PROBE: string = [
+  'const file = require.resolve(process.argv[1]);',
+  'const report = (m) => process.exit([m?.hooks, m?.default?.hooks].some((h) => h?.updateConfig !== undefined) ? 2 : 0);',
+  'try { report(require(file)); } catch (e) {',
+  "  if (e?.code !== 'ERR_REQUIRE_ESM' && e?.code !== 'ERR_REQUIRE_ASYNC_MODULE') process.exit(1);",
+  "  import(require('node:url').pathToFileURL(file).href).then(report, () => process.exit(1));",
+  '}'
+].join(' ');
+
+/**
+ * Loads the current version of a pnpmfile in a new process with the environment that PNPM will use.
+ */
+export async function mayDefineUpdateConfigHookAsync(
+  filename: string,
+  pnpmVersion: string,
+  workingDirectory: string,
+  environment: NodeJS.ProcessEnv
+): Promise<boolean> {
+  // PNPM 10.13 made explicitly configured pnpmfiles mandatory. A missing import is still an error.
+  if (semver.lt(pnpmVersion, '10.13.0') && !(await FileSystem.existsAsync(filename))) {
+    return false;
+  }
+  try {
+    const { exitCode } = await Executable.waitForExitAsync(
+      Executable.spawn(process.execPath, ['-e', UPDATE_CONFIG_HOOK_PROBE, filename], {
+        currentWorkingDirectory: workingDirectory,
+        environment,
+        stdio: 'ignore'
+      })
+    );
+    return exitCode !== 0;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Since PNPM 10.8, updateConfig hooks can change any setting. Rush's generated pnpmfile shims
  * have no updateConfig hook, so only other pnpmfiles and config dependency plugins matter.
@@ -479,16 +532,17 @@ export function hasConfigHooks(
   globalSettings: Settings,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  commandCwd: string = cwd
+  commandCwd: string = cwd,
+  globalInspected: boolean = false
 ): boolean {
   const version: string = rushConfiguration.packageManagerToolVersion;
   // Rust PNPM resolves relative environment and global pnpmfile paths from the command directory.
   const externalBase: string = semver.major(version) >= 12 ? commandCwd : cwd;
+  const isHook = (key: string): boolean =>
+    isPnpmfileSetting(key) && !(globalInspected && /^global/i.test(key));
   const hasUserPnpmfile = (settings: Settings, base: string, expandKeys: boolean = false): boolean =>
     Object.keys(settings).some(
-      (key) =>
-        isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) &&
-        isUserPnpmfile(settings[key], cwd, base)
+      (key) => isHook(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key], cwd, base)
     );
 
   const configDependencies: unknown =
@@ -502,7 +556,9 @@ export function hasConfigHooks(
     hasUserPnpmfile(workspace, cwd, semver.satisfies(version, '>=10.7.0 <12')) ||
     Object.keys(env).some(
       (name) =>
-        /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) && isUserPnpmfile(env[name], cwd, externalBase)
+        /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) &&
+        !(globalInspected && /_global_/i.test(name)) &&
+        isUserPnpmfile(env[name], cwd, externalBase)
     ) ||
     (semver.gte(version, '10.13.0') &&
       isMapping(configDependencies) &&

@@ -98,6 +98,8 @@ export interface ILastInstallFlagJson {
    * until an update resolves every project. Flags from older Rush versions omit it.
    */
   pnpmfileHash?: string;
+  /** Lockfiles checked with this global pnpmfile, keyed by variant (empty for the default). */
+  pnpmfileLockfileHashes?: Record<string, string>;
   /**
    * The first install observed a global pnpmfile but has not yet resolved the workspace with it.
    */

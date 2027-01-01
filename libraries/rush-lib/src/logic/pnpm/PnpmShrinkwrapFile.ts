@@ -783,7 +783,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     const shrinkwrapJson: IPnpmShrinkwrapYaml = documents.pop() as IPnpmShrinkwrapYaml;
     let environmentLockfile: LockfileFileV9 | undefined;
     if (documents.length > 0) {
-      // PNPM 12 can prepend a separate graph for config dependencies. Its package IDs may
+      // PNPM 11+ can prepend a separate graph for config dependencies. Its package IDs may
       // overlap the workspace's, so keep it separate for hashing and policy validation.
       environmentLockfile = documents[0] as LockfileFileV9;
       const environmentRoot: unknown = environmentLockfile?.importers?.['.'];
@@ -842,6 +842,49 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
   public hasEnvironmentLockfileChanges(other: PnpmShrinkwrapFile): boolean {
     return !Objects.areDeepEqual(this.#environmentLockfile, other.#environmentLockfile);
+  }
+
+  public hasOutdatedConfigDependencies(configured: unknown, pnpmVersion: string): boolean {
+    if ((!this.#environmentLockfile && configured === undefined) || semver.lt(pnpmVersion, '11.0.0')) {
+      return false;
+    }
+    const root: unknown = this.#environmentLockfile?.importers?.['.'];
+    const recorded: unknown = Objects.isRecord(root) ? root.configDependencies : undefined;
+    const declared: unknown = configured ?? {};
+    if (!Objects.isRecord(declared)) {
+      return true;
+    }
+    const names: string[] = Object.keys(declared);
+    if (!Objects.isRecord(recorded)) {
+      return names.length !== 0;
+    }
+    // Earlier releases retain removed roots even on a non-frozen update.
+    if (
+      names.length !== Object.keys(recorded).length &&
+      semver.satisfies(pnpmVersion, '>=11.28.7 <12 || >=12.15.0')
+    ) {
+      return true;
+    }
+    return names.some((name) => {
+      const dependency: unknown = declared[name];
+      const spec: unknown = Objects.isRecord(dependency) ? dependency.integrity : dependency;
+      const entry: unknown = recorded[name];
+      if (typeof spec !== 'string' || !Objects.isRecord(entry) || typeof entry.version !== 'string') {
+        return true;
+      }
+      // PNPM splits a pin such as 1.0.0+sha512-... between the importer and the package resolution.
+      const pin: number = spec.search(/\+sha\d+-/);
+      if (pin < 0) {
+        return entry.specifier !== spec;
+      }
+      const id: string = PnpmShrinkwrapFile.getLockfileV9PackageId(name, entry.version);
+      const resolution: unknown = this.#environmentLockfile?.packages?.[id]?.resolution;
+      return (
+        entry.specifier !== spec.slice(0, pin) ||
+        !Objects.isRecord(resolution) ||
+        resolution.integrity !== spec.slice(pin + 1)
+      );
+    });
   }
 
   public getShrinkwrapHash(experimentsConfig?: IExperimentsJson): string {
@@ -931,6 +974,18 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       rushConfiguration
     ).pnpmOptions;
     const { pnpmLockfilePolicies } = pnpmOptions;
+
+    if (
+      this.hasOutdatedConfigDependencies(
+        pnpmOptions.pnpmWorkspaceSettings?.configDependencies,
+        rushConfiguration.packageManagerToolVersion
+      )
+    ) {
+      throw new Error(
+        `PNPM left outdated configDependencies in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
+          'save it. Check the configured versions and integrity pins, then run "rush update --full".'
+      );
+    }
 
     if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
       // Rush checks the settings that disable lockfile writes before running PNPM.

@@ -258,11 +258,22 @@ configuration folder's `.pnpmfile.cjs` instead. Changing the active global pnpmf
 causes Rush to run PNPM again. On a fresh clone or after `rush purge`, the first `rush install` records
 the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
 The first `rush update` still resolves dependencies with that hook. Rush also adopts the current pnpmfile
-when upgrading from an older version that didn't record it. If the recorded pnpmfile changes, `--check-only`
-reports a stale lockfile until `rush update` resolves every project. A frozen install or, before PNPM 12,
-a filtered update can't do that. If PNPM replaces the hook while updating a config dependency, Rush records
-the installed version. Rush compares only the global pnpmfile itself, not the modules that it loads; edit
-the pnpmfile after changing them.
+when upgrading from an older version that didn't record it. Rush tracks the installed lockfile for each
+variant so it knows when to run PNPM again. `--check-only` doesn't require a local install after pulling
+a new lockfile or switching variants. If the hook itself changed, `rush update` must
+resolve every project for that variant. A frozen install or, before PNPM 12, a filtered update can't do that.
+Rush checks `excludeLinksFromLockfile` with a `readPackage`-only global hook. If the effective setting
+depends on `updateConfig` or a hook that PNPM hasn't installed yet, Rush leaves that check to PNPM.
+
+On PNPM 11 and newer, Rush compares `configDependencies` with the configuration lockfile document.
+PNPM removes undeclared entries starting with 11.28.7 in the 11.x line and 12.15.0 in the 12.x line.
+If PNPM retains an old integrity pin, check the configured version and integrity and run
+`rush update --full` from a clean install.
+If PNPM replaces the global pnpmfile while updating a config dependency, Rush records the installed version.
+Rush checks the global pnpmfile before PNPM installs config dependencies, so a wrapper that imports a
+not-yet-installed config dependency fails on a fresh checkout. Install the dependency before enabling
+the wrapper. Rush compares only the global pnpmfile itself, not the modules that it loads; edit the
+pnpmfile after changing them.
 
 Rush checks dependencies with the catalogs and overrides that it provides to PNPM. On PNPM 12.15 and newer,
 `pnpmWorkspaceSettings` can't `include` the `catalog`, `catalogs` or `overrides` settings; use `globalCatalogs`
