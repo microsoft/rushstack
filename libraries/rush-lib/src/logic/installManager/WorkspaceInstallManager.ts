@@ -813,10 +813,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           `"unsupportedPackageJsonSettings" in pnpm-config.json.`
       );
     }
-    // PNPM 10 and 11 install the config dependencies from pnpm-workspace.yaml even for "pnpm config list".
-    // Clearing them doesn't change the other reported settings.
-    const configArgs: string[] =
-      pnpmMajor === 10 || pnpmMajor === 11 ? ['--config.config-dependencies='] : [];
+    // PNPM 9 to 11 load the pnpmfiles even for "pnpm config list", and PNPM 10 and 11 run their "updateConfig"
+    // hooks before Rush can reject them. The ignore-pnpmfile setting prevents that but still reports the
+    // pnpmfile settings. These versions reject the --ignore-pnpmfile option for this command.
+    // PNPM 10 and 11 also install the config dependencies from pnpm-workspace.yaml. Clearing them doesn't
+    // change the other reported settings.
+    const configArgs: string[] = [
+      '--config.ignore-pnpmfile=true',
+      ...(pnpmMajor === 10 || pnpmMajor === 11 ? ['--config.config-dependencies='] : [])
+    ];
     const settings: Record<string, unknown> = await this.#getPnpmConfigAsync(
       workingDirectory,
       environment,
