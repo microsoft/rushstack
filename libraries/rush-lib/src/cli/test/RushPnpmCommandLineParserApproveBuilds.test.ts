@@ -25,15 +25,11 @@ function loadApprovalConfiguration(folder: string, pnpmVersion: string): RushCon
   return RushConfiguration.loadFromConfigurationFile(filename);
 }
 
-// Fails the edit of the copy that Rush writes before it replaces pnpm-config.json (every edit by default)
-function failStagedSave(failedSave?: number, truncate?: boolean): void {
+// Fails the edit of the copy that Rush writes before it replaces pnpm-config.json.
+function failStagedSave(truncate?: boolean): void {
   const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync;
-  let saves: number = 0;
   jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (filename, contents, options) => {
-    if (
-      path.basename(filename).startsWith('.pnpm-config-') &&
-      (failedSave === undefined || ++saves === failedSave)
-    ) {
+    if (path.basename(filename).startsWith('.pnpm-config-')) {
       if (truncate) {
         await fs.promises.truncate(filename);
       }
@@ -131,6 +127,10 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
   async function loadSavedConfigAsync(): Promise<Record<string, unknown>> {
     return await JsonFile.loadAsync(PNPM_CONFIG_FILENAME);
+  }
+
+  function errorText({ terminalProvider }: IApproveBuildsTestContext): string {
+    return terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
   }
 
   async function validateAsync(pnpmVersion: string): Promise<void> {
@@ -556,14 +556,15 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(await loadSavedConfigAsync()).toEqual({ globalOnlyBuiltDependencies: ['esbuild'] });
     });
 
-    it('keeps approvals but does not overwrite unrecordable PNPM 10.5 denials with an update', async () => {
+    it('does not save approvals if a denial cannot be recorded on PNPM 10.5', async () => {
       const context = await setupAsync({ pnpmVersion: '10.5.0', pnpmConfig: { useWorkspaces: true } });
       const pnpm = { onlyBuiltDependencies: ['allowed'], ignoredBuiltDependencies: ['declined'] };
       expect(await runPnpmAsync(context, 0, () => writePackageJsonPnpmAsync(pnpm))).toEqual({ exitCode: 1 });
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
-      expect((await loadSavedConfigAsync()).globalOnlyBuiltDependencies).toEqual(['allowed']);
-      expect((await JsonFile.loadAsync(COMMON_PACKAGE_JSON_FILENAME)).pnpm).toEqual(pnpm);
-      expect(context.terminalProvider.getErrorOutput()).toContain('declined');
+      expect(await loadSavedConfigAsync()).toEqual({ useWorkspaces: true });
+      // Nothing was saved, so the unsaved PNPM changes are discarded and PNPM asks again.
+      expect((await JsonFile.loadAsync(COMMON_PACKAGE_JSON_FILENAME)).pnpm).toBeUndefined();
+      expect(errorText(context)).toMatch(/"allowed".*globalOnlyBuiltDependencies.*"declined".*10\.6/);
     });
   });
 
@@ -805,6 +806,8 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
     it.each([
       ['10.27.0', IGNORED_PACKAGE, IGNORED_PACKAGE_KEYS[1]],
+      ['12.8.0', `${IGNORED_PACKAGE}@1.0.0`, `${IGNORED_PACKAGE}@tool:1.0.0`],
+      ['12.17.0', `${IGNORED_PACKAGE}@1.0.0`, `${IGNORED_PACKAGE}@lab:1.0.0`],
       ['12.24.0', IGNORED_PACKAGE, IGNORED_PACKAGE_KEYS[1]],
       ['12.24.0', `${IGNORED_PACKAGE}@1.0.0`, IGNORED_PACKAGE]
     ])(
@@ -1130,10 +1133,6 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       return setupAsync({ pnpmVersion, pnpmConfig: { useWorkspaces: true } });
     }
 
-    function errorText({ terminalProvider }: IApproveBuildsTestContext): string {
-      return terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
-    }
-
     it.each([
       ['10.25.0', '12.24.0'],
       ['12.24.0', '10.25.0'],
@@ -1257,11 +1256,11 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
     });
 
-    it.each(['approval', 'denial', 'denial after truncation'])(
-      'lists only the outstanding PNPM 10 decisions when the %s save fails',
-      async (failedSave: string) => {
+    it.each([false, true])(
+      'keeps the owner intact and reports both PNPM 10 decisions on a failed save (truncated: %s)',
+      async (truncate) => {
         const context = await setupWorkspaceAsync('10.25.0');
-
+        const before = FileSystem.readFile(PNPM_CONFIG_FILENAME);
         const folder: string = path.dirname(PNPM_CONFIG_FILENAME);
         const originalFiles: string[] = FileSystem.readFolderItemNames(folder).sort();
         const result = await runPnpmAsync(context, 0, async () => {
@@ -1269,7 +1268,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
             onlyBuiltDependencies: ['allowed-dep'],
             ignoredBuiltDependencies: ['blocked-dep']
           });
-          failStagedSave(failedSave === 'approval' ? 1 : 2, failedSave === 'denial after truncation');
+          failStagedSave(truncate);
         });
 
         expect(result.exitCode).toBe(1);
@@ -1277,28 +1276,21 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         const error = errorText(context);
         expect(error).toContain('ENOSPC: disk full');
         expect(FileSystem.readFolderItemNames(folder).sort()).toEqual(originalFiles);
-        if (failedSave === 'approval') {
-          expect(await loadSavedConfigAsync()).toEqual({ useWorkspaces: true });
-          expect(error).toMatch(
-            /"allowed-dep".*globalOnlyBuiltDependencies.*"blocked-dep".*pnpmWorkspaceSettings.ignoredBuiltDependencies/
-          );
-        } else {
-          expect(await loadSavedConfigAsync()).toEqual({
-            useWorkspaces: true,
-            globalOnlyBuiltDependencies: ['allowed-dep']
-          });
-          expect(error).toMatch(/"blocked-dep".*pnpmWorkspaceSettings.ignoredBuiltDependencies/);
-          expect(error).not.toContain('allowed-dep');
-        }
+        expect(FileSystem.readFile(PNPM_CONFIG_FILENAME)).toBe(before);
+        expect(context.subspace.getPnpmOptions()?.globalOnlyBuiltDependencies).toBeUndefined();
+        expect(context.subspace.getPnpmOptions()?.pnpmWorkspaceSettings).toBeUndefined();
+        expect(error).toMatch(
+          /"allowed-dep".*globalOnlyBuiltDependencies.*"blocked-dep".*pnpmWorkspaceSettings.ignoredBuiltDependencies/
+        );
       }
     );
 
     it.each([
-      ['the approval', 1, true],
-      ['both decisions', 2, false]
+      ['before saving the decisions', true, true],
+      ['after saving both decisions', false, false]
     ])(
-      'restores the PNPM 10 pending list only while a decision is unsaved (stop after saving %s)',
-      async (stoppedAfter, savesBeforeStop, restored) => {
+      'restores the PNPM 10 pending list only while a decision is unsaved (stop %s)',
+      async (stopped, stopBeforeSave, restored) => {
         const context = await setupWorkspaceAsync('10.25.0');
         const journal: string = `${context.subspace.getSubspaceTempFolderPath()}/rush-pnpm-rollback.json`;
         const originalPackageJson: string = await FileSystem.readFileAsync(COMMON_PACKAGE_JSON_FILENAME);
@@ -1307,15 +1299,20 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
           ignoredBuiltDependencies: ['blocked-dep']
         };
         let atStop: { journal: string; config: string } | undefined;
+        // The save displaces the file before it links the new one, so a stop before it leaves the original.
+        const originalConfig: string = FileSystem.readFile(PNPM_CONFIG_FILENAME);
         expect(
           await runPnpmAsync(context, 0, async () => {
             await writePackageJsonPnpmAsync(decisions);
             const link = fs.linkSync;
-            let decisionSaves: number = 0;
             jest.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+              const isSave: boolean = String(to).endsWith('pnpm-config.json');
+              if (isSave && stopBeforeSave) {
+                atStop ??= { journal: FileSystem.readFile(journal), config: originalConfig };
+              }
               link(from, to);
-              if (String(to).endsWith('pnpm-config.json') && ++decisionSaves === savesBeforeStop) {
-                atStop = {
+              if (isSave && !stopBeforeSave) {
+                atStop ??= {
                   journal: FileSystem.readFile(journal),
                   config: FileSystem.readFile(PNPM_CONFIG_FILENAME)
                 };
@@ -1325,7 +1322,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         ).toEqual({ exitCode: 0 });
         jest.restoreAllMocks();
 
-        // Replay a process stop immediately after that save
+        // Replay a process stop immediately before or after that single save
         await FileSystem.writeFileAsync(journal, atStop!.journal);
         await FileSystem.writeFileAsync(PNPM_CONFIG_FILENAME, atStop!.config);
         await writeInstallationFlagsAsync();
@@ -1628,7 +1625,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       ).toEqual({ [TARBALL_SELECTOR]: true });
     });
 
-    it('does not change the file that it extends or bring back its ignored packages when it records a denial with PNPM 10', async () => {
+    it('saves both PNPM 10 lists without copying inherited approvals or unmasking ignored packages', async () => {
       const ignoredPackage: string = 'rush-probe-build';
       await JsonFile.saveAsync(
         {
@@ -1650,19 +1647,28 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
       expect(
         await runPnpmAsync(context, 0, async () => {
-          await writePackageJsonPnpmAsync({ ignoredBuiltDependencies: [ignoredPackage] });
+          await writePackageJsonPnpmAsync({
+            onlyBuiltDependencies: ['existing-allow', 'new-allow'],
+            ignoredBuiltDependencies: [ignoredPackage]
+          });
         })
       ).toEqual({ exitCode: 0 });
 
       expect(await FileSystem.readFileAsync(BASE_PNPM_CONFIG_FILENAME)).toEqual(baseContent);
       expect(await loadSavedConfigAsync()).toEqual({
         extends: EXTENDS_BASE,
+        globalOnlyBuiltDependencies: ['new-allow'],
         '$pnpmWorkspaceSettings.inheritanceType': 'merge',
         pnpmWorkspaceSettings: {
           '$ignoredBuiltDependencies.inheritanceType': 'replace',
           ignoredBuiltDependencies: [ignoredPackage]
         }
       });
+      const options = context.subspace.getPnpmOptions()!;
+      expect(options.globalOnlyBuiltDependencies).toEqual(['existing-allow', 'new-allow']);
+      expect(TestUtilities.stripAnnotations(options.pnpmWorkspaceSettings?.ignoredBuiltDependencies)).toEqual(
+        [ignoredPackage]
+      );
       expect(
         TestUtilities.stripAnnotations(
           RushConfiguration.loadFromConfigurationFile(

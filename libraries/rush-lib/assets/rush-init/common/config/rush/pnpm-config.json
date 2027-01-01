@@ -400,6 +400,9 @@
    * which PNPM 11 no longer supports and which cannot be combined with it.  Do not combine it with
    * `onlyBuiltDependenciesFile`: PNPM 10 can run scripts from that file despite a denial. By default,
    * PNPM 11 and newer fail the installation if a dependency with build scripts is not listed here.
+   * Remove `dangerouslyAllowAllBuilds` before approving builds. It allows unlisted packages to build
+   * and can override package-name denials before PNPM 12.12. Denials such as `pkg@1.0.0` for packages
+   * from named registries require PNPM 12.23 or newer to take precedence over a blanket grant.
    * Run `rush-pnpm approve-builds` to record new decisions, not to override existing denials.
    * The command updates the subspace's own pnpm-config.json and leaves any files it extends unchanged.
    * Use a separate pnpm-config.json, not a link to a shared file or a file whose build settings

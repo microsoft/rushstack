@@ -29,6 +29,14 @@ import {
   checkPnpmFilePublication,
   trySavePnpmConfigFile
 } from './PnpmFilePublication';
+import {
+  type FileSetting,
+  getBuildSettingKey,
+  getFileListSetting,
+  getFileMapSetting,
+  getStringArray,
+  isRecord
+} from './PnpmFileSettingMerging';
 
 const BUILD_POLICY_GUIDANCE: string =
   'For PNPM 10.x, use "globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them. ' +
@@ -129,10 +137,6 @@ interface IBuildSettingsUpdate {
 
 export type PnpmBuildSetting = keyof IBuildSettingsUpdate | 'ignoredBuiltDependencies';
 
-// The value that the file itself must contain. The JSON value `null` hides the setting of a file that is extended.
-// eslint-disable-next-line @rushstack/no-new-null
-type FileSetting<T> = T | null | undefined;
-
 // The build settings that the files which pnpm-config.json extends define, merged with each other. A setting
 // that none of those files defines is undefined.
 interface IInheritedBuildSettings {
@@ -156,10 +160,6 @@ function deleteStagedBuildFileAsync(temporary: string): Promise<void> {
     maxRetries: 3,
     retryDelayMs: 100
   });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export const PNPM_MANIFEST_BUILD_SETTINGS: readonly string[] = [
@@ -247,10 +247,6 @@ function getEffectiveSettings(config: IEffectiveSettings): IEffectiveSettings {
     globalAllowBuilds: config.globalAllowBuilds,
     pnpmWorkspaceSettings: config.pnpmWorkspaceSettings
   };
-}
-
-function getStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 }
 
 function getInheritanceTypeKey(settingName: string): string {
@@ -389,140 +385,6 @@ function getStableJson(value: unknown): string | undefined {
   );
 }
 
-// Throws if `inheritedEntries` is defined, even if it is empty: an empty list or map still takes part in
-// the "cannot both be specified" validation, and so does a value that is not a list or map.
-function throwIfInherited(
-  settingName: string,
-  filename: string,
-  inheritedEntries: readonly string[] | undefined
-): void {
-  if (inheritedEntries !== undefined) {
-    throw new Error(
-      `Cannot change "${settingName}" in ${filename} because ` +
-        (inheritedEntries.length > 0
-          ? `${inheritedEntries.map((entry) => `"${entry}"`).join(', ')} come from a file that it extends. `
-          : 'a value without packages comes from a file that it extends. ') +
-        'Change the file that defines them instead' +
-        (settingName === 'globalAllowBuilds'
-          ? '.'
-          : ' (move the packages of the legacy "globalOnlyBuiltDependencies" and ' +
-            '"globalNeverBuiltDependencies" settings into "globalAllowBuilds" there).')
-    );
-  }
-}
-
-// Returns what the file itself must contain so that the list, after the file was merged with the files that
-// it extends, becomes `newList`: arrays are appended to the inherited ones unless the file replaces them, and
-// `null` hides them. The entries that only the files that it extends define cannot be removed. A list that the
-// file hides is written as a whole, and replaces the inherited one (see replaceInheritanceOfHiddenSetting), so
-// that it keeps hiding the inherited entries, including the ones that the files that it extends add later.
-function getFileListSetting(
-  settingName: string,
-  filename: string,
-  fileValue: unknown,
-  inheritanceType: string | undefined,
-  inherited: readonly string[] | undefined,
-  newList: readonly string[] | undefined
-): FileSetting<string[]> {
-  const isHidden: boolean = fileValue === null;
-  if (newList === undefined) {
-    // Removing the file's list or leaving it out would make the inherited list visible
-    throwIfInherited(settingName, filename, isHidden ? undefined : inherited);
-    return isHidden ? null : undefined;
-  }
-
-  if (isHidden || (inheritanceType === 'replace' && Array.isArray(fileValue))) {
-    // The inherited list is not part of the merged one, so the file must contain all of the new list
-    return Array.from(new Set(newList));
-  }
-
-  const fileList: string[] = getStringArray(fileValue);
-  const inheritedEntries: readonly string[] = inherited ?? [];
-  const missing: string[] = inheritedEntries.filter((entry) => !newList.includes(entry));
-  throwIfInherited(settingName, filename, missing.length > 0 ? missing : undefined);
-
-  const result: string[] = Array.from(
-    new Set([
-      ...fileList.filter((entry) => newList.includes(entry)),
-      ...newList.filter((entry) => !inheritedEntries.includes(entry) && !fileList.includes(entry))
-    ])
-  );
-  // The file needs no list of its own when the inherited list already is the new one, but an empty list that
-  // nothing else defines must be saved, because it is not the same as no list
-  return result.length === 0 && fileValue === undefined && inherited !== undefined ? undefined : result;
-}
-
-// A map that a file defines replaces the map of the file that it extends, unless the file merges them. A
-// replacing file must contain the whole new map whenever it differs from the merged one. A merging file keeps
-// what it has and only changes the entries whose merged value must change: `null` removes an inherited entry,
-// and an entry that only the file defines is deleted. The setting cannot be removed while a file that it extends
-// defines it, because it would be inherited again, but `null` keeps hiding it.
-function getFileMapSetting(
-  settingName: string,
-  filename: string,
-  fileValue: unknown,
-  inheritanceType: string | undefined,
-  inherited: Record<string, boolean> | undefined,
-  newMap: Record<string, boolean> | undefined
-): FileSetting<Record<string, FileSetting<boolean>>> {
-  const isHidden: boolean = fileValue === null;
-  if (newMap === undefined) {
-    // Removing the file's map or leaving it out would make the inherited map visible
-    throwIfInherited(
-      settingName,
-      filename,
-      isHidden || inherited === undefined ? undefined : Object.keys(inherited)
-    );
-    return isHidden ? null : undefined;
-  }
-
-  const fileMap: Record<string, FileSetting<boolean>> | undefined = isRecord(fileValue)
-    ? (fileValue as Record<string, FileSetting<boolean>>)
-    : undefined;
-  if (!isHidden && (fileMap || inherited) && inheritanceType === 'merge') {
-    const merged: Record<string, boolean> = { ...inherited };
-    for (const [key, value] of Object.entries(fileMap ?? {})) {
-      if (typeof value === 'boolean') {
-        merged[key] = value;
-      } else {
-        delete merged[key];
-      }
-    }
-
-    if (getBuildSettingKey(merged) === getBuildSettingKey(newMap)) {
-      return fileMap;
-    }
-
-    const result: Record<string, FileSetting<boolean>> = { ...fileMap };
-    for (const [key, value] of Object.entries(newMap)) {
-      if (merged[key] !== value) {
-        result[key] = value;
-      }
-    }
-    for (const key of Object.keys(merged)) {
-      if (!Object.prototype.hasOwnProperty.call(newMap, key)) {
-        if (inherited && Object.prototype.hasOwnProperty.call(inherited, key)) {
-          result[key] = null;
-        } else {
-          delete result[key];
-        }
-      }
-    }
-    return result;
-  }
-
-  // The map after the file was merged with the files that it extends, which is undefined if none defines it.
-  // An empty map is not the same as no map, because it replaces an inherited map or the legacy lists.
-  const merged: Record<string, boolean> | undefined =
-    (fileMap as Record<string, boolean> | undefined) ?? (isHidden ? undefined : inherited);
-  if (getBuildSettingKey(merged) === getBuildSettingKey(newMap)) {
-    // Keep what the file has, including an explicit empty map that replaces an inherited one
-    return fileMap;
-  }
-
-  return { ...newMap };
-}
-
 // Loads the files that pnpm-config.json extends, without the file itself, to learn which settings they define.
 // Only the settings of the file after it was merged with the files that it extends must be valid, so a file
 // that is only valid together with the file that extends it is loaded without validating it against the schema.
@@ -625,17 +487,6 @@ function deleteStagedFileAfterError(temporary: string, error: unknown): never {
     );
   }
   throw error;
-}
-
-// The same value, whichever order the packages of a list or the entries of a map have
-function getBuildSettingKey(value: readonly string[] | Record<string, boolean> | undefined): string {
-  if (value === undefined) {
-    return 'undefined';
-  }
-
-  return JSON.stringify(
-    Array.isArray(value) ? Array.from(new Set(value)).sort() : Object.entries(value).sort()
-  );
 }
 
 /**
@@ -1108,8 +959,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * The `globalAllowBuilds` setting controls which packages are allowed to run build scripts
    * (`preinstall`, `install`, and `postinstall` lifecycle events). A value of `true` means the
    * package is allowed to run build scripts; `false` means it is explicitly denied.
-   * Packages with build scripts not listed here will cause pnpm to fail with ERR_PNPM_IGNORED_BUILDS
-   * when `strictDepBuilds` is enabled (the default with PNPM 11 and newer), and otherwise are skipped.
+   * Unless `dangerouslyAllowAllBuilds` is enabled, packages with build scripts not listed here cause
+   * PNPM to fail with ERR_PNPM_IGNORED_BUILDS when `strictDepBuilds` is enabled (the default with
+   * PNPM 11 and newer), and otherwise are skipped. Rush rejects `dangerouslyAllowAllBuilds` when
+   * the selected PNPM version cannot enforce explicit denials with it enabled.
    * The settings are written to the `allowBuilds` field of the `pnpm-workspace.yaml` file
    * that is generated by Rush during installation.
    *
@@ -1691,11 +1544,15 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * Adds packages to the "ignoredBuiltDependencies" list in "pnpmWorkspaceSettings", which is where PNPM 10
    * reads the packages that must not build when no "allowBuilds" setting is used. Entries that are already
    * listed are not changed or removed. The other settings are the ones that the file has now, which can differ
-   * from the ones that this object loaded.
+   * from the ones that this object loaded. If the same prompt approved packages, pass the resulting
+   * "globalOnlyBuiltDependencies" list to verify and save both lists in one replacement.
    *
    * @internal
    */
-  public async _addIgnoredBuiltDependenciesAsync(packageNames: readonly string[]): Promise<void> {
+  public async _addIgnoredBuiltDependenciesAsync(
+    packageNames: readonly string[],
+    onlyBuiltDependencies?: string[]
+  ): Promise<void> {
     const filename: string = this.#getJsonFilenameOrThrow();
     const previousJson: string = FileSystem.readFile(filename);
     const current: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
@@ -1706,13 +1563,18 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     const currentlyIgnored: string[] = getStringArray(currentSettings?.ignoredBuiltDependencies);
     const added: string[] = packageNames.filter((packageName) => !currentlyIgnored.includes(packageName));
     if (added.length === 0) {
+      if (onlyBuiltDependencies) await this.updateGlobalOnlyBuiltDependenciesAsync(onlyBuiltDependencies);
       return;
     }
 
-    const fileJson: JsonObject = JsonFile.parseString(previousJson);
+    const updates: IBuildSettingsUpdate = onlyBuiltDependencies
+      ? this.#getOnlyBuiltDependenciesUpdate(onlyBuiltDependencies)
+      : {};
+    const fileJson: JsonObject = this.#getFileContent(JsonFile.parseString(previousJson), updates);
     const ignoredBuiltDependencies: string[] = [...currentlyIgnored, ...added];
     const expected: IEffectiveSettings = {
       ...getEffectiveSettings(current),
+      ...updates,
       pnpmWorkspaceSettings: { ...currentSettings, ignoredBuiltDependencies }
     };
 
@@ -1774,6 +1636,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
 
     await this.#saveBuildFileAsync(previousJson, verified.content);
 
+    this.#commitBuildSettings(updates);
     const saved: Record<string, unknown> | undefined = verified.settings.#pnpmWorkspaceSettings;
     this.#json.pnpmWorkspaceSettings = saved;
     this.#pnpmWorkspaceSettings = saved;

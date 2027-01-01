@@ -49,6 +49,10 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
   public async canSkipInstallForTestAsync(subspace: Subspace): Promise<boolean> {
     return await this.canSkipInstallAsync(new Date(), subspace, undefined);
   }
+
+  public installForTestAsync(subspace: Subspace): Promise<void> {
+    return super.installAsync(false, subspace);
+  }
 }
 
 export const configResult = (settings: object): IWaitForExitResult<string> => ({

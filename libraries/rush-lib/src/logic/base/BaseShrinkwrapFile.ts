@@ -41,6 +41,7 @@ export abstract class BaseShrinkwrapFile {
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
     terminal: ITerminal,
+    variant?: string,
     patchSettings?: IPnpmPatchSettings
   ): void {}
 

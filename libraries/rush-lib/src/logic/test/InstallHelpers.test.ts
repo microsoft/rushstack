@@ -112,7 +112,8 @@ describe(InstallHelpers.name, () => {
           ['npm_config_userconfig']: '/custom/my settings.npmrc',
           [key]: 'true',
           INIT_CWD: '/parent',
-          ['npm_config_workspace_dir']: '/parent/workspace'
+          ['npm_config_workspace_dir']: '/parent/workspace',
+          ['pnpm_config_workspace_dir']: '/another/workspace'
         });
         try {
           await FileSystem.writeFileAsync(
@@ -122,7 +123,8 @@ describe(InstallHelpers.name, () => {
                userconfig: env.NPM_CONFIG_USERCONFIG,
                scoped: env[${JSON.stringify(key)}],
                initCwd: env.INIT_CWD,
-               workspace: env.NPM_CONFIG_WORKSPACE_DIR ?? env.npm_config_workspace_dir
+               workspace: env.NPM_CONFIG_WORKSPACE_DIR ?? env.npm_config_workspace_dir,
+               pnpmWorkspace: env.PNPM_CONFIG_WORKSPACE_DIR ?? env.pnpm_config_workspace_dir
              }));`
           );
           const output: string = await Utilities.executeCommandAndCaptureOutputAsync({
@@ -1042,6 +1044,12 @@ describe(InstallHelpers.name, () => {
       expect(() =>
         resolveWithBuildSettings(version, { globalAllowBuilds: { [denied]: false, [approved]: true } })
       ).toThrow(`"${approved}" conflicts with "${denied}"`);
+    });
+
+    it.each(['pkg', 'pKg'])('treats "%s" as a named registry only before PNPM 12.5', (alias) => {
+      const approval = `probe@${alias}:1.2.3`;
+      expect(InstallHelpers.doBuildSelectorsOverlap(approval, 'probe@1.2.3', '12.4.0')).toBe(true);
+      expect(InstallHelpers.doBuildSelectorsOverlap(approval, 'probe@1.2.3', '12.5.0')).toBe(false);
     });
 
     it.each(['10.27.0', '11.29.0', '12.24.0'])('preserves compatible version rules on PNPM %s', (version) => {

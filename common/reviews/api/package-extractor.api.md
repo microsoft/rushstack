@@ -53,7 +53,7 @@ export interface IExtractorOptions {
     subspaces?: IExtractorSubspace[];
     targetRootFolder: string;
     terminal: ITerminal;
-    transformPackageJson?: (packageJson: IPackageJson) => IPackageJson;
+    transformPackageJson?: (packageJson: IPackageJson) => IPackageJson | Promise<IPackageJson>;
 }
 
 // @public
@@ -72,7 +72,7 @@ export interface IExtractorSubspace {
     pnpmInstallFolder?: string;
     pnpmNodeModulesHoistingEnabled?: boolean;
     subspaceName: string;
-    transformPackageJson?: (packageJson: IPackageJson) => IPackageJson;
+    transformPackageJson?: (packageJson: IPackageJson) => IPackageJson | Promise<IPackageJson>;
 }
 
 // @public

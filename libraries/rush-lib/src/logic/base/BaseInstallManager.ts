@@ -51,7 +51,11 @@ import * as PolicyValidator from '../policy/PolicyValidator';
 import type { WebClient as WebClientType, IWebClientResponse } from '../../utilities/WebClient';
 import { SetupPackageRegistry } from '../setup/SetupPackageRegistry';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
-import { type ILoadFromStringOptions, PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
+import {
+  type ILoadFromStringOptions,
+  PnpmShrinkwrapFile,
+  restoreUntrackedPnpmfileReadPackageHook
+} from '../pnpm/PnpmShrinkwrapFile';
 import type { IInstallManagerOptions } from './BaseInstallManagerTypes';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import type { PnpmResolutionMode } from '../pnpm/PnpmOptionsConfiguration';
@@ -336,6 +340,9 @@ export abstract class BaseInstallManager {
             // A full update must resolve from scratch, even if the hook restored cached lockfiles.
             FileSystem.deleteFile(subspace.getTempShrinkwrapFilename());
             this.#deleteInstalledPnpmLockfile(subspace);
+          } else if (hasShrinkwrap) {
+            // A hook may restore cached lockfiles, but the package manager must use the requested one.
+            await this.#restageTempShrinkwrapAsync(subspace);
           }
         } finally {
           await this.#clearFlagsAsync(commonTempInstallFlag);
@@ -1399,7 +1406,14 @@ ${gitLfsHookHandling}
     variant: string | undefined,
     shrinkwrapIsUpToDate: boolean
   ): Promise<boolean> {
-    const { allowShrinkwrapUpdates } = this.options;
+    const { allowShrinkwrapUpdates, pnpmFilterArgumentValues } = this.options;
+    if (
+      allowShrinkwrapUpdates &&
+      pnpmFilterArgumentValues.length > 0 &&
+      isPnpmLockfileDeterministic(this.rushConfiguration)
+    ) {
+      await this.#restoreUntrackedPnpmfileReadPackageHookAsync(subspace, variant);
+    }
     if (allowShrinkwrapUpdates && !shrinkwrapIsUpToDate) {
       await this.#saveTempShrinkwrapAsync(subspace, variant);
     } else if (
@@ -1459,9 +1473,44 @@ ${gitLfsHookHandling}
       this.rushConfiguration,
       subspace,
       this._terminal,
+      variant,
       this.pnpmPatchSettings
     );
     Utilities.syncFile(tempShrinkwrapFilePath, shrinkwrapFilePath);
+  }
+
+  /**
+   * PNPM 12 doesn't write the `untrackedPnpmfileReadPackageHook` field for a filtered installation, but the
+   * next full installation adds it again. Keep the committed value, so that "rush install" doesn't report
+   * that PNPM changed the lockfile. PNPM 11 keeps the field itself, and older versions don't write it.
+   */
+  async #restoreUntrackedPnpmfileReadPackageHookAsync(
+    subspace: Subspace,
+    variant: string | undefined
+  ): Promise<void> {
+    const tempShrinkwrapFilePath: string = subspace.getTempShrinkwrapFilename();
+    let tempShrinkwrapContent: string;
+    let committedShrinkwrapContent: string;
+    try {
+      [tempShrinkwrapContent, committedShrinkwrapContent] = await Promise.all([
+        FileSystem.readFileAsync(tempShrinkwrapFilePath),
+        FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath(variant))
+      ]);
+    } catch (error) {
+      if (FileSystem.isNotExistError(error as Error)) {
+        return;
+      }
+
+      throw error;
+    }
+
+    const restoredContent: string | undefined = restoreUntrackedPnpmfileReadPackageHook(
+      tempShrinkwrapContent,
+      committedShrinkwrapContent
+    );
+    if (restoredContent !== undefined) {
+      await FileSystem.writeFileAsync(tempShrinkwrapFilePath, restoredContent);
+    }
   }
 
   async #isTempShrinkwrapModifiedAsync(subspace: Subspace, variant: string | undefined): Promise<boolean> {

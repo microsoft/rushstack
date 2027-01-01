@@ -2,7 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, readlink, realpath, rename, writeFile } from 'node:fs/promises';
+import { lstat, readdir, readlink, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 
 import { Async, FileSystem, Import, Path } from '@rushstack/node-core-library';
@@ -309,6 +309,164 @@ async function matchesStoreFolderAsync(folder: string, packageId: string): Promi
   );
 }
 
+/**
+ * An entry that {@link removeUndeclaredProjectLinksAsync} could not read or remove
+ */
+export interface IFailedLinkCheck {
+  path: string;
+  /** The error code, or the message of an error without one */
+  reason: string;
+}
+
+/**
+ * The result of {@link removeUndeclaredProjectLinksAsync}
+ */
+export interface IUndeclaredProjectLinks {
+  /** The links that Rush removed */
+  removed: string[];
+  /** The links to Rush projects that Rush didn't remove because a folder in their path is redirected */
+  redirected: string[];
+  /** The entries that may link to Rush projects, which Rush could not read or remove */
+  failed: IFailedLinkCheck[];
+}
+
+/**
+ * Removes the links to Rush projects that a project doesn't declare. Like {@link PnpmDirectLinks.reconcileAsync},
+ * inspects the real project folders even if the repository is opened through a substituted drive, junction or
+ * symbolic link, but never removes a link through a redirected project, node_modules or scope folder.
+ * Reports an entry that it can't read or remove instead of failing, so that every removal is reported.
+ *
+ * @param projects - The dependency names that each project declares, by project folder
+ * @param rushProjectFolders - The folders of all Rush projects
+ */
+export async function removeUndeclaredProjectLinksAsync(
+  repoRoot: string,
+  projects: ReadonlyMap<string, ReadonlySet<string>>,
+  rushProjectFolders: readonly string[]
+): Promise<IUndeclaredProjectLinks> {
+  const realRoot: string = await realpath(repoRoot);
+  const rushProjects: Set<string> = new Set(await Promise.all(rushProjectFolders.map(tryGetRealPathAsync)));
+  const result: IUndeclaredProjectLinks = { removed: [], redirected: [], failed: [] };
+  const tryCheckAsync = async (entry: string, checkAsync: () => Promise<void>): Promise<void> => {
+    try {
+      await checkAsync();
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error)) {
+        result.failed.push({ path: entry, reason: getErrorReason(error) });
+      }
+    }
+  };
+  for (const [projectFolder, declared] of projects) {
+    await tryCheckAsync(path.join(projectFolder, RushConstants.nodeModulesFolderName), async () => {
+      // PnpmDirectLinks doesn't record a project outside the repository folder, so resolve its own parent folder.
+      const project: string = Path.isUnder(projectFolder, repoRoot)
+        ? path.resolve(realRoot, path.relative(repoRoot, projectFolder))
+        : path.join(await tryGetRealPathAsync(path.dirname(projectFolder)), path.basename(projectFolder));
+      const modules: string = path.join(project, RushConstants.nodeModulesFolderName);
+      for (const name of await listDirectDependencyNamesAsync(modules, result.failed)) {
+        if (declared.has(name)) {
+          continue;
+        }
+        const link: string = path.join(modules, name);
+        await tryCheckAsync(link, async () => {
+          // A differently cased declared dependency is the same link on a case-insensitive file system.
+          const lowerName: string = name.toLowerCase();
+          for (const variant of declared) {
+            if (
+              variant.toLowerCase() === lowerName &&
+              (await isSameEntryAsync(link, path.join(modules, variant)))
+            ) {
+              return;
+            }
+          }
+          const target: string | undefined = await getDirectLinkTargetAsync(link);
+          if (target) {
+            if (rushProjects.has(await tryGetRealPathAsync(target))) {
+              try {
+                // If this fails, the link remains, so the next check removes the remaining commands.
+                await removeObsoleteBinsAsync(modules, link);
+              } catch (error) {
+                // A command that disappeared must not hide the link.
+                if (!FileSystem.isNotExistError(error)) {
+                  throw error;
+                }
+              }
+              // Only report a link that this check removed.
+              await FileSystem.deleteFileAsync(link, { throwIfNotExists: true });
+              result.removed.push(link);
+            }
+          } else if (
+            (await FileSystem.getLinkStatisticsAsync(link)).isSymbolicLink() &&
+            rushProjects.has(await tryGetRealPathAsync(link))
+          ) {
+            result.redirected.push(link);
+          }
+        });
+      }
+    });
+  }
+  return result;
+}
+
+function getErrorReason(error: unknown): string {
+  return (error as NodeJS.ErrnoException).code ?? (error as Error).message;
+}
+
+async function tryGetRealPathAsync(target: string): Promise<string> {
+  try {
+    return await realpath(target);
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) {
+      return target;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Lists the direct dependency folders of a node_modules folder, including scoped packages.
+ * Reports a scope folder that it can't read.
+ */
+async function listDirectDependencyNamesAsync(
+  modules: string,
+  failed: IFailedLinkCheck[]
+): Promise<string[]> {
+  const names: string[] = [];
+  let entries: import('node:fs').Dirent[];
+  try {
+    entries = await readdir(modules, { withFileTypes: true });
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) {
+      return names;
+    }
+    throw error;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) {
+      continue;
+    }
+    if (entry.name.startsWith('@') && (entry.isDirectory() || entry.isSymbolicLink())) {
+      const scope: string = path.join(modules, entry.name);
+      try {
+        // Look through a redirected scope folder, so that the caller can report the links inside it.
+        if (entry.isDirectory() || (await stat(scope)).isDirectory()) {
+          for (const child of await readdir(scope)) {
+            names.push(`${entry.name}/${child}`);
+          }
+          continue;
+        }
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          failed.push({ path: scope, reason: getErrorReason(error) });
+          continue;
+        }
+      }
+    }
+    names.push(entry.name);
+  }
+  return names;
+}
+
 async function getDirectLinkTargetAsync(link: string): Promise<string | undefined> {
   const parent: string = path.dirname(link);
   try {
@@ -404,31 +562,38 @@ async function removeObsoleteBinsAsync(modules: string, link: string): Promise<v
   }
   for (const entry of await FileSystem.readFolderItemsAsync(bin)) {
     const shim: string = path.join(bin, entry.name);
-    if (entry.isSymbolicLink()) {
-      if (Path.isUnder(path.resolve(bin, await readlink(shim)), link)) {
-        await FileSystem.deleteFileAsync(shim);
+    try {
+      if (entry.isSymbolicLink()) {
+        if (Path.isUnder(path.resolve(bin, await readlink(shim)), link)) {
+          await FileSystem.deleteFileAsync(shim);
+        }
+      } else if (entry.isFile()) {
+        // On Windows, PNPM writes a UTF-8 BOM before PowerShell shims that contain non-ASCII text.
+        const contents: string = (await FileSystem.readFileAsync(shim)).replace(/^\uFEFF/, '');
+        const target: string | undefined = /\n# cmd-shim-target=([^\r\n]+)\s*$/.exec(contents)?.[1];
+        const relative: string = Path.convertToSlashes(path.relative(bin, link));
+        // Older PNPM shims don't have a target footer. Require both generated Node dispatch arms.
+        const legacyCommand: string = `"$basedir/${relative}/`;
+        if (
+          (contents.startsWith('#!/bin/sh') &&
+            (target
+              ? path.isAbsolute(target) && Path.isUnder(target, link)
+              : contents.includes(`\n  exec "$basedir/node"  ${legacyCommand}`) &&
+                contents.includes(`\n  exec node  ${legacyCommand}`))) ||
+          (entry.name.toLowerCase().endsWith('.cmd') &&
+            contents.startsWith('@SETLOCAL') &&
+            contents.includes(`"%~dp0\\${Path.convertToBackslashes(relative)}\\`)) ||
+          (entry.name.endsWith('.ps1') &&
+            contents.startsWith('#!/usr/bin/env pwsh') &&
+            contents.includes(`"$basedir/${relative}/`))
+        ) {
+          await FileSystem.deleteFileAsync(shim);
+        }
       }
-    } else if (entry.isFile()) {
-      // On Windows, PNPM writes a UTF-8 BOM before PowerShell shims that contain non-ASCII text.
-      const contents: string = (await FileSystem.readFileAsync(shim)).replace(/^\uFEFF/, '');
-      const target: string | undefined = /\n# cmd-shim-target=([^\r\n]+)\s*$/.exec(contents)?.[1];
-      const relative: string = Path.convertToSlashes(path.relative(bin, link));
-      // Older PNPM shims don't have a target footer. Require both generated Node dispatch arms.
-      const legacyCommand: string = `"$basedir/${relative}/`;
-      if (
-        (contents.startsWith('#!/bin/sh') &&
-          (target
-            ? path.isAbsolute(target) && Path.isUnder(target, link)
-            : contents.includes(`\n  exec "$basedir/node"  ${legacyCommand}`) &&
-              contents.includes(`\n  exec node  ${legacyCommand}`))) ||
-        (entry.name.toLowerCase().endsWith('.cmd') &&
-          contents.startsWith('@SETLOCAL') &&
-          contents.includes(`"%~dp0\\${Path.convertToBackslashes(relative)}\\`)) ||
-        (entry.name.endsWith('.ps1') &&
-          contents.startsWith('#!/usr/bin/env pwsh') &&
-          contents.includes(`"$basedir/${relative}/`))
-      ) {
-        await FileSystem.deleteFileAsync(shim);
+    } catch (error) {
+      // Skip a command that disappeared, but still check the others.
+      if (!FileSystem.isNotExistError(error)) {
+        throw error;
       }
     }
   }

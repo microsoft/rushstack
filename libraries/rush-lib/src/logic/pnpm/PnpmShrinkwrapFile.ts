@@ -23,7 +23,6 @@ import {
   Import,
   Objects,
   Path,
-  type IPackageJson,
   InternalError
 } from '@rushstack/node-core-library';
 import { Colorize, type ITerminal } from '@rushstack/terminal';
@@ -37,9 +36,12 @@ import { PnpmLockfileEditor, type IPnpmYamlCodec } from './PnpmLockfileEditor';
 import { RushConstants } from '../RushConstants';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
-import { DependencyType, type PackageJsonDependency, PackageJsonEditor } from '../../api/PackageJsonEditor';
+import {
+  DependencyType,
+  type PackageJsonDependency,
+  type PackageJsonEditor
+} from '../../api/PackageJsonEditor';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
-import { type IPnpmHookProcessOptions, PnpmfileConfiguration } from './PnpmfileConfiguration';
 import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
@@ -60,8 +62,7 @@ import {
   type PnpmLinkExclusion
 } from './PnpmLinkExclusion';
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
-import type { IPnpmfile } from './IPnpmfile';
-import { loadPnpmfileAsync } from './loadPnpmfileAsync';
+import { createPnpmProjectTransformerAsync, type TransformPnpmProject } from './PnpmProjectTransformer';
 import type { Subspace } from '../../api/Subspace';
 import { CustomTipId, type CustomTipsConfiguration } from '../../api/CustomTipsConfiguration';
 import { convertLockfileV9ToLockfileObject } from './PnpmShrinkWrapFileConverters';
@@ -537,73 +538,42 @@ export function getPnpmLinkTarget(
     : path.resolve(getPnpmProjectPaths(project, subspace, isV6).projectFolder, target);
 }
 
-export type TransformPnpmProject = (project: RushConfigurationProject) => Promise<PackageJsonEditor>;
-
 /**
- * Apply the workspace's pnpmfiles once per project, before selecting overrides or comparing importers.
- * @param hookProcess - The environment and working directory that PNPM runs the hooks with. If specified, the
- * pnpmfiles run in a new process, which can also load replaced configuration dependencies.
+ * Copies the `untrackedPnpmfileReadPackageHook` field from the previous lockfile if the new lockfile doesn't
+ * have it. Returns `undefined` if nothing changes.
  */
-export async function createPnpmProjectTransformerAsync(
-  rushConfiguration: RushConfiguration,
-  subspace: Subspace,
-  variant: string | undefined,
-  {
-    ignorePnpmfile,
-    globalPnpmfile: globalFilename
-  }: Pick<IPnpmInstallSettings, 'ignorePnpmfile' | 'globalPnpmfile'>,
-  hookProcess?: IPnpmHookProcessOptions
-): Promise<TransformPnpmProject> {
-  if (ignorePnpmfile) {
-    // PNPM loads neither Rush's shims nor the pnpmfiles that they call.
-    return async (project) => project.packageJsonEditor;
+export function restoreUntrackedPnpmfileReadPackageHook(
+  lockfileText: string,
+  previousLockfileText: string
+): string | undefined {
+  const field: string | undefined = /^untrackedPnpmfileReadPackageHook: [^\r\n]*/m.exec(
+    previousLockfileText
+  )?.[0];
+  if (!field || /^untrackedPnpmfileReadPackageHook:/m.test(lockfileText)) {
+    return undefined;
   }
-  const pnpmfile: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
-    rushConfiguration,
-    subspace,
-    variant
-  );
-  // Like PNPM, skip a global pnpmfile that does not exist.
-  const globalPnpmfilePath: string | undefined =
-    globalFilename && (await FileSystem.existsAsync(globalFilename)) ? globalFilename : undefined;
 
-  // Rush's own shim needs no environment, but a user's pnpmfile can read it.
-  if (
-    hookProcess &&
-    (globalPnpmfilePath || (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))))
-  ) {
-    const projects: readonly RushConfigurationProject[] = subspace.getProjects();
-    const { packages: transformed, updateConfig } = await pnpmfile.transformInWorkerAsync(
-      projects.map((project) => project.packageJsonEditor.saveToObject()),
-      globalPnpmfilePath,
-      hookProcess
-    );
-    if (updateConfig && semver.gte(rushConfiguration.packageManagerToolVersion, '10.8.0')) {
-      // Since PNPM 10.8, this hook runs after Rush checks the settings, so it could change how PNPM writes the
-      // lockfile.
-      throw new Error(
-        `The global pnpmfile "${globalPnpmfilePath}" defines an "updateConfig" hook, which Rush does not support.`
-      );
-    }
-    const byProject: Map<RushConfigurationProject, IPackageJson> = new Map(
-      projects.map((project, index) => [project, transformed[index]])
-    );
-    return async (project) =>
-      PackageJsonEditor.fromObject(byProject.get(project)!, project.packageJsonEditor.filePath);
+  // PNPM can write the lockfile of config dependencies as a separate YAML document before the workspace
+  // lockfile, which is the last document.
+  const documentMarker: RegExp = /^---[ \t]*$/gm;
+  let workspaceLockfileStart: number = 0;
+  while (documentMarker.exec(lockfileText)) {
+    workspaceLockfileStart = documentMarker.lastIndex;
   }
-  const globalPnpmfile: IPnpmfile | undefined = globalPnpmfilePath
-    ? await loadPnpmfileAsync(globalPnpmfilePath, rushConfiguration.packageManagerToolVersion)
-    : undefined;
-  return async (project) => {
-    const packageJson: IPackageJson = project.packageJsonEditor.saveToObject();
-    const globalResult: IPackageJson | undefined = await globalPnpmfile?.hooks?.readPackage?.(packageJson, {
-      // eslint-disable-next-line no-console
-      log: (message) => console.log(message)
-    });
-    const transformed: IPackageJson = globalResult ?? packageJson;
-    const result: IPackageJson = await pnpmfile.transform(transformed);
-    return PackageJsonEditor.fromObject(result ?? transformed, project.packageJsonEditor.filePath);
-  };
+
+  // PNPM writes the field after these root fields, and before the others, such as "importers".
+  const nextFieldRegExp: RegExp =
+    /^(?!(?:lockfileVersion|settings|catalogs|overrides|packageExtensionsChecksum|pnpmfileChecksum):)[A-Za-z]/gm;
+  nextFieldRegExp.lastIndex = workspaceLockfileStart;
+  const nextField: RegExpExecArray | null = nextFieldRegExp.exec(lockfileText);
+  if (!nextField) {
+    return undefined;
+  }
+
+  const newline: string = lockfileText.includes('\r\n') ? '\r\n' : '\n';
+  return (
+    lockfileText.slice(0, nextField.index) + field + newline + newline + lockfileText.slice(nextField.index)
+  );
 }
 
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
@@ -850,14 +820,15 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       }
       const [, version, integrity] = /^(.+?)\+(sha\d+-.*)$/.exec(pin) ?? [];
       if (integrity !== undefined) {
-        // PNPM checks the pinned version and integrity against the locked resolution.
+        // PNPM checks the pinned version and integrity against the locked resolution. It keeps a locked
+        // entry whose specifier is a range that resolved to the pinned version.
         const metadata: unknown =
           Objects.isRecord(packages) && typeof entry.version === 'string'
             ? packages[`${name}@${entry.version}`]
             : undefined;
         const resolution: unknown = Objects.isRecord(metadata) ? metadata.resolution : undefined;
         if (
-          version !== entry.specifier ||
+          version !== entry.version ||
           !Objects.isRecord(resolution) ||
           resolution.integrity !== integrity
         ) {
@@ -982,10 +953,25 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return deferredFiles?.size ? undefined : false;
   }
 
+  /**
+   * Returns the specifier of a catalog entry that PNPM recorded in the lockfile, if any.
+   */
+  public tryGetCatalogSpecifier(catalogName: string, packageName: string): string | undefined {
+    const catalogs: Lockfile['catalogs'] = this.#shrinkwrapJson.catalogs;
+    if (!catalogs || !Object.prototype.hasOwnProperty.call(catalogs, catalogName)) {
+      return undefined;
+    }
+    const entries: NonNullable<Lockfile['catalogs']>[string] = catalogs[catalogName];
+    return Object.prototype.hasOwnProperty.call(entries, packageName)
+      ? entries[packageName].specifier
+      : undefined;
+  }
+
   public override validateShrinkwrapAfterUpdate(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
     terminal: ITerminal,
+    variant?: string,
     patchSettings?: IPnpmPatchSettings
   ): void {
     const pnpmOptions: PnpmOptionsConfiguration = getEffectivePnpmOptions(
@@ -995,9 +981,15 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     const { pnpmLockfilePolicies } = pnpmOptions;
 
     if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
+      // Rush checks the settings that disable lockfile writes before running PNPM.
+      const subspaceParameter: string = rushConfiguration.subspacesFeatureEnabled
+        ? ` --subspace ${subspace.subspaceName}`
+        : '';
+      const variantParameter: string = variant ? ` --variant ${variant}` : '';
       throw new Error(
-        `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}". ` +
-          'Make sure lockfile generation is enabled and run "rush update" again.'
+        `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
+          'save it. Update every project that uses the catalogs by running ' +
+          `"rush update${subspaceParameter}${variantParameter}".`
       );
     }
     const pnpmMajor: number = semver.major(rushConfiguration.packageManagerToolVersion);
@@ -1965,7 +1957,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     if (!this.#environmentLockfile) {
       return workspace;
     }
-    const environment: string = serializeDocument(this.#yaml, this.#environmentLockfile, omitImporters);
+    // The configuration document's only importer selects which configuration code PNPM runs,
+    // so the experiment that omits workspace importers must still hash it.
+    const environment: string = serializeDocument(this.#yaml, this.#environmentLockfile, false);
     return `---\n${environment}---\n${workspace}`;
   }
 }

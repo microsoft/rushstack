@@ -113,6 +113,7 @@ describe(RushPnpmCommandLineParser.name, () => {
     'pm --unknown -- patch-remove',
     'pm --dir -C . approve-builds --all',
     'pm --loglevel=-- approve-builds esbuild --help',
+    'pm --loglevel -- approve-builds esbuild --help',
     'recursive --dir=-C . update'
   ])('refuses to guess the command to synchronize in %s', async (command) => {
     await expect(validatePnpmArgsAsync(command.split(' '))).rejects.toThrow(
@@ -121,16 +122,17 @@ describe(RushPnpmCommandLineParser.name, () => {
   });
 
   it('suggests moving options after a dispatched command whose argument is "pack"', async () => {
-    // "m --parallel run pack" runs a script; PNPM reads it the same way with the option after "run".
-    await expect(validatePnpmArgsAsync(['m', '--parallel', 'run', 'pack'])).rejects.toThrow(
+    // "m --unknown run pack" runs a script; PNPM reads it the same way with the option after "run".
+    await expect(validatePnpmArgsAsync(['m', '--unknown', 'run', 'pack'])).rejects.toThrow(
       '"rush-pnpm pack ..." or, to run a script, "rush-pnpm m run --parallel pack"'
     );
-    await expect(validatePnpmArgsAsync(['m', 'run', '--parallel', 'pack'])).resolves.toEqual([
-      'm',
-      'run',
-      '--parallel',
-      'pack'
-    ]);
+    // Options that PNPM documents are resolved, so "pack" is the script that "run" starts.
+    for (const args of [
+      ['m', '--parallel', 'run', 'pack'],
+      ['m', 'run', '--parallel', 'pack']
+    ]) {
+      await expect(validatePnpmArgsAsync(args)).resolves.toEqual(args);
+    }
   });
 
   it.each(['pm -yC../other approve-builds --all', 'pm -yF one patch-commit dir', 'pm -yF pack update'])(
@@ -279,7 +281,25 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     expect(environment?.[`${prefix}CACHE_DIR`]).toBe(storePath);
     expect(environment?.[`${prefix}STATE_DIR`]).toBe(storePath);
     expect(environment?.NPM_CONFIG_WORKSPACE_DIR).toBe(SUBSPACE_TEMP_FOLDER);
+    expect(environment?.PNPM_CONFIG_WORKSPACE_DIR).toBe(
+      prefix === 'PNPM_CONFIG_' ? SUBSPACE_TEMP_FOLDER : undefined
+    );
     expect(workingDirectory).toBe('/repo/packages/app');
+  });
+
+  it.each([
+    ['10.34.10', 'NPM_CONFIG_WORKSPACE_DIR'],
+    ['11.29.1', 'PNPM_CONFIG_WORKSPACE_DIR'],
+    ['12.30.1', 'pnpm_config_workspace_dir']
+  ])('pins the selected workspace for PNPM %s ls despite %s', async (version, key) => {
+    process.env[key.toLowerCase()] = '/inherited/workspace';
+    const { environment } = await executeAsync(
+      version,
+      { [key]: { value: '/configured/workspace', override: true } },
+      'ls'
+    );
+    expect(environment?.[key.toUpperCase()]).toBe(SUBSPACE_TEMP_FOLDER);
+    expect(environment?.pnpm_config_workspace_dir).toBeUndefined();
   });
 
   it.each([
@@ -777,11 +797,11 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     async (version) => {
       await setPnpmVersionAsync(version);
       const commands = [
-        'recursive --json pack',
-        'm --dry-run pack -C ../../common/temp',
-        'multi --workspace-concurrency=1 pack'
+        'recursive --unknown pack',
+        'm --unknown pack -C ../../common/temp',
+        'multi --unknown=1 pack'
       ];
-      if (!version.startsWith('10.')) commands.push('pm --json pack -r', 'with current --color pack -r');
+      if (!version.startsWith('10.')) commands.push('pm --unknown pack -r', 'with current --unknown pack -r');
       const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
       jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
       const originalExitCode = process.exitCode;
@@ -801,6 +821,58 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
           }
         }
         expect(execute).not.toHaveBeenCalled();
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it.each(['10.34.10', '11.29.1', '12.30.1'])(
+    'checks pack after the options that PNPM %s documents before the verb',
+    async (version) => {
+      await setPnpmVersionAsync(version);
+      const folder = createParserForCommand(TEST_TEMP_FOLDER, 'pack').parserOptions.rushConfiguration
+        .commonTempFolder;
+      await JsonFile.saveAsync({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+      const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const originalExitCode = process.exitCode;
+      const runAsync = async (command: string): Promise<string> => {
+        const [name, ...args] = command.split(' ');
+        const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, name);
+        const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+        process.exitCode = 0;
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, args);
+        // The terminal wraps long messages.
+        return String(error.mock.lastCall?.[0]).replace(/\s+/g, ' ');
+      };
+      try {
+        await runAsync('recursive --json pack');
+        expect(process.exitCode).toBe(0);
+        expect(execute.mock.calls[0][0].args).toEqual(['recursive', '--json', 'pack', '--filter=!generated']);
+
+        // A dispatcher that selects projects makes "pack" skip the generated workspace instead of refusing it,
+        // while "pm" only reads the directory, which must not be the generated workspace.
+        execute.mockClear();
+        if (version.startsWith('10.')) {
+          await runAsync(`m --dry-run pack -C ${folder}`);
+          expect(process.exitCode).toBe(0);
+          expect(execute.mock.calls[0][0].args).toEqual([
+            'm',
+            '--dry-run',
+            'pack',
+            '-C',
+            folder,
+            '--filter=!generated'
+          ]);
+        } else {
+          expect(await runAsync(`pm --json pack -C ${folder}`)).toContain(
+            'Cannot pack the generated Rush workspace'
+          );
+          expect(process.exitCode).toBe(1);
+          expect(execute).not.toHaveBeenCalled();
+        }
       } finally {
         jest.restoreAllMocks();
         process.exitCode = originalExitCode;
@@ -1516,32 +1588,35 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   });
 
-  it('writes updated catalog versions from pnpm-workspace.yaml back to pnpm-config.json', async () => {
-    // Simulate "pnpm up" having bumped a catalog entry in the generated workspace file
-    const workspaceYamlFilename: string = `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`;
-    const bumpedWorkspaceYaml: string = [
-      'packages:',
-      "  - '../../apps/*'",
-      'catalogs:',
-      '  default:',
-      '    react: ^18.2.0',
-      '    react-dom: ^18.2.0',
-      ''
-    ].join('\n');
-    await FileSystem.writeFileAsync(workspaceYamlFilename, bumpedWorkspaceYaml);
+  it.each(['up', 'update', 'upgrade'])(
+    'writes catalog versions changed by %s back to pnpm-config.json',
+    async (command) => {
+      // Simulate "pnpm up" having bumped a catalog entry in the generated workspace file
+      const workspaceYamlFilename: string = `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`;
+      const bumpedWorkspaceYaml: string = [
+        'packages:',
+        "  - '../../apps/*'",
+        'catalogs:',
+        '  default:',
+        '    react: ^18.2.0',
+        '    react-dom: ^18.2.0',
+        ''
+      ].join('\n');
+      await FileSystem.writeFileAsync(workspaceYamlFilename, bumpedWorkspaceYaml);
 
-    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'up');
-    await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, command);
+      await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
 
-    const updatedConfig: { globalCatalogs?: Record<string, Record<string, string>> } =
-      await JsonFile.loadAsync(pnpmConfigFilename);
-    expect(updatedConfig.globalCatalogs).toEqual({
-      default: {
-        react: '^18.2.0',
-        'react-dom': '^18.2.0'
-      }
-    });
-  });
+      const updatedConfig: { globalCatalogs?: Record<string, Record<string, string>> } =
+        await JsonFile.loadAsync(pnpmConfigFilename);
+      expect(updatedConfig.globalCatalogs).toEqual({
+        default: {
+          react: '^18.2.0',
+          'react-dom': '^18.2.0'
+        }
+      });
+    }
+  );
 
   it('does not modify pnpm-config.json when the catalog is unchanged', async () => {
     const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'up');
@@ -1635,7 +1710,6 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
     'with --silent current approve-builds --all',
     'pm -w true approve-builds --all',
     'pm --workspace-root false patch-remove',
-    'pm --loglevel -- approve-builds esbuild --help',
     'pm -- approve-builds esbuild --help'
   ])('rejects %s before invoking PNPM when the subspace only inherits its configuration', async (command) => {
     const [commandName, ...args] = command.split(' ');

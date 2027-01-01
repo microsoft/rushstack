@@ -7,18 +7,13 @@ import * as path from 'node:path';
 import { FileConstants, FileSystem, JsonFile, PackageName, Path } from '@rushstack/node-core-library';
 
 import { tryGetRealPathOfAncestor } from '../logic/installManager/PnpmConfigurationChecks';
-
-export const PNPM_SEPARATOR: RegExp = /^-{2,}$/;
-export const PNPM_OPTIONS_WITH_VALUE: Set<string> = new Set([
-  '--filter',
-  '-F',
-  '--filter-prod',
-  '--dir',
-  '-C',
-  '--prefix',
-  '--reporter',
-  '--loglevel'
-]);
+import {
+  type DirectorySetting,
+  getPnpmWorkspaceArgument,
+  JS_EMPTY_STRING_OPTIONS,
+  PNPM_OPTIONS_WITH_VALUE,
+  PNPM_SEPARATOR
+} from './RushPnpmCommandLineArguments';
 
 const PACK_OPTIONS_WITH_VALUE: Set<string> = new Set([
   '--pack-destination',
@@ -38,88 +33,6 @@ const PACK_OPTIONS_WITH_VALUE: Set<string> = new Set([
   '--changed-files-ignore-pattern',
   '--workspace-concurrency'
 ]);
-
-type DirectorySetting = 'dir' | 'prefix' | 'config.prefix';
-
-interface IPnpmWorkspaceOption {
-  name: DirectorySetting | 'filter' | 'flags';
-  value?: string;
-  flags?: string;
-}
-
-// JS PNPM also clusters flags after multiple dashes. In Rust PNPM's pack CLI, -h, -r, -w and
-// -y take no value; -C and -F consume the rest of the cluster or the following argument.
-const JS_SHORT_FLAGS: RegExp = /^-+([sdLrqhH?vflpgSDPEOwiy]*)([CF]?)$/;
-const RUST_SHORT_FLAGS: RegExp = /^-([hrwy]*)(?:([CF])(.*))?$/;
-const JS_EMPTY_STRING_OPTIONS: Set<string> = new Set(['--reporter', '--pack-destination', '--out']);
-
-function getPnpmWorkspaceOption(arg: string, major: number): IPnpmWorkspaceOption | undefined {
-  if (!arg.startsWith('-')) return undefined;
-  const [option] = arg.split('=', 1);
-  const value: string | undefined = arg.length === option.length ? undefined : arg.slice(option.length + 1);
-  if (option === '--dir' || option === '--prefix') {
-    return { name: option === '--prefix' ? 'prefix' : 'dir', value };
-  }
-  if (major < 12) {
-    const name: string = option.replace(/^-+/, '');
-    if (
-      name === 'dir' ||
-      name === 'C' ||
-      (name === 'config.dir' && value !== undefined) ||
-      (major === 11 && (name === 'config.di' || name === 'config.dir'))
-    ) {
-      return { name: 'dir', value };
-    }
-    if (name.length >= 3 && 'prefix'.startsWith(name)) {
-      return { name: 'prefix', value };
-    }
-    if (major <= 10 && name === 'config.prefix' && value !== undefined) return { name, value };
-  }
-  const cluster: RegExpExecArray | null =
-    major >= 12 ? RUST_SHORT_FLAGS.exec(arg) : JS_SHORT_FLAGS.exec(option);
-  if (cluster?.[2]) {
-    return {
-      name: cluster[2] === 'C' ? 'dir' : 'filter',
-      flags: cluster[1],
-      value: major < 12 ? value : cluster[3] ? cluster[3].replace(/^=/, '') : undefined
-    };
-  }
-  if (cluster?.[1] && value === undefined) return { name: 'flags', flags: cluster[1] };
-}
-
-/** Resolve workspace options both before and after the verb, without rewriting PNPM's arguments. */
-export function getPnpmWorkspaceArgument(
-  arg: string,
-  major: number,
-  pack: boolean
-): { arg: string; option: IPnpmWorkspaceOption | undefined; flags: string; emptyDir: boolean } {
-  let option: IPnpmWorkspaceOption | undefined = getPnpmWorkspaceOption(arg, major);
-  let flags: string = option?.flags ?? '';
-  let emptyDir: boolean = false;
-  // Only pack interprets clustered filters and Rust's -h/-y directory prefixes here. Other
-  // commands must still reject ambiguous dispatch; standalone -F is in PNPM_OPTIONS_WITH_VALUE.
-  if (!pack && (option?.name === 'filter' || (major >= 12 && /[hy]/.test(flags)))) {
-    option = undefined;
-  }
-  // nopt splits "-sC=-r" into "-sC" and "-r" and reinterprets the value as an option.
-  // Other options, e.g. --loglevel and --filter, take "-r" literally.
-  if (pack && major < 12) {
-    while (arg.startsWith('-')) {
-      const equals: number = arg.indexOf('=');
-      if (equals < 0 || arg[equals + 1] !== '-' || equals + 2 === arg.length) break;
-      const name: string = arg.slice(0, equals);
-      if (option?.name === 'dir' && (major === 11 || !name.startsWith('--config.'))) {
-        emptyDir = true;
-      } else if (!JS_EMPTY_STRING_OPTIONS.has(name)) {
-        break;
-      }
-      arg = arg.slice(equals + 1);
-      option = getPnpmWorkspaceOption(arg, major);
-      flags += option?.flags ?? '';
-    }
-  }
-  return { arg, option, flags, emptyDir };
-}
 
 function getLocalPackDirectory(spec: string, cwd: string, major: number): string | undefined {
   const protocol: boolean = spec.startsWith('file:') || spec.startsWith('link:');
