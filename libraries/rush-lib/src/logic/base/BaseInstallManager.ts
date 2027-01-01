@@ -418,8 +418,9 @@ export abstract class BaseInstallManager {
       console.log('Installation is already up-to-date.');
     }
 
-    await PnpmSyncUtilities.prepareAsync(this.rushConfiguration, subspace, this._terminal);
     try {
+      // On an up-to-date install the old flags are still present, so a preparation failure must clear them too.
+      await PnpmSyncUtilities.prepareAsync(this.rushConfiguration, subspace, this._terminal);
       await this.postInstallAsync(subspace);
 
       if (shouldCreateInstallFlag) {

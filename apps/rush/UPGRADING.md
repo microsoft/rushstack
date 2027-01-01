@@ -293,8 +293,9 @@ configuration dependency can change the hooks, for example through a module that
 projects again after PNPM runs, using the environment passed to PNPM after the plugin ran.
 Even without a pnpmfile, Rush keeps a record of new links until lockfile validation, post-install
 writes and `afterInstall` plugins succeed and Rush marks the installation current.
-If an `afterInstall` plugin or the final link check fails, Rush clears both success flags so that
-the next `rush install` runs PNPM even if no inputs changed.
+If pnpm-sync preparation, an `afterInstall` plugin or the final link check fails, even when the installation was
+already up to date, Rush clears both success flags so that the next `rush install` runs PNPM even if no inputs
+changed.
 If PNPM fails or Rush rejects the result, the next installation removes
 undeclared links to Rush projects only if they appeared during the failed installation and have not been
 replaced since. If Rush was interrupted before it could record those links or the record is corrupt, it
