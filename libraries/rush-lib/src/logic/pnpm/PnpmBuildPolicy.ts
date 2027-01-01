@@ -357,7 +357,7 @@ function hasBlanketBuildOption(major: number, args: readonly string[]): boolean 
 }
 
 function isAllowBuildsOption(arg: string): boolean {
-  const key: string | undefined = /^--config\.([^=]+)=/.exec(arg)?.[1];
+  const key: string | undefined = /^--config\.([^=]+)(?:=|$)/.exec(arg)?.[1];
   if (!key) return false;
   // Rust PNPM accepts both camelCase and word separators such as "-", "_" and ".".
   const words: string = key.replace(/([a-z])([A-Z])/g, '$1-$2').replace(/([A-Z])([A-Z][a-z])/g, '$1-$2');
@@ -384,9 +384,9 @@ export async function checkPnpmBuildGrantsAsync(
   // JS PNPM reparses an attached option-like value, e.g. `--reporter=--dangerously` or `--reporter=-C=...`.
   const tokens: readonly string[] | undefined =
     major < 12 ? args?.flatMap((arg) => arg.split(/=(?=-)/)) : args;
-  if (major >= 12 && tokens?.some(isAllowBuildsOption)) {
+  if (tokens?.some(isAllowBuildsOption) && semver.gte(version, '12.8.0')) {
     throw new Error(
-      'The "--config.allow-builds" option replaces the workspace build policy. ' +
+      'The "--config.allow-builds" option can replace the workspace build policy. ' +
         'Remove it and use "globalAllowBuilds" in pnpm-config.json.'
     );
   }
