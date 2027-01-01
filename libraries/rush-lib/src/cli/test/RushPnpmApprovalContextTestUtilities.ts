@@ -3,9 +3,15 @@
 
 import { execFileSync } from 'node:child_process';
 
-import { FileSystem, LockFile } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
+import { StringBufferTerminalProvider } from '@rushstack/terminal';
 
+import { RushConfiguration } from '../../api/RushConfiguration';
+import * as dotenv from '../../logic/dotenv';
+import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
 import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
+import { Utilities } from '../../utilities/Utilities';
+import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 
 export class PrepareOnlyInstallManager extends WorkspaceInstallManager {
   public override async doInstallAsync(): Promise<void> {
@@ -35,4 +41,67 @@ export function expectLockReleased(commonTempFolder: string, dirty: boolean): vo
   const next = LockFile.tryAcquire(commonTempFolder, 'rush');
   expect(next).toBeDefined();
   next?.release();
+}
+
+export interface IApprovalLifecycle {
+  config: RushConfiguration;
+  owner: string;
+  temp: string;
+  before: string;
+  runPnpm: jest.Mock;
+  update: jest.SpiedFunction<typeof InstallManagerFactory.getInstallManagerAsync>;
+  initializeAsync: () => Promise<RushPnpmCommandLineParser>;
+  errors: () => string;
+  warnings: () => string;
+}
+
+export function setupApprovalLifecycle(
+  rushFile: string,
+  name: string,
+  pnpmVersion: string,
+  duringPrompt?: () => void
+): IApprovalLifecycle {
+  JsonFile.save({ ...JsonFile.load(rushFile), pnpmVersion }, rushFile);
+  const config = RushConfiguration.loadFromConfigurationFile(rushFile);
+  const subspace = config.getSubspace(name);
+  const owner = subspace.getPnpmConfigFilePath();
+  const before = FileSystem.readFile(owner);
+  const temp = subspace.getSubspaceTempFolderPath();
+  const workspace = `${temp}/pnpm-workspace.yaml`;
+  const terminalProvider = new StringBufferTerminalProvider();
+  FileSystem.writeFile(config.packageManagerToolFilename, '', { ensureFolderExists: true });
+  JsonFile.save({ packages: [] }, workspace, { ensureFolderExists: true });
+  jest.replaceProperty(process, 'argv', ['node', 'rush-pnpm', '--subspace', name, 'approve-builds']);
+  jest.spyOn(process, 'cwd').mockReturnValue(temp);
+  jest.spyOn(dotenv, 'initializeDotEnv').mockImplementation(() => {});
+  jest.spyOn(RushConfiguration, 'tryFindRushJsonLocation').mockReturnValue(rushFile);
+  jest.spyOn(process, 'exit').mockImplementation((code) => {
+    throw new Error(`exit ${code}`);
+  });
+  const update = jest
+    .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
+    .mockImplementation(async (...args) => new PrepareOnlyInstallManager(...args));
+  const runPnpm: jest.Mock = jest.fn(async () => {
+    duringPrompt?.();
+    if (pnpmVersion === '10.25.0') {
+      const pnpm = { onlyBuiltDependencies: ['allowed'], ignoredBuiltDependencies: ['declined'] };
+      JsonFile.save({ name: 'rush-common', pnpm }, `${temp}/package.json`);
+    } else {
+      const settings = JsonFile.load(workspace);
+      JsonFile.save({ ...settings, allowBuilds: { ...settings.allowBuilds, allowed: true } }, workspace);
+    }
+    return { exitCode: 0, signal: null };
+  });
+  jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(runPnpm);
+  // The fixture has no PNPM executable to answer the update's "pnpm config list --json" query.
+  jest
+    .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
+    .mockResolvedValue({ stdout: '{}', stderr: '', exitCode: 0, signal: null });
+  const errors = (): string =>
+    terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
+  const warnings = (): string =>
+    terminalProvider.getWarningOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
+  const initializeAsync = (): Promise<RushPnpmCommandLineParser> =>
+    RushPnpmCommandLineParser.initializeAsync({ terminalProvider });
+  return { config, owner, temp, before, runPnpm, update, initializeAsync, errors, warnings };
 }

@@ -59,7 +59,8 @@ import {
   checkBuildDenials,
   checkBuildSettingsUnchanged,
   checkPnpmApprovalEnvironmentAsync,
-  checkPnpmBuildGrantsAsync
+  checkPnpmBuildGrantsAsync,
+  isWorkspaceIgnoringScriptsAsync
 } from '../logic/pnpm/PnpmBuildPolicy';
 import { getPnpmConfigEnvironment, getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
 import { EnvironmentVariableNames } from '../api/EnvironmentConfiguration';
@@ -73,6 +74,16 @@ import {
 import { getApprovalOperands } from './RushPnpmApprovalOperands';
 
 const RUSH_SKIP_CHECKS_PARAMETER: string = '--rush-skip-checks';
+
+// Rush saves what these commands change in pnpm-config.json and applies it with its own update
+const WRITE_BACK_COMMANDS: ReadonlySet<string> = new Set([
+  'approve-builds',
+  'patch-commit',
+  'patch-remove',
+  'update',
+  'upgrade',
+  'up'
+]);
 
 /**
  * Options for RushPnpmCommandLineParser
@@ -326,12 +337,13 @@ export class RushPnpmCommandLineParser {
     // and set it to 0 only on success.
     process.exitCode = 1;
     try {
-      if (this.#commandName !== 'approve-builds') {
+      if (!this.#commandName || !WRITE_BACK_COMMANDS.has(this.#commandName)) {
         await this.#executeAndSyncAsync();
         return;
       }
 
-      // Even "rush install --check-only" regenerates the files in which PNPM records its answers.
+      // Even "rush install --check-only" regenerates the files in which PNPM records its answers, and so does
+      // the update that applies what another wrapper command writes back, so keep both out until this finishes.
       const { lock } = await acquireRepositoryLockAsync({
         lockFolder: this.#rushConfiguration.commonTempFolder,
         wait: undefined,
@@ -340,19 +352,22 @@ export class RushPnpmCommandLineParser {
       if (!lock) {
         throw new Error('Another Rush command is already running in this repository.');
       }
+      const approval: boolean = this.#commandName === 'approve-builds';
       try {
-        // The settings are merged with what the file has at this point, which the answers of PNPM must not
-        // overwrite if the file is changed while PNPM waits for them, so load them before PNPM runs
-        this.#subspace.getPnpmOptions();
-        // The generated files can be out of date, so only what PNPM changes counts as its decisions
-        this.#approveBuildsBaseline = await this.#readBuildPolicySnapshotAsync(
-          this.#subspace.getSubspaceTempFolderPath()
-        );
+        if (approval) {
+          // The settings are merged with what the file has at this point, which the answers of PNPM must not
+          // overwrite if the file is changed while PNPM waits for them, so load them before PNPM runs
+          this.#subspace.getPnpmOptions();
+          // The generated files can be out of date, so only what PNPM changes counts as its decisions
+          this.#approveBuildsBaseline = await this.#readBuildPolicySnapshotAsync(
+            this.#subspace.getSubspaceTempFolderPath()
+          );
+        }
         await this.#executeAndSyncAsync();
       } finally {
         // The daemon uses a leftover lock file to invalidate its incremental builds. Preserve
-        // that signal from earlier native commands as well as from this approval and update.
-        lock.release(!lock.dirtyWhenAcquired && !this.#approvalMayHaveChangedOutputs);
+        // that signal from earlier native commands as well as from this command and its update.
+        lock.release(approval && !lock.dirtyWhenAcquired && !this.#approvalMayHaveChangedOutputs);
       }
     } catch (error) {
       // PNPM may have succeeded, but the command also needs to record and apply its decisions.
@@ -710,6 +725,14 @@ export class RushPnpmCommandLineParser {
     const workspaceFolder: string = this.#subspace.getSubspaceTempFolderPath();
     const version: string = rushConfiguration.packageManagerToolVersion;
     const isPnpm11OrNewer: boolean = parseInt(version, 10) >= 11;
+    const buildArgs: readonly string[] | undefined =
+      this.#commandName && this.#commandName !== 'approve-builds'
+        ? getPnpmBuildArgs(this.#commandName, this.#pnpmArgs, this.#commandIndex, version)
+        : undefined;
+    // The generated workspace that PNPM reads if the command can install or rebuild dependencies
+    const buildWorkspace: Record<string, unknown> | undefined = buildArgs
+      ? (await this.#readBuildPolicySnapshotAsync(workspaceFolder)).workspace
+      : undefined;
     const npmConfigAliases: Map<string, string> = new Map();
     const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(
       isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env, npmConfigAliases) : process.env
@@ -755,6 +778,16 @@ export class RushPnpmCommandLineParser {
           'ignoreScripts',
           true
         )
+      ) {
+        pnpmEnvironmentMap.set('PNPM_CONFIG_IGNORE_SCRIPTS', 'true');
+      } else if (
+        buildWorkspace &&
+        (await isWorkspaceIgnoringScriptsAsync(
+          buildWorkspace,
+          workspaceFolder,
+          version,
+          getPnpmConfigEnvironment(pnpmEnvironmentMap.toObject(), { keepEnvironment: true })
+        ))
       ) {
         pnpmEnvironmentMap.set('PNPM_CONFIG_IGNORE_SCRIPTS', 'true');
       }
@@ -841,28 +874,20 @@ export class RushPnpmCommandLineParser {
       this.#checkApprovalInputs('before PNPM could start');
       // PNPM may run a pending build even if it fails or the approval was already in the generated policy.
       this.#approvalMayHaveChangedOutputs = true;
-    } else if (this.#commandName) {
-      const buildArgs: readonly string[] | undefined = getPnpmBuildArgs(
-        this.#commandName,
-        this.#pnpmArgs,
-        this.#commandIndex,
-        version
+    } else if (buildArgs) {
+      const { pnpmOptions } = getEffectivePnpmOptions(this.#subspace, rushConfiguration);
+      await checkPnpmBuildGrantsAsync(
+        pnpmOptions,
+        {
+          version,
+          env: getPnpmConfigEnvironment(environment, { keepEnvironment: true }),
+          cwd: workingDirectory,
+          workspaceFolder,
+          terminal: this.#terminal
+        },
+        buildWorkspace,
+        buildArgs
       );
-      if (buildArgs) {
-        const { pnpmOptions } = getEffectivePnpmOptions(this.#subspace, rushConfiguration);
-        await checkPnpmBuildGrantsAsync(
-          pnpmOptions,
-          {
-            version,
-            env: getPnpmConfigEnvironment(environment, { keepEnvironment: true }),
-            cwd: workingDirectory,
-            workspaceFolder,
-            terminal: this.#terminal
-          },
-          (await this.#readBuildPolicySnapshotAsync(workspaceFolder)).workspace,
-          buildArgs
-        );
-      }
     }
     try {
       const { exitCode } = await Utilities.executeCommandAsync({

@@ -8,8 +8,6 @@ import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { RushConfiguration } from '../../api/RushConfiguration';
-import * as dotenv from '../../logic/dotenv';
-import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
 import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
 import { hooks, reset } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { SubspacePnpmfileConfiguration } from '../../logic/pnpm/SubspacePnpmfileConfiguration';
@@ -17,7 +15,9 @@ import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 import {
   expectLockReleased,
+  type IApprovalLifecycle,
   PrepareOnlyInstallManager,
+  setupApprovalLifecycle,
   tryNativeCommand
 } from './RushPnpmApprovalContextTestUtilities';
 
@@ -55,63 +55,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     const name = 'consumer-subspace';
     const providerFile = `${folder}/catalog-provider/package.json`;
 
-    function setup(
-      pnpmVersion: string = '12.24.0',
-      duringPrompt?: () => void
-    ): {
-      config: RushConfiguration;
-      owner: string;
-      temp: string;
-      before: string;
-      runPnpm: jest.Mock;
-      update: jest.SpiedFunction<typeof InstallManagerFactory.getInstallManagerAsync>;
-      initializeAsync: () => Promise<RushPnpmCommandLineParser>;
-      errors: () => string;
-      warnings: () => string;
-    } {
-      JsonFile.save({ ...JsonFile.load(rushFile), pnpmVersion }, rushFile);
-      const config = RushConfiguration.loadFromConfigurationFile(rushFile);
-      const subspace = config.getSubspace(name);
-      const owner = subspace.getPnpmConfigFilePath();
-      const before = FileSystem.readFile(owner);
-      const temp = subspace.getSubspaceTempFolderPath();
-      const workspace = `${temp}/pnpm-workspace.yaml`;
-      const terminalProvider = new StringBufferTerminalProvider();
-      FileSystem.writeFile(config.packageManagerToolFilename, '', { ensureFolderExists: true });
-      JsonFile.save({ packages: [] }, workspace, { ensureFolderExists: true });
-      jest.replaceProperty(process, 'argv', ['node', 'rush-pnpm', '--subspace', name, 'approve-builds']);
-      jest.spyOn(process, 'cwd').mockReturnValue(temp);
-      jest.spyOn(dotenv, 'initializeDotEnv').mockImplementation(() => {});
-      jest.spyOn(RushConfiguration, 'tryFindRushJsonLocation').mockReturnValue(rushFile);
-      jest.spyOn(process, 'exit').mockImplementation((code) => {
-        throw new Error(`exit ${code}`);
-      });
-      const update = jest
-        .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
-        .mockImplementation(async (...args) => new PrepareOnlyInstallManager(...args));
-      const runPnpm: jest.Mock = jest.fn(async () => {
-        duringPrompt?.();
-        if (pnpmVersion === '10.25.0') {
-          const pnpm = { onlyBuiltDependencies: ['allowed'], ignoredBuiltDependencies: ['declined'] };
-          JsonFile.save({ name: 'rush-common', pnpm }, `${temp}/package.json`);
-        } else {
-          const settings = JsonFile.load(workspace);
-          JsonFile.save({ ...settings, allowBuilds: { ...settings.allowBuilds, allowed: true } }, workspace);
-        }
-        return { exitCode: 0, signal: null };
-      });
-      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(runPnpm);
-      // The fixture has no PNPM executable to answer the update's "pnpm config list --json" query.
-      jest
-        .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
-        .mockResolvedValue({ stdout: '{}', stderr: '', exitCode: 0, signal: null });
-      const errors = (): string =>
-        terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
-      const warnings = (): string =>
-        terminalProvider.getWarningOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
-      const initializeAsync = (): Promise<RushPnpmCommandLineParser> =>
-        RushPnpmCommandLineParser.initializeAsync({ terminalProvider });
-      return { config, owner, temp, before, runPnpm, update, initializeAsync, errors, warnings };
+    function setup(pnpmVersion: string = '12.24.0', duringPrompt?: () => void): IApprovalLifecycle {
+      return setupApprovalLifecycle(rushFile, name, pnpmVersion, duringPrompt);
     }
 
     it.each(['10.25.0', '12.24.0'])(
@@ -1759,22 +1704,75 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expectLockReleased(config.commonTempFolder, true);
     });
 
-    it('does not start PNPM if an install holds the repository lock', async () => {
-      const { initializeAsync, config, runPnpm, errors } = setup();
-      const parser = await initializeAsync();
-      const acquire = LockFile.tryAcquire.bind(LockFile);
-      jest
-        .spyOn(LockFile, 'tryAcquire')
-        .mockImplementation((directory, resource) =>
-          directory === config.commonTempFolder && resource === 'rush'
-            ? undefined
-            : acquire(directory, resource)
-        );
-      await parser.executeAsync();
-      expect(runPnpm).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(1);
-      expect(errors()).toContain('Another Rush command');
+    // A concurrent write-back or Rush update would regenerate the file in which PNPM records its answers.
+    it.each(['approve-builds', 'up', 'update --latest', 'patch-commit ../patch', 'patch-remove left-pad'])(
+      'does not start PNPM "%s" if an install holds the repository lock',
+      async (command) => {
+        const { initializeAsync, config, runPnpm, errors } = setup();
+        process.argv.splice(4, 1, ...command.split(' '));
+        const parser = await initializeAsync();
+        const acquire = LockFile.tryAcquire.bind(LockFile);
+        jest
+          .spyOn(LockFile, 'tryAcquire')
+          .mockImplementation((directory, resource) =>
+            directory === config.commonTempFolder && resource === 'rush'
+              ? undefined
+              : acquire(directory, resource)
+          );
+        await parser.executeAsync();
+        expect(runPnpm).not.toHaveBeenCalled();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toContain('Another Rush command');
+      }
+    );
+
+    it('keeps the lock while "up" runs PNPM and applies its catalog update', async () => {
+      const { initializeAsync, config, owner, temp, runPnpm, errors } = setup();
+      process.argv.splice(4, 1, 'up', 'lodash', '--latest');
+      const locked: boolean[] = [];
+      const catalog = { lodash: '^4.17.21', semver: '^6.0.0' };
+      runPnpm.mockImplementationOnce(async () => {
+        locked.push(!tryNativeCommand(config.commonTempFolder));
+        JsonFile.save({ packages: [], catalog }, `${temp}/pnpm-workspace.yaml`);
+        return { exitCode: 0, signal: null };
+      });
+      jest.spyOn(PrepareOnlyInstallManager.prototype, 'doInstallAsync').mockImplementationOnce(async () => {
+        locked.push(!tryNativeCommand(config.commonTempFolder));
+      });
+      await (await initializeAsync()).executeAsync();
+      expect(errors()).toBe('');
+      expect(process.exitCode).toBe(0);
+      expect(JsonFile.load(owner).globalCatalogs).toEqual({ default: catalog });
+      expect(locked).toEqual([true, true]);
+      expectLockReleased(config.commonTempFolder, true);
     });
+
+    it.each([
+      ['11.0.5', 'remove dep', { ignoreScripts: true }, 'pnpm_config_ignore_scripts', 'true'],
+      ['11.29.1', 'rebuild', { ignoreScripts: true }, 'PNPM_CONFIG_IGNORE_SCRIPTS', 'true'],
+      ['12.24.0', 'exec node -v', { ignoreScripts: true }, 'PNPM_CONFIG_IGNORE_SCRIPTS', 'true'],
+      [
+        '12.30.1',
+        'up',
+        { include: { './suppress.yaml': ['ignoreScripts'] } },
+        'PNPM_CONFIG_IGNORE_SCRIPTS',
+        'true'
+      ],
+      ['12.24.0', 'remove dep', {}, 'PNPM_CONFIG_IGNORE_SCRIPTS', 'false']
+    ])(
+      'keeps ignoreScripts for PNPM %s "%s" like "rush install" despite an inherited false (%j)',
+      async (version, command, settings, key, expected) => {
+        const { initializeAsync, temp, runPnpm, errors } = setup(version);
+        JsonFile.save({ ignoreScripts: true }, `${temp}/suppress.yaml`);
+        JsonFile.save({ packages: [], ...settings }, `${temp}/pnpm-workspace.yaml`);
+        process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'false';
+        process.argv.splice(4, 1, ...command.split(' '));
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+        await (await initializeAsync()).executeAsync();
+        expect(errors()).toBe('');
+        expect(runPnpm.mock.calls[0][0].environment[key]).toBe(expected);
+      }
+    );
 
     it.each(['catalog', 'manifest'])('runs the update with the current injected %s', async (change) => {
       const { initializeAsync, update, errors, owner } = setup('12.24.0', () => {
