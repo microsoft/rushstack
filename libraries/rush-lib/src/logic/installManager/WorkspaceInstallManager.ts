@@ -37,11 +37,7 @@ import {
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
-import {
-  InstallHelpers,
-  type IPnpmLockfileSettingSources,
-  type IResolvedPnpmSettings
-} from './InstallHelpers';
+import { InstallHelpers, type IResolvedPnpmSettings } from './InstallHelpers';
 import type { CommonVersionsConfiguration } from '../../api/CommonVersionsConfiguration';
 import type { RepoStateFile } from '../RepoStateFile';
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
@@ -61,9 +57,9 @@ import {
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import {
+  checkPnpmLockfileSettingsAsync,
   type ConfigDependencyState,
   getConfigDependencyStateAsync,
-  getUpdateConfigHookSourcesAsync,
   isConfigDependencyMissingAsync,
   isInConfigDependency,
   isMissingConfigImport,
@@ -1214,8 +1210,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   }
 
   /**
-   * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
-   * installation will use. The effective configuration is not printed, since it can contain credentials.
    * This check must not change the installation: if it fails before a beforeInstall hook runs, Rush keeps the
    * previous installation flag.
    * @param loadsPnpmfiles - Whether PNPM loads pnpmfiles, so that Rush may load them to inspect their hooks
@@ -1239,20 +1233,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       workspaceSettings
     );
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
-    const pnpmMajor: number = semver.major(pnpmVersion);
-    if (
-      pnpmMajor === 10 &&
-      semver.gte(pnpmVersion, '10.8.0') &&
-      (await InstallHelpers.hasPackageJsonConfigDependenciesAsync(
-        `${workingDirectory}/${FileConstants.PackageJson}`
-      ))
-    ) {
-      throw new Error(
-        `PNPM ${pnpmVersion} installs the "configDependencies" in the "pnpm" field of package.json when Rush ` +
-          `reads its .npmrc settings. Specify them in "pnpmWorkspaceSettings" instead of ` +
-          `"unsupportedPackageJsonSettings" in pnpm-config.json.`
-      );
-    }
     // Undefined if the pnpmfile has no "updateConfig" hook, or if Rush checks it after the installation.
     const checkedPnpmfiles: Map<string, Promise<string | undefined>> = new Map();
     const loadGlobalPnpmfileAsync = async (filename: string): Promise<string | undefined> => {
@@ -1295,87 +1275,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
       return result;
     };
-    // PNPM 9 to 11 load the pnpmfiles even for "pnpm config list", and PNPM 10 and 11 run their "updateConfig"
-    // hooks before Rush can reject them. The ignore-pnpmfile setting prevents that but still reports the
-    // pnpmfile settings. These versions reject the --ignore-pnpmfile option for this command.
-    // PNPM 10 and 11 also install the config dependencies from pnpm-workspace.yaml. Clearing them doesn't
-    // change the other reported settings.
-    const configArgs: string[] = [
-      '--config.ignore-pnpmfile=true',
-      ...(pnpmMajor === 10 || pnpmMajor === 11 ? ['--config.config-dependencies='] : [])
-    ];
-    const settings: Record<string, unknown> = await this.#getPnpmConfigAsync(
+    await checkPnpmLockfileSettingsAsync(
+      this.rushConfiguration,
       workingDirectory,
       environment,
-      configArgs
-    );
-    let sources: IPnpmLockfileSettingSources | undefined;
-    if (pnpmMajor <= 10) {
-      // PNPM 9 and 10 read some lockfile settings only from .npmrc files and environment variables, and
-      // others only from pnpm-workspace.yaml. Read both, since a beforeInstall hook can edit either source.
-      sources = {
-        npmrcSettings: await this.#getPnpmConfigAsync(workingDirectory, environment, [
-          '--ignore-workspace',
-          ...configArgs
-        ]),
-        workspaceSettings
-      };
-    }
-    InstallHelpers.validatePnpmLockfileSettings(
-      settings,
-      pnpmVersion,
-      workingDirectory,
-      'the effective PNPM configuration (including environment variables)',
-      sources
-    );
-    const hookSources: string[] = await getUpdateConfigHookSourcesAsync(
-      pnpmVersion,
-      settings,
       workspaceSettings,
-      workingDirectory,
-      environment,
       // Don't load a pnpmfile that PNPM ignores, since it may require a config dependency that isn't installed.
       loadsPnpmfiles ? checkGlobalPnpmfileAsync : undefined
     );
-    if (hookSources.length > 0) {
-      throw new Error(
-        `Rush cannot verify that PNPM ${pnpmVersion} will update the shared lockfile, because "updateConfig" ` +
-          `hooks from ${hookSources.join(', ')} can change the lockfile settings after this check. ` +
-          `Remove them before running "rush update".`
-      );
-    }
     return environment;
-  }
-
-  async #getPnpmConfigAsync(
-    workingDirectory: string,
-    environment: NodeJS.ProcessEnv,
-    extraArgs: string[] = []
-  ): Promise<Record<string, unknown>> {
-    const args: string[] = ['config', 'list', '--json', ...extraArgs];
-    const command: string = `pnpm ${args.join(' ')}`;
-    const { stdout, exitCode } = await Utilities.executeCommandAndCaptureOutputAsync({
-      command: this.rushConfiguration.packageManagerToolFilename,
-      args,
-      workingDirectory,
-      environment,
-      ...InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration),
-      captureExitCodeAndSignal: true
-    });
-    if (exitCode !== 0) {
-      throw new Error(`Unable to check lockfile settings: "${command}" failed.`);
-    }
-    let settings: unknown;
-    try {
-      settings = JSON.parse(stdout);
-    } catch {
-      // Do not include excerpts of the user's PNPM configuration in the error.
-      throw new Error(`Unable to read the lockfile settings from "${command}".`);
-    }
-    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-      throw new Error(`Expected "${command}" to return a configuration object.`);
-    }
-    return settings as Record<string, unknown>;
   }
 
   protected override async saveShrinkwrapAfterInstallAsync(
