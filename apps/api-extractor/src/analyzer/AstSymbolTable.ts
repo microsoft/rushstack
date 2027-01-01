@@ -104,10 +104,16 @@ export class AstSymbolTable {
     this.#globalVariableAnalyzer = TypeScriptInternals.getGlobalVariableAnalyzer(program);
     this.#packageMetadataManager = new PackageMetadataManager(packageJsonLookup, messageRouter);
 
-    this.#exportAnalyzer = new ExportAnalyzer(this.#program, this.#typeChecker, bundledPackageNames, {
-      analyze: this.analyze.bind(this),
-      fetchAstSymbol: this.#fetchAstSymbol.bind(this)
-    });
+    this.#exportAnalyzer = new ExportAnalyzer(
+      this.#program,
+      this.#typeChecker,
+      packageJsonLookup,
+      bundledPackageNames,
+      {
+        analyze: this.analyze.bind(this),
+        fetchAstSymbol: this.#fetchAstSymbol.bind(this)
+      }
+    );
 
     this.#alreadyWarnedGlobalNames = new Set<string>();
   }

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/api-extractor",
+      "comment": "Fix an issue where declarations that a package in `bundledPackages` imports from a folder, such as `./folder` resolving to `./folder/index.d.ts`, were not bundled, leaving a broken relative import in the .d.ts rollup.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/api-extractor"
+}
