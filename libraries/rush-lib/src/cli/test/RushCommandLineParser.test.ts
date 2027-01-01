@@ -380,7 +380,9 @@ describe('RushCommandLineParser', () => {
           const profile = 'profiles/default/config/rush-project.json';
           if (localProvider) {
             const rushJson = JsonFile.load(`${repoPath}/rush.json`);
-            rushJson.projects.push({ packageName: providerName, projectFolder: 'rig', subspaceName: 'rigs' });
+            // On Windows the junction resolves to "rig" even if rush.json spells the folder differently.
+            const projectFolder = IS_WINDOWS && dependencyConfig === 'local linked profile' ? 'RiG' : 'rig';
+            rushJson.projects.push({ packageName: providerName, projectFolder, subspaceName: 'rigs' });
             JsonFile.save(rushJson, `${repoPath}/rush.json`);
             JsonFile.save(
               { subspacesEnabled: true, subspaceNames: ['tools', 'rigs'] },

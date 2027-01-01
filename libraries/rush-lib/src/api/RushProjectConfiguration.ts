@@ -12,6 +12,7 @@ import {
   JsonFile,
   Path
 } from '@rushstack/node-core-library';
+import { LookupByPath } from '@rushstack/lookup-by-path';
 import type { ITerminal } from '@rushstack/terminal';
 import { ProjectConfigurationFile, InheritanceType } from '@rushstack/heft-config-file';
 import {
@@ -969,7 +970,7 @@ interface IConfigurationInstallInput {
 
 async function tryGetConfigurationInstallInputAsync(
   project: RushConfigurationProject,
-  realRoot: string
+  findOwner: (file: string) => RushConfigurationProject | undefined
 ): Promise<IConfigurationInstallInput | undefined> {
   const providers: Set<RushConfigurationProject> = new Set();
   let owner: RushConfigurationProject | undefined = project;
@@ -977,16 +978,13 @@ async function tryGetConfigurationInstallInputAsync(
   let exists: boolean = await FileSystem.existsAsync(file);
   let specifier: unknown;
   if (exists) {
-    const { rushConfiguration } = project;
     const visited: Set<string> = new Set();
     for (;;) {
       // Import.resolveModuleAsync resolves "extends" from the real directory containing this file.
       if (exists) {
         file = path.join(await FileSystem.getRealPathAsync(path.dirname(file)), path.basename(file));
       }
-      owner = rushConfiguration
-        .getProjectLookupForRoot(rushConfiguration.rushJsonFolder)
-        .findChildPath(Path.convertToSlashes(path.relative(realRoot, file)));
+      owner = findOwner(file);
       if (owner && owner !== project) providers.add(owner);
       // A shared file outside a project can extend another project's configuration. Only the loader
       // can diagnose missing files and cycles after installation.
@@ -1020,10 +1018,23 @@ export async function getProjectsForConfigurationInstallAsync(
   rushConfiguration: RushConfiguration,
   projects: Iterable<RushConfigurationProject>
 ): Promise<ReadonlySet<RushConfigurationProject>> {
-  const realRoot: string = await FileSystem.getRealPathAsync(rushConfiguration.rushJsonFolder);
+  const { rushJsonFolder } = rushConfiguration;
+  const realRoot: string = await FileSystem.getRealPathAsync(rushJsonFolder);
+  let windowsLookup: LookupByPath<RushConfigurationProject> | undefined;
+  const findOwner = (file: string): RushConfigurationProject | undefined => {
+    const relativePath: string = Path.convertToSlashes(path.relative(realRoot, file));
+    if (process.platform !== 'win32') {
+      return rushConfiguration.getProjectLookupForRoot(rushJsonFolder).findChildPath(relativePath);
+    }
+    // A junction or relative reference can differ in case from rush.json. Keep the shared Git lookup exact.
+    windowsLookup ??= new LookupByPath(
+      rushConfiguration.projects.map((project) => [project.projectRelativeFolder.toLowerCase(), project])
+    );
+    return windowsLookup.findChildPath(relativePath.toLowerCase());
+  };
   const inputs: (IConfigurationInstallInput | undefined)[] = await Async.mapAsync(
     projects,
-    (project) => tryGetConfigurationInstallInputAsync(project, realRoot),
+    (project) => tryGetConfigurationInstallInputAsync(project, findOwner),
     { concurrency: 50 }
   );
   const configured: Set<RushConfigurationProject> = new Set();
