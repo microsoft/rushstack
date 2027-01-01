@@ -238,7 +238,14 @@ export class ChangeAction extends BaseRushAction {
 
     const sortedProjectList: string[] = (await this.#getChangedProjectNamesAsync()).sort();
     if (sortedProjectList.length === 0) {
-      this.#logNoChangeFileRequired();
+      if (this.rushConfiguration.projects.some((project) => project.shouldPublish)) {
+        this.#logNoChangeFileRequired();
+      } else {
+        this.terminal.writeWarningLine(
+          'No projects in rush.json are configured for publishing. Change files apply only to projects ' +
+            'with "shouldPublish": true or a "versionPolicyName".'
+        );
+      }
       await this.#warnUnstagedChangesAsync();
       return;
     }
