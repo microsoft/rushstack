@@ -27,7 +27,6 @@ import { DependencySpecifier, DependencySpecifierType } from '../DependencySpeci
 import {
   type PackageJsonEditor,
   DependencyType,
-  type PackageJsonDependency,
   type PackageJsonDependencyMeta
 } from '../../api/PackageJsonEditor';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
@@ -691,19 +690,22 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     for (const project of subspace.getProjects()) {
       const isSelected: boolean = selectedProjects.has(project);
       const { dependencyList, devDependencyList } = project.packageJsonEditor;
-      const dependencies: PackageJsonDependency[] = [...dependencyList, ...devDependencyList];
-      // With "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the
-      // project also has another kind of dependency on that package.
-      const nonPeerNames: Set<string> = new Set(
-        dependencies
-          .filter(({ dependencyType }) => dependencyType !== DependencyType.Peer)
-          .map(({ name }) => name)
-      );
-      for (const { name, version, dependencyType } of dependencies) {
-        const catalogName: string | undefined =
-          dependencyType === DependencyType.Peer && (!autoInstallPeers || nonPeerNames.has(name))
-            ? undefined
-            : tryParsePnpmCatalogName(version);
+      // Like PNPM, a regular or optional dependency replaces a dev dependency on the same package. With
+      // "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the project
+      // also has another kind of dependency on that package.
+      const specifiers: Map<string, string> = new Map();
+      for (const { name, version, dependencyType } of [...devDependencyList, ...dependencyList]) {
+        if (dependencyType !== DependencyType.Peer) {
+          specifiers.set(name, version);
+        }
+      }
+      for (const { name, version, dependencyType } of dependencyList) {
+        if (autoInstallPeers && dependencyType === DependencyType.Peer && !specifiers.has(name)) {
+          specifiers.set(name, version);
+        }
+      }
+      for (const [name, version] of specifiers) {
+        const catalogName: string | undefined = tryParsePnpmCatalogName(version);
         if (catalogName === undefined) {
           continue;
         } else if (isSelected) {
@@ -792,7 +794,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   /**
    * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
    * installation will use. The effective configuration is not printed, since it can contain credentials.
-   * This check must not change the installation, since Rush keeps the previous installation flag if it fails.
+   * This check must not change the installation: if it fails before a beforeInstall hook runs, Rush keeps the
+   * previous installation flag.
    */
   async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
