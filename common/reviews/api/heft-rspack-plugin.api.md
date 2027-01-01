@@ -59,7 +59,7 @@ export interface IRspackPluginAccessorParameters {
 export const PluginName: 'rspack-plugin';
 
 // @beta (undocumented)
-export type RspackCoreImport = rspackCore;
+export type RspackCoreImport = typeof rspackCore;
 
 // @beta
 export const STAGE_LOAD_LOCAL_CONFIG: 1000;

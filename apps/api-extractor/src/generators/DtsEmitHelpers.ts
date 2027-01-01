@@ -203,6 +203,8 @@ export class DtsEmitHelpers {
       }
 
       const separatorAfter: string = /(\s*)$/.exec(span.getText())?.[1] ?? '';
+      // The span includes the "typeof" keyword of "typeof import('...')", which must be kept
+      const typeofText: string = node.isTypeOf ? 'typeof ' : '';
 
       if (
         referencedEntity.astEntity instanceof AstImport &&
@@ -217,14 +219,14 @@ export class DtsEmitHelpers {
         const nestedQualifiersText: string =
           nestedQualifiersStart >= 0 ? qualifiersText.substring(nestedQualifiersStart) : '';
 
-        const replacement: string = `${localName}${nestedQualifiersText}${typeArgumentsText}${separatorAfter}`;
+        const replacement: string = `${typeofText}${localName}${nestedQualifiersText}${typeArgumentsText}${separatorAfter}`;
 
         span.modification.skipAll();
         span.modification.prefix = replacement;
       } else {
         // Replace with internal symbol or AstImport
         span.modification.skipAll();
-        span.modification.prefix = `${localName}${typeArgumentsText}${separatorAfter}`;
+        span.modification.prefix = `${typeofText}${localName}${typeArgumentsText}${separatorAfter}`;
       }
     } else if (ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
       // The import was not resolved to a rolled up entity, so its span gets emitted verbatim. A relative

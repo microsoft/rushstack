@@ -484,6 +484,26 @@ export class ExportAnalyzer {
       );
     }
 
+    // Example input:
+    //   typeof import('./some-file')
+    //
+    // Without a qualifier, this refers to the whole module, like "import * as someFile from './some-file'"
+    const moduleDeclaration: ts.Declaration | undefined = exportSymbol.declarations?.[0];
+    if (!node.qualifier && moduleDeclaration && ts.isSourceFile(moduleDeclaration)) {
+      const moduleSpecifier: string = this.#getModuleSpecifier(node);
+      const astModule: AstModule = this.fetchAstModuleFromSourceFile(
+        moduleDeclaration,
+        { moduleSpecifier, moduleSpecifierSymbol: exportSymbol },
+        referringModuleIsExternal
+      );
+      return this.#getAstNamespaceImport(
+        astModule,
+        exportSymbol,
+        moduleDeclaration,
+        SyntaxHelpers.makeCamelCaseIdentifier(moduleSpecifier)
+      );
+    }
+
     let followedSymbol: ts.Symbol = exportSymbol;
     for (;;) {
       const referencedAstEntity: AstEntity | undefined = this.fetchReferencedAstEntity(
@@ -778,12 +798,13 @@ export class ExportAnalyzer {
   #getAstNamespaceImport(
     astModule: AstModule,
     declarationSymbol: ts.Symbol,
-    declaration: ts.Declaration
+    declaration: ts.Declaration,
+    namespaceName: string = declarationSymbol.name
   ): AstNamespaceImport {
     let namespaceImport: AstNamespaceImport | undefined = this.#astNamespaceImportByModule.get(astModule);
     if (namespaceImport === undefined) {
       namespaceImport = new AstNamespaceImport({
-        namespaceName: declarationSymbol.name,
+        namespaceName,
         astModule: astModule,
         declaration: declaration,
         symbol: declarationSymbol

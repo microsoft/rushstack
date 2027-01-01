@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/api-extractor",
+      "comment": "Fix `typeof import(\"./file\")` of a local module: it no longer fails with an internal error, and the rollup keeps the `typeof` keyword of `typeof import(...)` types.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/api-extractor"
+}
