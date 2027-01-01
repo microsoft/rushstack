@@ -4,7 +4,7 @@
 import * as path from 'node:path';
 import type * as childProcess from 'node:child_process';
 
-import { type ILogMessageCallbackOptions, pnpmSyncCopyAsync } from 'pnpm-sync-lib';
+import type { ILogMessageCallbackOptions } from 'pnpm-sync-lib';
 
 import {
   PackageJsonLookup,
@@ -12,7 +12,8 @@ import {
   Text,
   FileSystem,
   Async,
-  EnvironmentMap
+  EnvironmentMap,
+  Import
 } from '@rushstack/node-core-library';
 import {
   Colorize,
@@ -37,6 +38,8 @@ import { RushConstants } from '../logic/RushConstants';
 import { PnpmSyncUtilities } from '../utilities/PnpmSyncUtilities';
 import { initializeDotEnv, loadDotEnvForEnvironment } from '../logic/dotenv';
 import { escapeArgumentIfNeeded } from '../utilities/executionUtilities';
+
+const pnpmSyncLib: typeof import('pnpm-sync-lib') = Import.lazy('pnpm-sync-lib', require);
 
 /** Native Rushx arguments. Options after the command belong to the script. @beta */
 export interface IRushXCommandLineArguments {
@@ -380,7 +383,7 @@ async function _launchRushXInternalAsync(
           /* webpackChunkName: 'PackageExtractor' */
           '@rushstack/package-extractor'
         );
-        await pnpmSyncCopyAsync({
+        await pnpmSyncLib.pnpmSyncCopyAsync({
           pnpmSyncJsonPath,
           ensureFolderAsync: FileSystem.ensureFolderAsync,
           forEachAsyncWithConcurrency: Async.forEachAsync,
