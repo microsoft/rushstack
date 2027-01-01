@@ -353,6 +353,27 @@ describe('RushCommandLineParser', () => {
           dependencyConfig: 'local chain',
           builds: 1
         },
+        {
+          selection: '--only b',
+          alwaysInstall: false,
+          subspaces: ['default', 'rigs', 'tools'],
+          dependencyConfig: 'local rig chain',
+          builds: 1
+        },
+        {
+          selection: '--only b',
+          alwaysInstall: true,
+          subspaces: ['default', 'rigs', 'tools'],
+          dependencyConfig: 'local extends chain',
+          builds: 1
+        },
+        {
+          selection: '--only b',
+          alwaysInstall: false,
+          subspaces: ['default', 'rigs', 'tools'],
+          dependencyConfig: 'local main chain',
+          builds: 1
+        },
         { selection: '--only b', alwaysInstall: false, subspaces: ['default'], dependencyConfig: 'own' },
         {
           selection: '--only b --include-phase-deps',
@@ -377,7 +398,9 @@ describe('RushCommandLineParser', () => {
         }) => {
           const localProvider = dependencyConfig?.startsWith('local');
           const providerName = '@scope/local-rig';
-          const profile = 'profiles/default/config/rush-project.json';
+          const relativeChain = dependencyConfig?.endsWith(' chain');
+          const rigProfile = dependencyConfig === 'local rig chain' ? 'browser' : undefined;
+          const profile = `profiles/${rigProfile ?? 'default'}/config/rush-project.json`;
           if (localProvider) {
             const rushJson = JsonFile.load(`${repoPath}/rush.json`);
             // On Windows the junction resolves to "rig" even if rush.json spells the folder differently.
@@ -396,16 +419,16 @@ describe('RushCommandLineParser', () => {
               {
                 name: providerName,
                 version: '1.0.0',
+                ...(dependencyConfig === 'local main chain' && { main: profile }),
                 // The relative chain reaches a project outside the dependency graph.
-                dependencies: dependencyConfig === 'local chain' ? {} : { a: 'workspace:*' },
+                dependencies: relativeChain ? {} : { a: 'workspace:*' },
                 scripts: { [phase]: 'echo rig' }
               },
               `${repoPath}/rig/package.json`,
               { ensureFolderExists: true }
             );
             // Neither provider has its own project configuration. The profile needs a's installation.
-            const profileBase =
-              dependencyConfig === 'local chain' ? '../../../../a/base.json' : 'a/base.json';
+            const profileBase = relativeChain ? '../../../../a/base.json' : 'a/base.json';
             JsonFile.save({ extends: profileBase }, `${repoPath}/rig/${profile}`, {
               ensureFolderExists: true
             });
@@ -419,8 +442,13 @@ describe('RushCommandLineParser', () => {
             } else {
               FileSystem.ensureFolder(configFolder);
             }
-            if (dependencyConfig === 'local rig') {
-              JsonFile.save({ rigPackageName: providerName }, `${configFolder}/rig.json`);
+            if (dependencyConfig === 'local rig' || dependencyConfig === 'local rig chain') {
+              JsonFile.save(
+                { rigPackageName: providerName, ...(rigProfile && { rigProfile }) },
+                `${configFolder}/rig.json`
+              );
+            } else if (dependencyConfig === 'local main chain') {
+              JsonFile.save({ extends: providerName }, `${configFolder}/rush-project.json`);
             } else if (dependencyConfig === 'local relative' || dependencyConfig === 'local chain') {
               JsonFile.save({ extends: `../../rig/${profile}` }, `${configFolder}/rush-project.json`);
             } else if (dependencyConfig === 'local shared file') {
@@ -490,7 +518,7 @@ describe('RushCommandLineParser', () => {
                     linkTargetPath: `${repoPath}/rig`
                   });
                 }
-                if (localProvider && dependencyConfig !== 'local chain' && subspace.subspaceName === 'rigs') {
+                if (localProvider && !relativeChain && subspace.subspaceName === 'rigs') {
                   FileSystem.ensureFolder(`${repoPath}/rig/node_modules`);
                   FileSystem.createSymbolicLinkJunction({
                     newLinkPath: `${repoPath}/rig/node_modules/a`,

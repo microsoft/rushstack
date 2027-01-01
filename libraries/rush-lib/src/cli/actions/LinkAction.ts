@@ -2,9 +2,8 @@
 // See LICENSE in the project root for license information.
 
 import type { CommandLineFlagParameter } from '@rushstack/ts-command-line';
-import { FileSystem } from '@rushstack/node-core-library';
 
-import { LastInstallFlag } from '../../api/LastInstallFlag';
+import { type ILastInstallFlagJson, LastInstallFlag } from '../../api/LastInstallFlag';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
 import type { BaseLinkManager } from '../../logic/base/BaseLinkManager';
 import { BaseRushAction } from './BaseRushAction';
@@ -39,7 +38,15 @@ export class LinkAction extends BaseRushAction {
       // Only standalone linking needs this check. During installation the link manager runs
       // before Rush can record success, but already has the newly installed lockfile.
       const flag: LastInstallFlag = new LastInstallFlag(defaultSubspace.getSubspaceTempFolderPath());
-      if (!(await FileSystem.existsAsync(flag.path))) {
+      const state: Partial<ILastInstallFlagJson> | undefined = await flag.tryLoadStateAsync();
+      if (
+        state?.packageManager !== 'pnpm' ||
+        state.workspaces ||
+        typeof state.packageManagerVersion !== 'string' ||
+        !state.packageManagerVersion ||
+        typeof state.rushJsonFolder !== 'string' ||
+        !state.rushJsonFolder
+      ) {
         throw new Error('Cannot link without a completed PNPM installation. Run "rush install" first.');
       }
     }

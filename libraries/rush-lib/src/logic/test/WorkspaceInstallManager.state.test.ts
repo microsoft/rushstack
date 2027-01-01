@@ -146,6 +146,58 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
+  it.each(['afterInstall', 'afterInstall on a skipped install', 'link finalization'])(
+    'reruns PNPM with unchanged inputs after a failure in %s',
+    async (failure) => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '11.29.0' });
+      const subspace = config.defaultSubspace;
+      const temp = subspace.getSubspaceTempFolderPath();
+      const marker = path.join(temp, 'rush-pnpm-link-check.pending');
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      await FileSystem.writeFileAsync(
+        subspace.getCommittedShrinkwrapFilePath(),
+        getShrinkwrapText('catalog:')
+      );
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        await FileSystem.ensureFolderAsync(`${temp}/node_modules`);
+      });
+      const runAsync = (afterInstallAsync?: () => Promise<void>): Promise<void> =>
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          afterInstallAsync
+        }).doInstallAsync();
+      const skipped = failure === 'afterInstall on a skipped install';
+      if (skipped) await runAsync();
+      const error = new Error(failure);
+      const deleteFileAsync = FileSystem.deleteFileAsync.bind(FileSystem);
+      const finalization =
+        failure === 'link finalization'
+          ? jest.spyOn(FileSystem, 'deleteFileAsync').mockImplementation(async (file, options) => {
+              if (file === marker) throw error;
+              await deleteFileAsync(file, options);
+            })
+          : undefined;
+      await expect(
+        runAsync(async () => {
+          if (!finalization) throw error;
+        })
+      ).rejects.toBe(error);
+      finalization?.mockRestore();
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await FileSystem.existsAsync(`${temp}/last-install.flag`)).toBe(false);
+      expect(await FileSystem.existsAsync(`${temp}/last-link.flag`)).toBe(false);
+      expect(await FileSystem.existsAsync(marker)).toBe(!skipped);
+
+      await runAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(await FileSystem.existsAsync(marker)).toBe(false);
+      expect(await FileSystem.existsAsync(`${temp}/last-link.flag`)).toBe(true);
+      await runAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+    }
+  );
+
   async function prepareInstalledSubspaceAsync(pnpmVersion?: string): Promise<{
     config: RushConfiguration;
     subspace: Subspace;

@@ -1187,11 +1187,32 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         abortController: this.sessionAbortController,
         closeRunnersOnAbort: !onEngine,
         supportsTerminateRunning: !!onEngine,
+        requireSelectionForExtensions: !!onEngine && subspacesFeatureEnabled && !this._runsBeforeInstall,
         telemetry: executionTelemetryHandler
       };
 
       const graph: OperationGraph = new OperationGraph(operations, graphOptions);
       ownedGraph = graph;
+      if (subspacesFeatureEnabled) {
+        // A plugin can enable more work than a watch or daemon request selected. Check the prepared
+        // records, not the mutable graph selection, which may change while the iteration is paused.
+        graph.hooks.beforeExecuteIterationAsync.tapPromise(
+          'PhasedScriptAction',
+          async (records): Promise<OperationStatus | undefined> => {
+            const projects: Set<RushConfigurationProject> = new Set();
+            for (const [operation, record] of records) {
+              if (record.enabled) projects.add(operation.associatedProject);
+            }
+            try {
+              await this.#validateInstallStateAsync(projects);
+            } catch (error) {
+              // A resumed iteration can have no caller to handle a rejection. Fail just this iteration.
+              terminal.writeErrorLine((error as Error).message);
+              return OperationStatus.Failure;
+            }
+          }
+        );
+      }
       if (onEngine) {
         // BaseRushAction prepends the repository bin directory by mutating PATH. Engine hosts
         // instead supply that same prefix only to operation environments, before plugin transforms.
@@ -1207,26 +1228,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           }
         );
       } else {
-        if (subspacesFeatureEnabled) {
-          // A plugin can enable more operations between watch iterations. Check the prepared records,
-          // not the mutable graph selection, which can change again before a paused iteration starts.
-          graph.hooks.beforeExecuteIterationAsync.tapPromise(
-            'PhasedScriptAction',
-            async (records): Promise<OperationStatus | undefined> => {
-              const projects: Set<RushConfigurationProject> = new Set();
-              for (const [operation, record] of records) {
-                if (record.enabled) projects.add(operation.associatedProject);
-              }
-              try {
-                await this.#validateInstallStateAsync(projects);
-              } catch (error) {
-                // A scheduled watch iteration has no caller to handle a rejection. Fail just this iteration.
-                terminal.writeErrorLine((error as Error).message);
-                return OperationStatus.Failure;
-              }
-            }
-          );
-        }
         // A native command makes one request for each iteration. An engine host invokes this hook itself, once for
         // each request that it serves.
         graph.hooks.afterExecuteIterationAsync.tapPromise(

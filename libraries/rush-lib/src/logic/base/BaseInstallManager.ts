@@ -419,24 +419,27 @@ export abstract class BaseInstallManager {
     }
 
     await PnpmSyncUtilities.prepareAsync(this.rushConfiguration, subspace, this._terminal);
-    await this.postInstallAsync(subspace);
+    try {
+      await this.postInstallAsync(subspace);
 
-    if (shouldCreateInstallFlag) {
-      commonTempInstallFlag.mergeFromObject(this.#pnpmfileState);
-      if (this.pnpmConfigDependenciesHash) {
-        commonTempInstallFlag.mergeFromObject({
-          pnpmConfigDependenciesHash: this.pnpmConfigDependenciesHash
-        });
+      if (shouldCreateInstallFlag) {
+        commonTempInstallFlag.mergeFromObject(this.#pnpmfileState);
+        if (this.pnpmConfigDependenciesHash) {
+          commonTempInstallFlag.mergeFromObject({
+            pnpmConfigDependenciesHash: this.pnpmConfigDependenciesHash
+          });
+        }
+        await commonTempInstallFlag.createAsync();
       }
-      await commonTempInstallFlag.createAsync();
-    }
 
-    // Give plugins an opportunity to act after a successful install
-    if (this.options.afterInstallAsync !== undefined) {
-      await this.options.afterInstallAsync(subspace);
-    }
-    if (shouldCreateInstallFlag && finalizeInstallAsync) {
-      await finalizeInstallAsync();
+      await this.options.afterInstallAsync?.(subspace);
+      if (shouldCreateInstallFlag && finalizeInstallAsync) {
+        await finalizeInstallAsync();
+      }
+    } catch (error) {
+      // Plugins see the new flags, but a failed install must not skip PNPM or link recovery on retry.
+      await this.#invalidateFlagsAfterFailureAsync(commonTempInstallFlag);
+      throw error;
     }
 
     // eslint-disable-next-line no-console
@@ -1596,6 +1599,16 @@ ${gitLfsHookHandling}
     await this.#commonTempLinkFlag.clearAsync();
   }
 
+  async #invalidateFlagsAfterFailureAsync(installFlag: LastInstallFlag): Promise<void> {
+    for (const flag of [installFlag, this.#commonTempLinkFlag]) {
+      try {
+        await flag.clearAsync();
+      } catch (flagError) {
+        this._terminal.writeErrorLine(`Rush could not clear "${flag.path}": ${(flagError as Error).message}`);
+      }
+    }
+  }
+
   #getPnpmfileSettingsPath(subspace: Subspace): string {
     return path.join(subspace.getSubspaceTempFolderPath(), 'pnpmfileSettings.json');
   }
@@ -1622,18 +1635,9 @@ ${gitLfsHookHandling}
         `Rush could not restore the previous installation files: ${(error as Error).message}`
       );
       // Settings can be replaced before a provisional install moves the success flags out of the way.
-      const installFlag: LastInstallFlag = new LastInstallFlag(
-        this.options.subspace.getSubspaceTempFolderPath()
+      await this.#invalidateFlagsAfterFailureAsync(
+        new LastInstallFlag(this.options.subspace.getSubspaceTempFolderPath())
       );
-      for (const flag of [installFlag, this.#commonTempLinkFlag]) {
-        try {
-          await flag.clearAsync();
-        } catch (flagError) {
-          this._terminal.writeErrorLine(
-            `Rush could not clear "${flag.path}": ${(flagError as Error).message}`
-          );
-        }
-      }
       this._terminal.writeErrorLine(
         'Run "rush install --purge" before running "rush link" or building again.'
       );

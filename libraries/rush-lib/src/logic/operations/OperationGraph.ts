@@ -72,6 +72,8 @@ export interface IOperationGraphOptions {
    * Runners may isolate their child processes (e.g. in a separate process group) to support this.
    */
   supportsTerminateRunning?: boolean;
+  /** Defer plugin-added work outside the host's validated selection to a fresh iteration. */
+  requireSelectionForExtensions?: boolean;
 
   isWatch?: boolean;
   pauseNextIteration?: boolean;
@@ -216,6 +218,7 @@ function refuseExtension(reason: string): IOperationGraphExtensionResult {
 class ConfigurableOperation implements IConfigurableOperation {
   public readonly operation: Operation;
   public readonly metadataFolderPath: string;
+  public readonly selected: boolean;
   public enabled: boolean;
   public shouldRunnerPersist: boolean = true;
   readonly #stateHashEntry: IOperationStateHashCacheEntry;
@@ -223,7 +226,8 @@ class ConfigurableOperation implements IConfigurableOperation {
   public constructor(record: OperationExecutionRecord, stateHashEntry: IOperationStateHashCacheEntry) {
     this.operation = record.operation;
     this.metadataFolderPath = record.metadataFolderPath;
-    this.enabled = !!record.operation.enabled;
+    this.selected = !!record.operation.enabled;
+    this.enabled = this.selected;
     this.#stateHashEntry = stateHashEntry;
   }
 
@@ -270,6 +274,7 @@ export class OperationGraph implements IOperationGraph {
   // Immutable properties from options
   readonly #isWatch: boolean;
   readonly #supportsTerminateRunning: boolean;
+  readonly #requireSelectionForExtensions: boolean;
   readonly #telemetry: IOperationGraphTelemetry | undefined;
   readonly #getInputsSnapshotAsync: (() => Promise<IInputsSnapshot | undefined>) | undefined;
 
@@ -327,6 +332,7 @@ export class OperationGraph implements IOperationGraph {
 
     this.operations = operations;
     this.#supportsTerminateRunning = supportsTerminateRunning;
+    this.#requireSelectionForExtensions = !!options.requireSelectionForExtensions;
 
     this.#maxParallelism = maxParallelism;
     this.#parallelism = coerceParallelism(parallelism, maxParallelism, 1);
@@ -710,8 +716,13 @@ export class OperationGraph implements IOperationGraph {
 
     const enabledRecords: OperationExecutionRecord[] = [];
     for (const [operation, record] of records) {
-      if (plan.get(operation)!.enabled && !record.enabled) {
+      const planned: ConfigurableOperation = plan.get(operation)!;
+      if (planned.enabled && !record.enabled) {
         if (isUndispatched(record)) {
+          // An extension is synchronous: it cannot rerun the host's asynchronous pre-dispatch checks.
+          if (this.#requireSelectionForExtensions && !planned.selected) {
+            return refuseExtension(`"${record.name}" needs validation outside the request selection.`);
+          }
           enabledRecords.push(record);
         } else if (joiningRecords.has(record)) {
           return refuseExtension(`"${record.name}" needs to run, but was dispatched without running.`);

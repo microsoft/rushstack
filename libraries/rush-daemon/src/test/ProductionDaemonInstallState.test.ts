@@ -4,6 +4,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { DaemonFrameType, decodeDaemonEventFrame } from '@rushstack/rush-daemon-protocol';
+
 import type { ITerminalExchange } from './DaemonRequestWireTestUtilities';
 import { runNativeCommandAsync } from './NativeEngineTestCommands';
 import { createFixtureAsync, runAsync, runs, type IFixture } from './NativeEngineTestFixture';
@@ -11,6 +13,49 @@ import { createFixtureAsync, runAsync, runs, type IFixture } from './NativeEngin
 jest.setTimeout(30_000);
 
 describe('native production daemon engine', () => {
+  it('checks operations enabled by configureIteration before dispatching a rebuild', async () => {
+    const fixture = await createFixtureAsync(false, 'direct', { subspaces: true });
+    try {
+      await runAsync(fixture, 'warm', ['build', '--only', 'c']);
+      await fixture.session.quiesceWarmSetAsync();
+      const flag = path.join(fixture.repoRoot, 'common/temp/default/last-link.flag');
+      fs.rmSync(flag);
+      fixture.session.operationGraph!.hooks.configureIteration.tap(
+        { name: 'enableExtraProject', stage: Infinity },
+        (records) => {
+          for (const [operation, record] of records) {
+            if (operation.associatedProject.packageName === 'a') record.enabled = true;
+          }
+        }
+      );
+      const args = ['rebuild', '--only', 'c'];
+      const { terminal, frames } = await runAsync(fixture, 'uninstalled', args);
+      expect(terminal).toMatchObject({ kind: 'requestResult', payload: { exitCode: 1 } });
+      expect(
+        frames
+          .filter((frame) => frame.kind === DaemonFrameType.event)
+          .map((frame) => decodeDaemonEventFrame(frame.payload))
+      ).toContainEqual(
+        expect.objectContaining({
+          type: 'activityChanged',
+          payload: expect.objectContaining({
+            text: expect.stringContaining('rush install --subspace default')
+          })
+        })
+      );
+      expect(runs(fixture)).toEqual(['c:one:']);
+
+      fs.writeFileSync(flag, '{}');
+      expect((await runAsync(fixture, 'repaired', args)).terminal).toMatchObject({
+        kind: 'requestResult',
+        payload: { exitCode: 0 }
+      });
+      expect(runs(fixture).sort()).toEqual(['a:one:', 'c:one:', 'c:one:']);
+    } finally {
+      await fixture[Symbol.asyncDispose]();
+    }
+  });
+
   it('rechecks the selected subspace under the execution lease before scheduling a queued build', async () => {
     const fixture = await createFixtureAsync(false, 'direct', { subspaces: true });
     try {
