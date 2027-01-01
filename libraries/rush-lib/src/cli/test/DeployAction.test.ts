@@ -128,6 +128,14 @@ describe(DeployAction.name, () => {
     expect(transform!({ name: 'ms', version: '2.1.2' })).toEqual(transformed);
   });
 
+  it('reads the user .npmrc file that PNPM 10 reads when the subspace has no .npmrc file', async () => {
+    // isolatePnpmSettings makes the temp folder the home folder.
+    await FileSystem.writeFileAsync(`${tempFolderPath}/.npmrc`, 'ignore-pnpmfile=true\n');
+    await expect(
+      getTransformAsync({ globalHook: addIsNumber, pnpmVersion: '10.27.0' })
+    ).resolves.toBeUndefined();
+  });
+
   it('applies an asynchronous global readPackage hook', async () => {
     const transform = await getTransformAsync({
       globalHook:

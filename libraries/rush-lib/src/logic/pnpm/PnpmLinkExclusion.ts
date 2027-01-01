@@ -28,8 +28,15 @@ const yaml: typeof import('js-yaml') = Import.lazy('js-yaml', require);
 const settingName: 'excludeLinksFromLockfile' = 'excludeLinksFromLockfile';
 const npmrcName: 'exclude-links-from-lockfile' = 'exclude-links-from-lockfile';
 type Settings = Record<string, unknown>;
-type SettingName = typeof settingName | 'ignorePnpmfile' | 'globalPnpmfile';
+type SettingName = typeof settingName | 'ignorePnpmfile' | 'globalPnpmfile' | 'autoInstallPeers';
 class UnresolvedVariableError extends Error {}
+
+// Rush checks the dependencies using only the catalogs and overrides that it provides to PNPM.
+const RUSH_PROVIDED_SETTINGS: ReadonlyMap<string, string> = new Map([
+  ['catalog', 'globalCatalogs'],
+  ['catalogs', 'globalCatalogs'],
+  ['overrides', 'globalOverrides']
+]);
 
 interface IIncludedSetting {
   value?: unknown;
@@ -179,24 +186,34 @@ export async function getPnpmInstallSettingsAsync(
     'ignorePnpmfile'
   );
   // InstallHelpers normalizes pnpm_config_* and npm_config_* to PNPM_CONFIG_* even on POSIX.
+  const override: boolean | undefined = getEnvironmentOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE);
+  if (included.unknown && override === undefined) {
+    // Rush would check the dependencies with hooks that PNPM might ignore, or the reverse.
+    throw new Error(
+      'Rush cannot determine the "ignorePnpmfile" setting that a config dependency provides through ' +
+        '"include". Set "ignorePnpmfile" in "pnpmWorkspaceSettings" instead.'
+    );
+  }
   const ignorePnpmfile: unknown =
-    getEnvironmentOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE) ??
+    override ??
     included.value ??
     // PNPM 10 merges even a falsy null over the .npmrc value.
     (local !== undefined ? local : npmrc['ignore-pnpmfile']);
 
   let autoInstallPeers: boolean | undefined;
   if (usesNpmrcAutoInstallPeers(rushConfiguration, subspace)) {
-    const fromNpmrc: unknown = npmrc['auto-install-peers'];
+    // Rush reserves "autoInstallPeers", but PNPM 10.7 also expands variables in setting names.
+    const workspaceValue: unknown = getYamlSetting(workspace, version, env, 'autoInstallPeers', true);
+    const configured: unknown = workspaceValue !== undefined ? workspaceValue : npmrc['auto-install-peers'];
     if (
-      (typeof fromNpmrc === 'boolean' || typeof fromNpmrc === 'string') &&
+      (typeof configured === 'boolean' || typeof configured === 'string') &&
       !(
         semver.gte(version, '10.8.0') &&
         hasConfigHooks(rushConfiguration, workspace, npmrc, {}, workingDirectory, env)
       )
     ) {
       // npm-conf parses boolean literals before interpolation, so even an interpolated "false" is truthy.
-      autoInstallPeers = !!fromNpmrc;
+      autoInstallPeers = !!configured;
     }
   } else {
     autoInstallPeers = rushConfiguration.pnpmOptions.autoInstallPeers ?? false;
@@ -588,6 +605,7 @@ async function readIncludedSettingAsync(
   for (const [source, keys] of Object.entries(workspace.include)) {
     const all: boolean = keys === '*';
     const names: unknown[] = Array.isArray(keys) ? keys : [];
+    checkIncludedSettings(source, names);
     const owns: boolean = all || names.includes(name);
     const pnpmfiles: boolean =
       name === settingName && (all || names.some((key) => typeof key === 'string' && isPnpmfileSetting(key)));
@@ -597,6 +615,9 @@ async function readIncludedSettingAsync(
     if (/^\.\.?\//.test(source) && /\.ya?ml$/.test(source)) {
       workspaceFolder ??= getRealFolder(cwd);
       const settings: Settings = await readYamlAsync(path.resolve(workspaceFolder, source));
+      if (all) {
+        checkIncludedSettings(source, Object.keys(settings));
+      }
       if (
         Object.keys(settings).some(
           (key) => isPnpmfileSetting(key) && (all || names.includes(key)) && settings[key] != null
@@ -606,7 +627,12 @@ async function readIncludedSettingAsync(
       }
       if (owns && (!all || Object.hasOwn(settings, name))) {
         claim();
-        result.value = getYamlSetting(settings, version, env, name);
+        let value: unknown = settings[name];
+        // PNPM resolves a relative path from the folder of the included file, as written.
+        if (name === 'globalPnpmfile' && typeof value === 'string' && !/^([\\/~$]|[a-z]:|$)/i.test(value)) {
+          value = `${path.posix.dirname(source)}/${value}`;
+        }
+        result.value = getYamlSetting({ [name]: value }, version, env, name);
       }
     } else if (
       PackageName.isValidName(source) &&
@@ -626,6 +652,20 @@ async function readIncludedSettingAsync(
     }
   }
   return result;
+}
+
+/** Rush checks dependencies with its own catalogs and overrides, so no included file can provide them. */
+function checkIncludedSettings(source: string, keys: unknown[]): void {
+  for (const key of keys) {
+    const alternative: string | undefined =
+      typeof key === 'string' ? RUSH_PROVIDED_SETTINGS.get(key.split('.', 1)[0]) : undefined;
+    if (alternative) {
+      throw new Error(
+        `The "${key}" setting cannot be included from "${source}" in pnpm-workspace.yaml, ` +
+          `because Rush provides it to PNPM. Use "${alternative}" in pnpm-config.json instead.`
+      );
+    }
+  }
 }
 
 // @pnpm/npm-conf decodes quoted JSON, then boolean literals, and then substitutes variables.

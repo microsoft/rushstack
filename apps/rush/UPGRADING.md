@@ -126,12 +126,20 @@ global pnpmfile when `ignorePnpmfile` is set, so the update stops. On PNPM 10.13
 also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
 `configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
 
-Change pnpmfiles, overrides, catalogs and `autoInstallPeers` before running `rush install` or `rush update`.
+Change pnpmfiles, overrides, catalogs, `autoInstallPeers` and `excludeLinksFromLockfile` before running
+`rush install` or `rush update`.
 Rush stops if a `beforeInstall` plugin changes these inputs or the settings that select pnpmfiles after Rush
 checks the dependencies. The plugin may still change other settings, such as credentials. On PNPM 9 and 10,
 Rush checks the generated `package.json` overrides, including `resolutions` and `pnpm.overrides` from
 `unsupportedPackageJsonSettings`. On PNPM 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary
 workspace folder, since PNPM would load it instead of Rush's pnpmfile.
+
+Rush checks dependencies with the catalogs and overrides that it provides to PNPM. On PNPM 12.15 and newer,
+`pnpmWorkspaceSettings` can't `include` the `catalog`, `catalogs` or `overrides` settings; use `globalCatalogs`
+and `globalOverrides` instead. Rush also stops if a config dependency provides `ignorePnpmfile`, unless the
+`PNPM_CONFIG_IGNORE_PNPMFILE` environment variable sets it. On PNPM 11.28 through 11.x and PNPM 12.7 and newer,
+override selectors that differ only by surrounding whitespace must have the same value, because the lockfile
+records only one of them.
 
 For packages under a subspace's PNPM install folder, `rush deploy` applies the global pnpmfile before that
 subspace's workspace pnpmfile and preferred versions, including asynchronous `readPackage` hooks. The extractor

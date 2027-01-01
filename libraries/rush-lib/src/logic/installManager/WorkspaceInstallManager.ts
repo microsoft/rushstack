@@ -1826,6 +1826,10 @@ async function getPnpmfileInputDigestsAsync(
   addSetting('the effective "autoInstallPeers" setting', autoInstallPeers);
   addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
   addSetting('the effective "globalPnpmfile" setting', globalPnpmfile);
+  addSetting(
+    'the effective "excludeLinksFromLockfile" setting',
+    await getPnpmLinkExclusionAsync(rushConfiguration, subspace, npmrcText ?? '')
+  );
   // Check the generated files that PNPM reads. Unrelated settings, such as credentials, can change.
   let readWorkspaceOverrides: boolean = semver.gte(version, '10.5.1');
   if (pnpmMajor < 11) {
@@ -1861,6 +1865,7 @@ async function getPnpmfileInputDigestsAsync(
     } else if (
       /pnpmfile/i.test(key) ||
       key === 'include' ||
+      key === 'excludeLinksFromLockfile' ||
       key === 'configDependencies' ||
       ((key === 'catalog' || key === 'catalogs') && semver.gte(version, '9.5.0')) ||
       (key === 'autoInstallPeers' &&

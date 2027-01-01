@@ -173,7 +173,8 @@ export class DeployAction extends BaseRushAction {
         }
         const tempFolder: string = project.subspace.getSubspaceTempFolderPath();
         const subspace: IExtractorSubspace = { subspaceName, pnpmInstallFolder: tempFolder };
-        let npmrcText: string | undefined;
+        // Like installation, treat a missing .npmrc file as empty, since PNPM still reads the user settings.
+        let npmrcText: string = '';
         try {
           npmrcText = await FileSystem.readFileAsync(`${tempFolder}/.npmrc`);
         } catch (error) {
