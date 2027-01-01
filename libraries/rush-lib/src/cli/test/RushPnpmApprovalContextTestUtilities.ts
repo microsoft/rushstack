@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import { execFileSync } from 'node:child_process';
+import * as path from 'node:path';
 
 import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider } from '@rushstack/terminal';
@@ -9,6 +10,7 @@ import { StringBufferTerminalProvider } from '@rushstack/terminal';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import * as dotenv from '../../logic/dotenv';
 import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
+import { reset } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { TestWorkspaceInstallManager } from '../../logic/test/WorkspaceInstallManagerTestUtilities';
 import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
@@ -104,4 +106,37 @@ export function setupApprovalLifecycle(
   const initializeAsync = (): Promise<RushPnpmCommandLineParser> =>
     RushPnpmCommandLineParser.initializeAsync({ terminalProvider });
   return { config, owner, temp, before, runPnpm, update, initializeAsync, errors, warnings };
+}
+
+/**
+ * Copies the repository fixture to the folder before each test, with the PNPM settings of the user isolated,
+ * and deletes it after each test.
+ */
+export function registerApprovalFixture(folder: string): void {
+  const fixture = path.resolve(__dirname, '../../logic/pnpm/test/repoWithInjectedSubspaceCatalogs');
+  const rushFile = `${folder}/rush.json`;
+  const originalExitCode = process.exitCode;
+
+  beforeEach(async () => {
+    // Another test file in the same Jest worker may leave process.exitCode set.
+    process.exitCode = undefined;
+    jest.replaceProperty(process, 'env', {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^p?npm_config_/i.test(key))),
+      HOME: `${folder}/home`,
+      USERPROFILE: `${folder}/home`,
+      XDG_CONFIG_HOME: `${folder}/config`,
+      PREFIX: `${folder}/prefix`
+    });
+    await FileSystem.deleteFolderAsync(folder);
+    await FileSystem.copyFilesAsync({ sourcePath: fixture, destinationPath: folder });
+    await FileSystem.ensureFolderAsync(`${folder}/home`);
+    JsonFile.save({ ...JsonFile.load(rushFile), rushVersion: '5.183.0', pnpmVersion: '10.25.0' }, rushFile);
+  });
+
+  afterEach(async () => {
+    process.exitCode = originalExitCode;
+    reset();
+    jest.restoreAllMocks();
+    await FileSystem.deleteFolderAsync(folder);
+  });
 }
