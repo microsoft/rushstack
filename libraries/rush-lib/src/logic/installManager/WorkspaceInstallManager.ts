@@ -740,9 +740,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       installSettings
     );
     let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
+    // PNPM resolves the manifests after the pnpmfile hooks change them. The filtered-update check uses them too.
+    const editors: Map<RushConfigurationProject, PackageJsonEditor> = new Map();
     for (const rushProject of subspace.getProjects()) {
       // Validate the same post-hook dependencies even for "update --full" or a missing importer.
       const editor: PackageJsonEditor = await transformProject(rushProject);
+      editors.set(rushProject, editor);
       const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
       const validateLink = (
         dependency: PackageJsonDependency,
@@ -891,6 +894,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       this.#validateFilteredUpdate(
         subspace,
         shrinkwrapFile,
+        editors,
         catalogs,
         catalogsChanged,
         !!injectedHash && injectedInputsChanged
@@ -945,6 +949,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #validateFilteredUpdate(
     subspace: Subspace,
     shrinkwrapFile: PnpmShrinkwrapFile | undefined,
+    editors: ReadonlyMap<RushConfigurationProject, PackageJsonEditor>,
     catalogs: PnpmCatalogs | undefined,
     catalogsChanged: boolean,
     injectedInputsChanged: boolean
@@ -975,7 +980,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     })[] = [];
     for (const project of subspace.getProjects()) {
       const isSelected: boolean = selectedProjects.has(project);
-      const { dependencyList, devDependencyList } = project.packageJsonEditor;
+      const { dependencyList, devDependencyList } = editors.get(project)!;
       // Like PNPM, a regular or optional dependency replaces a dev dependency on the same package. With
       // "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the project
       // also has another kind of dependency on that package.
@@ -1826,10 +1831,8 @@ async function getPnpmfileInputDigestsAsync(
   addSetting('the effective "autoInstallPeers" setting', autoInstallPeers);
   addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
   addSetting('the effective "globalPnpmfile" setting', globalPnpmfile);
-  addSetting(
-    'the effective "excludeLinksFromLockfile" setting',
-    await getPnpmLinkExclusionAsync(rushConfiguration, subspace, npmrcText ?? '')
-  );
+  const exclusion: unknown = await getPnpmLinkExclusionAsync(rushConfiguration, subspace, npmrcText ?? '');
+  addSetting('the effective "excludeLinksFromLockfile" setting', exclusion);
   // Check the generated files that PNPM reads. Unrelated settings, such as credentials, can change.
   let readWorkspaceOverrides: boolean = semver.gte(version, '10.5.1');
   if (pnpmMajor < 11) {
@@ -1899,18 +1902,16 @@ async function getPnpmfileInputDigestsAsync(
         ...(pnpmMajor >= 11 ? [ESM_PNPMFILE_FILENAME] : [])
       ].map((filename) => `${workingDirectory}/${filename}`)
     ];
-    for (const filename of filenames) {
-      if (filename) {
-        let contents: Buffer | undefined;
-        try {
-          contents = await FileSystem.readFileToBufferAsync(filename);
-        } catch (error) {
-          if (!FileSystem.isNotExistError(error)) {
-            throw error;
-          }
+    for (const filename of filenames.filter((name): name is string => !!name)) {
+      let contents: Buffer | undefined;
+      try {
+        contents = await FileSystem.readFileToBufferAsync(filename);
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
         }
-        files.set(filename, contents ? getDigest(contents) : 'missing');
       }
+      files.set(filename, contents ? getDigest(contents) : 'missing');
     }
   }
   return { settings, files };

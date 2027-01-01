@@ -138,6 +138,8 @@ describe(WorkspaceInstallManager.name, () => {
       EnvironmentConfiguration.reset();
       EnvironmentConfiguration.validate({ doNotNormalizePaths: true });
       await FileSystem.ensureEmptyFolderAsync(tempFolderPath);
+      // A cached lockfile would keep the pnpmfile settings of an earlier test's repo.
+      PnpmShrinkwrapFile.clearCache();
       configQuery = jest
         .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
         .mockResolvedValue(configResult({}));
@@ -442,6 +444,20 @@ importers:
         autoInstallPeers: false,
         error: 'remove that entry'
       },
+      // PNPM reads b's manifest after the readPackage hook replaces its catalog reference with a version.
+      {
+        scenario: 'selected hook-pinned',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: false,
+        error: 'remove that entry'
+      },
+      // The readPackage hook replaces b's version with a catalog reference, so the entry stays.
+      {
+        scenario: 'selected hook-cataloged',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: false,
+        error: undefined
+      },
       // An older filtered update removed the catalog entry that only b uses.
       {
         scenario: 'unrecorded',
@@ -475,6 +491,22 @@ importers:
               .getProjectByName('a')!
               .packageJsonEditor.addOrUpdateDependency('is-number', '7.0.0', DependencyType.Regular);
           }
+        } else if (scenario.startsWith('selected hook')) {
+          b.packageJsonEditor.addOrUpdateDependency(
+            'react',
+            scenario === 'selected hook-pinned' ? 'catalog:' : '18.3.1',
+            DependencyType.Regular
+          );
+          // Jest caches a module's source by path, so both rows use the same hook.
+          await FileSystem.writeFileAsync(
+            subspace.getPnpmfilePath(),
+            'module.exports = { hooks: { readPackage: (pkg) => {\n' +
+              "  if (pkg.name === 'b') {\n" +
+              "    pkg.dependencies.react = pkg.dependencies.react === 'catalog:' ? '18.3.1' : 'catalog:';\n" +
+              '  }\n' +
+              '  return pkg;\n' +
+              '} } };\n'
+          );
         } else if (scenario === 'selected shadowed dev') {
           b.packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Dev);
           b.packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
