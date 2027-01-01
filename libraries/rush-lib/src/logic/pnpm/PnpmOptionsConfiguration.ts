@@ -308,6 +308,29 @@ function resolveParentFilename(filename: string, specifier: string): string {
   });
 }
 
+/**
+ * Throws if any file that the configuration extends has a publication backup that is unresolved, because the
+ * settings of such a file would be applied through the extending file. A file that cannot be read or resolved is
+ * left to the load, which reports it.
+ */
+function checkForUnresolvedBackupsOfExtendedFiles(filename: string): void {
+  const visited: Set<string> = new Set();
+  let current: string = filename;
+  while (!visited.has(current)) {
+    visited.add(current);
+    checkForUnresolvedPnpmConfigBackup(current);
+    try {
+      const specifier: unknown = JsonFile.parseString(FileSystem.readFile(current)).extends;
+      if (typeof specifier !== 'string' || specifier === '') {
+        return;
+      }
+      current = resolveParentFilename(current, specifier);
+    } catch {
+      return;
+    }
+  }
+}
+
 // A missing setting is inherited even if the parent does not define it yet. An explicit null hides it.
 // As in heft-config-file, lists append by default, whereas objects replace unless explicitly merged.
 function inheritsSetting(file: Record<string, unknown>, setting: PnpmBuildSetting): boolean {
@@ -1184,7 +1207,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       });
     let pnpmConfigJson: IPnpmOptionsJson;
     try {
-      checkForUnresolvedPnpmConfigBackup(jsonFilePath);
+      checkForUnresolvedBackupsOfExtendedFiles(jsonFilePath);
       pnpmConfigJson = pnpmOptionsConfigFile.loadConfigurationFile(terminal, jsonFilePath);
     } catch (error) {
       if (FileSystem.isNotExistError(error)) checkMissingPnpmConfig(jsonFilePath);

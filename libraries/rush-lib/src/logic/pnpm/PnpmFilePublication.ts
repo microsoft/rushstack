@@ -11,7 +11,11 @@ function getBackupFolder(target: string): string {
 }
 
 function getRecoveryInstructions(folder: string): string {
-  return `Compare "${path.join(folder, 'original')}" with the current file, restore any missing edits and remove "${folder}" before retrying.`;
+  const original: string = path.join(folder, 'original');
+  // A crash, or a failure to remove the folder, can leave it without a displaced file.
+  return FileSystem.exists(original)
+    ? `Compare "${original}" with the current file, restore any missing edits and remove "${folder}" before retrying.`
+    : `"${folder}" contains no displaced file. If no other process is saving the file, remove "${folder}" before retrying.`;
 }
 
 /** Don't overwrite a displaced file while a previous publication is unresolved. */

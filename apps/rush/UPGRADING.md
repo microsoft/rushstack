@@ -369,8 +369,10 @@ Rush checks again before removing the backup in case an editor wrote through an 
 If the process stops during publication or another save prevents restoration, wait for any active command
 to finish, compare `original` in that folder with the current file, restore any missing edits and remove
 the backup folder before retrying. Rush refuses to load `pnpm-config.json`, including the target of a
-linked file, while such a backup folder exists, so that no command applies the published file while an
-edit, for example a denial, is still unresolved.
+linked file and every file that it extends, while such a backup folder exists, so that no command applies
+the published file while an edit, for example a denial, is still unresolved. If the folder contains no
+`original` file, for example after a crash, no edit is waiting; once no other command is saving the file,
+remove the empty folder.
 Rush saves the mappings on top of `pnpm-config.json` as it is when the patch files are written. If
 another edit changed the mapping of the same patch, or the committed patch file that Rush would replace or add,
 while PNPM was running, Rush stops and keeps the edit; run the command again. This also applies

@@ -92,6 +92,53 @@ describe('PNPM configuration publication', () => {
     );
   });
 
+  it.each([1, 2])(
+    'refuses to load a configuration that extends a file with an unresolved backup (%s levels up)',
+    (levels) => {
+      const shared = path.resolve(folder, 'a/pnpm-config.json');
+      JsonFile.save({ globalAllowBuilds: { x: true } }, shared, { ensureFolderExists: true });
+      JsonFile.save(
+        { globalAllowBuilds: { x: false } },
+        path.join(folder, 'a/.pnpm-config.json.rush-pnpm-backup/original'),
+        {
+          ensureFolderExists: true
+        }
+      );
+      const middle = path.resolve(folder, 'b/pnpm-config.json');
+      JsonFile.save({ extends: '../a/pnpm-config.json' }, middle, { ensureFolderExists: true });
+      JsonFile.save({ extends: levels === 1 ? './a/pnpm-config.json' : './b/pnpm-config.json' }, filename);
+      expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(
+        /interrupted.*a.*pnpm-config.json.rush-pnpm-backup.*original.*remove/i
+      );
+    }
+  );
+
+  it('still reports a parent that cannot be loaded as the load error', () => {
+    JsonFile.save({ extends: './missing.json' }, filename);
+    expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(
+      /extends.*cannot be resolved/i
+    );
+    FileSystem.writeFile(path.join(folder, 'broken.json'), '{');
+    JsonFile.save({ extends: './broken.json' }, filename);
+    expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(/broken\.json/);
+    JsonFile.save({ extends: './pnpm-config.json' }, filename);
+    expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(/loop/i);
+  });
+
+  it.each([
+    ['empty', undefined],
+    ['holding only a probe', 'probe']
+  ])('does not point at a missing displaced file for a backup folder that is %s', (name, file) => {
+    JsonFile.save({}, filename);
+    const backup = path.join(folder, '.pnpm-config.json.rush-pnpm-backup');
+    FileSystem.ensureFolder(backup);
+    if (file) FileSystem.writeFile(path.join(backup, file), '');
+    expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(
+      /contains no displaced file.*no other.*saving.*remove/i
+    );
+    expect(FileSystem.exists(backup)).toBe(true);
+  });
+
   it.each(['catalog', 'patch'])(
     'does not pin an inherited %s that changed during an unrelated addition',
     async (kind) => {
