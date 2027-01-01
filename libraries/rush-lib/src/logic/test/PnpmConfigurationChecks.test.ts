@@ -61,6 +61,7 @@ describe(isMissingConfigImport.name, () => {
       );
       expect(isMissingConfigImport(error, subspace, { cfg: '1.0.0' })).toBe(true);
       // A broken relative import inside the installed package is still a hook error.
+      await FileSystem.writeFileAsync(path.join(store, 'package.json'), '{"name":"cfg","version":"1.0.0"}');
       const relative: Error & { code?: string; requireStack?: string[] } = new Error(
         "Cannot find module './missing'"
       );

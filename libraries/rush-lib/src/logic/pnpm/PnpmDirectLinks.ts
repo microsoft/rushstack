@@ -462,7 +462,7 @@ export async function removeUndeclaredProjectLinksAsync(
               }
               try {
                 // If this fails, the link remains, so the next check removes the remaining commands.
-                await removeObsoleteBinsAsync(modules, link);
+                await removeObsoleteBinsAsync(modules, link, identity);
               } catch (error) {
                 // A command that disappeared must not hide the link.
                 if (!FileSystem.isNotExistError(error)) {
@@ -623,7 +623,7 @@ async function removeObsoleteLinkAsync(
     }
     throw e;
   }
-  await removeObsoleteBinsAsync(modules, link);
+  await removeObsoleteBinsAsync(modules, link, identity);
   // Another process may have replaced the rejected link while Rush removed its commands.
   if (identity !== undefined) {
     try {
@@ -654,7 +654,11 @@ async function isSameEntryAsync(first: string, second: string): Promise<boolean>
 
 // Early PNPM 12 releases also leave binary shims behind. Check each shim's own target:
 // a retained dependency may already have taken over the same command name.
-async function removeObsoleteBinsAsync(modules: string, link: string): Promise<void> {
+async function removeObsoleteBinsAsync(
+  modules: string,
+  link: string,
+  identity: string | undefined
+): Promise<void> {
   const bin: string = path.join(modules, '.bin');
   if (!(await FileSystem.existsAsync(bin)) || !(await lstat(bin)).isDirectory()) {
     return;
@@ -662,10 +666,9 @@ async function removeObsoleteBinsAsync(modules: string, link: string): Promise<v
   for (const entry of await FileSystem.readFolderItemsAsync(bin)) {
     const shim: string = path.join(bin, entry.name);
     try {
+      let targetsLink: boolean;
       if (entry.isSymbolicLink()) {
-        if (Path.isUnder(path.resolve(bin, await readlink(shim)), link)) {
-          await FileSystem.deleteFileAsync(shim);
-        }
+        targetsLink = Path.isUnder(path.resolve(bin, await readlink(shim)), link);
       } else if (entry.isFile()) {
         // On Windows, PNPM writes a UTF-8 BOM before PowerShell shims that contain non-ASCII text.
         const contents: string = (await FileSystem.readFileAsync(shim)).replace(/^\uFEFF/, '');
@@ -673,7 +676,7 @@ async function removeObsoleteBinsAsync(modules: string, link: string): Promise<v
         const relative: string = Path.convertToSlashes(path.relative(bin, link));
         // Older PNPM shims don't have a target footer. Require both generated Node dispatch arms.
         const legacyCommand: string = `"$basedir/${relative}/`;
-        if (
+        targetsLink =
           (contents.startsWith('#!/bin/sh') &&
             (target
               ? path.isAbsolute(target) && Path.isUnder(target, link)
@@ -684,10 +687,16 @@ async function removeObsoleteBinsAsync(modules: string, link: string): Promise<v
             contents.includes(`"%~dp0\\${Path.convertToBackslashes(relative)}\\`)) ||
           (entry.name.endsWith('.ps1') &&
             contents.startsWith('#!/usr/bin/env pwsh') &&
-            contents.includes(`"$basedir/${relative}/`))
-        ) {
-          await FileSystem.deleteFileAsync(shim);
+            contents.includes(`"$basedir/${relative}/`));
+      } else {
+        continue;
+      }
+      if (targetsLink) {
+        // A replacement link can own a command with the same target path.
+        if (identity !== undefined && (await getLinkIdentityAsync(link)) !== identity) {
+          return;
         }
+        await FileSystem.deleteFileAsync(shim);
       }
     } catch (error) {
       // Skip a command that disappeared, but still check the others.

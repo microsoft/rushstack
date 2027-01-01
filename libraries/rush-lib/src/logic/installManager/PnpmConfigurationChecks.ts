@@ -56,31 +56,37 @@ export function isMissingConfigImport(
   );
   const importerFolder: string = tryGetRealPath(path.dirname(importer));
   const realImporter: string = path.join(importerFolder, path.basename(importer));
+  const requestedPath: string | undefined =
+    path.isAbsolute(request) || request.startsWith('.')
+      ? tryGetRealPathOfAncestor(path.resolve(importerFolder, request))
+      : undefined;
   for (const name of Object.keys(configDependencies)) {
     const dependency: string = path.join(folder, name);
     // PNPM 12 links each configuration dependency to its global virtual store.
-    const isInDependency = (target: string, equal: boolean): boolean =>
-      [dependency, tryGetRealPath(dependency)].some((root) =>
-        equal ? Path.isUnderOrEqual(target, root) : Path.isUnder(target, root)
-      );
-    if (path.isAbsolute(request) || request.startsWith('.')) {
-      // A broken relative import inside an installed package is a hook error, not a bootstrap request.
-      if (
-        isInDependency(tryGetRealPathOfAncestor(path.resolve(importerFolder, request)), true) &&
-        !isInDependency(realImporter, false)
-      ) {
-        return true;
+    const roots: string[] = [dependency, tryGetRealPath(dependency)];
+    if (roots.some((root) => Path.isUnder(realImporter, root))) {
+      // The hook file can survive a partial install even when its manifest and helpers are missing.
+      let manifest: IPackageJson;
+      try {
+        manifest = JsonFile.load(path.join(dependency, FileConstants.PackageJson));
+      } catch (manifestError) {
+        if (FileSystem.isNotExistError(manifestError)) {
+          return true;
+        }
+        throw manifestError;
       }
-    } else if (Path.isUnder(realImporter, tryGetRealPath(dependency))) {
+      // A broken relative import inside an installed package is a hook error, not a bootstrap request.
       // PNPM can repair a missing optional child without replacing its parent's package.json.
-      const manifest: IPackageJson = JsonFile.load(path.join(dependency, FileConstants.PackageJson));
       if (
+        !requestedPath &&
         Object.keys(manifest.optionalDependencies ?? {}).some(
           (child) => request === child || request.startsWith(`${child}/`)
         )
       ) {
         return true;
       }
+    } else if (requestedPath && roots.some((root) => Path.isUnderOrEqual(requestedPath, root))) {
+      return true;
     }
   }
   return false;

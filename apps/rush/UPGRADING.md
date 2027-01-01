@@ -246,7 +246,8 @@ or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles,
 the install and link flags if PNPM could have changed these configuration packages or if Rush started
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
 building again in these cases. Builds check the link flag and require an install flag matching the
-repository's installed variant in each selected subspace. To repair one subspace, run
+repository's installed variant in each selected subspace. After a filtered install, you can build only
+the installed projects. This includes dependencies selected by `--include-phase-deps`. To repair one subspace, run
 `rush install --subspace <name>`, adding `--variant <variant>` for a named variant. If Rush was interrupted
 or could not restore the files, run `rush install --purge` instead: the remaining success flags may not
 describe the installed packages.
@@ -260,7 +261,8 @@ configuration dependency can change the hooks, for example through a module that
 projects again after PNPM runs. If PNPM fails or Rush rejects the result, the next installation removes
 undeclared links to Rush projects only if they appeared during the failed installation and have not been
 replaced since. If Rush was interrupted before it could record those links or the record is corrupt, it
-reports unverified links for manual review instead of deleting them.
+reports unverified links for manual review instead of deleting them. Rush remembers the interruption
+until it can check all projects, including skipped projects and previously inaccessible folders.
 If a folder in a link's path is redirected, Rush names the link instead of
 removing it, and checks again during the next installation that runs PNPM. If Rush cannot read or remove an entry, it
 names the entry instead of failing the installation, and the next installation runs PNPM so that Rush checks again. Run `rush install` before `rush purge`, which removes the record of an

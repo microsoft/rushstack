@@ -649,30 +649,42 @@ describe(PnpmDirectLinks.name, () => {
       expect(FileSystem.exists(command)).toBe(false);
     });
 
-    it('keeps a link that another process replaces while Rush removes its commands', async () => {
-      link('library');
-      FileSystem.writeFile(
-        path.join(modules, '.bin', 'library.cmd'),
-        '@SETLOCAL\r\n"%~dp0\\..\\library\\bin\\cli.js" %*\r\n',
-        { ensureFolderExists: true }
-      );
-      const added: Set<string> = await captureLinkIdentitiesAsync([app]);
-      const { readFolderItemsAsync } = FileSystem;
-      jest.spyOn(FileSystem, 'readFolderItemsAsync').mockImplementationOnce(async (folderPath, options) => {
-        // Keep the original entry so that the replacement can't reuse its inode.
-        fs.renameSync(path.join(modules, 'library'), path.join(root, 'library-original'));
+    it.each(['pending', 'rejected'])(
+      'keeps a replaced %s link and its command during bin cleanup',
+      async (kind) => {
         link('library');
-        return await readFolderItemsAsync.call(FileSystem, folderPath, options);
-      });
-      const result = await removeUndeclaredProjectLinksAsync(
-        root,
-        new Map([[app, new Set<string>()]]),
-        [app, library],
-        added,
-        false
-      );
-      expect(result.removed).toEqual([]);
-      expect(isLinked('library')).toBe(true);
-    });
+        const command: string = path.join(modules, '.bin', 'library.cmd');
+        const replacement: string = '@SETLOCAL\r\n"%~dp0\\..\\library\\bin\\replacement.js" %*\r\n';
+        FileSystem.ensureFolder(path.dirname(command));
+        const added: Set<string> = await captureLinkIdentitiesAsync([app]);
+        if (kind === 'rejected') {
+          const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
+          links.recordRejectedLink(app, 'library', library);
+          await links.reconcileAsync(root, [app], await wanted({}));
+        }
+        const { readFolderItemsAsync } = FileSystem;
+        jest.spyOn(FileSystem, 'readFolderItemsAsync').mockImplementationOnce(async (folderPath, options) => {
+          // Keep the original entry so that the replacement can't reuse its inode.
+          fs.renameSync(path.join(modules, 'library'), path.join(root, 'library-original'));
+          link('library');
+          FileSystem.writeFile(command, replacement);
+          return await readFolderItemsAsync.call(FileSystem, folderPath, options);
+        });
+        if (kind === 'rejected') {
+          await new PnpmDirectLinks(workspace).reconcileAsync(root, [app], await wanted({}));
+        } else {
+          const result = await removeUndeclaredProjectLinksAsync(
+            root,
+            new Map([[app, new Set<string>()]]),
+            [app, library],
+            added,
+            false
+          );
+          expect(result.removed).toEqual([]);
+        }
+        expect(isLinked('library')).toBe(true);
+        expect(FileSystem.readFile(command)).toBe(replacement);
+      }
+    );
   });
 });

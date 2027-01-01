@@ -320,6 +320,7 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
     it.each([
       ['interrupted', 'failed'],
       ['interrupted', 'filtered'],
+      ['interrupted', 'unreadable scope'],
       ['interrupted', 'none'],
       ['legacy errors', 'none'],
       ['truncated', 'none'],
@@ -329,7 +330,11 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       async (kind, retry) => {
         const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
         const a: string = config.getProjectByName('a')!.projectFolder;
-        const link: string = path.join(a, 'node_modules', 'manual');
+        const link: string = path.join(
+          a,
+          'node_modules',
+          retry === 'unreadable scope' ? '@scope/manual' : 'manual'
+        );
         const marker: string = path.join(
           subspace.getSubspaceTempFolderPath(),
           'rush-pnpm-link-check.pending'
@@ -376,6 +381,21 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
             pnpmFilterArgumentValues: ['c'],
             selectedProjects: new Set([config.getProjectByName('c')!])
           }).doInstallAsync();
+        } else if (retry === 'unreadable scope') {
+          const scope: string = path.dirname(link);
+          const saved: string = `${tempFolderPath}/saved-scope`;
+          await FileSystem.moveAsync({ sourcePath: scope, destinationPath: saved });
+          // A cycle makes reading the scope fail with ELOOP until the folder is restored.
+          const other: string = `${tempFolderPath}/other-scope`;
+          await FileSystem.ensureFolderAsync(other);
+          FileSystem.createSymbolicLinkJunction({ newLinkPath: scope, linkTargetPath: other });
+          FileSystem.deleteFolder(other);
+          FileSystem.createSymbolicLinkJunction({ newLinkPath: other, linkTargetPath: scope });
+          await createInstallManager(config, subspace, undefined, options).doInstallAsync();
+          expect(terminalProvider.getWarningOutput()).toContain('ELOOP');
+          FileSystem.deleteFile(scope);
+          FileSystem.deleteFile(other);
+          await FileSystem.moveAsync({ sourcePath: saved, destinationPath: scope });
         }
         if (retry !== 'none') {
           expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: true, added: [] });
@@ -612,7 +632,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         expect(await FileSystem.existsAsync(`${ownerFolder}/node_modules`)).toBe(true);
         expect(await FileSystem.existsAsync(marker)).toBe(!!redirect);
         if (redirect) {
-          expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: false });
+          expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: true, retry: false });
           expect(terminalProvider.getWarningOutput()).toContain(path.join('node_modules', name));
         } else {
           expect(terminalProvider.getWarningOutput()).toBe('');
@@ -1144,6 +1164,25 @@ exports.readPackage = pkg => {
       ).rejects.toThrow('Rush cannot check catalog references for a filtered update');
       expect(install).not.toHaveBeenCalled();
     });
+
+    it.each(['./missing-helper', 'missing-package'])(
+      'lets PNPM restore a configuration package missing its manifest and %s',
+      async (request) => {
+        const { config, configDependencyFolder, installConfigDependencyAsync } = await prepareConfigHookAsync(
+          '12.24.0',
+          '1.0.0'
+        );
+        await FileSystem.deleteFileAsync(`${configDependencyFolder}/package.json`);
+        await FileSystem.writeFileAsync(`${configDependencyFolder}/index.js`, `require('${request}');`);
+        const install = jest
+          .spyOn(Utilities, 'executeCommandWithRetryAsync')
+          .mockImplementation(installConfigDependencyAsync);
+        await createInstallManager(config, config.defaultSubspace, undefined, {
+          allowShrinkwrapUpdates: false
+        }).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(1);
+      }
+    );
 
     it('reports a broken local import inside the installed hook before running PNPM', async () => {
       const { config, configDependencyFolder } = await prepareConfigHookAsync('10.27.0', '1.0.0');

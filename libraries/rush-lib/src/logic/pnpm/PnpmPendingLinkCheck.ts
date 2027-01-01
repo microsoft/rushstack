@@ -188,11 +188,8 @@ export async function removeUndeclaredProjectLinksAfterInstallAsync(
   }
   const skippedProjects: boolean = declarations.size < dependencyNames.size;
   if (redirected.length || failed.length || skippedProjects) {
-    return {
-      added: previous.added,
-      interrupted: previous.interrupted && skippedProjects,
-      retry: failed.length > 0
-    };
+    // A later check may discover unverified links that were inaccessible during this one.
+    return { ...previous, retry: failed.length > 0 };
   }
   return undefined;
 }
