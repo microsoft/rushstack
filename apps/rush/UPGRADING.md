@@ -63,6 +63,14 @@ the new field.
    `only-built-dependencies[]` grants from `.npmrc` to the dedicated fields in `pnpm-config.json`.
    Run the command from the selected workspace instead of passing `--dir`, `-C` (including
    `-C<path>`), `--prefix`, `--lockfile-directory`, `--shrinkwrap-directory` or their abbreviations.
+   Use `rush-pnpm --subspace <name>` to select another workspace. Rush sets `NPM_CONFIG_WORKSPACE_DIR`
+   and, on PNPM 11 and newer, `PNPM_CONFIG_WORKSPACE_DIR` to the selected subspace's temporary folder
+   even if the shell or `environmentVariables` specifies another workspace.
+   On PNPM 11 starting with 11.0.6, unset `PNPM_CONFIG_DIR` and its `npm_config_dir` alias in
+   the shell and in `environmentVariables`. They can redirect `rush-pnpm` to another project
+   even when Rush pins the workspace. Starting in 11.29, this also affects `approve-builds`:
+   a filter (including the implicit one from `recursiveInstall: false`) can skip the pending build.
+   Even a value of `.` can cause `--filter .` to match nothing.
    When PNPM accepts a recursive prefix (`recursive`, `multi` or `m`), Rush still checks and saves
    the approvals.
    If Rush cannot tell which command follows a prefix, put the command first.

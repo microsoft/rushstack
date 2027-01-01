@@ -119,7 +119,8 @@ function takesSeparateFlagValue(arg: string, next: string | undefined, version: 
   // JS PNPM consumes optional boolean and color values. On Rust PNPM these can be script names.
   const major: number = parseInt(version, 10);
   if (major >= 12 || arg.includes('=')) return false;
-  if (next === 'true' || next === 'false') return true;
+  // Both silent shorthands expand to --reporter=silent, not a boolean option.
+  if (next === 'true' || next === 'false') return arg !== '-s' && arg !== '--silent';
   return (
     (arg === '--color' || arg === '--no-color') &&
     (next === 'always' || (major === 11 && (next === 'auto' || next === 'never')))

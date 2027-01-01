@@ -395,6 +395,30 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args: ['approve-builds', ...args] }));
     });
 
+    it.each(['11.29.1', '12.30.1'])(
+      'keeps PNPM %s approvals and the following update in the selected subspace',
+      async (version) => {
+        const { initializeAsync, runPnpm, update, owner, temp, errors } = setup(version);
+        process.env.PNPM_CONFIG_WORKSPACE_DIR = path.join(folder, 'parent');
+        const common = `${folder}/common/config/rush/pnpm-config.json`;
+        const override = { value: path.join(folder, 'other'), override: true };
+        const environmentVariables = {
+          NPM_CONFIG_WORKSPACE_DIR: override,
+          ['pnpm_config_workspace_dir']: override
+        };
+        JsonFile.save({ ...JsonFile.load(common), environmentVariables }, common);
+        await (await initializeAsync()).executeAsync();
+        expect(errors()).toBe('');
+        expect(process.exitCode).toBe(0);
+        expect(runPnpm.mock.calls[0][0].environment).toMatchObject({
+          NPM_CONFIG_WORKSPACE_DIR: temp,
+          PNPM_CONFIG_WORKSPACE_DIR: temp
+        });
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(JsonFile.load(owner).globalAllowBuilds).toEqual({ allowed: true });
+      }
+    );
+
     it.each(['process', 'configuration', 'before launch', 'during approval'])(
       'rejects PNPM 12 allowBuilds environment overrides from %s before the next command',
       async (source) => {
@@ -827,9 +851,74 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     );
 
     it.each([
+      ['11.0.6', 'rebuild', 'PNPM_CONFIG_DIR'],
+      ['11.29.1', 'update', 'pnpm_config_dir'],
+      ['11.29.1', 'run task', 'npm_config_dir'],
+      ['11.29.1', 'm --filter . exec node -v', 'pnpm-config.json']
+    ])('rejects a PNPM %s project redirect for "%s" from %s', async (version, command, source) => {
+      const { initializeAsync, owner, temp, runPnpm, errors } = setup(version);
+      const allowBuilds = { probe: false };
+      if (source === 'pnpm-config.json') {
+        JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
+        process.env.PNPM_CONFIG_DIR = temp;
+        const common = `${folder}/common/config/rush/pnpm-config.json`;
+        // PNPM 11.29.1 uses the raw "." as a filter prefix and silently matches no projects.
+        const environmentVariables = { ['npm_config_dir']: { value: '.', override: true } };
+        JsonFile.save({ ...JsonFile.load(common), environmentVariables }, common);
+      } else {
+        JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
+        process.env[source] = path.join(folder, 'other');
+      }
+      process.argv.splice(4, 1, ...command.split(' '));
+      await (await initializeAsync()).executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toMatch(/PNPM_CONFIG_DIR.*npm_config_dir.*build policy/);
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['10.34.10', 'run task', '../other'],
+      ['11.0.5', 'rebuild', '../other'],
+      ['11.28.6', 'approve-builds', '../other'],
+      ['11.29.1', 'm --filter . run task', '<cwd>'],
+      ['11.29.1', 'list', '../other'],
+      ['11.29.1', 'approve-builds', '<cwd>'],
+      ['12.30.1', 'rebuild', '../other']
+    ])('allows PNPM %s "%s" with a harmless PNPM_CONFIG_DIR=%s', async (version, command, dir) => {
+      const { initializeAsync, owner, temp, runPnpm, errors } = setup(version);
+      const allowBuilds = { probe: false };
+      JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
+      JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
+      process.env.PNPM_CONFIG_DIR = dir === '<cwd>' ? temp : dir;
+      process.argv.splice(4, 1, ...command.split(' '));
+      runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+      await (await initializeAsync()).executeAsync();
+      expect(errors()).toBe('');
+      expect(process.exitCode).toBe(0);
+      expect(runPnpm).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['11.29.0', 'PNPM_CONFIG_FILTER', '.'],
+      ['11.29.1', 'PNPM_CONFIG_RECURSIVE_INSTALL', 'false']
+    ])('prevents PNPM %s from redirecting the approval filter set by %s', async (version, key, value) => {
+      const { initializeAsync, owner, before, runPnpm, errors, update } = setup(version);
+      process.env.npm_config_dir = path.join(folder, 'other');
+      process.env[key] = value;
+      process.argv.push('probe', '--yes');
+      await (await initializeAsync()).executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toContain('PNPM_CONFIG_DIR');
+      expect(runPnpm).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(FileSystem.readFile(owner)).toBe(before);
+    });
+
+    it.each([
       ['10.27.0', 'up --reporter=-C=../other'],
       ['10.27.0', 'run --color always -C other task'],
       ['11.29.1', 'rebuild --reporter=--dir=../other'],
+      ['11.29.1', 'run --no-silent false -C other task'],
       ['11.29.1', 'm --sort -C other exec git status'],
       ['11.29.1', 'm --color never -C other exec git status'],
       ['12.24.0', 'm --no-bail -C other run task --ci'],
@@ -864,6 +953,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['11.29.1', 'multi --sequential --use-stderr --json run-script build -C other'],
       ['10.27.0', 'm --no-bail false --color always exec git -C other status'],
       ['11.29.1', 'm --if-present true --color auto run task -C other'],
+      ['10.27.0', 'm run -s true -C other'],
+      ['11.29.1', 'run --silent false -C other'],
       ['12.24.0', 'm --bail=false --no-if-present run task --ci'],
       ['12.24.0', 'run --if-present false -C other'],
       ['11.29.1', 'm --sort exec git -C other status'],
@@ -1073,6 +1164,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     it.each([
       ['10.27.0', 'modules-dir', 'npmrc'],
       ['11.0.5', 'settingsDir', 'owner'],
+      ['11.29.0', 'PNPM_CONFIG_DIR', 'environment'],
       ['11.29.0', 'settingsDir', 'generated'],
       ['11.29.0', 'lockfileDir', 'generated'],
       ['11.29.0', 'PNPM_CONFIG_MODULES_DIR', 'environment'],

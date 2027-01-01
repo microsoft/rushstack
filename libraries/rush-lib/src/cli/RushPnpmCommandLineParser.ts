@@ -818,10 +818,8 @@ export class RushPnpmCommandLineParser {
     const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(
       isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env, npmConfigAliases) : process.env
     );
-    pnpmEnvironmentMap.set('NPM_CONFIG_WORKSPACE_DIR', workspaceFolder);
 
     if (rushConfiguration.pnpmOptions.pnpmStorePath) {
-      // Unlike the workspace directory, the store, cache and state settings need the PNPM prefix on 11+.
       const pnpmConfigPrefix: string = isPnpm11OrNewer ? 'PNPM_CONFIG_' : 'NPM_CONFIG_';
       pnpmEnvironmentMap.set(`${pnpmConfigPrefix}STORE_DIR`, rushConfiguration.pnpmOptions.pnpmStorePath);
       pnpmEnvironmentMap.set(`${pnpmConfigPrefix}CACHE_DIR`, rushConfiguration.pnpmOptions.pnpmStorePath);
@@ -843,7 +841,10 @@ export class RushPnpmCommandLineParser {
       }
     }
 
+    // Pin the selected subspace after applying overrides. Newer PNPM prefers its own spelling.
+    pnpmEnvironmentMap.set('NPM_CONFIG_WORKSPACE_DIR', workspaceFolder);
     if (isPnpm11OrNewer) {
+      pnpmEnvironmentMap.set('PNPM_CONFIG_WORKSPACE_DIR', workspaceFolder);
       // Match "rush install"'s CLI override even if the environment requests a different value.
       pnpmEnvironmentMap.set(
         'PNPM_CONFIG_AUTO_INSTALL_PEERS',
@@ -915,8 +916,6 @@ export class RushPnpmCommandLineParser {
     const workingDirectory: string = process.cwd();
     if (this.#commandName === 'approve-builds') {
       if (this.#approveBuildsBaseline) {
-        // Configured environment variables must not redirect approval to another subspace.
-        environment.NPM_CONFIG_WORKSPACE_DIR = workspaceFolder;
         this.#approvalIgnoreScripts = await checkPnpmApprovalEnvironmentAsync(
           rushConfiguration,
           this.#subspace,

@@ -112,7 +112,8 @@ describe(InstallHelpers.name, () => {
           ['npm_config_userconfig']: '/custom/my settings.npmrc',
           [key]: 'true',
           INIT_CWD: '/parent',
-          ['npm_config_workspace_dir']: '/parent/workspace'
+          ['npm_config_workspace_dir']: '/parent/workspace',
+          ['pnpm_config_workspace_dir']: '/another/workspace'
         });
         try {
           await FileSystem.writeFileAsync(
@@ -122,7 +123,8 @@ describe(InstallHelpers.name, () => {
                userconfig: env.NPM_CONFIG_USERCONFIG,
                scoped: env[${JSON.stringify(key)}],
                initCwd: env.INIT_CWD,
-               workspace: env.NPM_CONFIG_WORKSPACE_DIR ?? env.npm_config_workspace_dir
+               workspace: env.NPM_CONFIG_WORKSPACE_DIR ?? env.npm_config_workspace_dir,
+               pnpmWorkspace: env.PNPM_CONFIG_WORKSPACE_DIR ?? env.pnpm_config_workspace_dir
              }));`
           );
           const output: string = await Utilities.executeCommandAndCaptureOutputAsync({

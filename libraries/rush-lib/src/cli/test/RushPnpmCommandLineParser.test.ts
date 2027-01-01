@@ -145,7 +145,25 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     expect(environment?.[`${prefix}CACHE_DIR`]).toBe(storePath);
     expect(environment?.[`${prefix}STATE_DIR`]).toBe(storePath);
     expect(environment?.NPM_CONFIG_WORKSPACE_DIR).toBe(SUBSPACE_TEMP_FOLDER);
+    expect(environment?.PNPM_CONFIG_WORKSPACE_DIR).toBe(
+      prefix === 'PNPM_CONFIG_' ? SUBSPACE_TEMP_FOLDER : undefined
+    );
     expect(workingDirectory).toBe('/repo/packages/app');
+  });
+
+  it.each([
+    ['10.34.10', 'NPM_CONFIG_WORKSPACE_DIR'],
+    ['11.29.1', 'PNPM_CONFIG_WORKSPACE_DIR'],
+    ['12.30.1', 'pnpm_config_workspace_dir']
+  ])('pins the selected workspace for PNPM %s ls despite %s', async (version, key) => {
+    process.env[key.toLowerCase()] = '/inherited/workspace';
+    const { environment } = await executeAsync(
+      version,
+      { [key]: { value: '/configured/workspace', override: true } },
+      'ls'
+    );
+    expect(environment?.[key.toUpperCase()]).toBe(SUBSPACE_TEMP_FOLDER);
+    expect(environment?.pnpm_config_workspace_dir).toBeUndefined();
   });
 
   it.each([

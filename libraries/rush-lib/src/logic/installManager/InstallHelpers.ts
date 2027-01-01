@@ -681,7 +681,9 @@ export class InstallHelpers {
     }
 
     let baseEnvironment: NodeJS.ProcessEnv = process.env;
-    if (rushConfiguration.isPnpm && semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0')) {
+    const isPnpm11OrNewer: boolean =
+      rushConfiguration.isPnpm && semver.gte(rushConfiguration.packageManagerToolVersion, '11.0.0');
+    if (isPnpm11OrNewer) {
       baseEnvironment = normalizePnpmEnvironmentVariables(baseEnvironment);
       if (configurationEnvironment) {
         configurationEnvironment = normalizePnpmEnvironmentVariables(configurationEnvironment);
@@ -692,6 +694,11 @@ export class InstallHelpers {
       configurationEnvironment,
       options
     );
+    if (isPnpm11OrNewer) {
+      // Rush launches installs from the generated workspace root. Utilities filters the npm
+      // spelling, but the PNPM spelling can still redirect the install to a parent workspace.
+      delete packageManagerEnvironment.PNPM_CONFIG_WORKSPACE_DIR;
+    }
 
     const { npmrcFolder } = options;
     const shouldProvideCredentials: boolean =

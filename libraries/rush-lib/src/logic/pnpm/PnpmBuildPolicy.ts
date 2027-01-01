@@ -104,6 +104,16 @@ function checkBuildEnvironment(
   }
 }
 
+function checkPnpmConfigDir(env: NodeJS.ProcessEnv, cwd: string): void {
+  // PNPM 11.29 uses the raw value as a filter prefix, so even "." is not equivalent to cwd.
+  if (env.PNPM_CONFIG_DIR !== undefined && env.PNPM_CONFIG_DIR !== cwd) {
+    throw new Error(
+      'Remove PNPM_CONFIG_DIR (or its npm_config_dir alias) so PNPM uses the selected project and its build policy. ' +
+        'Run the command from the project folder instead.'
+    );
+  }
+}
+
 function getWorkspaceBuildSettings(
   options: PnpmOptionsConfiguration,
   version: string,
@@ -294,7 +304,7 @@ export async function checkPnpmBuildGrantsAsync(
   const tokens: readonly string[] | undefined =
     major < 12 ? args?.flatMap((arg) => arg.split(/=(?=-)/)) : args;
   if (
-    tokens?.some(isPnpmDirectoryOption) &&
+    tokens &&
     [workspace, active].some(
       (settings) =>
         settings.allowBuilds ||
@@ -307,10 +317,14 @@ export async function checkPnpmBuildGrantsAsync(
         (Array.isArray(settings.ignoredBuiltDependencies) && settings.ignoredBuiltDependencies.length > 0)
     )
   ) {
-    throw new Error(
-      'Remove "--dir" or "-C" so PNPM uses the selected workspace and its build policy. ' +
-        'Run the command from the project folder instead.'
-    );
+    // PNPM 11.0.6+ reads Rush's uppercase DIR even with the workspace lockfile pinned.
+    if (major === 11 && semver.gte(version, '11.0.6')) checkPnpmConfigDir(env, cwd);
+    if (tokens.some(isPnpmDirectoryOption)) {
+      throw new Error(
+        'Remove "--dir" or "-C" so PNPM uses the selected workspace and its build policy. ' +
+          'Run the command from the project folder instead.'
+      );
+    }
   }
   if (
     workspace.allowBuilds ||
@@ -713,6 +727,9 @@ export async function checkPnpmApprovalEnvironmentAsync(
   if (command) {
     const env: NodeJS.ProcessEnv = getPnpmConfigEnvironment(command.env, { keepEnvironment: true });
     checkBuildEnvironment(version, env, workspaceFolder, command.cwd);
+    // Starting in 11.29, approve-builds selects projects relative to config.dir, including the
+    // implicit filter from recursiveInstall=false. It can record an approval without building it.
+    if (semver.major(version) === 11 && semver.gte(version, '11.29.0')) checkPnpmConfigDir(env, command.cwd);
     const commandIgnoreScripts: boolean = await checkScriptSettingsAsync(
       rushConfiguration,
       command.workspace,
