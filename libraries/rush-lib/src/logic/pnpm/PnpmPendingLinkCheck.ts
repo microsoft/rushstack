@@ -8,66 +8,113 @@ import type { ITerminal } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
-import { removeUndeclaredProjectLinksAsync } from './PnpmDirectLinks';
+import {
+  captureLinkIdentitiesAsync,
+  removeUndeclaredProjectLinksAsync,
+  saveLinkStateAsync
+} from './PnpmDirectLinks';
 import { type IPnpmShrinkwrapImporterYaml, PnpmShrinkwrapFile } from './PnpmShrinkwrapFile';
 
+interface IPendingLinkCheck {
+  added: string[];
+  interrupted: boolean;
+  retry: boolean;
+}
+
 /**
- * Marks an installation that may create project links that a pnpmfile hook adds. If PNPM fails or is interrupted,
- * the next installation finds the marker and removes the links even if the hook no longer adds them.
+ * A failed installation can leave links that neither the lockfile nor the current hooks declare. Record
+ * only the links that appeared while PNPM ran, separately from the last successful installation's receipt.
  */
 export class PnpmPendingLinkCheck {
   public readonly filePath: string;
+  public readonly previous: IPendingLinkCheck | undefined;
 
-  public constructor(subspace: Subspace) {
-    this.filePath = path.join(subspace.getSubspaceTempFolderPath(), 'rush-pnpm-link-check.pending');
+  private constructor(filePath: string, previous: IPendingLinkCheck | undefined) {
+    this.filePath = filePath;
+    this.previous = previous;
   }
 
-  /**
-   * @returns undefined if no check is pending. Otherwise, the entries that the last check could not read or
-   * remove, one per line.
-   */
-  public async tryReadAsync(): Promise<string | undefined> {
+  public static async loadAsync(subspace: Subspace): Promise<PnpmPendingLinkCheck> {
+    const filePath: string = path.join(subspace.getSubspaceTempFolderPath(), 'rush-pnpm-link-check.pending');
+    let previous: IPendingLinkCheck | undefined;
     try {
-      return await FileSystem.readFileAsync(this.filePath);
+      const contents: string = await FileSystem.readFileAsync(filePath);
+      // Earlier markers were empty or contained a list of I/O errors, not proof of link ownership.
+      previous = contents.startsWith('{')
+        ? JSON.parse(contents)
+        : { added: [], interrupted: true, retry: !!contents };
     } catch (error) {
       if (!FileSystem.isNotExistError(error)) {
         throw error;
       }
-      return undefined;
+    }
+    return new PnpmPendingLinkCheck(filePath, previous);
+  }
+
+  public async runAsync(
+    installAsync: () => Promise<void>,
+    projectFolders: readonly string[],
+    terminal: ITerminal
+  ): Promise<void> {
+    const previous: IPendingLinkCheck = this.previous ?? { added: [], interrupted: false, retry: false };
+    // A hard interruption leaves no end snapshot. Report ambiguous links instead of guessing ownership.
+    await saveLinkStateAsync(this.filePath, { ...previous, interrupted: true });
+    let before: Set<string> | undefined;
+    try {
+      before = await captureLinkIdentitiesAsync(projectFolders);
+    } catch (error) {
+      terminal.writeWarningLine(
+        `Rush could not identify existing project links: ${(error as Error).message}`
+      );
+    }
+    try {
+      await installAsync();
+    } catch (error) {
+      if (before) {
+        try {
+          const added: Set<string> = new Set(previous.added);
+          for (const identity of await captureLinkIdentitiesAsync(projectFolders)) {
+            if (!before.has(identity)) {
+              added.add(identity);
+            }
+          }
+          await saveLinkStateAsync(this.filePath, { ...previous, added: [...added] });
+        } catch (captureError) {
+          // Never hide PNPM's original error.
+          terminal.writeWarningLine(
+            `Rush could not record new project links: ${(captureError as Error).message}`
+          );
+        }
+      }
+      throw error;
     }
   }
 
-  public async writeAsync(): Promise<void> {
-    await FileSystem.writeFileAsync(this.filePath, '');
-  }
-
-  /**
-   * @param remaining - The entries to check again, or undefined if Rush checked every link
-   */
-  public async finishAsync(remaining: string | undefined): Promise<void> {
-    if (remaining === undefined) {
+  public async finishAsync(retry: boolean | undefined): Promise<void> {
+    if (retry === undefined) {
       await FileSystem.deleteFileAsync(this.filePath);
     } else {
-      await FileSystem.writeFileAsync(this.filePath, remaining);
+      await saveLinkStateAsync(this.filePath, { ...this.previous, retry });
     }
   }
 }
 
 /**
  * After an installation that didn't finish, removes each project's links to Rush projects that neither its
- * transformed manifest nor the wanted lockfile declares. Only a hook that no longer runs can have added them.
- * @param installedProjectFolders - If specified, the projects that a filtered installation installed. PNPM
+ * transformed manifest nor the wanted lockfile declares, if the failed install created them.
+ * @param installedProjectFolders - The projects that PNPM installed. A filtered installation
  * doesn't repair the other projects, so a later installation checks them.
- * @returns undefined if Rush checked every link. Otherwise, the entries that Rush could not read or remove,
- * which the next installation checks again even if nothing else changed.
+ * @returns undefined if Rush checked every link. Otherwise, whether an I/O failure warrants running PNPM
+ * on the next installation even if nothing else changed.
  */
 export async function removeUndeclaredProjectLinksAfterInstallAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
+  previous: IPendingLinkCheck,
   dependencyNames: ReadonlyMap<string, ReadonlySet<string>>,
-  installedProjectFolders: ReadonlySet<string> | undefined,
+  installedProjectFolders: ReadonlySet<string>,
   terminal: ITerminal
-): Promise<string | undefined> {
+): Promise<boolean | undefined> {
   const wanted: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
     subspace.getTempShrinkwrapFilename(),
     { subspaceHasNoProjects: dependencyNames.size === 0 }
@@ -75,7 +122,7 @@ export async function removeUndeclaredProjectLinksAfterInstallAsync(
   const workspace: string = subspace.getSubspaceTempFolderPath();
   const declarations: Map<string, Set<string>> = new Map();
   for (const [projectFolder, declared] of dependencyNames) {
-    if (installedProjectFolders && !installedProjectFolders.has(projectFolder)) {
+    if (!installedProjectFolders.has(projectFolder)) {
       continue;
     }
     const importer: IPnpmShrinkwrapImporterYaml | undefined = wanted?.getImporter(
@@ -91,13 +138,22 @@ export async function removeUndeclaredProjectLinksAfterInstallAsync(
       ])
     );
   }
-  const { removed, redirected, failed } = await removeUndeclaredProjectLinksAsync(
+  const { removed, unverified, redirected, failed } = await removeUndeclaredProjectLinksAsync(
     rushConfiguration.rushJsonFolder,
     declarations,
-    rushConfiguration.projects.map(({ projectFolder }) => projectFolder)
+    rushConfiguration.projects.map(({ projectFolder }) => projectFolder),
+    new Set(previous.added),
+    previous.interrupted
   );
   for (const link of removed) {
     terminal.writeLine(`Removed "${link}", a link to a Rush project that the installation does not declare.`);
+  }
+  if (unverified.length) {
+    terminal.writeWarningLine(
+      'Rush could not verify whether an interrupted installation created these undeclared project links. ' +
+        'Remove them if they are not intentional:\n' +
+        unverified.map((link) => `  ${link}`).join('\n')
+    );
   }
   if (redirected.length) {
     terminal.writeWarningLine(
@@ -116,6 +172,6 @@ export async function removeUndeclaredProjectLinksAfterInstallAsync(
     );
   }
   return redirected.length || failed.length || declarations.size < dependencyNames.size
-    ? failed.map(({ path: entry, reason }) => `${entry} (${reason})\n`).join('')
+    ? failed.length > 0
     : undefined;
 }

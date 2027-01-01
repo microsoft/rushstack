@@ -240,17 +240,20 @@ the install and link flags if PNPM could have changed these configuration packag
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
 building again in these cases. Builds check the link flag and require an install flag matching the
 repository's installed variant in each selected subspace. To repair one subspace, run
-`rush install --subspace <name>`, adding `--variant <variant>` for a named variant. If Rush was interrupted or could not restore the files,
-run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
+`rush install --subspace <name>`, adding `--variant <variant>` for a named variant. If Rush was interrupted
+or could not restore the files, run `rush install --purge` instead: the remaining success flags may not
+describe the installed packages.
 
 A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
 Rush checks how these hooks change the projects using the packages PNPM actually installed, before accepting
 the installation or saving an updated lockfile. Like PNPM, Rush runs pnpmfile hooks, with or without configuration
 dependencies, in the subspace's temporary folder with PNPM's environment, including `environmentVariables` from
 `pnpm-config.json` and the settings that Rush passes to PNPM, such as `ignoreScripts`. When a `beforeInstall` plugin or a
-configuration dependency can change the hooks, for example through a module that a pnpmfile loads, Rush checks the projects again after PNPM runs. If PNPM fails or is
-interrupted after it creates project links that a hook added, the next installation removes the links to Rush projects
-that the installation no longer declares. If a folder in a link's path is redirected, Rush names the link instead of
+configuration dependency can change the hooks, for example through a module that a pnpmfile loads, Rush checks the
+projects again after PNPM runs. If PNPM fails, the next installation removes undeclared links to Rush projects
+only if they appeared during the failed installation and have not been replaced since. If Rush was interrupted
+before it could record those links, it reports undeclared links for manual review instead of deleting them.
+If a folder in a link's path is redirected, Rush names the link instead of
 removing it, and checks again during the next installation that runs PNPM. If Rush cannot read or remove an entry, it
 names the entry instead of failing the installation, and the next installation runs PNPM so that Rush checks again. Run `rush install` before `rush purge`, which removes the record of an
 interrupted installation but not the project links. Rush does not check pnpmfiles that PNPM 10.13 or newer loads from plugin configuration

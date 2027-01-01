@@ -7,7 +7,11 @@ import * as path from 'node:path';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
 import { LastInstallFlag } from '../../../api/LastInstallFlag';
-import { PnpmDirectLinks, removeUndeclaredProjectLinksAsync } from '../PnpmDirectLinks';
+import {
+  captureLinkIdentitiesAsync,
+  PnpmDirectLinks,
+  removeUndeclaredProjectLinksAsync
+} from '../PnpmDirectLinks';
 import { PnpmShrinkwrapFile } from '../PnpmShrinkwrapFile';
 
 describe(PnpmDirectLinks.name, () => {
@@ -526,13 +530,17 @@ describe(PnpmDirectLinks.name, () => {
     it('keeps an undeclared link that is the same file system entry as a differently cased declaration', async () => {
       link('library');
       const caseInsensitive: boolean = FileSystem.exists(path.join(modules, 'LIBRARY'));
-      const result = await removeUndeclaredProjectLinksAsync(root, new Map([[app, new Set(['Library'])]]), [
-        app,
-        library
-      ]);
+      const result = await removeUndeclaredProjectLinksAsync(
+        root,
+        new Map([[app, new Set(['Library'])]]),
+        [app, library],
+        await captureLinkIdentitiesAsync([app]),
+        false
+      );
       expect(isLinked('library')).toBe(caseInsensitive);
       expect(result).toEqual({
         removed: caseInsensitive ? [] : [path.join(modules, 'library')],
+        unverified: [],
         redirected: [],
         failed: []
       });
@@ -549,8 +557,9 @@ describe(PnpmDirectLinks.name, () => {
         FileSystem.createSymbolicLinkJunction({ newLinkPath: other, linkTargetPath: entry });
       };
       const unreadable: string = path.join(root, 'unreadable');
-      createLoop(path.join(modules, '@loop'));
       link('library');
+      const added = await captureLinkIdentitiesAsync([app]);
+      createLoop(path.join(modules, '@loop'));
       createLoop(path.join(modules, 'zz'));
       createLoop(path.join(unreadable, 'node_modules'));
       const result = await removeUndeclaredProjectLinksAsync(
@@ -559,7 +568,9 @@ describe(PnpmDirectLinks.name, () => {
           [app, new Set<string>()],
           [unreadable, new Set<string>()]
         ]),
-        [app, library, unreadable]
+        [app, library, unreadable],
+        added,
+        false
       );
       expect(result.removed).toEqual([path.join(modules, 'library')]);
       expect(result.redirected).toEqual([]);
@@ -595,11 +606,19 @@ describe(PnpmDirectLinks.name, () => {
         }
         await deleteFileAsync.call(FileSystem, filePath, options);
       });
-      const result = await removeUndeclaredProjectLinksAsync(root, new Map([[app, new Set<string>()]]), [
-        app,
-        library
-      ]);
-      expect(result).toEqual({ removed: [path.join(modules, 'library')], redirected: [], failed: [] });
+      const result = await removeUndeclaredProjectLinksAsync(
+        root,
+        new Map([[app, new Set<string>()]]),
+        [app, library],
+        await captureLinkIdentitiesAsync([app]),
+        false
+      );
+      expect(result).toEqual({
+        removed: [path.join(modules, 'library')],
+        unverified: [],
+        redirected: [],
+        failed: []
+      });
       expect(isLinked('library')).toBe(false);
       expect(isLinked('vanished')).toBe(false);
       expect(FileSystem.exists(command)).toBe(false);

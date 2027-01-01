@@ -184,7 +184,7 @@ export class PnpmDirectLinks {
         }
       }
       // Preserve the old graph even if the first install after upgrading Rush fails.
-      await this.#saveAsync(importers);
+      await saveLinkStateAsync(this.#stateFile, importers);
     }
     return layout;
   }
@@ -266,7 +266,7 @@ export class PnpmDirectLinks {
       { concurrency: 10 }
     );
 
-    await this.#saveAsync(importers);
+    await saveLinkStateAsync(this.#stateFile, importers);
   }
 
   async #loadAsync(): Promise<Record<string, IImporterLinks>> {
@@ -279,12 +279,13 @@ export class PnpmDirectLinks {
       return {};
     }
   }
+}
 
-  async #saveAsync(importers: Record<string, IImporterLinks>): Promise<void> {
-    const temporary: string = `${this.#stateFile}.${randomUUID()}.tmp`;
-    await writeFile(temporary, JSON.stringify(importers), { flag: 'wx' });
-    await rename(temporary, this.#stateFile);
-  }
+/** An interrupted write must not leave the next install with a partial receipt or pending marker. */
+export async function saveLinkStateAsync(file: string, state: object): Promise<void> {
+  const temporary: string = `${file}.${randomUUID()}.tmp`;
+  await writeFile(temporary, JSON.stringify(state), { flag: 'wx' });
+  await rename(temporary, file);
 }
 
 async function matchesStoreFolderAsync(folder: string, packageId: string): Promise<boolean> {
@@ -324,29 +325,81 @@ export interface IFailedLinkCheck {
 export interface IUndeclaredProjectLinks {
   /** The links that Rush removed */
   removed: string[];
+  /** The links that may have been created manually after an interruption */
+  unverified: string[];
   /** The links to Rush projects that Rush didn't remove because a folder in their path is redirected */
   redirected: string[];
   /** The entries that may link to Rush projects, which Rush could not read or remove */
   failed: IFailedLinkCheck[];
 }
 
+async function getLinkIdentityAsync(link: string): Promise<string | undefined> {
+  const stats: import('node:fs').BigIntStats = await lstat(link, { bigint: true });
+  // A developer may replace a link with another pointing at the very same project.
+  return stats.isSymbolicLink()
+    ? JSON.stringify([link, `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`, await readlink(link)])
+    : undefined;
+}
+
+/** Capture direct links without following their targets, including links that the lockfile omits. */
+export async function captureLinkIdentitiesAsync(projectFolders: readonly string[]): Promise<Set<string>> {
+  const identities: Set<string> = new Set();
+  await Async.forEachAsync(
+    projectFolders,
+    async (projectFolder) => {
+      const failed: IFailedLinkCheck[] = [];
+      const names: string[] = await listDirectDependencyNamesAsync(
+        path.join(projectFolder, RushConstants.nodeModulesFolderName),
+        failed
+      );
+      if (failed.length) {
+        // An incomplete baseline can't establish which links the installation created.
+        throw new Error(`${failed[0].path} (${failed[0].reason})`);
+      }
+      if (!names.length) {
+        return;
+      }
+      const modules: string = path.join(await realpath(projectFolder), RushConstants.nodeModulesFolderName);
+      for (const name of names) {
+        try {
+          const identity: string | undefined = await getLinkIdentityAsync(path.join(modules, name));
+          if (identity) {
+            identities.add(identity);
+          }
+        } catch (error) {
+          if (!FileSystem.isNotExistError(error)) {
+            throw error;
+          }
+        }
+      }
+    },
+    { concurrency: 10 }
+  );
+  return identities;
+}
+
 /**
- * Removes the links to Rush projects that a project doesn't declare. Like {@link PnpmDirectLinks.reconcileAsync},
- * inspects the real project folders even if the repository is opened through a substituted drive, junction or
+ * Removes only links created during a failed install that a project doesn't declare.
+ * Like {@link PnpmDirectLinks.reconcileAsync}, inspects the real project folders even if the repository
+ * is opened through a substituted drive, junction or
  * symbolic link, but never removes a link through a redirected project, node_modules or scope folder.
  * Reports an entry that it can't read or remove instead of failing, so that every removal is reported.
  *
  * @param projects - The dependency names that each project declares, by project folder
  * @param rushProjectFolders - The folders of all Rush projects
+ * @param added - Identities of links added during a failed installation
+ * @param interrupted - Whether Rush was interrupted before it could identify the added links
  */
 export async function removeUndeclaredProjectLinksAsync(
   repoRoot: string,
   projects: ReadonlyMap<string, ReadonlySet<string>>,
-  rushProjectFolders: readonly string[]
+  rushProjectFolders: readonly string[],
+  added: ReadonlySet<string>,
+  interrupted: boolean
 ): Promise<IUndeclaredProjectLinks> {
   const realRoot: string = await realpath(repoRoot);
   const rushProjects: Set<string> = new Set(await Promise.all(rushProjectFolders.map(tryGetRealPathAsync)));
-  const result: IUndeclaredProjectLinks = { removed: [], redirected: [], failed: [] };
+  const result: IUndeclaredProjectLinks = { removed: [], unverified: [], redirected: [], failed: [] };
   const tryCheckAsync = async (entry: string, checkAsync: () => Promise<void>): Promise<void> => {
     try {
       await checkAsync();
@@ -382,6 +435,13 @@ export async function removeUndeclaredProjectLinksAsync(
           const target: string | undefined = await getDirectLinkTargetAsync(link);
           if (target) {
             if (rushProjects.has(await tryGetRealPathAsync(target))) {
+              const identity: string | undefined = await getLinkIdentityAsync(link);
+              if (!identity || !added.has(identity)) {
+                if (interrupted) {
+                  result.unverified.push(link);
+                }
+                return;
+              }
               try {
                 // If this fails, the link remains, so the next check removes the remaining commands.
                 await removeObsoleteBinsAsync(modules, link);

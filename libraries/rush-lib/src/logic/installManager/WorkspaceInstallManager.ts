@@ -181,8 +181,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #validatedInstallAsync: (() => Promise<void>) | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
   #configDependencyHooks: boolean = false;
-  #pendingLinkCheck: boolean = false;
-  #retryLinkCheck: boolean = false;
+  #linkCheck: PnpmPendingLinkCheck | undefined;
   #loadsUserPnpmfilesAsync: (() => Promise<boolean>) | undefined;
   #configDependencyShrinkwrap: PnpmShrinkwrapFile | undefined;
   #checkProjectsAfterInstallAsync:
@@ -977,15 +976,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       !this.options.onlyShrinkwrap &&
       !this.options.resolutionOnly;
     // Only an installation that tracks the links can remove them.
-    const pendingLinkCheck: string | undefined = tracksLinks
-      ? await new PnpmPendingLinkCheck(subspace).tryReadAsync()
-      : undefined;
-    this.#pendingLinkCheck = pendingLinkCheck !== undefined;
-    // The marker lists the entries that the last check could not read or remove, which may now succeed.
-    this.#retryLinkCheck = !!pendingLinkCheck;
+    this.#linkCheck = tracksLinks ? await PnpmPendingLinkCheck.loadAsync(subspace) : undefined;
     // A beforeInstall plugin can add or replace a pnpmfile after this check.
     this.#checkProjectsAfterInstallAsync =
-      configDependencies || this.options.beforeInstallAsync || this.#pendingLinkCheck
+      configDependencies || this.options.beforeInstallAsync || this.#linkCheck?.previous
         ? checkTransformedProjectsAsync
         : undefined;
     if (!projects) {
@@ -1395,7 +1389,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   ): Promise<boolean> {
     // A missing package under .pnpm-config need not change the node_modules timestamp. An earlier
     // "rush install" can't save the configuration document that PNPM 11 added, so "rush update" must run.
-    if (this.#needsConfigDependencyInstall || this.#mayAddConfigDependencyDocument || this.#retryLinkCheck) {
+    if (
+      this.#needsConfigDependencyInstall ||
+      this.#mayAddConfigDependencyDocument ||
+      this.#linkCheck?.previous?.retry
+    ) {
       return false;
     }
     if (!(await super.canSkipInstallAsync(lastModifiedDate, subspace, variant))) {
@@ -1630,29 +1628,39 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       Utilities.createFolderWithRetry(commonNodeModulesFolder);
     }
 
-    const pendingLinkCheck: PnpmPendingLinkCheck = new PnpmPendingLinkCheck(subspace);
     if (
       this.#checkProjectsAfterInstallAsync &&
       !this.#configDependencyHooks &&
-      !this.#pendingLinkCheck &&
+      !this.#linkCheck?.previous &&
       !(await this.#loadsUserPnpmfilesAsync?.())
     ) {
       // The beforeInstall plugin left no pnpmfile that could change the projects.
       this.#checkProjectsAfterInstallAsync = undefined;
     }
-    if (this.#directLinks && this.#checkProjectsAfterInstallAsync && !this.#pendingLinkCheck) {
-      // If PNPM fails or is interrupted after it creates links that a hook adds, the next installation
-      // must find them even if the hook no longer adds them.
-      await pendingLinkCheck.writeAsync();
-    }
-    await installAsync();
-    if (twoPassUpdate) {
-      // The first invocation writes the lockfile needed for the frozen invocation.
-      const frozenInstallAsync: () => Promise<void> = await this.#preparePnpmInstallAsync(
-        { ...this.options, allowShrinkwrapUpdates: false },
-        packageManagerEnv
-      );
-      await frozenInstallAsync();
+    const linkCheck: PnpmPendingLinkCheck | undefined =
+      this.#directLinks && this.#checkProjectsAfterInstallAsync ? this.#linkCheck : undefined;
+    const { pnpmFilterArgumentValues, selectedProjects } = this.options;
+    const installedProjectFolders: string[] = this.#directLinks
+      ? subspace
+          .getProjects()
+          .filter((project) => !pnpmFilterArgumentValues.length || selectedProjects.has(project))
+          .map((project) => project.projectFolder)
+      : [];
+    const runInstallAsync = async (): Promise<void> => {
+      await installAsync();
+      if (twoPassUpdate) {
+        // The first invocation writes the lockfile needed for the frozen invocation.
+        const frozenInstallAsync: () => Promise<void> = await this.#preparePnpmInstallAsync(
+          { ...this.options, allowShrinkwrapUpdates: false },
+          packageManagerEnv
+        );
+        await frozenInstallAsync();
+      }
+    };
+    if (linkCheck) {
+      await linkCheck.runAsync(runInstallAsync, installedProjectFolders, this._terminal);
+    } else {
+      await runInstallAsync();
     }
 
     // Ensure that node_modules folders exist after install, since the timestamps on these folders are used
@@ -1680,29 +1688,27 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       }
     } finally {
       // Even when the hook is rejected, remember the links PNPM created for the repair install.
-      await this.#reconcileDirectLinksAsync(subspace);
+      await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders);
     }
-    if (this.#directLinks && (!this.#pendingLinkCheck || check)) {
-      const remaining: string | undefined =
-        this.#pendingLinkCheck && check
-          ? await removeUndeclaredProjectLinksAfterInstallAsync(
-              this.rushConfiguration,
-              subspace,
-              check.dependencyNames,
-              this.options.pnpmFilterArgumentValues.length
-                ? new Set([...this.options.selectedProjects].map(({ projectFolder }) => projectFolder))
-                : undefined,
-              this._terminal
-            )
-          : undefined;
-      await pendingLinkCheck.finishAsync(remaining);
+    if (linkCheck && check) {
+      const retry: boolean | undefined = linkCheck.previous
+        ? await removeUndeclaredProjectLinksAfterInstallAsync(
+            this.rushConfiguration,
+            subspace,
+            linkCheck.previous,
+            check.dependencyNames,
+            new Set(installedProjectFolders),
+            this._terminal
+          )
+        : undefined;
+      await linkCheck.finishAsync(retry);
     }
 
     // eslint-disable-next-line no-console
     console.log('');
   }
 
-  async #reconcileDirectLinksAsync(subspace: Subspace): Promise<void> {
+  async #reconcileDirectLinksAsync(subspace: Subspace, installedProjectFolders: string[]): Promise<void> {
     if (!this.#directLinks && !this.#configDependencyHooks) {
       return;
     }
@@ -1715,12 +1721,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       this.pnpmConfigDependenciesHash = wanted?.environmentIntegrity;
     }
     if (wanted && this.#directLinks) {
-      const { pnpmFilterArgumentValues, selectedProjects } = this.options;
       await this.#directLinks.reconcileAsync(
         this.rushConfiguration.rushJsonFolder,
-        projects
-          .filter((project) => !pnpmFilterArgumentValues.length || selectedProjects.has(project))
-          .map((project) => project.projectFolder),
+        installedProjectFolders,
         wanted,
         !!this.#checkProjectsAfterInstallAsync &&
           semver.major(this.rushConfiguration.packageManagerToolVersion) === 10
