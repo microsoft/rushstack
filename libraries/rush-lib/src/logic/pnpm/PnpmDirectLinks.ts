@@ -34,6 +34,8 @@ interface IImporterLinks {
   store?: string;
   // Legacy store targets are captured before the package metadata disappears on upgrade.
   dependencies: Record<string, string | string[]>;
+  // The identities of links that Rush rejected. A replacement, even to the same project, isn't removed.
+  identities?: Record<string, string>;
 }
 
 interface ILegacyLayout {
@@ -239,6 +241,10 @@ export class PnpmDirectLinks {
           const actual: string | undefined = await getDirectLinkTargetAsync(link);
           if (actual && Path.isEqual(actual, target)) {
             current.dependencies[name] = `link:${Path.convertToSlashes(path.relative(project, target))}`;
+            const identity: string | undefined = await getLinkIdentityAsync(link);
+            if (identity) {
+              (current.identities ??= {})[name] = identity;
+            }
           }
         }
         if (previous) {
@@ -249,7 +255,14 @@ export class PnpmDirectLinks {
               const caseVariants: string[] = names.filter(
                 (currentName) => currentName.toLowerCase() === lowerName
               );
-              await removeObsoleteLinkAsync(project, name, version, previous.store, caseVariants);
+              await removeObsoleteLinkAsync(
+                project,
+                name,
+                version,
+                previous.store,
+                caseVariants,
+                previous.identities?.[name]
+              );
             }
           }
         }
@@ -456,6 +469,10 @@ export async function removeUndeclaredProjectLinksAsync(
                   throw error;
                 }
               }
+              // Another process may have replaced the link while Rush removed its commands.
+              if ((await getLinkIdentityAsync(link)) !== identity) {
+                return;
+              }
               // Only report a link that this check removed.
               await FileSystem.deleteFileAsync(link, { throwIfNotExists: true });
               result.removed.push(link);
@@ -551,7 +568,8 @@ async function removeObsoleteLinkAsync(
   name: string,
   version: string | string[],
   store: string | undefined,
-  caseVariants: string[]
+  caseVariants: string[],
+  identity: string | undefined
 ): Promise<void> {
   const { scope, unscopedName, error } = PackageNameParsers.permissive.tryParse(name);
   if (error) {
@@ -572,7 +590,10 @@ async function removeObsoleteLinkAsync(
       }
     }
     if (typeof version === 'string' && version.startsWith('link:')) {
-      if (!Path.isEqual(target, path.resolve(project, version.slice('link:'.length)))) {
+      if (
+        !Path.isEqual(target, path.resolve(project, version.slice('link:'.length))) ||
+        (identity !== undefined && (await getLinkIdentityAsync(link)) !== identity)
+      ) {
         return;
       }
     } else if (!store) {
@@ -603,6 +624,19 @@ async function removeObsoleteLinkAsync(
     throw e;
   }
   await removeObsoleteBinsAsync(modules, link);
+  // Another process may have replaced the rejected link while Rush removed its commands.
+  if (identity !== undefined) {
+    try {
+      if ((await getLinkIdentityAsync(link)) !== identity) {
+        return;
+      }
+    } catch (e) {
+      if (FileSystem.isNotExistError(e)) {
+        return;
+      }
+      throw e;
+    }
+  }
   await FileSystem.deleteFileAsync(link);
 }
 
