@@ -700,6 +700,26 @@ export async function readIncludedSettingAsync(
     }
     claimed = true;
   };
+  // PNPM accepts a package source that the root or a local source declares, in any order.
+  let declaredPackages: Set<string> | undefined;
+  const isDeclaredPackageAsync = async (packageName: string): Promise<boolean> => {
+    if (!declaredPackages) {
+      declaredPackages = new Set(
+        isMapping(workspace.configDependencies) ? Object.keys(workspace.configDependencies) : []
+      );
+      for (const [source, keys] of Object.entries(workspace.include as Settings)) {
+        if (keys === '*' || (Array.isArray(keys) && keys.includes('configDependencies'))) {
+          const settings: Settings | undefined = await readLocalPnpmIncludeAsync(cwd, source);
+          if (settings && isMapping(settings.configDependencies)) {
+            for (const declared of Object.keys(settings.configDependencies)) {
+              declaredPackages.add(declared);
+            }
+          }
+        }
+      }
+    }
+    return declaredPackages.has(packageName);
+  };
   for (const [source, keys] of Object.entries(workspace.include)) {
     const all: boolean = keys === '*';
     const names: unknown[] = Array.isArray(keys) ? keys : [];
@@ -724,11 +744,7 @@ export async function readIncludedSettingAsync(
         result.value =
           name === 'configDependencies' ? settings[name] : getYamlSetting(settings, version, env, name);
       }
-    } else if (
-      PackageName.isValidName(source) &&
-      isMapping(workspace.configDependencies) &&
-      Object.hasOwn(workspace.configDependencies, source)
-    ) {
+    } else if (PackageName.isValidName(source) && (await isDeclaredPackageAsync(source))) {
       // Never install config dependencies while validating. PNPM checks their settings itself.
       result.hooks ||= pnpmfiles;
       if (owns) {

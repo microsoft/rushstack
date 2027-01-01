@@ -184,6 +184,7 @@ describe(WorkspaceInstallManager.name, () => {
       ['12.24.0', 'include-env', false],
       ['12.24.0', 'config-include', undefined],
       ['12.24.0', 'config-include-env', false],
+      ['12.24.0', 'local-config-include', undefined],
       ['12.24.0', 'included-plugin', undefined],
       ['12.14.0', 'included-plugin', false]
     ] as const)('checks PNPM %s %s exclusion even without links', async (pnpmVersion, source, expected) => {
@@ -248,6 +249,12 @@ describe(WorkspaceInstallManager.name, () => {
         if (source === 'config-include-env') {
           process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'false';
         }
+      } else if (source === 'local-config-include') {
+        // PNPM accepts a package source that a local file declares, even if the package source comes first.
+        workspaceSettings.include = {
+          'shared-config': ['excludeLinksFromLockfile'],
+          './settings.yaml': ['configDependencies']
+        };
       } else if (source === 'include' || source === 'wildcard' || source === 'include-env') {
         workspaceSettings.include = {
           './settings.yaml': source === 'wildcard' ? '*' : ['excludeLinksFromLockfile']
@@ -294,7 +301,9 @@ describe(WorkspaceInstallManager.name, () => {
           `${workingDirectory}/settings.yaml`,
           source === 'included-plugin'
             ? `configDependencies: { ${plugin}: '1.0.0+sha512-YQ==' }`
-            : 'excludeLinksFromLockfile: true'
+            : source === 'local-config-include'
+              ? "configDependencies: { shared-config: '1.0.0+sha512-YQ==' }"
+              : 'excludeLinksFromLockfile: true'
         );
       }
       if (npmrcText) {
