@@ -234,6 +234,11 @@ export abstract class BaseInstallAction extends BaseRushAction {
 
     try {
       if (selectedSubspaces) {
+        const { clearSubspaceInstallFlagsAfterVariantRemovalAsync } = await import(
+          /* webpackChunkName: 'InstallManagerFactory' */
+          '../../api/LastInstallFlag'
+        );
+        await clearSubspaceInstallFlagsAfterVariantRemovalAsync(this.rushConfiguration);
         // Run the install for each affected subspace
         let remainingSubspaces: number = selectedSubspaces.size;
         for (const subspace of selectedSubspaces) {
