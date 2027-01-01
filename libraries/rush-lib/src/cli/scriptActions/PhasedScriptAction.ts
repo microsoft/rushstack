@@ -683,10 +683,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         for (const dependency of operation.dependencies) selected.set(dependency, true);
       }
     }
-    if (this.rushConfiguration.subspacesFeatureEnabled) {
-      // An engine's graph contains every project, but each request can select different projects.
-      await this.#validateEngineInstallStateAsync(selected.keys());
-    }
     if (this.#changedProjectsOnlyParameter?.value) {
       for (const operation of selected.keys()) {
         if (!operation.settings?.ignoreChangedProjectsOnlyFlag) {

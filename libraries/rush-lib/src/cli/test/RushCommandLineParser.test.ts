@@ -300,37 +300,33 @@ describe('RushCommandLineParser', () => {
         let engine: Awaited<ReturnType<PhasedCommandEngine['createEngineAsync']>> | undefined;
         try {
           engine = await buildB.createEngineAsync();
-          const { operationGraph } = engine;
-          expect((await buildB.selectOperationsAsync(operationGraph)).size).toBe(1);
+          const { operationGraph, validateInstallStateAsync } = engine;
+          const selectedB = await buildB.selectOperationsAsync(operationGraph);
+          expect(selectedB.size).toBe(1);
+          await validateInstallStateAsync!(selectedB.keys());
           const buildA = await parseAsync('a');
-          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
-            'rush install --subspace tools'
-          );
+          // Selection precedes the daemon's lease and must tolerate flags in the process of being replaced.
+          const selectedA = await buildA.selectOperationsAsync(operationGraph);
+          expect(selectedA.size).toBe(1);
+          const validateAsync = (): Promise<void> => validateInstallStateAsync!(selectedA.keys());
+          await expect(validateAsync()).rejects.toThrow('rush install --subspace tools');
           JsonFile.save({}, `${repoPath}/common/temp/tools/last-link.flag`, { ensureFolderExists: true });
           const installFlag: string = `${repoPath}/common/temp/tools/last-install.flag`;
           // Link creation can succeed even when the lockfile changed and Rush withheld the install flag.
-          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
-            'rush install --subspace tools'
-          );
+          await expect(validateAsync()).rejects.toThrow('rush install --subspace tools');
           // A partial variant switch can leave a successfully installed subspace on another variant.
           JsonFile.save({ variant: 'canary' }, installFlag);
-          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
-            'rush install --subspace tools'
-          );
+          await expect(validateAsync()).rejects.toThrow('rush install --subspace tools');
           JsonFile.save({ variant: null }, installFlag);
-          expect((await buildA.selectOperationsAsync(operationGraph)).size).toBe(1);
+          await validateAsync();
           JsonFile.save({ variant: 'canary' }, `${repoPath}/common/temp/current-variants.json`);
-          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
-            'rush install --subspace tools --variant canary'
-          );
+          await expect(validateAsync()).rejects.toThrow('rush install --subspace tools --variant canary');
           JsonFile.save({ variant: 'canary' }, installFlag);
-          expect((await buildA.selectOperationsAsync(operationGraph)).size).toBe(1);
+          await validateAsync();
           JsonFile.save({ variant: 'canary', selectedProjectNames: [] }, installFlag);
-          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
-            'rush install --subspace tools --variant canary'
-          );
+          await expect(validateAsync()).rejects.toThrow('rush install --subspace tools --variant canary');
           JsonFile.save({ variant: 'canary', selectedProjectNames: ['a'] }, installFlag);
-          expect((await buildA.selectOperationsAsync(operationGraph)).size).toBe(1);
+          await validateAsync();
         } finally {
           snapshotSpy.mockRestore();
           await engine?.[Symbol.asyncDispose]();

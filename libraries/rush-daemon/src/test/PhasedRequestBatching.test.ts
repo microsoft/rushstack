@@ -1165,6 +1165,48 @@ describe('shared phased request batching', () => {
     expect(scheduleSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects only the participant whose installation became invalid while waiting for the lease', async () => {
+    const runA = jest.fn().mockResolvedValue(undefined);
+    const runC = jest.fn().mockResolvedValue(undefined);
+    const fixture = createFixture({ actionAAsync: runA, actionCAsync: runC });
+    const leaseRequested = createDeferred();
+    const grantLease = createDeferred();
+    const release = jest.fn().mockResolvedValue(undefined);
+    fixture.session.acquireExecutionLeaseAsync = async () => {
+      leaseRequested.resolve();
+      await grantLease.promise;
+      return { [Symbol.asyncDispose]: release };
+    };
+    let invalid = false;
+    fixture.session.validateInstallStateAsync = async (operations) => {
+      if (invalid && Array.from(operations).some((operation) => operation.name === OPERATION_A)) {
+        throw new Error('Run rush install --subspace tools');
+      }
+    };
+    const router = new PhasedRequestRouter(fixture.session);
+    const first = router.executeAsync(
+      createRequest('first', OPERATION_A),
+      new TestPhasedRequestClient('one')
+    );
+    await leaseRequested.promise;
+    const second = router.executeAsync(
+      createRequest('second', OPERATION_C),
+      new TestPhasedRequestClient('two')
+    );
+    await settleAsync();
+    invalid = true;
+    grantLease.resolve();
+    const results = await Promise.allSettled([first, second]);
+    expect(results[0]).toMatchObject({
+      status: 'rejected',
+      reason: new Error('Run rush install --subspace tools')
+    });
+    expect(results[1]).toMatchObject({ status: 'fulfilled', value: { exitCode: 0 } });
+    expect(runA).not.toHaveBeenCalled();
+    expect(runC).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('lets a compatible request that is pending before the reconcile join the batch and see its change', async () => {
     const input: TestWorkspaceInput = new TestWorkspaceInput();
     const events: string[] = [];
@@ -1185,10 +1227,7 @@ describe('shared phased request batching', () => {
       input.read();
     };
     fixture.session.validateInstallStateAsync = async (operations) => {
-      events.push('validate');
-      expect(new Set(operations)).toEqual(
-        new Set([fixture.operations.get(OPERATION_A), fixture.operations.get(OPERATION_C)])
-      );
+      events.push(...Array.from(operations, (operation) => `validate:${operation.name}`));
     };
     const scheduleSpy: jest.SpyInstance = jest.spyOn(fixture.graph, 'scheduleIterationAsync');
     const router: PhasedRequestRouter = new PhasedRequestRouter(fixture.session);
@@ -1209,7 +1248,13 @@ describe('shared phased request batching', () => {
 
     expect(await first).toMatchObject({ exitCode: 0, outcome: 'success' });
     expect(await second).toMatchObject({ exitCode: 0, outcome: 'success' });
-    expect(events).toEqual(['edit', 'reconcile', 'validate', 'run:C snapshot=1 disk=1']);
+    expect(events).toEqual([
+      'edit',
+      'reconcile',
+      `validate:${OPERATION_A}`,
+      `validate:${OPERATION_C}`,
+      'run:C snapshot=1 disk=1'
+    ]);
     expect(scheduleSpy).toHaveBeenCalledTimes(1);
   });
 

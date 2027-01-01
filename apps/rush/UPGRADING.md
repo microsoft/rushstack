@@ -242,7 +242,9 @@ the corresponding subspace file. Rush stages the temporary lockfiles before remo
 `rush link-package` or `rush bridge-package` for a `beforeInstall` plugin. This prevents a cache restore from overwriting
 the linked projects' files. If staging fails, the links and pnpm-sync metadata stay intact. If the plugin restores
 different temporary lockfiles, Rush stages the requested lockfile again before validating and installing it. Rush
-replaces the restored files rather than writing through links to the plugin's cache.
+replaces the restored files rather than writing through links to the plugin's cache. When a settings query
+needs the current lockfile or a full update keeps the previous preinstall lockfile visible to a plugin,
+Rush gives it a private copy.
 
 PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check, resolution-only run
 or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both
@@ -250,8 +252,10 @@ the install and link flags if PNPM could have changed these configuration packag
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
 building again in these cases. Builds check the link flag and require an install flag matching the
 repository's installed variant in each selected subspace. You can build only installed projects, including
-dependencies selected by `--include-phase-deps`. A filtered install that is already up-to-date preserves
-the previous installation's full set of projects. To repair one subspace, run
+dependencies selected by `--include-phase-deps`. The daemon checks each request under the repository lock
+so that an install can finish first and an invalid subspace does not block unrelated requests in the same batch.
+A filtered install that is already up-to-date preserves the previous installation's full set of projects.
+To repair one subspace, run
 `rush install --subspace <name>`, adding `--variant <variant>` for a named variant. If Rush was interrupted
 or could not restore the files, run `rush install --purge` instead: the remaining success flags may not
 describe the installed packages.
@@ -262,7 +266,8 @@ the installation or saving an updated lockfile. Like PNPM, Rush runs pnpmfile ho
 dependencies, in the subspace's temporary folder with PNPM's environment, including `environmentVariables` from
 `pnpm-config.json` and the settings that Rush passes to PNPM, such as `ignoreScripts`. When a `beforeInstall` plugin or a
 configuration dependency can change the hooks, for example through a module that a pnpmfile loads, Rush checks the
-projects again after PNPM runs. If PNPM fails or Rush rejects the result, the next installation removes
+projects again after PNPM runs, using the environment passed to PNPM after the plugin ran. If PNPM fails or
+Rush rejects the result, the next installation removes
 undeclared links to Rush projects only if they appeared during the failed installation and have not been
 replaced since. If Rush was interrupted before it could record those links or the record is corrupt, it
 reports unverified links for manual review instead of deleting them. Rush remembers the interruption
@@ -489,7 +494,8 @@ workspace folder, since PNPM would load it instead of Rush's pnpmfile. Do not re
 shim using `PNPM_CONFIG_PNPMFILE` or an included `pnpmfile` setting. Put project hooks in the Rush
 configuration folder's `.pnpmfile.cjs` instead. Changing the active global pnpmfile's path or contents
 causes Rush to run PNPM again. Run `rush update` to refresh transitive dependencies even if a frozen
-`rush install` succeeded after the change.
+`rush install` succeeded after the change. If a configuration dependency supplies the global pnpmfile on
+a clean checkout, Rush records the installed file so the next unchanged install can skip PNPM.
 
 Rush checks dependencies with the catalogs and overrides that it provides to PNPM. On PNPM 12.15 and newer,
 `pnpmWorkspaceSettings` can't `include` the `catalog`, `catalogs` or `overrides` settings; use `globalCatalogs`

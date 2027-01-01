@@ -43,7 +43,7 @@ export interface IPhasedCommandEngine extends AsyncDisposable {
   [Symbol.asyncDispose](): Promise<void>;
   /** Acquire once per coalesced iteration, before input reconciliation; dispose after output and runner cleanup. */
   readonly acquireExecutionLeaseAsync?: () => Promise<AsyncDisposable>;
-  /** Recheck the selected operations' subspace installations under the execution lease before scheduling. */
+  /** Check the selected operations' subspace installations under the execution lease before scheduling. */
   readonly validateInstallStateAsync?: (operations: Iterable<Operation>) => Promise<void>;
   readonly operationGraph: IOperationGraph;
   readonly rushSession: RushSession;
@@ -368,7 +368,7 @@ export class PhasedCommandEngine {
     }
   }
 
-  /** Resolves native project/phase selection against an existing, compatible graph. */
+  /** Resolves project/phase selection without reading install flags that a concurrent install may be replacing. */
   public async selectOperationsAsync(
     graph: IOperationGraph
   ): Promise<ReadonlyMap<Operation, OperationEnabledState>> {

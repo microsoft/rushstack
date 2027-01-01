@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@rushstack/rush-daemon",
-      "comment": "Recheck the selected projects' install and link flags under the repository lock before scheduling a queued build or adding it to a running batch.",
+      "comment": "Check each request's install and link flags under the repository lock, so a concurrent install can finish and an invalid subspace does not block unrelated builds in the same batch.",
       "type": "patch"
     }
   ],

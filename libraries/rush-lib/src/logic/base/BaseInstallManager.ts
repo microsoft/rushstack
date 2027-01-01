@@ -120,7 +120,7 @@ export abstract class BaseInstallManager {
   protected pnpmConfigDependenciesHash: string | undefined;
   /** Use the same inputs to check the committed lockfile and the one PNPM writes. */
   protected pnpmPatchSettings: IPnpmPatchSettings | undefined;
-  #pnpmfileHash: string | undefined;
+  protected pnpmfileHash: string | undefined;
   #pnpmfileChanged: boolean = false;
   // Mapping of subspaceName -> LastInstallFlag
   protected readonly subspaceInstallFlags: Map<string, LastInstallFlag>;
@@ -226,7 +226,6 @@ export abstract class BaseInstallManager {
     // A filtered request can reuse an installation that covers all of its projects.
     const commonTempInstallFlag: LastInstallFlag = getCommonTempFlag(this.rushConfiguration, subspace, {
       npmrcHash: npmrcHash || '<NO NPMRC>',
-      ...(this.#pnpmfileHash && { pnpmfileHash: this.#pnpmfileHash }),
       // Older Rush versions marked installs current even when PNPM resolved different peer variants.
       ...(isPnpmLockfileDeterministic(this.rushConfiguration) && { pnpmLockfileTrackingVersion: '1' })
     });
@@ -397,6 +396,10 @@ export abstract class BaseInstallManager {
     await this.postInstallAsync(subspace);
 
     if (shouldCreateInstallFlag) {
+      // PNPM can install the global pnpmfile along with its configuration dependencies.
+      if (this.pnpmfileHash) {
+        commonTempInstallFlag.mergeFromObject({ pnpmfileHash: this.pnpmfileHash });
+      }
       if (this.pnpmConfigDependenciesHash) {
         commonTempInstallFlag.mergeFromObject({
           pnpmConfigDependenciesHash: this.pnpmConfigDependenciesHash
@@ -516,7 +519,7 @@ export abstract class BaseInstallManager {
       this.options.subspace
     ).tryLoadStateAsync();
     // A frozen install can reuse the old transitive graph. Only an update can commit the hook change.
-    this.#pnpmfileHash = previous && !this.options.allowShrinkwrapUpdates ? previous.pnpmfileHash : hash;
+    this.pnpmfileHash = previous && !this.options.allowShrinkwrapUpdates ? previous.pnpmfileHash : hash;
     this.#pnpmfileChanged = !!previous && previous.pnpmfileHash !== hash;
     return this.#pnpmfileChanged;
   }
@@ -1730,24 +1733,24 @@ ${gitLfsHookHandling}
         // Preserve the exact content and timestamp, even after a filtered install.
         const backup: string = `${file}.rush-backup`;
         try {
-          if (
-            (validateBeforeSyncAsync && hasShrinkwrap && file === wanted) ||
-            (!hasShrinkwrap && file === preinstall)
-          ) {
-            // The settings query reads the current lockfile, but a full update must not use it.
-            // A full update also keeps the previous preinstall lockfile visible to the hook.
-            const { atime, mtime } = await stat(file);
-            await copyFile(file, backup);
-            await utimes(backup, atime, mtime);
-          } else {
-            await rename(file, backup);
-          }
-          backups.set(file, backup);
+          await rename(file, backup);
         } catch (error) {
           if (!FileSystem.isNotExistError(error)) {
             throw error;
           }
           backups.set(file, undefined);
+          continue;
+        }
+        backups.set(file, backup);
+        if (
+          (validateBeforeSyncAsync && hasShrinkwrap && file === wanted) ||
+          (!hasShrinkwrap && file === preinstall)
+        ) {
+          // The settings query needs the wanted file; a full update hook can read the previous preinstall
+          // file. Give each a private copy so an in-place write cannot reach a linked plugin cache.
+          const { atime, mtime } = await stat(backup);
+          await copyFile(backup, file);
+          await utimes(file, atime, mtime);
         }
       }
       if (validateBeforeSyncAsync) {
