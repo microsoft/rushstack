@@ -527,6 +527,20 @@ describe(PnpmDirectLinks.name, () => {
       jest.restoreAllMocks();
     });
 
+    it('matches the link identity even when rush.json uses different project folder casing', async () => {
+      link('library');
+      const project: string = process.platform === 'win32' ? path.join(root, 'APP') : app;
+      const result = await removeUndeclaredProjectLinksAsync(
+        root,
+        new Map([[project, new Set<string>()]]),
+        [project, library],
+        await captureLinkIdentitiesAsync([project]),
+        false
+      );
+      expect(result.removed).toHaveLength(1);
+      expect(isLinked('library')).toBe(false);
+    });
+
     it('keeps an undeclared link that is the same file system entry as a differently cased declaration', async () => {
       link('library');
       const caseInsensitive: boolean = FileSystem.exists(path.join(modules, 'LIBRARY'));

@@ -976,7 +976,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       !this.options.onlyShrinkwrap &&
       !this.options.resolutionOnly;
     // Only an installation that tracks the links can remove them.
-    this.#linkCheck = tracksLinks ? await PnpmPendingLinkCheck.loadAsync(subspace) : undefined;
+    this.#linkCheck = tracksLinks
+      ? await PnpmPendingLinkCheck.loadAsync(subspace, this._terminal)
+      : undefined;
     // A beforeInstall plugin can add or replace a pnpmfile after this check.
     this.#checkProjectsAfterInstallAsync =
       configDependencies || this.options.beforeInstallAsync || this.#linkCheck?.previous

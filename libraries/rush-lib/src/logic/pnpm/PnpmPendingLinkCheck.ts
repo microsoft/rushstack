@@ -34,17 +34,28 @@ export class PnpmPendingLinkCheck {
     this.previous = previous;
   }
 
-  public static async loadAsync(subspace: Subspace): Promise<PnpmPendingLinkCheck> {
+  public static async loadAsync(subspace: Subspace, terminal: ITerminal): Promise<PnpmPendingLinkCheck> {
     const filePath: string = path.join(subspace.getSubspaceTempFolderPath(), 'rush-pnpm-link-check.pending');
     let previous: IPendingLinkCheck | undefined;
     try {
       const contents: string = await FileSystem.readFileAsync(filePath);
-      // Earlier markers were empty or contained a list of I/O errors, not proof of link ownership.
-      previous = contents.startsWith('{')
-        ? JSON.parse(contents)
-        : { added: [], interrupted: true, retry: !!contents };
+      // An empty legacy marker is not proof of link ownership.
+      previous = contents ? JSON.parse(contents) : { added: [], interrupted: true, retry: false };
+      if (
+        !Array.isArray(previous?.added) ||
+        !previous.added.every((identity) => typeof identity === 'string') ||
+        typeof previous.interrupted !== 'boolean' ||
+        typeof previous.retry !== 'boolean'
+      ) {
+        throw new SyntaxError('Invalid link check state');
+      }
     } catch (error) {
-      if (!FileSystem.isNotExistError(error)) {
+      if (error instanceof SyntaxError) {
+        terminal.writeWarningLine(
+          `Rush could not parse "${filePath}". It will report undeclared project links instead of removing them.`
+        );
+        previous = { added: [], interrupted: true, retry: true };
+      } else if (!FileSystem.isNotExistError(error)) {
         throw error;
       }
     }
@@ -69,7 +80,8 @@ export class PnpmPendingLinkCheck {
     }
     try {
       await installAsync();
-    } catch (error) {
+    } finally {
+      // A successful PNPM invocation can still be rejected before Rush records the installed links.
       if (before) {
         try {
           const added: Set<string> = new Set(previous.added);
@@ -78,7 +90,7 @@ export class PnpmPendingLinkCheck {
               added.add(identity);
             }
           }
-          await saveLinkStateAsync(this.filePath, { ...previous, added: [...added] });
+          await saveLinkStateAsync(this.filePath, { ...previous, added: [...added], interrupted: false });
         } catch (captureError) {
           // Never hide PNPM's original error.
           terminal.writeWarningLine(
@@ -86,7 +98,6 @@ export class PnpmPendingLinkCheck {
           );
         }
       }
-      throw error;
     }
   }
 
@@ -94,7 +105,7 @@ export class PnpmPendingLinkCheck {
     if (retry === undefined) {
       await FileSystem.deleteFileAsync(this.filePath);
     } else {
-      await saveLinkStateAsync(this.filePath, { ...this.previous, retry });
+      await saveLinkStateAsync(this.filePath, { ...this.previous, interrupted: false, retry });
     }
   }
 }

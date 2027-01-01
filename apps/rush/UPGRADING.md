@@ -250,9 +250,10 @@ the installation or saving an updated lockfile. Like PNPM, Rush runs pnpmfile ho
 dependencies, in the subspace's temporary folder with PNPM's environment, including `environmentVariables` from
 `pnpm-config.json` and the settings that Rush passes to PNPM, such as `ignoreScripts`. When a `beforeInstall` plugin or a
 configuration dependency can change the hooks, for example through a module that a pnpmfile loads, Rush checks the
-projects again after PNPM runs. If PNPM fails, the next installation removes undeclared links to Rush projects
-only if they appeared during the failed installation and have not been replaced since. If Rush was interrupted
-before it could record those links, it reports undeclared links for manual review instead of deleting them.
+projects again after PNPM runs. If PNPM fails or Rush rejects the result, the next installation removes
+undeclared links to Rush projects only if they appeared during the failed installation and have not been
+replaced since. If Rush was interrupted before it could record those links or the record is corrupt, it
+reports unverified links for manual review instead of deleting them.
 If a folder in a link's path is redirected, Rush names the link instead of
 removing it, and checks again during the next installation that runs PNPM. If Rush cannot read or remove an entry, it
 names the entry instead of failing the installation, and the next installation runs PNPM so that Rush checks again. Run `rush install` before `rush purge`, which removes the record of an

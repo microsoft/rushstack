@@ -415,7 +415,12 @@ export async function removeUndeclaredProjectLinksAsync(
       const project: string = Path.isUnder(projectFolder, repoRoot)
         ? path.resolve(realRoot, path.relative(repoRoot, projectFolder))
         : path.join(await tryGetRealPathAsync(path.dirname(projectFolder)), path.basename(projectFolder));
-      const modules: string = path.join(project, RushConstants.nodeModulesFolderName);
+      // Use the same casing as the snapshot without following a redirected project folder.
+      const realProject: string = await tryGetRealPathAsync(project);
+      const modules: string = path.join(
+        Path.isEqual(project, realProject) ? realProject : project,
+        RushConstants.nodeModulesFolderName
+      );
       for (const name of await listDirectDependencyNamesAsync(modules, result.failed)) {
         if (declared.has(name)) {
           continue;
