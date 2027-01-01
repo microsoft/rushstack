@@ -9,7 +9,8 @@ import {
   type JsonObject,
   Path,
   type IPackageJson,
-  Objects
+  Objects,
+  Async
 } from '@rushstack/node-core-library';
 
 import type { PackageManagerName } from './packageManager/PackageManager';
@@ -255,4 +256,29 @@ export function getCommonTempFlag(
   }
 
   return new LastInstallFlag(subspace.getSubspaceTempFolderPath(), currentState);
+}
+
+/**
+ * Subspace install flags record the variant only while named variants exist, and older Rush versions
+ * didn't record it at all. After the last named variant is removed, only current-variants.json shows
+ * that a subspace may still have a variant installed, and an install that selects only some subspaces
+ * resets that file. So before installing, clear every subspace's flag, selected or not, so that each
+ * subspace installs again.
+ *
+ * @internal
+ */
+export async function clearSubspaceInstallFlagsAfterVariantRemovalAsync(
+  rushConfiguration: RushConfiguration
+): Promise<void> {
+  if (
+    !rushConfiguration.subspacesFeatureEnabled ||
+    rushConfiguration.variants.size > 0 ||
+    (await rushConfiguration.getCurrentlyInstalledVariantAsync()) === undefined
+  ) {
+    return;
+  }
+
+  await Async.forEachAsync(rushConfiguration.subspaces, async (subspace: Subspace) => {
+    await getCommonTempFlag(rushConfiguration, subspace).clearAsync();
+  });
 }
