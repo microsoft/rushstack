@@ -398,10 +398,16 @@ export async function withRushPnpmLockAsync(
   }
 }
 
-// A mapping can reach a patch file through another folder path, such as a junction to the patches folder.
-// The file itself may have been deleted.
+// A mapping can reach a patch file through another folder path, such as a junction to the patches folder,
+// or through a link to the file itself. The file itself may have been deleted.
 function _getPathKey(file: string): string {
   const resolved: string = path.resolve(file);
+  try {
+    const real: string = realpathSync.native(resolved);
+    return process.platform === 'win32' ? real.toLowerCase() : real;
+  } catch {
+    // A missing file, or a link to one, is compared by the folder it is in.
+  }
   const name: string = path.basename(resolved);
   return path.join(
     _getFolderIdentity(path.dirname(resolved)),

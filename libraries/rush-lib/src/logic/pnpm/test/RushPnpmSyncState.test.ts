@@ -979,6 +979,19 @@ describe(getReferencedPatchFiles.name, () => {
       })
     ).toEqual(new Set(['x.patch']));
   });
+  it('recognizes a committed patch file that a mapping reaches through a symbolic link to the file', async () => {
+    const committed: string = path.resolve(TEMP_FOLDER, 'common/pnpm-patches');
+    await FileSystem.writeFileAsync(`${committed}/x.patch`, 'patch', { ensureFolderExists: true });
+    await symlink(path.join(committed, 'x.patch'), path.resolve(TEMP_FOLDER, 'common/x-alias.patch'), 'file');
+    const referenced = (mapping: string): Set<string> =>
+      getReferencedPatchFiles(`${TEMP_FOLDER}/common/temp`, committed, { 'b@1.0.0': mapping });
+
+    expect(referenced('../x-alias.patch')).toEqual(new Set(['x.patch']));
+    // A link to a deleted file has nothing to resolve, so the file is recognized by its own path.
+    await FileSystem.deleteFileAsync(path.join(committed, 'x.patch'));
+    expect(referenced('../pnpm-patches/x.patch')).toEqual(new Set(['x.patch']));
+    expect(referenced('../x-alias.patch')).toEqual(new Set());
+  });
 });
 
 describe(applyWorkspaceCatalogChanges.name, () => {
