@@ -494,11 +494,13 @@ export abstract class BaseInstallManager {
       allowShrinkwrapUpdates &&
       (!pnpmFilterArgumentValues.length ||
         semver.gte(this.rushConfiguration.packageManagerToolVersion, '12.0.0'));
-    this.#canRecordPnpmfileLockfile = resolvesAll || (baseline === current && !differentLockfile);
+    // A successful install can adopt a pulled lockfile for an unchanged hook. It cannot
+    // resolve a hook change, and a partial update cannot certify a different lockfile.
+    this.#canRecordPnpmfileLockfile =
+      resolvesAll || (baseline === current && (!allowShrinkwrapUpdates || !differentLockfile));
     this.#pnpmfileState = { pnpmfileHash: resolvesAll ? current : baseline };
     if (hashes || baseline !== 'none' || (resolvesAll && filename)) {
-      // A new hook invalidates every variant. Frozen and partial installs must not certify a different
-      // lockfile, even if the workspace importers match.
+      // A new hook invalidates every variant.
       const reset: boolean = resolvesAll && (baseline !== current || needsUpdate);
       const lockfiles: Record<string, string> = reset ? {} : { ...hashes };
       if (this.#canRecordPnpmfileLockfile && lockfileHash) {
@@ -512,8 +514,9 @@ export abstract class BaseInstallManager {
     if (!resolvesAll && needsUpdate) {
       this.#pnpmfileState.pnpmfileNeedsUpdate = true;
     }
+    // Don't adopt a different lockfile on the timestamp-based skip path.
     this.#pnpmfileChanged =
-      baseline !== current || (allowShrinkwrapUpdates && (needsUpdate || differentLockfile));
+      baseline !== current || differentLockfile || (allowShrinkwrapUpdates && needsUpdate);
     return this.#pnpmfileChanged;
   }
 

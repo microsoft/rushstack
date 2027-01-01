@@ -139,10 +139,11 @@ causes Rush to run PNPM again. On a fresh clone or after `rush purge`, the first
 the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
 The first `rush update` still resolves dependencies with that hook. Rush also adopts the current pnpmfile
 when upgrading from an older version that didn't record it. Rush records which variant lockfiles it checked
-with that global pnpmfile. If the hook changes or you switch to an unverified lockfile, `--check-only`
-reports a stale lockfile until `rush update` resolves every project for that variant. A frozen install or,
-before PNPM 12, a filtered update can't do that. `--check-only` also stops if Rush cannot determine whether
-the global pnpmfile changes `excludeLinksFromLockfile`, for example if the file exports `updateConfig`.
+with that global pnpmfile. After pulling a different lockfile or switching to a new variant, run
+`rush install` for that variant before `--check-only`. If the hook itself changed, `rush update` must
+resolve every project for that variant. A frozen install or, before PNPM 12, a filtered update can't do that.
+Rush checks `excludeLinksFromLockfile` with a `readPackage`-only global hook. If the effective setting
+depends on `updateConfig` or a hook that PNPM hasn't installed yet, Rush leaves that check to PNPM.
 
 On PNPM 11 and newer, Rush compares `configDependencies` with the configuration lockfile document.
 PNPM removes undeclared entries starting with 11.28.7 in the 11.x line and 12.15.0 in the 12.x line.

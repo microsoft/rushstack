@@ -694,12 +694,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       this._terminal,
       { globalPnpmfile: userPnpmfile }
     );
-    if (this.options.checkOnly && userPnpmfile && linkExclusion === undefined) {
-      shrinkwrapWarnings.push(
-        'Rush cannot verify excludeLinksFromLockfile with the current global pnpmfile.'
-      );
-      shrinkwrapIsUpToDate = false;
-    } else if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
+    if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
       shrinkwrapWarnings.push('The excludeLinksFromLockfile setting does not match the current shrinkwrap.');
       shrinkwrapIsUpToDate = false;
     }
