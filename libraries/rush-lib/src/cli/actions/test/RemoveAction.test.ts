@@ -99,6 +99,8 @@ describe(RemoveAction.name, () => {
         const doRushRemoveOptions: IPackageJsonUpdaterRushRemoveOptions = doRushRemoveMock.mock.calls[0][0];
         expect(doRushRemoveOptions.projects).toHaveLength(1);
         expect(doRushRemoveOptions.projects[0].packageName).toEqual('a');
+        // Without --variant, the command updates for the variant that was installed when it started
+        expect(doRushRemoveOptions.usesInstalledVariant).toBe(true);
         expect(doRushRemoveOptions.packagesToUpdate).toMatchInlineSnapshot(`
           Array [
             Object {

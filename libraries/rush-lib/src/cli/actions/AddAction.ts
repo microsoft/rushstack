@@ -173,7 +173,8 @@ export class AddAction extends BaseAddAndRemoveAction {
       skipUpdate: this._skipUpdateFlag.value,
       debugInstall: this.parser.isDebug,
       actionName: this.actionName,
-      variant
+      variant,
+      usesInstalledVariant: !this._variantParameter.value
     };
   }
 }

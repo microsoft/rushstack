@@ -80,7 +80,8 @@ export class UpgradeInteractiveAction extends BaseRushAction {
       updateOtherPackages: shouldMakeConsistent,
       skipUpdate: this.#skipUpdateFlag.value,
       debugInstall: this.parser.isDebug,
-      variant
+      variant,
+      usesInstalledVariant: !this.#variantParameter.value
     });
   }
 }

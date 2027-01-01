@@ -102,7 +102,7 @@ import {
   mayIncludePatchedDependencies,
   type PnpmCatalogs
 } from '../pnpm/EffectivePnpmOptions';
-import { getRushUpdateCommand } from '../pnpm/RushUpdateCommand';
+import { getRushInstallCommand, getRushUpdateCommand } from '../pnpm/RushUpdateCommand';
 import { validateFilteredPnpmUpdate } from './PnpmFilteredUpdateValidation';
 import {
   checkPnpmfileInputsAsync,
@@ -221,7 +221,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       ))
     ) {
       throw new Error(
-        'A rush-pnpm command is running or was interrupted. Wait for it to finish, then run "rush install".'
+        'A rush-pnpm command is running or was interrupted. Wait for it to finish, then run ' +
+          `"${getRushInstallCommand(this.rushConfiguration, this.options.subspace, this.options.variant)}".`
       );
     }
 

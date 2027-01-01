@@ -72,6 +72,11 @@ export interface IPackageJsonUpdaterRushUpgradeOptions {
    * The variant to consider when performing installations and validating shrinkwrap updates.
    */
   variant: string | undefined;
+  /**
+   * The variant is the one that was installed when the command started, rather than one that it requested.
+   * The command then refuses to run if another command installed a different one since.
+   */
+  usesInstalledVariant?: boolean;
 }
 
 /**
@@ -154,7 +159,7 @@ export class PackageJsonUpdater {
    * Like `pnpm update`, a dependency referenced through a PNPM catalog is upgraded by updating the catalog entry.
    */
   public async doRushUpgradeAsync(options: IPackageJsonUpdaterRushUpgradeOptions): Promise<void> {
-    await this.#withInstallLockAsync(() => this.#doRushUpgradeAsync(options));
+    await this.#withInstallLockAsync(options, () => this.#doRushUpgradeAsync(options));
   }
 
   async #doRushUpgradeAsync(options: IPackageJsonUpdaterRushUpgradeOptions): Promise<void> {
@@ -347,13 +352,30 @@ export class PackageJsonUpdater {
   }
 
   public async doRushUpdateAsync(options: IPackageJsonUpdaterRushBaseUpdateOptions): Promise<void> {
-    await this.#withInstallLockAsync(() => this.#doRushUpdateAsync(options));
+    await this.#withInstallLockAsync(options, () => this.#doRushUpdateAsync(options));
   }
 
   // Automatic installs can run without the repository lock. They take this lock instead, so they cannot
   // prepare the package manager, change the same files or install them while this command does.
-  async #withInstallLockAsync(action: () => Promise<void>): Promise<void> {
-    await withRushPnpmLockAsync(this.#rushConfiguration.commonTempFolder, action);
+  async #withInstallLockAsync(
+    { variant, usesInstalledVariant }: { variant: string | undefined; usesInstalledVariant?: boolean },
+    action: () => Promise<void>
+  ): Promise<void> {
+    await withRushPnpmLockAsync(this.#rushConfiguration.commonTempFolder, async () => {
+      // An install that finished since this command read the variant, for example while the user answered a
+      // prompt, used a different one. Installing the one that this command read would undo it.
+      if (
+        usesInstalledVariant &&
+        (await RushConfiguration.loadFromConfigurationFile(
+          this.#rushConfiguration.rushJsonFile
+        ).getCurrentlyInstalledVariantAsync()) !== variant
+      ) {
+        throw new Error(
+          'Another Rush command installed a different variant after this command started. Run the command again.'
+        );
+      }
+      await action();
+    });
   }
 
   async #doRushUpdateAsync(options: IPackageJsonUpdaterRushBaseUpdateOptions): Promise<void> {

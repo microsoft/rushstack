@@ -30,6 +30,7 @@ interface IAddOptions {
   makeConsistent?: boolean;
   dev?: boolean;
   skipUpdate?: boolean;
+  usesInstalledVariant?: boolean;
 }
 
 describe(PackageJsonUpdater.name, () => {
@@ -130,7 +131,7 @@ describe(PackageJsonUpdater.name, () => {
   async function addAsync(
     projectNames: string[],
     packagesToAdd: (string | [string, string])[],
-    { makeConsistent = false, dev = false, skipUpdate = true }: IAddOptions = {}
+    { makeConsistent = false, dev = false, skipUpdate = true, usesInstalledVariant }: IAddOptions = {}
   ): Promise<void> {
     const options: IPackageJsonUpdaterRushAddOptions = {
       actionName: 'add',
@@ -145,7 +146,8 @@ describe(PackageJsonUpdater.name, () => {
       peerDependency: false,
       skipUpdate,
       debugInstall: false,
-      variant: undefined
+      variant: undefined,
+      usesInstalledVariant
     };
     await packageJsonUpdater.doRushUpdateAsync(options);
   }
@@ -156,7 +158,7 @@ describe(PackageJsonUpdater.name, () => {
       INpmCheckPackageSummary,
       'moduleName' | 'latest' | 'packageJson' | 'devDependency'
     >[],
-    { makeConsistent = false, skipUpdate = true }: IAddOptions = {}
+    { makeConsistent = false, skipUpdate = true, usesInstalledVariant }: IAddOptions = {}
   ): Promise<void> {
     await packageJsonUpdater.doRushUpgradeAsync({
       projects: projectNames.map(getProject),
@@ -173,7 +175,8 @@ describe(PackageJsonUpdater.name, () => {
       updateOtherPackages: makeConsistent,
       skipUpdate,
       debugInstall: false,
-      variant: undefined
+      variant: undefined,
+      usesInstalledVariant
     });
   }
 
@@ -651,11 +654,15 @@ describe(PackageJsonUpdater.name, () => {
       });
     });
 
-    async function runAsync(command: Command, skipUpdate: boolean): Promise<void> {
+    async function runAsync(
+      command: Command,
+      skipUpdate: boolean,
+      usesInstalledVariant?: boolean
+    ): Promise<void> {
       if (command === 'add') {
         // Without a version, Rush prepares the package manager to query the registry
         latestVersionByPackageName.set('left-pad', '1.3.0');
-        await addAsync(['a'], ['left-pad'], { skipUpdate });
+        await addAsync(['a'], ['left-pad'], { skipUpdate, usesInstalledVariant });
       } else if (command === 'remove') {
         await packageJsonUpdater.doRushUpdateAsync({
           actionName: 'remove',
@@ -663,14 +670,15 @@ describe(PackageJsonUpdater.name, () => {
           packagesToUpdate: [{ packageName: 'react' }],
           skipUpdate,
           debugInstall: false,
-          variant: undefined
+          variant: undefined,
+          usesInstalledVariant
         });
       } else {
         latestVersionByPackageName.set('typescript', '5.4.5');
         await upgradeAsync(
           ['b'],
           [{ moduleName: 'typescript', latest: '5.4.5', packageJson: '~5.3.0', devDependency: true }],
-          { skipUpdate }
+          { skipUpdate, usesInstalledVariant }
         );
       }
     }
@@ -704,5 +712,32 @@ describe(PackageJsonUpdater.name, () => {
       expect(steps.filter(([, locked]) => !locked)).toEqual([]);
       expect(isInstallLocked()).toBe(false);
     });
+
+    // An install can finish after the command read the installed variant, for example while "upgrade-interactive"
+    // waited for an answer, and updating for the variant that it read would undo that installation.
+    it.each(
+      commands.flatMap((command: Command) =>
+        [undefined, 'canary'].map((installed) => [command, installed] as const)
+      )
+    )(
+      'checks under the lock that "%s" still uses the installed variant (installed now: %s)',
+      async (command: Command, installed: string | undefined) => {
+        jest
+          .spyOn(RushConfiguration.prototype, 'getCurrentlyInstalledVariantAsync')
+          .mockResolvedValue(installed);
+
+        if (installed) {
+          await expect(runAsync(command, false, true)).rejects.toThrow(
+            'Another Rush command installed a different variant after this command started.'
+          );
+          expect(steps).toEqual([]);
+          expect(InstallManagerFactory.getInstallManagerAsync).not.toHaveBeenCalled();
+        } else {
+          await runAsync(command, false, true);
+          expect(steps.map(([step]) => step)).toContain('install');
+        }
+        expect(isInstallLocked()).toBe(false);
+      }
+    );
   });
 });

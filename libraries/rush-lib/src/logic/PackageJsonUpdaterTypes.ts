@@ -57,6 +57,11 @@ export interface IPackageJsonUpdaterRushBaseUpdateOptions {
    * The variant to consider when performing installations and validating shrinkwrap updates.
    */
   variant: string | undefined | undefined;
+  /**
+   * The variant is the one that was installed when the command started, rather than one that it requested.
+   * The command then refuses to run if another command installed a different one since.
+   */
+  usesInstalledVariant?: boolean;
 }
 
 /**

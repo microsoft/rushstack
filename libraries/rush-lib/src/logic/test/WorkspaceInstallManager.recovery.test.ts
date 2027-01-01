@@ -158,7 +158,10 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     });
     await expect(
       createInstallManager(config, subspace, 'canary', { rushPnpmContext: 'unlocked' }).doInstallAsync()
-    ).rejects.toThrow('rush-pnpm command is running or was interrupted');
+    ).rejects.toThrow(
+      'A rush-pnpm command is running or was interrupted. Wait for it to finish, then run ' +
+        '"rush install --subspace consumer-subspace --variant canary".'
+    );
     expect(await FileSystem.existsAsync(journal)).toBe(true);
     jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
       expect(await FileSystem.existsAsync(journal)).toBe(false);

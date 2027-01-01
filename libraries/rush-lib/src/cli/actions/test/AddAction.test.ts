@@ -60,6 +60,8 @@ describe(AddAction.name, () => {
         const doRushAddOptions: IPackageJsonUpdaterRushAddOptions = doRushAddMock.mock.calls[0][0];
         expect(doRushAddOptions.projects).toHaveLength(1);
         expect(doRushAddOptions.projects[0].packageName).toEqual('a');
+        // Without --variant, the command updates for the variant that was installed when it started
+        expect(doRushAddOptions.usesInstalledVariant).toBe(true);
         expect(doRushAddOptions.packagesToUpdate).toMatchInlineSnapshot(`
           Array [
             Object {
