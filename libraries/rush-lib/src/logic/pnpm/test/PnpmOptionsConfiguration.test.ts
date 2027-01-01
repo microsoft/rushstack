@@ -1815,6 +1815,50 @@ describe(PnpmOptionsConfiguration.name, () => {
         expect(TestUtilities.stripAnnotations(loadChild().globalAllowBuilds)).toEqual({ existing: false });
       });
 
+      it.each(['updateGlobalAllowBuildsAsync', '_addIgnoredBuiltDependenciesAsync'])(
+        'lets %s save over an edit that the file had before it prepared the update',
+        async (method) => {
+          const allow: boolean = method === 'updateGlobalAllowBuildsAsync';
+          const pnpmConfiguration = await loadChildAsync(
+            allow ? { globalAllowBuilds: { existing: true } } : {}
+          );
+          const pnpmWorkspaceSettings = { ignoreScripts: true };
+          await JsonFile.saveAsync({ extends: '../base.json', pnpmWorkspaceSettings }, CHILD_CONFIG_PATH);
+          await (allow
+            ? pnpmConfiguration.updateGlobalAllowBuildsAsync({ existing: true, probe: true })
+            : pnpmConfiguration._addIgnoredBuiltDependenciesAsync(['declined']));
+          const reloaded = loadChild();
+          expect(TestUtilities.stripAnnotations(reloaded.pnpmWorkspaceSettings)).toEqual(
+            allow
+              ? pnpmWorkspaceSettings
+              : { ...pnpmWorkspaceSettings, ignoredBuiltDependencies: ['declined'] }
+          );
+          if (allow) {
+            expect(TestUtilities.stripAnnotations(reloaded.globalAllowBuilds)).toEqual({
+              existing: true,
+              probe: true
+            });
+          }
+        }
+      );
+
+      it('does not hide a parent approval added while staging an ignored package', async () => {
+        const pnpmConfiguration = await loadChildAsync({});
+        const copy = fs.promises.copyFile;
+        const spy = jest.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+          await copy(...args);
+          JsonFile.save({ globalOnlyBuiltDependencies: ['declined'] }, PARENT_CONFIG_PATH);
+        });
+        try {
+          await expect(pnpmConfiguration._addIgnoredBuiltDependenciesAsync(['declined'])).rejects.toThrow(
+            /changed/
+          );
+        } finally {
+          spy.mockRestore();
+        }
+        expect(JsonFile.load(CHILD_CONFIG_PATH)).toEqual({ extends: '../base.json' });
+      });
+
       it('verifies the new content in a private folder, without changing or adding files next to the file', async () => {
         // A file that the verification copy would have used, and that the file extends
         const parentFilename: string = `pnpm-config.${process.pid}.verify.json`;

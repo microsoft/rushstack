@@ -269,55 +269,94 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       }
     );
 
-    it('removes only the links added by a failed install, even after the hook is removed', async () => {
-      const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
-      const a: string = config.getProjectByName('a')!.projectFolder;
-      const link: string = `${a}/node_modules/b`;
-      const addLink = async (name: string): Promise<void> => {
-        await FileSystem.writeFileAsync(
-          `${a}/node_modules/.bin/${name}.cmd`,
-          `@SETLOCAL\r\n"%~dp0\\..\\${name}\\bin\\cli.js" %*\r\n`,
-          { ensureFolderExists: true }
-        );
-        FileSystem.createSymbolicLinkJunction({
-          linkTargetPath: config.getProjectByName('b')!.projectFolder,
-          newLinkPath: `${a}/node_modules/${name}`
+    it.each(['postinstall', 'missing import', 'rejected hook', 'rejected existing link'])(
+      'removes only the links added by a failed install after a %s failure',
+      async (failure) => {
+        const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
+        const a: string = config.getProjectByName('a')!.projectFolder;
+        const link: string = `${a}/node_modules/b`;
+        const addLink = async (name: string): Promise<void> => {
+          await FileSystem.writeFileAsync(
+            `${a}/node_modules/.bin/${name}.cmd`,
+            `@SETLOCAL\r\n"%~dp0\\..\\${name}\\bin\\cli.js" %*\r\n`,
+            { ensureFolderExists: true }
+          );
+          FileSystem.createSymbolicLinkJunction({
+            linkTargetPath: config.getProjectByName('b')!.projectFolder,
+            newLinkPath: `${a}/node_modules/${name}`
+          });
+        };
+        await addLink('before');
+        const existing: boolean = failure === 'rejected existing link';
+        if (existing) {
+          await addLink('b');
+        }
+        process.env.CONFIG_HOOK = 'link';
+        const writeManifestAsync = async (): Promise<void> => {
+          await JsonFile.saveAsync(
+            { nodeLinker: 'isolated', virtualStoreDir: '.pnpm', virtualStoreDirMaxLength: 60 },
+            `${subspace.getSubspaceTempFolderPath()}/node_modules/.modules.yaml`,
+            { ensureFolderExists: true }
+          );
+        };
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          await addLink('replaced');
+          if (!existing) {
+            await addLink('b');
+          }
+          if (failure === 'postinstall') {
+            throw new Error('postinstall failed');
+          }
+          // A hook can fail before Rush validates any of PNPM's wanted links.
+          await writeManifestAsync();
+          const entries = ['before', 'replaced', 'b'].map(
+            (name) => `      ${name}: { specifier: 'link:../b', version: 'link:../b' }`
+          );
+          await FileSystem.writeFileAsync(
+            subspace.getTempShrinkwrapFilename(),
+            getShrinkwrapText('catalog:').replace('      react:', `${entries.join('\n')}\n      react:`)
+          );
+          if (failure !== 'missing import') {
+            await installConfigDependencyAsync();
+          }
         });
-      };
-      await addLink('before');
-      process.env.CONFIG_HOOK = 'link';
-      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
-        await installConfigDependencyAsync();
-        await addLink('replaced');
-        await addLink('b');
-        // For example, a lifecycle script fails after PNPM creates the links.
-        throw new Error('postinstall failed');
-      });
-      jest.spyOn(console, 'log').mockImplementation(() => undefined);
-      const runInstallAsync = (): Promise<void> =>
-        createInstallManager(config, subspace, undefined, { allowShrinkwrapUpdates: false }).doInstallAsync();
-      await expect(runInstallAsync()).rejects.toThrow('postinstall failed');
-      expect(await FileSystem.existsAsync(link)).toBe(true);
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        const runInstallAsync = (): Promise<void> =>
+          createInstallManager(config, subspace, undefined, {
+            allowShrinkwrapUpdates: false
+          }).doInstallAsync();
+        await expect(runInstallAsync()).rejects.toThrow(
+          failure === 'postinstall'
+            ? 'postinstall failed'
+            : failure === 'missing import'
+              ? 'Cannot find module'
+              : AlreadyReportedError
+        );
+        expect(await FileSystem.existsAsync(link)).toBe(true);
 
-      await FileSystem.moveAsync({
-        sourcePath: `${a}/node_modules/replaced`,
-        destinationPath: `${a}/node_modules/renamed`
-      });
-      await addLink('after');
-      await addLink('replaced');
-      delete process.env.CONFIG_HOOK;
-      install.mockImplementation(installConfigDependencyAsync);
-      await runInstallAsync();
-      expect(install).toHaveBeenCalledTimes(2);
-      expect(await FileSystem.existsAsync(link)).toBe(false);
-      expect(await FileSystem.existsAsync(`${a}/node_modules/.bin/b.cmd`)).toBe(false);
-      expect(await FileSystem.existsAsync(`${a}/node_modules/renamed`)).toBe(true);
-      for (const name of ['before', 'after', 'replaced']) {
-        expect(await FileSystem.existsAsync(`${a}/node_modules/${name}`)).toBe(true);
-        expect(await FileSystem.existsAsync(`${a}/node_modules/.bin/${name}.cmd`)).toBe(true);
+        await FileSystem.moveAsync({
+          sourcePath: `${a}/node_modules/replaced`,
+          destinationPath: `${a}/node_modules/renamed`
+        });
+        await addLink('after');
+        await addLink('replaced');
+        delete process.env.CONFIG_HOOK;
+        install.mockImplementation(async () => {
+          await installConfigDependencyAsync();
+          await writeManifestAsync();
+        });
+        await runInstallAsync();
+        expect(install).toHaveBeenCalledTimes(2);
+        expect(await FileSystem.existsAsync(link)).toBe(existing);
+        expect(await FileSystem.existsAsync(`${a}/node_modules/.bin/b.cmd`)).toBe(existing);
+        expect(await FileSystem.existsAsync(`${a}/node_modules/renamed`)).toBe(true);
+        for (const name of ['before', 'after', 'replaced']) {
+          expect(await FileSystem.existsAsync(`${a}/node_modules/${name}`)).toBe(true);
+          expect(await FileSystem.existsAsync(`${a}/node_modules/.bin/${name}.cmd`)).toBe(true);
+        }
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
       }
-      expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
-    });
+    );
 
     it.each([
       ['interrupted', 'failed'],
@@ -1072,6 +1111,49 @@ ${getShrinkwrapText('catalog:')}`
       expect(await FileSystem.existsAsync(marker)).toBe(false);
     });
 
+    it('retries an unreadable project root in another subspace without blocking cleanup', async () => {
+      const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
+      const link = path.join(config.getProjectByName('a')!.projectFolder, 'node_modules', 'b');
+      await FileSystem.ensureFolderAsync(path.dirname(link));
+      FileSystem.createSymbolicLinkJunction({
+        linkTargetPath: config.getProjectByName('b')!.projectFolder,
+        newLinkPath: link
+      });
+      await recordFailedInstallAsync(subspace);
+      const other = config.getProjectByName('d')!.projectFolder;
+      const saved = `${tempFolderPath}/saved`;
+      const loop = `${tempFolderPath}/loop`;
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockImplementation(installConfigDependencyAsync);
+      install.mockImplementationOnce(async () => {
+        await installConfigDependencyAsync();
+        await FileSystem.moveAsync({ sourcePath: other, destinationPath: saved });
+        FileSystem.ensureFolder(loop);
+        FileSystem.createSymbolicLinkJunction({ newLinkPath: other, linkTargetPath: loop });
+        FileSystem.deleteFolder(loop);
+        FileSystem.createSymbolicLinkJunction({ newLinkPath: loop, linkTargetPath: other });
+      });
+      const provider = new StringBufferTerminalProvider();
+      const runAsync = (): Promise<void> =>
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          terminal: new Terminal(provider)
+        }).doInstallAsync();
+      await runAsync();
+      expect(provider.getWarningOutput()).toContain(`${other} (ELOOP)`);
+      expect(await FileSystem.existsAsync(link)).toBe(false);
+      expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(true);
+      const marker = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+      expect(await JsonFile.loadAsync(marker)).toMatchObject({ retry: true });
+      FileSystem.deleteFile(other);
+      FileSystem.deleteFile(loop);
+      await FileSystem.moveAsync({ sourcePath: saved, destinationPath: other });
+      await runAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(await FileSystem.existsAsync(marker)).toBe(false);
+    });
+
     it('runs PNPM and checks again during the next installation if it could not remove a link left by an interrupted install', async () => {
       const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
       const a: string = config.getProjectByName('a')!.projectFolder;
@@ -1474,24 +1556,28 @@ exports.readPackage = pkg => {
       expect(install).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['version', 'integrity'])(
+    it.each(['version', 'integrity', 'specifier'])(
       'checks the locked configuration %s, not just the satisfying range',
       async (change) => {
         const { config, subspace, configDependencyFolder, installConfigDependencyAsync } =
           await prepareConfigHookAsync('12.24.0', undefined, {
             configDependencies: { 'hook-config': '^1.0.0' }
           });
-        const lock = (integrity: string): string => `---
+        const lock = (
+          integrity: string,
+          specifier: string = '^1.0.0',
+          version: string = '1.1.0'
+        ): string => `---
 lockfileVersion: '9.0'
 importers:
   .:
     configDependencies:
-      hook-config: {specifier: ^1.0.0, version: 1.1.0}
+      hook-config: {specifier: ${specifier}, version: ${version}}
 packages:
-  hook-config@1.1.0:
+  hook-config@${version}:
     resolution: {integrity: ${integrity}}
 snapshots:
-  hook-config@1.1.0: {}
+  hook-config@${version}: {}
 ---
 ${getShrinkwrapText('catalog:')}`;
         const manifest: string = `${configDependencyFolder}/package.json`;
@@ -1509,6 +1595,18 @@ ${getShrinkwrapText('catalog:')}`;
         expect(install).toHaveBeenCalledTimes(1);
         if (change === 'version') {
           await JsonFile.saveAsync({ name: 'hook-config', version: '1.0.0' }, manifest);
+        } else if (change === 'specifier') {
+          // The installed package matches the last successful resolution, but not the new tag.
+          Object.defineProperty(subspace.getPnpmOptions(), 'pnpmWorkspaceSettings', {
+            value: { configDependencies: { 'hook-config': 'next' } }
+          });
+          install.mockImplementationOnce(async () => {
+            await installConfigDependencyAsync();
+            await FileSystem.writeFileAsync(
+              subspace.getTempShrinkwrapFilename(),
+              lock('sha512-new', 'next', '1.0.0')
+            );
+          });
         } else {
           // The staged wanted file alone is not evidence of a successful installation.
           await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), lock('sha512-new'));
@@ -1518,7 +1616,14 @@ ${getShrinkwrapText('catalog:')}`;
           `${configDependencyFolder}/index.js`,
           "throw new Error('obsolete hook');"
         );
-        await runAsync();
+        if (change === 'specifier') {
+          await createInstallManager(config).doInstallAsync();
+          expect(await FileSystem.readFileAsync(subspace.getCommittedShrinkwrapFilePath())).toContain(
+            'specifier: next'
+          );
+        } else {
+          await runAsync();
+        }
         expect(install).toHaveBeenCalledTimes(2);
       }
     );

@@ -59,7 +59,8 @@ export function trySavePnpmConfigFile(
   filename: string,
   target: string,
   previousJson: string,
-  temporary: string
+  temporary: string,
+  allowHardLink: boolean = false
 ): boolean {
   try {
     if (
@@ -72,14 +73,18 @@ export function trySavePnpmConfigFile(
     if (FileSystem.isNotExistError(error)) return false;
     throw error;
   }
-  return tryPublishPnpmFile(target, previousJson, temporary);
+  return tryPublishPnpmFile(target, previousJson, temporary, allowHardLink);
 }
 
 /** Exercise the same publication requirements before PNPM prompts for build decisions. */
-export function checkPnpmFilePublication(target: string, staged: string): void {
+export function checkPnpmFilePublication(
+  target: string,
+  staged: string,
+  allowHardLink: boolean = false
+): void {
   const folder: string = getBackupFolder(target);
   checkForInterruptedPnpmSave(target);
-  checkNotHardLinked(target);
+  if (!allowHardLink) checkNotHardLinked(target);
   fs.mkdirSync(folder);
   try {
     checkHardLinks(folder, staged);
@@ -109,9 +114,15 @@ function checkHardLinks(folder: string, staged: string): void {
  * Replace (or retire) a committed file only if the version actually displaced matches the staged edit.
  * A rename over the target would lose an editor save between the last read and the rename. Instead move
  * the target into a private folder and publish with a no-replace link, including when restoring an edit.
- * Returns false if the original changed. The caller owns the staged copy.
+ * Returns false if the original changed. The caller owns the staged copy. A file with other hard links is refused
+ * unless the caller accepts that the replacement is no longer linked, because the other names keep the old contents.
  */
-export function tryPublishPnpmFile(target: string, expected: string, staged?: string): boolean {
+export function tryPublishPnpmFile(
+  target: string,
+  expected: string,
+  staged?: string,
+  allowHardLink: boolean = false
+): boolean {
   const folder: string = getBackupFolder(target);
   const original: string = path.join(folder, 'original');
   checkForInterruptedPnpmSave(target);
@@ -121,7 +132,7 @@ export function tryPublishPnpmFile(target: string, expected: string, staged?: st
     if (staged) {
       // Fail on filesystems without hard links before moving the original.
       checkHardLinks(folder, staged);
-      checkNotHardLinked(target);
+      if (!allowHardLink) checkNotHardLinked(target);
     }
     try {
       fs.renameSync(target, original);

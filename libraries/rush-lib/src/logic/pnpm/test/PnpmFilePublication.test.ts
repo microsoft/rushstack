@@ -75,29 +75,25 @@ describe('PNPM configuration publication', () => {
     }
   );
 
-  it.each(['catalog', 'approval'])(
-    'refuses to replace a hard-linked configuration, which would leave its other links unchanged (%s)',
-    async (kind) => {
-      const other = path.resolve(folder, 'other/pnpm-config.json');
-      JsonFile.save({ globalCatalogs: { existing: { ms: '1.0.0' } } }, filename);
-      FileSystem.ensureFolder(path.dirname(other));
-      fs.linkSync(filename, other);
-      const before = FileSystem.readFile(filename);
-      const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder);
-      await expect(
-        kind === 'catalog'
-          ? options.updateGlobalCatalogsAsync({ existing: { ms: '1.0.0' }, added: { ms: '1.0.0' } })
-          : options.updateGlobalAllowBuildsAsync({ added: true })
-      ).rejects.toThrow(/hard link/i);
-      // The check also runs before PNPM prompts for decisions.
-      const staged = path.join(folder, 'staged.json');
-      FileSystem.writeFile(staged, '{}');
-      expect(() => checkPnpmFilePublication(filename, staged)).toThrow(/hard link/i);
-      expect(FileSystem.readFile(filename)).toBe(before);
-      expect(FileSystem.readFile(other)).toBe(before);
-      expect(FileSystem.exists(path.join(folder, '.pnpm-config.json.rush-pnpm-backup'))).toBe(false);
-    }
-  );
+  it('refuses to replace a hard-linked configuration, which would leave its other links unchanged', async () => {
+    const other = path.resolve(folder, 'other/pnpm-config.json');
+    JsonFile.save({ globalCatalogs: { existing: { ms: '1.0.0' } } }, filename);
+    FileSystem.ensureFolder(path.dirname(other));
+    fs.linkSync(filename, other);
+    const before = FileSystem.readFile(filename);
+    const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder);
+    await expect(
+      options.updateGlobalCatalogsAsync({ existing: { ms: '1.0.0' }, added: { ms: '1.0.0' } })
+    ).rejects.toThrow(/hard link/i);
+    const staged = path.join(folder, 'staged.json');
+    FileSystem.writeFile(staged, '{}');
+    expect(() => checkPnpmFilePublication(filename, staged)).toThrow(/hard link/i);
+    // Build approvals check which subspaces share the file by identity, and the replacement is unlinked.
+    expect(() => checkPnpmFilePublication(filename, staged, true)).not.toThrow();
+    expect(FileSystem.readFile(filename)).toBe(before);
+    expect(FileSystem.readFile(other)).toBe(before);
+    expect(FileSystem.exists(path.join(folder, '.pnpm-config.json.rush-pnpm-backup'))).toBe(false);
+  });
 
   it('checks for an unresolved backup next to the target of a linked configuration', () => {
     const target = path.resolve(folder, 'shared/pnpm-config.json');

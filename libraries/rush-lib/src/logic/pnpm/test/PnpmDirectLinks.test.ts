@@ -27,6 +27,7 @@ describe(PnpmDirectLinks.name, () => {
   const store: string = path.join(root, 'external/.pnpm');
   const installed: string = path.join(store, 'lock.yaml');
   const manifest: string = path.join(workspace, 'node_modules/.modules.yaml');
+  const workspaceState: string = path.join(workspace, 'node_modules/.pnpm-workspace-state-v1.json');
   const workspaceRef: { specifier: string; version: string } = {
     specifier: 'workspace:*',
     version: 'link:../library'
@@ -314,6 +315,32 @@ describe(PnpmDirectLinks.name, () => {
     expect(isLinked('unknown')).toBe(true);
   });
 
+  it('keeps the previous installed graph until a repair succeeds after a hook rejects the new graph', async () => {
+    link('previous');
+    link('manual');
+    const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
+    await links.reconcileAsync(root, [app], await wanted({ dependencies: { previous: workspaceRef } }));
+    const before = await captureLinkIdentitiesAsync([app]);
+    link('rejected');
+    const added = await captureLinkIdentitiesAsync([app]);
+    for (const identity of before) {
+      added.delete(identity);
+    }
+    links.recordRejectedLink(app, 'rejected', library);
+    await links.reconcileAsync(
+      root,
+      [app],
+      await wanted({ dependencies: { manual: workspaceRef, rejected: workspaceRef } }),
+      false,
+      added
+    );
+    expect(isLinked('previous')).toBe(true);
+    await new PnpmDirectLinks(workspace).reconcileAsync(root, [app], await wanted({}));
+    expect(isLinked('previous')).toBe(false);
+    expect(isLinked('rejected')).toBe(false);
+    expect(isLinked('manual')).toBe(true);
+  });
+
   it('remembers only materialized, selected hook links and leaves later replacements alone', async () => {
     const manual: string = path.join(root, 'manual');
     const sameCommand: string = path.join(modules, '.bin', 'same.cmd');
@@ -420,6 +447,7 @@ describe(PnpmDirectLinks.name, () => {
       manifest
     );
     // Older PNPM releases kept the current lockfile in the shared folder, where another checkout can replace it.
+    JsonFile.save({ settings: { enableGlobalVirtualStore: true } }, workspaceState);
     FileSystem.writeFile(path.join(shared, 'lock.yaml'), lock({ dependencies: { other: workspaceRef } }), {
       ensureFolderExists: true
     });
@@ -430,6 +458,7 @@ describe(PnpmDirectLinks.name, () => {
     expect(await links.hasReceiptAsync()).toBe(false);
 
     // Rush's marker identifies a global virtual store that PNPM 12 moved with virtualStoreDir.
+    FileSystem.deleteFile(workspaceState);
     JsonFile.save(
       {
         packageManager: 'pnpm@12.24.0',
@@ -480,6 +509,7 @@ describe(PnpmDirectLinks.name, () => {
     const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
     await links.reconcileAsync(root, [app], await wanted({ dependencies: { lib: workspaceRef } }));
     const cas: string = path.join(root, 'cas');
+    JsonFile.save({ settings: { enableGlobalVirtualStore: true } }, workspaceState);
     JsonFile.save(
       {
         packageManager: 'pnpm@12.24.0',
@@ -582,8 +612,10 @@ describe(PnpmDirectLinks.name, () => {
         FileSystem.createSymbolicLinkJunction({ newLinkPath: other, linkTargetPath: entry });
       };
       const unreadable: string = path.join(root, 'unreadable');
+      const unselected: string = path.join(root, 'unselected');
       link('library');
       const added = await captureLinkIdentitiesAsync([app]);
+      createLoop(unselected);
       createLoop(path.join(modules, '@loop'));
       createLoop(path.join(modules, 'zz'));
       createLoop(path.join(unreadable, 'node_modules'));
@@ -593,7 +625,7 @@ describe(PnpmDirectLinks.name, () => {
           [app, new Set<string>()],
           [unreadable, new Set<string>()]
         ]),
-        [app, library, unreadable],
+        [app, library, unreadable, unselected],
         added,
         false
       );
@@ -603,7 +635,8 @@ describe(PnpmDirectLinks.name, () => {
         { path: path.join(modules, '@loop'), reason: 'ELOOP' },
         { path: path.join(modules, 'zz'), reason: 'ELOOP' },
         // The warning names the node_modules folder, not the project folder.
-        { path: path.join(unreadable, 'node_modules'), reason: 'ELOOP' }
+        { path: path.join(unreadable, 'node_modules'), reason: 'ELOOP' },
+        { path: unselected, reason: 'ELOOP' }
       ]);
       expect(isLinked('library')).toBe(false);
     });

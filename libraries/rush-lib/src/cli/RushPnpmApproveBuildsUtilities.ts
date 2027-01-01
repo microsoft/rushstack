@@ -36,11 +36,9 @@ import {
   checkApprovalSelectorsAsync,
   checkBuildDenials,
   checkBuildSettingsUnchanged,
-  checkPnpmApprovalEnvironmentAsync,
-  isPnpmBlanketBuildOption,
-  isPnpmDirectoryOption
+  checkPnpmApprovalEnvironmentAsync
 } from '../logic/pnpm/PnpmBuildPolicy';
-import { PNPM_OPTIONS_WITH_VALUE, PNPM_SEPARATOR } from './RushPnpmCommandLineArguments';
+import { getApprovalOperands } from './RushPnpmApprovalOperands';
 
 export interface IApprovalInputs {
   rushJson: Buffer;
@@ -278,7 +276,8 @@ export function throwIfSharedBuildConfig(
   const { target, owner } = pinBuildFile(
     getApproveBuildsPnpmOptionsOrThrow(original.subspace, original.rushConfiguration),
     filename,
-    initial
+    initial,
+    rushConfiguration.rushJsonFolder
   );
   if (!rushConfiguration.subspacesFeatureEnabled && !original.rushConfiguration.subspacesFeatureEnabled) {
     return;
@@ -530,127 +529,6 @@ function checkInstalledBuildPolicy(
   return denials;
 }
 
-const APPROVAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
-  ...PNPM_OPTIONS_WITH_VALUE,
-  '--store-dir',
-  '--state-dir',
-  '--registry'
-]);
-
-const APPROVAL_POLICY_OPTIONS: ReadonlySet<string> = new Set([
-  'envfile',
-  'location',
-  'workspacedir',
-  'workspaceprefix',
-  'userconfig',
-  'globalconfig',
-  'lockfiledir',
-  'sharedworkspacelockfile',
-  'modulesdir',
-  'settingsdir',
-  'pnpmfile',
-  'globalpnpmfile',
-  'ignorepnpmfile',
-  'configdependencies',
-  'include',
-  'allowbuilds',
-  'onlybuiltdependencies',
-  'onlybuiltdependenciesfile',
-  'ignoredbuiltdependencies',
-  'neverbuiltdependencies',
-  'permissions',
-  'ignorescripts',
-  'ignoredepscripts'
-]);
-
-function checkApprovalOption(arg: string): void {
-  const option: string = arg.split('=', 1)[0];
-  const value: string = arg.slice(option.length + 1);
-  // PNPM's JS parser expands abbreviated options and clusters of short flags with any number of
-  // leading dashes, renames prefix to dir, and can parse an attached value as another option.
-  const name: string = option.replace(/^-+(?:no-)*(?:config\.)?(?:no-)*/i, '');
-  const key: string = name.split(/[.[]/, 1)[0].replace(/[-_]/g, '').toLowerCase();
-  if (
-    /^-[^\d]/.test(value) ||
-    isPnpmDirectoryOption(option) ||
-    isPnpmBlanketBuildOption(option) ||
-    (/^[sdLrqhH?vflpgSDPEOCwiFy]+$/.test(name) && /[gw]/.test(name)) ||
-    (key.length > 1 &&
-      ['global', 'workspaceroot', 'workspacepackages', 'ignoreworkspace'].some((flag) =>
-        flag.startsWith(key)
-      )) ||
-    ['lockfile', 'shrinkwrap'].some(
-      (prefix) => key.startsWith(prefix) && `${prefix}directory`.startsWith(key)
-    ) ||
-    APPROVAL_POLICY_OPTIONS.has(key) ||
-    APPROVAL_POLICY_OPTIONS.has(name.toLowerCase().replace(/[^a-z]/g, ''))
-  ) {
-    throw new Error(
-      `The "${option}" option can change the workspace or its build policy. ` +
-        'Run "rush-pnpm approve-builds" without this option and use the selected subspace configuration.'
-    );
-  }
-}
-
-/** The arguments of "approve-builds" that PNPM may approve, and whether it may prompt for the pending list. */
-export interface IApprovalOperands {
-  operands: string[];
-  mayPrompt: boolean;
-}
-
-/**
- * Returns the packages that the arguments after the "approve-builds" verb name. The options before the verb,
- * such as "-C" after a dispatch prefix, also apply to the command, but their values are not packages.
- */
-export function getApprovalOperands(args: readonly string[], commandIndex: number): IApprovalOperands {
-  for (let i: number = 0; i < commandIndex; i++) {
-    // A separator before the verb also makes everything after the verb an argument.
-    if (PNPM_SEPARATOR.test(args[i])) {
-      const operands: string[] = args.slice(commandIndex + 1);
-      return { operands, mayPrompt: operands.length === 0 };
-    }
-    if (args[i].startsWith('-')) checkApprovalOption(args[i]);
-  }
-  const operands: string[] = [];
-  let mayPrompt: boolean = true;
-  let ambiguous: boolean = false;
-  for (let i: number = commandIndex + 1; i < args.length; i++) {
-    const arg: string = args[i];
-    if (PNPM_SEPARATOR.test(arg)) {
-      operands.push(...args.slice(i + 1));
-      mayPrompt &&= operands.length === 0;
-      break;
-    }
-    if (!arg.startsWith('-')) {
-      operands.push(arg);
-      mayPrompt &&= ambiguous || arg === 'true' || arg === 'false';
-      ambiguous = false;
-      continue;
-    }
-    checkApprovalOption(arg);
-    const option: string = arg.split('=', 1)[0];
-    const value: string = arg.slice(option.length + 1);
-    // For example, PNPM 11 treats "--yes=probe" as an approval of "probe".
-    if (
-      value &&
-      value !== 'true' &&
-      value !== 'false' &&
-      !APPROVAL_OPTIONS_WITH_VALUE.has(option) &&
-      !/^-+config\./.test(option)
-    ) {
-      operands.push(value);
-    }
-    if (APPROVAL_OPTIONS_WITH_VALUE.has(arg) && !ambiguous && !args[i + 1]?.startsWith('-')) {
-      i++;
-    } else {
-      // A value after an unfamiliar option or "--loglevel --reporter" may be an operand, but
-      // it might also be consumed, leaving PNPM to approve the pending list.
-      ambiguous = !arg.includes('=') && !['--yes', '-y', '--silent', '--no-color', '--stream'].includes(arg);
-    }
-  }
-  return { operands, mayPrompt };
-}
-
 /** How PNPM will run "approve-builds". */
 export interface IApprovalCommand {
   /** The arguments, with the verb at `commandIndex` */
@@ -690,7 +568,7 @@ export async function checkApprovalCommandAsync(
     rushConfiguration.packageManagerToolVersion,
     subspace.getSubspaceTempFolderPath(),
     denials,
-    getApprovalOperands(command.args, command.commandIndex)
+    getApprovalOperands(command.args, command.commandIndex, rushConfiguration.packageManagerToolVersion)
   );
   const settings: PnpmBuildSetting[] = getBuildSettingsToUpdate(rushConfiguration, pnpmOptions, semver);
   checkBuildSettingsUnchanged(pnpmOptions, 'before PNPM could start');

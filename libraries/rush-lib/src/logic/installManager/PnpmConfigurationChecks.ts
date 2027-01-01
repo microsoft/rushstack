@@ -357,6 +357,10 @@ export async function getConfigDependencyStateAsync(
   shrinkwrapFile: PnpmShrinkwrapFile | undefined,
   { pnpmVersion, allowShrinkwrapUpdates, fullUpgrade, installFlag }: IConfigDependencyStateOptions
 ): Promise<ConfigDependencyState> {
+  // A changed specifier (including a dist-tag) can replace an otherwise matching installed resolution.
+  if (allowShrinkwrapUpdates && shrinkwrapFile?.getConfigDependencyGraphChange(configDependencies)) {
+    return 'outdated';
+  }
   const folder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm-config`;
   let compareLockfile: boolean = false;
   let missing: boolean = false;
