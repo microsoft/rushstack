@@ -920,12 +920,21 @@ export async function checkIncludedPatchPruningAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace
 ): Promise<void> {
-  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
-  if (semver.lt(rushConfiguration.packageManagerToolVersion, '12.15.0') || !isMapping(workspace.include)) {
+  if (semver.lt(rushConfiguration.packageManagerToolVersion, '12.15.0')) {
     return;
   }
   const folder: string = subspace.getSubspaceTempFolderPath();
-  for (const [source, selection] of Object.entries(workspace.include)) {
+  // PNPM runs the generated workspace, which keeps the includes of the last install if the configuration dropped
+  // them since.
+  const generatedFilename: string = `${folder}/${RushConstants.pnpmWorkspaceFileName}`;
+  const generated: Settings = (await FileSystem.existsAsync(generatedFilename))
+    ? await readYamlAsync(generatedFilename)
+    : {};
+  const includes: [string, unknown][] = [];
+  for (const workspace of [getWorkspaceSettings(rushConfiguration, subspace), generated]) {
+    if (isMapping(workspace.include)) includes.push(...Object.entries(workspace.include));
+  }
+  for (const [source, selection] of includes) {
     const owned: boolean =
       selection === '*' ||
       (Array.isArray(selection) &&

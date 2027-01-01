@@ -1482,6 +1482,9 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     try {
       for (const [commandName, args] of [
         ['update', []],
+        // Options that contain "v" or "h" are not help requests.
+        ['update', ['--recursive']],
+        ['update', ['--dev']],
         ['patch-remove', ['a@1.0.0']]
       ] as const) {
         const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, commandName);
@@ -1499,6 +1502,71 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
         expect(execute).not.toHaveBeenCalled();
         expect(await FileSystem.existsAsync(`${temp}/rush-pnpm-rollback.json`)).toBe(false);
       }
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it('checks the includes of the generated workspace that PNPM runs, not only the current configuration', async () => {
+    await setPnpmVersionAsync('12.31.0');
+    const execute: jest.Mock = jest.fn(async () => ({ exitCode: 0, signal: null }));
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const originalExitCode = process.exitCode;
+    try {
+      const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'update');
+      const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+      // The configuration dropped this include after the last install, so the generated file keeps it.
+      const generated = `${temp}/pnpm-workspace.yaml`;
+      await FileSystem.writeFileAsync(
+        generated,
+        `${await FileSystem.readFileAsync(generated)}include:\n  ./shared/patches.yaml:\n    - patchedDependencies\n`
+      );
+      await FileSystem.writeFileAsync(
+        `${temp}/shared/patches.yaml`,
+        'patchedDependencies:\n  unused: prune\n',
+        { ensureFolderExists: true }
+      );
+      const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+      process.exitCode = 0;
+
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, []);
+
+      expect(process.exitCode).toBe(1);
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('delete patch files and edit the included file')
+      );
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it('does not refuse a help request for an include that prunes patches', async () => {
+    await setPnpmVersionAsync('12.31.0');
+    const configFile = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+    await JsonFile.saveAsync(
+      {
+        ...(await JsonFile.loadAsync(configFile)),
+        pnpmWorkspaceSettings: { include: { './shared/patches.yaml': ['patchedDependencies'] } }
+      },
+      configFile
+    );
+    const execute: jest.Mock = jest.fn(async () => ({ exitCode: 0, signal: null }));
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'update');
+    await FileSystem.writeFileAsync(
+      `${parserOptions.subspace.getSubspaceTempFolderPath()}/shared/patches.yaml`,
+      'patchedDependencies:\n  unused: prune\n',
+      { ensureFolderExists: true }
+    );
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['--help']);
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(process.exitCode).toBe(0);
     } finally {
       jest.restoreAllMocks();
       process.exitCode = originalExitCode;

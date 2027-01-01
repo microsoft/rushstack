@@ -425,9 +425,9 @@ from `unsupportedPackageJsonSettings.pnpm.patchedDependencies`. On PNPM 12, Rush
 that clears them. Invalid overrides are ignored. On PNPM 12.15 and newer, Rush also checks
 `patchedDependencies` from local YAML includes relative to the included file. A `readPackage` hook or
 an include that supplies only `excludeLinksFromLockfile` does not prevent checking patch contents.
-`rush-pnpm update`, `patch-commit` and `patch-remove` stop if a local YAML include sets
-`patchedDependencies.unused: prune`, because PNPM would delete patch files and edit the included file, which
-Rush cannot restore if the command fails. Use another value there.
+`rush-pnpm update`, `patch-commit` and `patch-remove` stop if a local YAML include, whether in the configuration or
+still in the generated workspace, sets `patchedDependencies.unused: prune`, because PNPM would delete patch files
+and edit the included file, which Rush cannot restore if the command fails. Use another value there.
 If a patch belongs to a missing configuration dependency, run `rush install` to restore it and
 check its contents against the lockfile before using `--check-only`. If the patch is still missing,
 check that the configured package version ships the file at the specified path. If a configuration

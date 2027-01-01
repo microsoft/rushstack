@@ -537,9 +537,9 @@ export class RushPnpmCommandLineParser {
     );
   }
 
-  // Help requests don't install. PNPM may prune patches that the journal can't restore from included settings.
+  // Informational requests return before the command is set. Any other one may install, whatever its options.
   async #checkPatchPruningAsync(): Promise<void> {
-    if (!this.#mayRequestHelp) await checkIncludedPatchPruningAsync(this.#rushConfiguration, this.#subspace);
+    await checkIncludedPatchPruningAsync(this.#rushConfiguration, this.#subspace);
   }
 
   /** Restores the committed files that this command rewrote, if it failed before saving the mappings. */
