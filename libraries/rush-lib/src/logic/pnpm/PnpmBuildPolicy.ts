@@ -479,14 +479,10 @@ export async function checkPnpmBuildGrantsAsync(
   if (major >= 11) {
     checkBuildEnvironment(version, env, workspaceFolder, cwd);
     override = getPnpmBooleanOverride(version, env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS);
-    if (
-      override &&
-      (workspace.allowBuilds ||
-        workspace.permissions ||
-        getYamlSetting(workspace, version, env, 'dangerouslyAllowAllBuilds', true) === false)
-    ) {
+    // checkBuildDenials() below covers denials that PNPM cannot enforce with the blanket grant.
+    if (override && getYamlSetting(workspace, version, env, 'dangerouslyAllowAllBuilds', true) === false) {
       throw new Error(
-        'Remove PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS. It can bypass the individual build decisions in pnpm-config.json.'
+        'Remove PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS. It overrides "dangerouslyAllowAllBuilds": false in pnpm-config.json.'
       );
     }
   } else if (
@@ -533,7 +529,8 @@ export async function checkPnpmBuildGrantsAsync(
   if (blanket || (tokens && hasBlanketBuildOption(major, tokens))) {
     throw new Error(
       `PNPM ${version} cannot enforce individual build denials with "dangerouslyAllowAllBuilds" enabled. ` +
-        'Remove the blanket grant and use per-package decisions in pnpm-config.json.'
+        `Remove ${override ? 'PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS' : 'the blanket grant'} ` +
+        'and use per-package decisions in pnpm-config.json.'
     );
   }
 }

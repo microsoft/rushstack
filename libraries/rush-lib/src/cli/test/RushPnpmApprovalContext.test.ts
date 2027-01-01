@@ -817,7 +817,9 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['12.30.1', 'rebuild --version', false]
     ] as const)('checks whether PNPM %s treats "%s" as help', async (version, command, help) => {
       const { initializeAsync, owner, runPnpm, errors } = setup(version);
-      JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: { probe: false } }, owner);
+      // PNPM 12.23+ enforces the denial itself, but not an explicit opt-out that the environment overrides.
+      const optOut = { pnpmWorkspaceSettings: { dangerouslyAllowAllBuilds: false } };
+      JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: { probe: false }, ...optOut }, owner);
       process.env.npm_config_dangerously_allow_all_builds = 'true';
       process.argv.splice(4, 1, ...command.split(' '));
       runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });

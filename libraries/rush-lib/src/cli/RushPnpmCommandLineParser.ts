@@ -1797,6 +1797,11 @@ export class RushPnpmCommandLineParser {
     const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
     const ignored: string[] = getStringArray(pnpmOptions.pnpmWorkspaceSettings?.ignoredBuiltDependencies);
     const version: string = this.#rushConfiguration.packageManagerToolVersion;
+    // Even answers that match the cached policy must still match the file, which can change while PNPM runs.
+    const recorded: boolean = decisions.approved.length > 0 || decisions.denied.length > 0;
+    // A decision must never be saved without its counterpart: a single save replaces both lists.
+    const checkCanSaveAsync = (): Promise<void> =>
+      checkCanSaveDecisionsAsync(pnpmOptions, settings, context, this.#terminal, this.#approvalIgnoreScripts);
     if (!settings.includes('globalAllowBuilds')) {
       // PNPM 10.x with the legacy lists records its answers in onlyBuiltDependencies and ignoredBuiltDependencies
       // in package.json. Add them to the lists in pnpm-config.json, and never remove or change one that is there.
@@ -1816,23 +1821,17 @@ export class RushPnpmCommandLineParser {
       if (denials.length > 0 && !settings.includes('ignoredBuiltDependencies')) {
         throw new Error('Rush could not save the denials. No build decisions were saved.');
       }
-      if (approvals.length === 0 && denials.length === 0) return false;
-      if (this.#rollback) {
+      const hasNewDecisions: boolean = approvals.length > 0 || denials.length > 0;
+      if (hasNewDecisions && this.#rollback) {
         const intent: IRushPnpmRollback = { ...this.#rollback };
         // Only this command's approvals: others may be removed later without unsaving them.
         if (approvals.length > 0) intent.onlyBuiltDependencies = approvals;
         if (denials.length > 0) intent.ignoredBuiltDependencies = denials;
         await this.#saveRollbackAsync(intent);
       }
+      if (recorded) await checkCanSaveAsync();
+      if (!hasNewDecisions) return false;
 
-      // A decision must never be saved without its counterpart: a single save replaces both lists.
-      await checkCanSaveDecisionsAsync(
-        pnpmOptions,
-        settings,
-        context,
-        this.#terminal,
-        this.#approvalIgnoreScripts
-      );
       if (denials.length > 0) {
         // "globalNeverBuiltDependencies" cannot be combined with "globalOnlyBuiltDependencies" in PNPM 10.
         // The install decides whether the settings apply, and it uses the setting of the whole repository.
@@ -1859,26 +1858,18 @@ export class RushPnpmCommandLineParser {
       version
     );
     const hasDecisions: boolean = newDecisions.approved.length > 0 || newDecisions.denied.length > 0;
-    if (hasDecisions) {
-      if (this.#rollback) {
-        await this.#saveRollbackAsync({
-          ...this.#rollback,
-          allowBuilds: Object.fromEntries(
-            Object.entries(approvedAllowBuilds).filter(
-              ([name]) => !currentAllowBuilds || !Object.hasOwn(currentAllowBuilds, name)
-            )
+    if (hasDecisions && this.#rollback) {
+      await this.#saveRollbackAsync({
+        ...this.#rollback,
+        allowBuilds: Object.fromEntries(
+          Object.entries(approvedAllowBuilds).filter(
+            ([name]) => !currentAllowBuilds || !Object.hasOwn(currentAllowBuilds, name)
           )
-        });
-      }
-      await checkCanSaveDecisionsAsync(
-        pnpmOptions,
-        settings,
-        context,
-        this.#terminal,
-        this.#approvalIgnoreScripts
-      );
-      await pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds);
+        )
+      });
     }
+    if (recorded) await checkCanSaveAsync();
+    if (hasDecisions) await pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds);
     return hasDecisions;
   }
 

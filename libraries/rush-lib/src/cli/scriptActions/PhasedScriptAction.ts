@@ -781,7 +781,10 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
               includeExternalDependencies: true,
               enableFiltering: false
             });
-          subspaces = this.rushConfiguration.getSubspacesForProjects(getBuildProjects(projects));
+          // A full watch graph loads every project's rig, even when no operations are initially enabled.
+          subspaces = this.rushConfiguration.getSubspacesForProjects(
+            generateFullGraph ? this.rushConfiguration.projects : getBuildProjects(projects)
+          );
         } else {
           subspaces = new Set([defaultSubspace]);
         }
@@ -1489,7 +1492,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
           variant = await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
         }
-        const variantArgument: string = variant ? ` --variant ${variant}` : '';
+        // A variant that was removed from rush.json cannot be passed to "rush install".
+        const variantArgument: string =
+          variant && this.rushConfiguration.variants.has(variant) ? ` --variant ${variant}` : '';
         for (const subspace of subspaces) {
           // TODO: Replace with last-install.flag when "rush link" and "rush unlink" are removed
           const folder: string = subspace.getSubspaceTempFolderPath();

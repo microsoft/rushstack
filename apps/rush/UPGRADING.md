@@ -21,8 +21,10 @@ the new field.
    For compatibility with older `rush init` files, Rush ignores an empty `globalNeverBuiltDependencies`
    alongside the map on PNPM 11 and newer. `globalAllowBuilds` requires `useWorkspaces` and cannot be combined with
    `onlyBuiltDependenciesFile`: PNPM 10 can run a script from that file despite an explicit denial.
-   `dangerouslyAllowAllBuilds` permits unlisted packages to build. Rush blocks it when PNPM cannot
-   enforce individual denials. PNPM 12.12 honors package-name denials, but versions before 12.23
+   `dangerouslyAllowAllBuilds` permits unlisted packages to build. Rush blocks it, including from
+   `PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS`, when PNPM cannot enforce individual denials. Rush also
+   rejects that variable if `pnpmWorkspaceSettings` sets `dangerouslyAllowAllBuilds` to `false`.
+   PNPM 12.12 honors package-name denials, but versions before 12.23
    can still build `pkg@lab:1.0.0` from a named registry despite `"pkg@1.0.0": false`. Rush rejects
    both blanket grants and conflicting registry-specific approvals in that case. Remove the grant
    or upgrade to PNPM 12.23 or newer. On PNPM 12.15 through 12.22, if you use version-specific
@@ -258,14 +260,15 @@ removing links or running a `beforeInstall` plugin. Run `rush install` before ru
 building again in these cases. Builds check the link flag and require an install flag matching the
 repository's installed variant in each selected subspace. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
-install the selected subspaces before loading project configurations from rig packages.
+install the selected subspaces before loading project configurations from rig packages. In watch mode
+with `includeAllProjectsInWatchGraph`, they install every project's subspace so Rush can load all rigs,
+even when no projects are initially selected.
 The daemon checks each request under the repository lock
 so that an install can finish first and an invalid subspace does not block unrelated requests in the same batch.
 A filtered install that is already up-to-date preserves the previous installation's full set of projects.
-To repair one subspace, run
-`rush install --subspace <name>`, adding `--variant <variant>` for a named variant. If Rush was interrupted
-or could not restore the files, run `rush install --purge` instead: the remaining success flags may not
-describe the installed packages.
+To repair one subspace, run `rush install --subspace <name>`, adding `--variant <variant>` only if the
+installed variant is still defined in `rush.json`. If Rush was interrupted or could not restore the files,
+run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
 
 A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
 Rush checks how these hooks change the projects using the packages PNPM actually installed, before accepting

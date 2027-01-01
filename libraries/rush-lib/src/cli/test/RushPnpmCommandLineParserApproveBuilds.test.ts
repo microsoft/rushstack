@@ -1031,33 +1031,35 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       }
     );
 
-    it('refuses to merge into a pnpm-config.json that was changed while PNPM was running', async () => {
-      const context: IApproveBuildsTestContext = await setupAsync({
-        pnpmVersion: '12.24.0',
-        pnpmConfig: { useWorkspaces: true, globalAllowBuilds: { old: true } },
-        workspaceAllowBuilds: { old: true }
-      });
-      const revokedConfig: Record<string, unknown> = {
-        useWorkspaces: true,
-        globalAllowBuilds: { old: false }
-      };
-
-      expect(
-        await runPnpmAsync(context, 0, async () => {
-          // The user revokes the permission while the prompt of PNPM is open
+    it.each([false, true])(
+      'refuses to merge into a pnpm-config.json that was changed while PNPM was running (cached: %s)',
+      async (cached) => {
+        // PNPM records an approval that the file had when Rush started, or a new one.
+        const allowBuilds = { old: true, ...(cached && { [TARBALL_SELECTOR]: true }) };
+        const context: IApproveBuildsTestContext = await setupAsync({
+          pnpmVersion: '12.24.0',
+          pnpmConfig: { useWorkspaces: true, globalAllowBuilds: allowBuilds },
+          workspaceAllowBuilds: { old: true }
+        });
+        const revokedConfig = {
+          useWorkspaces: true,
+          globalAllowBuilds: { old: false, ...(cached && { [TARBALL_SELECTOR]: false }) }
+        };
+        const result = await runPnpmAsync(context, 0, async () => {
+          // The user revokes the permissions while the prompt of PNPM is open
           await JsonFile.saveAsync(revokedConfig, PNPM_CONFIG_FILENAME);
           await FileSystem.writeFileAsync(
             WORKSPACE_YAML_FILENAME,
             JSON.stringify({ packages: [], allowBuilds: { old: true, [TARBALL_SELECTOR]: true } })
           );
-        })
-      ).toEqual({ exitCode: 1 });
-
-      expect(await loadSavedConfigAsync()).toEqual(revokedConfig);
-      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
-      expect(context.terminalProvider.getErrorOutput()).toContain('changed while PNPM was running');
-      expect(context.terminalProvider.getErrorOutput()).toContain(TARBALL_SELECTOR);
-    });
+        });
+        expect(result).toEqual({ exitCode: 1 });
+        expect(await loadSavedConfigAsync()).toEqual(revokedConfig);
+        expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+        expect(context.terminalProvider.getErrorOutput()).toContain('changed while PNPM was running');
+        if (!cached) expect(context.terminalProvider.getErrorOutput()).toContain(TARBALL_SELECTOR);
+      }
+    );
 
     it('refuses to save if permissions became authoritative during approval', async () => {
       const context = await setupAsync({ pnpmVersion: '12.30.1', pnpmConfig: { useWorkspaces: true } });
