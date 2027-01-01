@@ -292,6 +292,31 @@ describe(CommandLineParameterBase.name, () => {
     expect(copiedArgs).toMatchSnapshot();
   });
 
+  it.each([
+    ['ENV_INTEGER', '12ms'],
+    ['ENV_INTEGER', '1e3'],
+    ['ENV_INTEGER_LIST', '[1, "2x"]'],
+    ['ENV_INTEGER_LIST', '0x10']
+  ])('rejects a partial integer in %s with value %s', async (name, value) => {
+    process.env[name] = value;
+    const parser: CommandLineParser = createParser();
+    const args: string[] = ['do:the-job', '--integer-required', '1', '--env-integer-required', '2'];
+    await expect(parser.executeWithoutErrorHandlingAsync(args)).rejects.toThrow(
+      `for the environment variable ${name}.  It must be an integer value.`
+    );
+  });
+
+  it('accepts signed decimal integers with surrounding whitespace', async () => {
+    process.env.ENV_INTEGER = ' -12 ';
+    process.env.ENV_INTEGER_LIST = '[" +3 ", 0, "-4"]';
+    const parser: CommandLineParser = createParser();
+    const args: string[] = ['do:the-job', '--integer-required', '1', '--env-integer-required', '2'];
+    await parser.executeWithoutErrorHandlingAsync(args);
+    const action: CommandLineAction = parser.getAction('do:the-job');
+    expect(action.getIntegerParameter('--integer').value).toBe(-12);
+    expect(action.getIntegerListParameter('--integer-list').values).toEqual([3, 0, -4]);
+  });
+
   it('parses each parameter from an environment variable', async () => {
     const commandLineParser: CommandLineParser = createParser();
     const action: CommandLineAction = commandLineParser.getAction('do:the-job');

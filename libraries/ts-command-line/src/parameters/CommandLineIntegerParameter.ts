@@ -3,6 +3,7 @@
 
 import type { ICommandLineIntegerDefinition } from './CommandLineDefinition';
 import { CommandLineParameterWithArgument, CommandLineParameterKind } from './BaseClasses';
+import { EnvironmentVariableParser } from './EnvironmentVariableParser';
 
 /**
  * The data type returned by {@link CommandLineParameterProvider.(defineIntegerParameter:2)}.
@@ -50,14 +51,7 @@ export class CommandLineIntegerParameter extends CommandLineParameterWithArgumen
       // Try reading the environment variable
       const environmentValue: string | undefined = process.env[this.environmentVariable];
       if (environmentValue !== undefined && environmentValue !== '') {
-        const parsed: number = parseInt(environmentValue, 10);
-        if (isNaN(parsed) || environmentValue.indexOf('.') >= 0) {
-          throw new Error(
-            `Invalid value "${environmentValue}" for the environment variable` +
-              ` ${this.environmentVariable}.  It must be an integer value.`
-          );
-        }
-        this.#value = parsed;
+        this.#value = EnvironmentVariableParser.parseInteger(this.environmentVariable, environmentValue);
         return;
       }
     }
