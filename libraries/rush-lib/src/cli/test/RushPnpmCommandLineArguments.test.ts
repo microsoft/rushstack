@@ -178,6 +178,13 @@ describe(getPnpmCommandIndex.name, () => {
           'Cannot determine how to check "'
         );
       }
+      // Another command reads the word that such a cluster takes as the verb, for example "pack", and "update"
+      // as its argument.
+      for (const command of ['m -rF pack update', 'm -rC x update pack', 'm -rF pack -r update']) {
+        expect(() => getPnpmCommandIndex(command.split(' '), version)).toThrow(
+          'Cannot determine how to check "update"'
+        );
+      }
       // An option that every command reads the same way consumes its value for the verb too.
       const args: string[] = 'm --prefix update pack'.split(' ');
       expect(getPnpmCommandIndex(args, version)).toBe(3);

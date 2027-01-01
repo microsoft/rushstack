@@ -311,15 +311,22 @@ function getUnresolvedCommandMessage(command: string): string {
   );
 }
 
+interface IPackPrefixOption {
+  /** How many words after the option it consumes. */
+  length: number;
+  /** Whether only "pack" reads the option with a value, so that another command may read the word as the verb. */
+  onlyPack: boolean;
+}
+
 /**
- * Returns how many words after the option PNPM consumes, or undefined if it is not an option that only
- * pack interprets before the verb: a directory, a clustered filter or flags, or "-C=x" and "--prefix=x".
+ * Returns how PNPM reads the option, or undefined if it is not an option that only pack interprets before
+ * the verb: a directory, a clustered filter or flags, or "-C=x" and "--prefix=x".
  */
-function getPackPrefixOptionLength(
+function getPackPrefixOption(
   arg: string,
   next: string | undefined,
   version: string
-): number | undefined {
+): IPackPrefixOption | undefined {
   const major: number = parseInt(version, 10);
   const { arg: name, option } = getPnpmWorkspaceArgument(arg, major, true);
   // PNPM can reinterpret a value such as "-C" as another option, or "=--" as a separator.
@@ -329,10 +336,11 @@ function getPackPrefixOptionLength(
     (takesValue || (option && option.name !== 'flags' && option.value === undefined)) &&
     (PNPM_SEPARATOR.test(next ?? '') || !next?.startsWith('-') || next === '-')
   ) {
-    if (PNPM_SEPARATOR.test(next ?? '')) return 0;
+    if (PNPM_SEPARATOR.test(next ?? '')) return { length: 0, onlyPack: false };
+    if (takesValue) return { length: 1, onlyPack: false };
     // Only pack reads a cluster such as "-rC" as an option with a value, and another command may not.
     // A synchronized command that only such an option would consume could instead be the dispatched command.
-    return !takesValue && next !== undefined && isSyncedPnpmCommand(next) ? undefined : 1;
+    return next !== undefined && isSyncedPnpmCommand(next) ? undefined : { length: 1, onlyPack: true };
   }
   // JS PNPM reads a following "true" or "false" as the value of a boolean option, so it is not the
   // verb, unless the cluster already has an attached value. A cluster takes the value of its last flag,
@@ -343,7 +351,7 @@ function getPackPrefixOptionLength(
     (name === '--yes' ||
       (option?.name === 'flags' && option.value === undefined && !/[sdq]$/.test(option.flags ?? '')))
   ) {
-    return 1;
+    return { length: 1, onlyPack: false };
   }
   if (
     (option?.value !== undefined && !option.value.startsWith('-')) ||
@@ -351,7 +359,7 @@ function getPackPrefixOptionLength(
     name === '--yes' ||
     (major < 12 && (option?.name === 'dir' || name === '--reporter'))
   ) {
-    return 0;
+    return { length: 0, onlyPack: false };
   }
 }
 
@@ -364,12 +372,15 @@ export function getPnpmCommandIndex(args: readonly string[], pnpmVersion: string
   let expectVersion: boolean = false;
   let otherVersion: string | undefined;
   let separated: boolean = false;
+  // Whether an option that only "pack" reads with a value consumed a word, which another command could read as
+  // the verb, so that the dispatched command is not what it seems.
+  let consumedByPackOnlyOption: boolean = false;
   for (let i: number = 0; i < args.length; i++) {
     const arg: string = args[i];
     const next: string | undefined = args[i + 1];
-    const packOptionLength: number | undefined =
+    const packOption: IPackPrefixOption | undefined =
       !separated && packSyntax && arg.startsWith('-')
-        ? getPackPrefixOptionLength(arg, next, pnpmVersion)
+        ? getPackPrefixOption(arg, next, pnpmVersion)
         : undefined;
     if (DISPATCH_COMMANDS.has(arg)) {
       if (isScript(arg, pnpmVersion)) return i;
@@ -386,10 +397,16 @@ export function getPnpmCommandIndex(args: readonly string[], pnpmVersion: string
             `Rush checks "${arg}" only for PNPM ${pnpmVersion}; remove "with ${otherVersion}".`
           );
         }
+        // Another command reads the word that the option consumed as the verb, so that command could run instead
+        // of this one, and Rush would check the wrong one.
+        if (consumedByPackOnlyOption && isSyncedPnpmCommand(arg)) {
+          throw new Error(getUnresolvedCommandMessage(arg));
+        }
         return i;
       }
-    } else if (packOptionLength !== undefined) {
-      i += packOptionLength;
+    } else if (packOption) {
+      consumedByPackOnlyOption ||= packOption.onlyPack;
+      i += packOption.length;
     } else if (!separated && takesPrefixValue(arg, pnpmVersion) && next && !next.startsWith('-')) {
       i++;
     } else if (!separated && isPnpmFlag(arg)) {
