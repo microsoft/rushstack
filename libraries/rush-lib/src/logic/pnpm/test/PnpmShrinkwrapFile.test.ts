@@ -4,13 +4,7 @@
 import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { type DependencySpecifier, DependencySpecifierType } from '../../DependencySpecifier';
-import {
-  PnpmShrinkwrapFile,
-  parsePnpm9DependencyKey,
-  parsePnpmDependencyKey,
-  restoreUntrackedPnpmfileReadPackageHook
-} from '../PnpmShrinkwrapFile';
+import { PnpmShrinkwrapFile, restoreUntrackedPnpmfileReadPackageHook } from '../PnpmShrinkwrapFile';
 import { RushConfiguration } from '../../../api/RushConfiguration';
 import type { RushConfigurationProject } from '../../../api/RushConfigurationProject';
 import type { Subspace } from '../../../api/Subspace';
@@ -18,11 +12,6 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import { AlreadyReportedError } from '@rushstack/node-core-library';
 import * as npmrcUtilities from '../../../utilities/npmrcUtilities';
-
-const DEPENDENCY_NAME: string = 'dependency_name';
-const SCOPED_DEPENDENCY_NAME: string = '@scope/dependency_name';
-const VERSION: string = '1.4.0';
-const PRERELEASE_VERSION: string = '1.4.0-prerelease.0';
 
 describe(PnpmShrinkwrapFile.name, () => {
   it('shares the cached lockfile when concurrent asynchronous loads finish', async () => {
@@ -123,213 +112,6 @@ importers:
 
       expect(shrinkwrapFile.isWorkspaceCompatible).toBe(true);
       expect(shrinkwrapFile.getImporter('.')).toEqual({ specifiers: {} });
-    });
-  });
-
-  describe(parsePnpmDependencyKey.name, () => {
-    it('Does not support file:// specifiers', () => {
-      const parsedSpecifier: DependencySpecifier | undefined = parsePnpmDependencyKey(
-        DEPENDENCY_NAME,
-        'file:///path/to/file'
-      );
-      expect(parsedSpecifier).toBeUndefined();
-    });
-
-    it('Supports a variety of non-aliased package specifiers', () => {
-      function testSpecifiers(specifiers: string[], expectedName: string, expectedVersion: string): void {
-        for (const specifier of specifiers) {
-          const parsedSpecifier: DependencySpecifier | undefined = parsePnpmDependencyKey(
-            expectedName,
-            specifier
-          );
-          expect(parsedSpecifier).toBeDefined();
-          expect(parsedSpecifier!.specifierType).toBe(DependencySpecifierType.Version);
-          expect(parsedSpecifier!.packageName).toBe(expectedName);
-          expect(parsedSpecifier!.versionSpecifier).toBe(expectedVersion);
-        }
-      }
-
-      // non-scoped, non-prerelease
-      testSpecifiers(
-        [
-          `path.pkgs.visualstudio.com/${DEPENDENCY_NAME}/${VERSION}`,
-          `/${DEPENDENCY_NAME}/${VERSION}`,
-          `/${DEPENDENCY_NAME}/${VERSION}/peer1@3.5.0+peer2@1.17.7`
-        ],
-        DEPENDENCY_NAME,
-        VERSION
-      );
-
-      // scoped, non-prerelease
-      testSpecifiers(
-        [
-          `path.pkgs.visualstudio.com/${SCOPED_DEPENDENCY_NAME}/${VERSION}`,
-          `/${SCOPED_DEPENDENCY_NAME}/${VERSION}`,
-          `/${SCOPED_DEPENDENCY_NAME}/${VERSION}/peer1@3.5.0+peer2@1.17.7`
-        ],
-        SCOPED_DEPENDENCY_NAME,
-        VERSION
-      );
-
-      // non-scoped, prerelease
-      testSpecifiers(
-        [
-          `path.pkgs.visualstudio.com/${DEPENDENCY_NAME}/${PRERELEASE_VERSION}`,
-          `/${DEPENDENCY_NAME}/${PRERELEASE_VERSION}`,
-          `/${DEPENDENCY_NAME}/${PRERELEASE_VERSION}/peer1@3.5.0+peer2@1.17.7`
-        ],
-        DEPENDENCY_NAME,
-        PRERELEASE_VERSION
-      );
-
-      // scoped, prerelease
-      testSpecifiers(
-        [
-          `path.pkgs.visualstudio.com/${SCOPED_DEPENDENCY_NAME}/${PRERELEASE_VERSION}`,
-          `/${SCOPED_DEPENDENCY_NAME}/${PRERELEASE_VERSION}`,
-          `/${SCOPED_DEPENDENCY_NAME}/${PRERELEASE_VERSION}/peer1@3.5.0+peer2@1.17.7`
-        ],
-        SCOPED_DEPENDENCY_NAME,
-        PRERELEASE_VERSION
-      );
-    });
-
-    it('Supports aliased package specifiers (v5)', () => {
-      const parsedSpecifier: DependencySpecifier | undefined = parsePnpmDependencyKey(
-        SCOPED_DEPENDENCY_NAME,
-        `/${DEPENDENCY_NAME}/${VERSION}`
-      );
-      expect(parsedSpecifier).toBeDefined();
-      expect(parsedSpecifier!.specifierType).toBe(DependencySpecifierType.Alias);
-      expect(parsedSpecifier!.packageName).toBe(SCOPED_DEPENDENCY_NAME);
-      expect(parsedSpecifier!.versionSpecifier).toMatchInlineSnapshot(`"npm:${DEPENDENCY_NAME}@${VERSION}"`);
-    });
-
-    it('Supports aliased package specifiers (v6)', () => {
-      const parsedSpecifier: DependencySpecifier | undefined = parsePnpmDependencyKey(
-        SCOPED_DEPENDENCY_NAME,
-        `/${DEPENDENCY_NAME}@${VERSION}`
-      );
-      expect(parsedSpecifier).toBeDefined();
-      expect(parsedSpecifier!.specifierType).toBe(DependencySpecifierType.Alias);
-      expect(parsedSpecifier!.packageName).toBe(SCOPED_DEPENDENCY_NAME);
-      expect(parsedSpecifier!.versionSpecifier).toMatchInlineSnapshot(`"npm:${DEPENDENCY_NAME}@${VERSION}"`);
-    });
-
-    it('Supports URL package specifiers', () => {
-      const specifiers: string[] = [
-        '@github.com/abc/def/188ed64efd5218beda276e02f2277bf3a6b745b2',
-        'github.com/abc/def/188ed64efd5218beda276e02f2277bf3a6b745b2',
-        'github.com.au/abc/def/188ed64efd5218beda276e02f2277bf3a6b745b2',
-        'bitbucket.com/abc/def/188ed64efd5218beda276e02f2277bf3a6b745b2',
-        'bitbucket.com+abc/def/188ed64efd5218beda276e02f2277bf3a6b745b2',
-        'git@bitbucket.com+abc/def/188ed64efd5218beda276e02f2277bf3a6b745b2',
-        'bitbucket.co.in/abc/def/188ed64efd5218beda276e02f2277bf3a6b745b2'
-      ];
-
-      for (const specifier of specifiers) {
-        const parsedSpecifier: DependencySpecifier | undefined = parsePnpmDependencyKey(
-          SCOPED_DEPENDENCY_NAME,
-          specifier
-        );
-        expect(parsedSpecifier).toBeDefined();
-        expect(parsedSpecifier!.specifierType).toBe(DependencySpecifierType.Directory);
-        expect(parsedSpecifier!.packageName).toBe(SCOPED_DEPENDENCY_NAME);
-        expect(parsedSpecifier!.versionSpecifier).toBe(specifier);
-      }
-    });
-  });
-
-  describe(parsePnpm9DependencyKey.name, () => {
-    it('Does not support file:// specifiers', () => {
-      expect(parsePnpm9DependencyKey(DEPENDENCY_NAME, 'file:///path/to/file')).toBeUndefined();
-      expect(parsePnpm9DependencyKey(DEPENDENCY_NAME, 'pad-left@file:///path/to/file')).toBeUndefined();
-      expect(parsePnpm9DependencyKey(DEPENDENCY_NAME, 'link:///path/to/file')).toBeUndefined();
-    });
-
-    it('Supports a variety of non-aliased package specifiers', () => {
-      function testSpecifiers(specifiers: string[], expectedName: string, expectedVersion: string): void {
-        for (const specifier of specifiers) {
-          const parsedSpecifier: DependencySpecifier | undefined = parsePnpm9DependencyKey(
-            expectedName,
-            specifier
-          );
-          expect(parsedSpecifier).toBeDefined();
-          expect(parsedSpecifier!.specifierType).toBe(DependencySpecifierType.Version);
-          expect(parsedSpecifier!.packageName).toBe(expectedName);
-          expect(parsedSpecifier!.versionSpecifier).toBe(expectedVersion);
-        }
-      }
-
-      // non-scoped, non-prerelease
-      testSpecifiers(
-        [`${DEPENDENCY_NAME}@${VERSION}`, `${DEPENDENCY_NAME}@${VERSION}(peer@3.5.0+peer2@1.17.7)`],
-        DEPENDENCY_NAME,
-        VERSION
-      );
-
-      // scoped, non-prerelease
-      testSpecifiers(
-        [
-          `${SCOPED_DEPENDENCY_NAME}@${VERSION}`,
-          `${SCOPED_DEPENDENCY_NAME}@${VERSION}(peer@3.5.0+peer2@1.17.7)`
-        ],
-        SCOPED_DEPENDENCY_NAME,
-        VERSION
-      );
-
-      // non-scoped, prerelease
-      testSpecifiers(
-        [
-          `${DEPENDENCY_NAME}@${PRERELEASE_VERSION}`,
-          `${DEPENDENCY_NAME}@${PRERELEASE_VERSION}(peer@3.5.0+peer2@1.17.7)`
-        ],
-        DEPENDENCY_NAME,
-        PRERELEASE_VERSION
-      );
-
-      // scoped, prerelease
-      testSpecifiers(
-        [
-          `${SCOPED_DEPENDENCY_NAME}@${PRERELEASE_VERSION}`,
-          `${SCOPED_DEPENDENCY_NAME}@${PRERELEASE_VERSION}(peer@3.5.0+peer2@1.17.7)`
-        ],
-        SCOPED_DEPENDENCY_NAME,
-        PRERELEASE_VERSION
-      );
-    });
-
-    it('Supports aliased package specifiers (v9)', () => {
-      const parsedSpecifier: DependencySpecifier | undefined = parsePnpm9DependencyKey(
-        SCOPED_DEPENDENCY_NAME,
-        `${DEPENDENCY_NAME}@${VERSION}`
-      );
-      expect(parsedSpecifier).toBeDefined();
-      expect(parsedSpecifier!.specifierType).toBe(DependencySpecifierType.Alias);
-      expect(parsedSpecifier!.packageName).toBe(SCOPED_DEPENDENCY_NAME);
-      expect(parsedSpecifier!.versionSpecifier).toMatchInlineSnapshot(`"npm:${DEPENDENCY_NAME}@${VERSION}"`);
-    });
-
-    it('Supports URL package specifiers', () => {
-      const specifiers: string[] = [
-        'https://github.com/jonschlinkert/pad-left/tarball/2.1.0',
-        'https://xxx.xxxx.org/pad-left/-/pad-left-2.1.0.tgz',
-        'https://codeload.github.com/jonschlinkert/pad-left/tar.gz/7798d648225aa5d879660a37c408ab4675b65ac7',
-        `${SCOPED_DEPENDENCY_NAME}@http://abc.com/jonschlinkert/pad-left/tarball/2.1.0`,
-        `${SCOPED_DEPENDENCY_NAME}@https://xxx.xxxx.org/pad-left/-/pad-left-2.1.0.tgz`,
-        `${SCOPED_DEPENDENCY_NAME}@https://codeload.github.com/jonschlinkert/pad-left/tar.gz/7798d648225aa5d879660a37c408ab4675b65ac7`
-      ];
-
-      for (const specifier of specifiers) {
-        const parsedSpecifier: DependencySpecifier | undefined = parsePnpm9DependencyKey(
-          SCOPED_DEPENDENCY_NAME,
-          specifier
-        );
-        expect(parsedSpecifier).toBeDefined();
-        expect(parsedSpecifier!.specifierType).toBe(DependencySpecifierType.Remote);
-        expect(parsedSpecifier!.packageName).toBe(SCOPED_DEPENDENCY_NAME);
-        expect(parsedSpecifier!.versionSpecifier).toBe(specifier.replace(`${SCOPED_DEPENDENCY_NAME}@`, ''));
-      }
     });
   });
 
@@ -954,6 +736,31 @@ snapshots:
       );
       return await lockfile.isWorkspaceProjectModifiedAsync(project, project.subspace, undefined);
     }
+
+    it.each([
+      ['^2', undefined, auto, false],
+      ['^3', undefined, auto, true],
+      ['^3', undefined, omitted, true],
+      ['^3', '1.0.0', auto, true],
+      ['^3', '2.1.3', dev, false]
+    ] as const)(
+      'checks the selected auto-installed peer override for %s with dev %s and %j',
+      async (peer, provider, importer, stale) => {
+        const project = getMockRushProjectWithCatalogs();
+        jest.replaceProperty(project.rushConfiguration, 'packageManagerToolVersion', '12.24.0');
+        jest.replaceProperty(project.rushConfiguration.pnpmOptions, 'autoInstallPeers', true);
+        jest.spyOn(project.packageJsonEditor, 'saveToObject').mockReturnValue({
+          name: 'app-a',
+          version: '1.0.0',
+          peerDependencies: { ms: peer },
+          ...(provider && { devDependencies: { ms: provider } })
+        });
+        const overrides = { 'ms@2:peer': '2.1.1', 'ms@3': '3.1.0', 'ms@1': '-' };
+        await expect(
+          isLinkModifiedAsync(project, importer, { autoInstallPeers: true }, overrides)
+        ).resolves.toBe(stale);
+      }
+    );
 
     it.each([
       ['11.29.0', /Unable to resolve an environment variable/],

@@ -9,14 +9,14 @@ import { StringBufferTerminalProvider } from '@rushstack/terminal';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import * as dotenv from '../../logic/dotenv';
 import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
-import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
+import { TestWorkspaceInstallManager } from '../../logic/test/WorkspaceInstallManagerTestUtilities';
 import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 
-export class PrepareOnlyInstallManager extends WorkspaceInstallManager {
+export class PrepareOnlyInstallManager extends TestWorkspaceInstallManager {
   public override async doInstallAsync(): Promise<void> {
     const { subspace } = this.options;
-    await this.prepareCommonTempAsync(subspace, undefined);
+    await this.prepareCommonTempForTestAsync(subspace);
     await subspace.getRepoState().refreshStateAsync(this.rushConfiguration, subspace);
   }
 }
