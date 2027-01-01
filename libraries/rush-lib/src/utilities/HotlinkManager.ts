@@ -16,7 +16,6 @@ import {
   type INodePackageJson,
   type IPackageJsonDependencyTable
 } from '@rushstack/node-core-library';
-import { PackageExtractor } from '@rushstack/package-extractor';
 
 import type { RushConfiguration } from '../api/RushConfiguration';
 import type { RushConfigurationProject } from '../api/RushConfigurationProject';
@@ -89,6 +88,10 @@ export class HotlinkManager {
       logMessageCallback
     });
     const pnpmSyncJsonPath: string = `${sourcePath}/${RushConstants.nodeModulesFolderName}/${RushConstants.pnpmSyncFilename}`;
+    const { PackageExtractor } = await import(
+      /* webpackChunkName: 'PackageExtractor' */
+      '@rushstack/package-extractor'
+    );
     await pnpmSyncCopyAsync({
       pnpmSyncJsonPath,
       ensureFolderAsync: FileSystem.ensureFolderAsync,
