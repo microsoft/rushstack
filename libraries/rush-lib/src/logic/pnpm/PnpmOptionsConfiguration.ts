@@ -83,6 +83,11 @@ const RUSH_MANAGED_PNPM_WORKSPACE_SETTINGS: ReadonlyMap<string, string> = new Ma
   ['packages', 'Rush adds the projects from rush.json.'],
   ['catalog', 'Use "globalCatalogs" instead.'],
   ['catalogs', 'Use "globalCatalogs" instead.'],
+  [
+    'dir',
+    'Rush selects the folder that PNPM runs in, so the setting is not supported for Rush-managed ' +
+      'workspaces. To choose a folder for one command, pass "--dir" to "rush-pnpm".'
+  ],
   ['allowBuilds', BUILD_POLICY_GUIDANCE],
   ['onlyBuiltDependencies', BUILD_POLICY_GUIDANCE],
   ['neverBuiltDependencies', BUILD_POLICY_GUIDANCE],

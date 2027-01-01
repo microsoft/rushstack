@@ -165,6 +165,11 @@ describe(PnpmOptionsConfiguration.name, () => {
   it.each([
     ['catalogs', 'Use "globalCatalogs" instead.'],
     [
+      'dir',
+      'Rush selects the folder that PNPM runs in, so the setting is not supported for Rush-managed ' +
+        'workspaces. To choose a folder for one command, pass "--dir" to "rush-pnpm".'
+    ],
+    [
       'enableGlobalVirtualStore',
       'Use the RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE environment variable instead.'
     ],

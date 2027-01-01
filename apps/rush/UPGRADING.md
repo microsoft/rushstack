@@ -247,6 +247,8 @@ including symbolic links and junctions to the generated workspace. It reads thei
 for example `~/` in `--prefix`, and environment variables in `--config.prefix` on PNPM 9 and 10.
 On PNPM 11, Rush also checks the `PNPM_CONFIG_DIR` environment variable, which selects the directory
 when no argument does. Rush passes `npm_config_dir` and `pnpm_config_dir` to PNPM 11 under that name.
+`pnpmWorkspaceSettings` cannot set `dir`, which PNPM 10 would use to pack or run commands in another
+folder than the project; Rush rejects it. Pass `--dir` to `rush-pnpm` for a single command instead.
 Automatic installs wait until the last parallel pack and its lifecycle scripts finish. A pack that
 starts during an automatic install stops instead of reading packages that can change underneath it.
 Rush keeps the lock through any follow-up update and reports a failure
