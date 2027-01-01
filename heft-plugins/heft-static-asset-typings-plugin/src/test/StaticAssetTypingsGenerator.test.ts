@@ -5,8 +5,9 @@ import * as path from 'node:path';
 
 import type { GlobFn, IHeftTaskSession, IWatchedFileState, WatchGlobFn } from '@rushstack/heft';
 import { MockScopedLogger } from '@rushstack/heft/lib/pluginFramework/logging/MockScopedLogger';
-import { FileSystem, Path } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
+import { TypingsGenerator } from '@rushstack/typings-generator';
 
 import {
   createTypingsGeneratorAsync,
@@ -202,18 +203,57 @@ describe('Static asset incremental generation', () => {
   it('retains removal history after a deletion failure so the next run retries it', async () => {
     const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
     await generator.runIncrementalAsync(runOptions());
-    const cache: string = await FileSystem.readFileAsync(`${OUTPUT_FOLDER}/task/static-assets.json`);
     setSnapshot([]);
     const failure: Error = new Error('Deletion denied');
     const remove: jest.SpyInstance = jest.spyOn(FileSystem, 'deleteFileAsync').mockRejectedValue(failure);
     await expect(generator.runIncrementalAsync(runOptions())).rejects.toBe(failure);
-    await expect(FileSystem.readFileAsync(`${OUTPUT_FOLDER}/task/static-assets.json`)).resolves.toBe(cache);
+    const cached: { fileVersions: [string, string][] } = await JsonFile.loadAsync(
+      `${OUTPUT_FOLDER}/task/static-assets.json`
+    );
+    const versions: Map<string, string> = new Map(cached.fileVersions);
+    expect(versions.has(INPUT)).toBe(true);
+    expect(versions.get(INPUT)).toBeFalsy();
     remove.mockRestore();
     await generator.runIncrementalAsync(runOptions());
     for (const file of outputFiles(INPUT)) {
       await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
     }
   });
+
+  it.each([
+    { restart: false, changed: true },
+    { restart: true, changed: false }
+  ])(
+    'regenerates all outputs after partial deletion and a same-content re-add (restart=$restart)',
+    async ({ restart, changed }) => {
+      const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+      await generator.runIncrementalAsync(runOptions());
+      const files: string[] = outputFiles(INPUT);
+      const failure: Error = new Error('Partial deletion failed');
+      const remove: jest.SpyInstance = jest
+        .spyOn(TypingsGenerator.prototype, 'deleteTypingsAsync')
+        .mockImplementationOnce(async () => {
+          await FileSystem.deleteFileAsync(files[0]);
+          await FileSystem.deleteFileAsync(files[2]);
+          throw failure;
+        });
+      setSnapshot([]);
+      await expect(generator.runIncrementalAsync(runOptions())).rejects.toBe(failure);
+      remove.mockRestore();
+
+      const nextGenerator: IStaticAssetTypingsGenerator = restart ? await createGeneratorAsync() : generator;
+      emit.mockClear();
+      setSnapshot([INPUT], changed);
+      await nextGenerator.runIncrementalAsync(runOptions());
+      for (const file of files) {
+        await expect(FileSystem.existsAsync(file)).resolves.toBe(true);
+      }
+
+      expect(emit).toHaveBeenCalledTimes(1);
+      await expect(FileSystem.readFileAsync(files[2])).resolves.toBe('v1');
+      await expect(FileSystem.readFileAsync(files[3])).resolves.toBe('v1');
+    }
+  );
 });
 
 describe('hasChanges', () => {

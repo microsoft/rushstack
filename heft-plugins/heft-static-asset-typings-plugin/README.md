@@ -27,6 +27,9 @@ assets also remove their registered JavaScript outputs. Unchanged snapshots do n
 The cached input list also permits cleanup of inputs removed between builds or while Heft was stopped.
 Only outputs for previously tracked inputs are deleted; shared output folders are not emptied.
 If the cache is deleted, the plugin cannot discover outputs for inputs removed before the new run.
+Removal candidates retain their input keys but invalidate their cached versions before deletion starts.
+If cleanup partially fails, the next run can retry removal or regenerate every output when an input is
+re-added with the same content, including after restarting Heft.
 
 ## Setup
 

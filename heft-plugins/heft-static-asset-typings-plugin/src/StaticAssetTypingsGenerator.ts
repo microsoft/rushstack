@@ -260,7 +260,7 @@ async function runTypingsGeneratorIncrementalAsync(
     );
     currentRelativeFilePaths = new Set(relativeFilePaths.keys());
     for (const [relativeFilePath, { changed }] of relativeFilePaths) {
-      if (changed || !fileVersions.has(relativeFilePath)) {
+      if (changed || !fileVersions.get(relativeFilePath)) {
         changedRelativeFilePaths.push(relativeFilePath);
       }
     }
@@ -281,6 +281,15 @@ async function runTypingsGeneratorIncrementalAsync(
   }
 
   terminal.writeLine('Processing static assets...');
+  if (deletedRelativeFilePaths.length > 0) {
+    // Retain input keys for cleanup retries, but invalidate versions before deletion can partially succeed.
+    for (const relativeFilePath of deletedRelativeFilePaths) {
+      fileVersions.set(relativeFilePath, '');
+    }
+
+    await saveFileVersionsAsync(cacheFilePath, fileVersions);
+  }
+
   await typingsGenerator.deleteTypingsAsync(deletedRelativeFilePaths);
   for (const relativeFilePath of deletedRelativeFilePaths) {
     fileVersions.delete(relativeFilePath);
@@ -289,16 +298,22 @@ async function runTypingsGeneratorIncrementalAsync(
   await typingsGenerator.generateTypingsForFilesAsync(changedRelativeFilePaths);
 
   if (hasChanges(fileVersions, originalFileVersions)) {
-    const fileVersionsArray: [string, string][] = Array.from(fileVersions);
-    Sort.sortBy(fileVersionsArray, ([relativePath]) => relativePath);
-
-    const buildFile: IStaticAssetTypingsBuildInfoFile = {
-      fileVersions: fileVersionsArray,
-      pluginVersion: PLUGIN_VERSION
-    };
-    await FileSystem.writeFileAsync(cacheFilePath, JSON.stringify(buildFile), { ensureFolderExists: true });
+    await saveFileVersionsAsync(cacheFilePath, fileVersions);
   }
   terminal.writeLine('Finished processing static assets.');
+}
+
+async function saveFileVersionsAsync(
+  cacheFilePath: string,
+  fileVersions: ReadonlyMap<string, string>
+): Promise<void> {
+  const fileVersionsArray: [string, string][] = Array.from(fileVersions);
+  Sort.sortBy(fileVersionsArray, ([relativePath]) => relativePath);
+  const buildFile: IStaticAssetTypingsBuildInfoFile = {
+    fileVersions: fileVersionsArray,
+    pluginVersion: PLUGIN_VERSION
+  };
+  await FileSystem.writeFileAsync(cacheFilePath, JSON.stringify(buildFile), { ensureFolderExists: true });
 }
 
 /**
