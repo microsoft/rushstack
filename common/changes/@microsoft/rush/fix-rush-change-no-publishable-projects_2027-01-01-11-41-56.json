@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Explain why rush change does not create a change file when no project is configured for publishing.",
+      "type": "none",
+      "packageName": "@microsoft/rush"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "157479372+Eswar809@users.noreply.github.com"
+}
