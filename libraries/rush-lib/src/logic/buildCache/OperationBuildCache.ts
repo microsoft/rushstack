@@ -6,7 +6,7 @@ import * as crypto from 'node:crypto';
 
 import { FileSystem, type FolderItem, InternalError, Async, LockFile } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
-import { TarExecutable } from '@rushstack/package-extractor';
+import type { TarExecutable } from '@rushstack/package-extractor';
 
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import type { BuildCacheConfiguration } from '../../api/BuildCacheConfiguration';
@@ -120,7 +120,13 @@ function _getTempLocalCacheEntryPath(finalLocalCacheEntryPath: string): string {
 
 function _tryGetTarUtility(terminal: ITerminal): Promise<TarExecutable | undefined> {
   if (!_tarUtilityPromise) {
-    _tarUtilityPromise = TarExecutable.tryInitializeAsync(terminal, EnvironmentConfiguration.tarBinaryPath);
+    // Loaded on demand, because this package is expensive to load and most commands don't need it
+    _tarUtilityPromise = import(
+      /* webpackChunkName: 'PackageExtractor' */
+      '@rushstack/package-extractor'
+    ).then((packageExtractor) =>
+      packageExtractor.TarExecutable.tryInitializeAsync(terminal, EnvironmentConfiguration.tarBinaryPath)
+    );
   }
 
   return _tarUtilityPromise;
