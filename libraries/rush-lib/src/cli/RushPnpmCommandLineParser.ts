@@ -59,9 +59,7 @@ import {
   checkBuildDenials,
   checkBuildSettingsUnchanged,
   checkPnpmApprovalEnvironmentAsync,
-  checkPnpmBuildGrantsAsync,
-  isPnpmBlanketBuildOption,
-  isPnpmDirectoryOption
+  checkPnpmBuildGrantsAsync
 } from '../logic/pnpm/PnpmBuildPolicy';
 import { getPnpmConfigEnvironment, getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
 import { EnvironmentVariableNames } from '../api/EnvironmentConfiguration';
@@ -70,115 +68,11 @@ import {
   addDefaultRecursiveFlagIfNeeded,
   getPnpmBuildArgs,
   getPnpmCommandIndex,
-  isPnpmInformationalRequest,
-  PNPM_OPTIONS_WITH_VALUE,
-  PNPM_SEPARATOR
+  isPnpmInformationalRequest
 } from './RushPnpmCommandLineArguments';
+import { getApprovalOperands } from './RushPnpmApprovalOperands';
 
 const RUSH_SKIP_CHECKS_PARAMETER: string = '--rush-skip-checks';
-
-const APPROVAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
-  ...PNPM_OPTIONS_WITH_VALUE,
-  '--store-dir',
-  '--state-dir',
-  '--registry'
-]);
-
-const APPROVAL_POLICY_OPTIONS: ReadonlySet<string> = new Set([
-  'envfile',
-  'location',
-  'workspacedir',
-  'workspaceprefix',
-  'userconfig',
-  'globalconfig',
-  'lockfiledir',
-  'sharedworkspacelockfile',
-  'modulesdir',
-  'settingsdir',
-  'pnpmfile',
-  'globalpnpmfile',
-  'ignorepnpmfile',
-  'configdependencies',
-  'include',
-  'allowbuilds',
-  'onlybuiltdependencies',
-  'onlybuiltdependenciesfile',
-  'ignoredbuiltdependencies',
-  'neverbuiltdependencies',
-  'permissions',
-  'ignorescripts',
-  'ignoredepscripts'
-]);
-
-function getApprovalOperands(
-  args: readonly string[],
-  commandIndex: number
-): { operands: string[]; mayPrompt: boolean } {
-  const operands: string[] = [];
-  let mayPrompt: boolean = true;
-  let ambiguous: boolean = false;
-  for (let i: number = 0; i < args.length; i++) {
-    const arg: string = args[i];
-    if (PNPM_SEPARATOR.test(arg)) {
-      operands.push(...args.slice(Math.max(i, commandIndex) + 1));
-      mayPrompt &&= operands.length === 0;
-      break;
-    }
-    if (!arg.startsWith('-')) {
-      if (i <= commandIndex) continue;
-      operands.push(arg);
-      mayPrompt &&= ambiguous || arg === 'true' || arg === 'false';
-      ambiguous = false;
-      continue;
-    }
-    const option: string = arg.split('=', 1)[0];
-    const value: string = arg.slice(option.length + 1);
-    // PNPM's JS parser expands abbreviated options and clusters of short flags with any number of
-    // leading dashes, renames prefix to dir, and can parse an attached value as another option.
-    const name: string = option.replace(/^-+(?:no-)*(?:config\.)?(?:no-)*/i, '');
-    const key: string = name.split(/[.[]/, 1)[0].replace(/[-_]/g, '').toLowerCase();
-    if (
-      /^-[^\d]/.test(value) ||
-      isPnpmDirectoryOption(option) ||
-      isPnpmBlanketBuildOption(option) ||
-      (/^[sdLrqhH?vflpgSDPEOCwiFy]+$/.test(name) && /[gw]/.test(name)) ||
-      (key.length > 1 &&
-        ['global', 'workspaceroot', 'workspacepackages', 'ignoreworkspace'].some((flag) =>
-          flag.startsWith(key)
-        )) ||
-      ['lockfile', 'shrinkwrap'].some(
-        (prefix) => key.startsWith(prefix) && `${prefix}directory`.startsWith(key)
-      ) ||
-      APPROVAL_POLICY_OPTIONS.has(key) ||
-      APPROVAL_POLICY_OPTIONS.has(name.toLowerCase().replace(/[^a-z]/g, ''))
-    ) {
-      throw new Error(
-        `The "${option}" option can change the workspace or its build policy. ` +
-          'Run "rush-pnpm approve-builds" without this option and use the selected subspace configuration.'
-      );
-    }
-    // Prefix options such as `m -C other` apply to PNPM, but their values aren't package names.
-    if (i < commandIndex) continue;
-    // For example, PNPM 11 treats "--yes=probe" as an approval of "probe".
-    if (
-      value &&
-      value !== 'true' &&
-      value !== 'false' &&
-      !APPROVAL_OPTIONS_WITH_VALUE.has(option) &&
-      !/^-+config\./.test(option)
-    ) {
-      operands.push(value);
-    }
-    if (APPROVAL_OPTIONS_WITH_VALUE.has(arg) && !ambiguous && !args[i + 1]?.startsWith('-')) {
-      i++;
-    } else {
-      // A value after an unfamiliar option or "--loglevel --reporter" may be an operand, but
-      // it might also be consumed, leaving PNPM to approve the pending list.
-      ambiguous = !arg.includes('=') && !['--yes', '-y', '--silent', '--no-color', '--stream'].includes(arg);
-    }
-  }
-  return { operands, mayPrompt };
-}
 
 /**
  * Options for RushPnpmCommandLineParser
@@ -934,7 +828,7 @@ export class RushPnpmCommandLineParser {
           version,
           workspaceFolder,
           denials,
-          getApprovalOperands(this.#pnpmArgs, this.#commandIndex)
+          getApprovalOperands(this.#pnpmArgs, this.#commandIndex, version)
         );
         // PNPM 10 requires an absolute path to load the generated shim even for an equivalent relative root.
         if (!isPnpm11OrNewer) environment.NPM_CONFIG_LOCKFILE_DIR = workspaceFolder;
@@ -1214,7 +1108,12 @@ export class RushPnpmCommandLineParser {
 
     // stat follows symlinks and also identifies hard links. Check the current paths, not cached subspace
     // settings: another subspace can start or stop using the common fallback while PNPM waits for answers.
-    const { target, owner } = pinBuildFile(this.#getApproveBuildsPnpmOptionsOrThrow(), filename, initial);
+    const { target, owner } = pinBuildFile(
+      this.#getApproveBuildsPnpmOptionsOrThrow(),
+      filename,
+      initial,
+      rushConfiguration.rushJsonFolder
+    );
     if (!rushConfiguration.subspacesFeatureEnabled && !this.#rushConfiguration.subspacesFeatureEnabled) {
       return;
     }
