@@ -12,7 +12,7 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import type { IConfigurationEnvironment } from '../base/BasePackageManagerOptionsConfiguration';
 import { InstallHelpers } from '../installManager/InstallHelpers';
-import { captureLinkIdentitiesAsync } from '../pnpm/PnpmDirectLinks';
+import { captureLinkIdentitiesAsync, PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmPendingLinkCheck } from '../pnpm/PnpmPendingLinkCheck';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
@@ -532,6 +532,38 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
         expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(
           updatesAllProjects
         );
+      }
+    );
+
+    it.each([true, false])(
+      'reports a direct-link reconciliation error without masking a hook failure (hook fails: %s)',
+      async (hookFails) => {
+        const { config, subspace } = await prepareConfigHookAsync('12.24.0', undefined, {});
+        const helper = await writePnpmfileWithHelperAsync(subspace);
+        const terminalProvider = new StringBufferTerminalProvider();
+        const cleanupError = new Error('Cannot save link receipt');
+        const reconcile = jest
+          .spyOn(PnpmDirectLinks.prototype, 'reconcileAsync')
+          .mockRejectedValue(cleanupError);
+        jest.spyOn(console, 'log').mockImplementation(() => undefined);
+        jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+        const update = createInstallManager(config, subspace, undefined, {
+          beforeInstallAsync: async () => {
+            if (hookFails) {
+              await FileSystem.writeFileAsync(helper, `throw new Error('Cannot load updated hook');`);
+            }
+          },
+          terminal: new Terminal(terminalProvider)
+        }).doInstallAsync();
+        if (hookFails) {
+          await expect(update).rejects.toThrow('Cannot load updated hook');
+          expect(terminalProvider.getWarningOutput()).toContain(cleanupError.message);
+        } else {
+          await expect(update).rejects.toBe(cleanupError);
+          expect(terminalProvider.getWarningOutput()).not.toContain(cleanupError.message);
+        }
+        expect(reconcile).toHaveBeenCalledTimes(1);
+        expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
       }
     );
 

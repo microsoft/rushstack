@@ -1607,10 +1607,18 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         this.reportOutdatedShrinkwrap(check.recommendFullUpdate);
         throw new AlreadyReportedError();
       }
-    } finally {
+    } catch (error) {
       // Even when the hook is rejected, remember the links PNPM created for the repair install.
-      await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders);
+      try {
+        await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders);
+      } catch (cleanupError) {
+        this._terminal.writeWarningLine(
+          `Rush could not reconcile direct project links: ${(cleanupError as Error).message}`
+        );
+      }
+      throw error;
     }
+    await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders);
     if (linkCheck && check) {
       const remaining: IPendingLinkCheck | undefined = linkCheck.previous
         ? await removeUndeclaredProjectLinksAfterInstallAsync(
