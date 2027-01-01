@@ -123,20 +123,39 @@ export function getPnpmWorkspaceArgument(
 function getLocalPackDirectory(spec: string, cwd: string): string | undefined {
   const protocol: boolean = spec.startsWith('file:') || spec.startsWith('link:');
   let local: string = protocol ? spec.slice(5) : spec;
-  if (!protocol && !path.isAbsolute(local) && !/^\.\.?(?:[\\/]|$)/.test(local)) return undefined;
-  // PNPM treats these as paths, not URLs. On Windows a slash-prefixed drive (except a UNC
-  // prefix) resolves from the process cwd, even with --dir. Percent escapes stay literal.
+  // PNPM treats these as paths, not URLs: percent escapes stay literal. On Windows a slash before
+  // a drive makes the path drive-relative, except in a UNC prefix, whose server can't be a drive.
+  const win32: boolean = process.platform === 'win32';
+  if (win32) {
+    local = local.replace(/\\/g, '/');
+    if (/^\/\/[a-z]:/i.test(local)) return undefined;
+    local = local.replace(/^(?:\/|\/{3,})([a-z]:)\/*/i, '$1');
+  }
+  // PNPM 12 reads an operand that starts with a period or a drive as a path, e.g. "...".
+  if (!protocol && !path.isAbsolute(local) && !local.startsWith('.') && !(win32 && /^[a-z]:/i.test(local))) {
+    return undefined;
+  }
+  return resolvePnpmPath(local, cwd, true);
+}
+
+/**
+ * On Windows, "X:rest" starts from the current folder if it is on drive X, even with --dir, and
+ * otherwise from the root: PNPM doesn't receive the current folders of other drives. A physical
+ * path follows junctions and symlinks before "..", like PNPM 12's operands and --dir on POSIX.
+ */
+function resolvePnpmPath(local: string, base: string, physical: boolean): string {
   if (process.platform === 'win32') {
     local = local.replace(/\\/g, '/');
-    const drive: RegExpExecArray | null = /^(?:\/|\/{3,})[a-z]:\/+/i.exec(local);
+    const drive: string | undefined = /^[a-z]:(?!\/)/i.exec(local)?.[0];
     if (drive) {
-      cwd = process.cwd();
-      local = local.slice(drive[0].length);
+      const cwd: string = process.cwd();
+      base = cwd.slice(0, 2).toLowerCase() === drive.toLowerCase() ? cwd : `${drive}\\`;
+      local = local.slice(2);
     }
   }
-  // PNPM follows junctions and symlinks in both --dir and the package operand before "..".
+  if (!physical) return getPackDirectory(path.resolve(base, local));
   const { root } = path.parse(local);
-  let folder: string = path.resolve(cwd, root);
+  let folder: string = path.resolve(base, root);
   for (const part of local.slice(root.length).split('/')) {
     folder = part === '..' ? path.dirname(getPackDirectory(folder)) : path.join(folder, part);
   }
@@ -144,13 +163,40 @@ function getLocalPackDirectory(spec: string, cwd: string): string | undefined {
 }
 
 function getPackDirectory(folder: string): string {
+  // Unlike Node, Windows drops one period that ends a folder name, and all periods and spaces that
+  // end the path, e.g. "temp." and "temp\...", except in a "\\?\" path.
+  const normalized: string =
+    process.platform === 'win32' && !folder.startsWith('\\\\?\\')
+      ? folder.replace(/([^\\/.])\.(?=[\\/])/g, '$1').replace(/[. ]+$/, '')
+      : folder;
   try {
-    return tryGetRealPathOfAncestor(folder);
+    return tryGetRealPathOfAncestor(normalized);
   } catch (error) {
     const { code, message } = error as NodeJS.ErrnoException;
-    if (code !== 'EACCES' && code !== 'EPERM') throw error;
-    throw new Error(`Cannot check the pack directory "${folder}". Check its permissions: ${message}`);
+    if (!code) throw error;
+    const hint: string = code === 'EACCES' || code === 'EPERM' ? '. Check its permissions' : '';
+    throw new Error(`Cannot check the pack directory "${folder}"${hint}: ${message}`);
   }
+}
+
+/**
+ * --dir wins over --prefix in PNPM 12 and recent JS versions, but not in older ones, e.g. PNPM 10.27,
+ * so check both for JS PNPM. On POSIX, PNPM follows symlinks before ".." in --dir and in PNPM 12's --prefix.
+ */
+function getPackWorkingDirectories(
+  directories: Partial<Record<DirectorySetting, string>>,
+  major: number
+): string[] {
+  const { dir, prefix } = directories;
+  const posix: boolean = process.platform !== 'win32';
+  const folders: string[] = [];
+  if (dir !== undefined) folders.push(resolvePnpmPath(dir, process.cwd(), posix));
+  if (prefix !== undefined && (dir === undefined || major < 12)) {
+    folders.push(resolvePnpmPath(prefix, process.cwd(), posix && major >= 12));
+  }
+  return folders.length
+    ? folders
+    : [resolvePnpmPath(directories['config.prefix'] ?? '.', process.cwd(), false)];
 }
 
 /**
@@ -225,22 +271,20 @@ export function excludeRushWorkspaceFromPack(
     }
   }
   const recursive: boolean = recursiveCommand || recursiveFlag || filters.size > 0;
-  // --dir wins over --prefix regardless of their order. PNPM 12 can also pack several local
-  // directories instead of the selected working directory, including after "--".
-  const cwd: string = path.resolve(
-    directories.dir ?? directories.prefix ?? directories['config.prefix'] ?? '.'
-  );
   const root: string = getPackDirectory(folder);
+  // PNPM 12 can also pack several local directories instead of the selected one, including after "--".
   const targets: string[] = major >= 12 && packages.length ? packages : ['.'];
   // -w adds the root back even after an explicit exclusion, and adding a filter to a root-only
   // pack can unexpectedly pack every other project instead.
   if (
     workspaceRoot ||
     (!recursive &&
-      targets.some((spec) => {
-        const local: string | undefined = getLocalPackDirectory(spec, cwd);
-        return local !== undefined && Path.isEqual(local, root);
-      }))
+      getPackWorkingDirectories(directories, major).some((cwd) =>
+        targets.some((spec) => {
+          const local: string | undefined = getLocalPackDirectory(spec, cwd);
+          return local !== undefined && Path.isEqual(local, root);
+        })
+      ))
   ) {
     throw new Error('Cannot pack the generated Rush workspace. Run "rush-pnpm pack" from a project instead.');
   }

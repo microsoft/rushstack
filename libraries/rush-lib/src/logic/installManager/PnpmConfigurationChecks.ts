@@ -18,22 +18,30 @@ import {
 import type { Subspace } from '../../api/Subspace';
 import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
 
-/** Identify only patches that PNPM installs itself, including through an alias of the workspace. */
+/** Identify only patches that PNPM installs itself, including through an alias of the workspace, by provider. */
 export function getConfigDependencyPatches(
   folder: string,
   dependencies: Record<string, unknown> | undefined,
   patches: Record<string, string> | undefined
-): Set<string> {
-  const files: Set<string> = new Set();
+): Map<string, string> {
+  const files: Map<string, string> = new Map();
   if (dependencies && patches) {
-    const packages: string[] = Object.keys(dependencies).map((name) =>
-      tryGetRealPathOfAncestor(path.join(folder, 'node_modules', '.pnpm-config', name))
-    );
+    const packages: [string, string][] = Object.entries(dependencies).map(([name, specifier]) => {
+      const pin: unknown = Objects.isRecord(specifier) ? specifier.integrity : specifier;
+      const version: string = typeof pin === 'string' ? `@${pin.split('+')[0]}` : '';
+      return [
+        tryGetRealPathOfAncestor(path.join(folder, 'node_modules', '.pnpm-config', name)),
+        name + version
+      ];
+    });
     for (const file of Object.values(patches)) {
       const absolute: string = path.resolve(folder, file);
       const real: string = tryGetRealPathOfAncestor(absolute);
-      if (packages.some((dependency) => Path.isUnder(real, dependency))) {
-        files.add(absolute);
+      const provider: [string, string] | undefined = packages.find(([dependency]) =>
+        Path.isUnder(real, dependency)
+      );
+      if (provider) {
+        files.set(absolute, provider[1]);
       }
     }
   }

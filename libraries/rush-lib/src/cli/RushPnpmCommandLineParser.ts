@@ -214,10 +214,13 @@ function _getCommandIndex(args: readonly string[], pnpmVersion: string): number 
     } else {
       // A dispatcher can forward the verb even after "--". Only the unresolved suffix is
       // ambiguous: filter values and arguments of an already resolved command are not verbs.
-      const ambiguous: string | undefined = args.slice(index).find(_isSyncedCommand);
+      // An unfamiliar option could also hide "pack", which must not reach the generated workspace.
+      const ambiguous: string | undefined = args
+        .slice(index)
+        .find((a) => a === 'pack' || _isSyncedCommand(a));
       if (ambiguous) {
         throw new Error(
-          `Cannot determine how to synchronize "${ambiguous}"; put the command first: rush-pnpm ${ambiguous} ...`
+          `Cannot determine how to ${ambiguous === 'pack' ? 'check' : 'synchronize'} "${ambiguous}"; put the command first: rush-pnpm ${ambiguous} ...`
         );
       }
       return 0;

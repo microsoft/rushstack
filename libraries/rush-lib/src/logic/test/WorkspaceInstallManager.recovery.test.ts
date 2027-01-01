@@ -654,7 +654,9 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
       await expect(run(true)).rejects.toThrow(/patch.*rush install/);
       expect(install).not.toHaveBeenCalled();
       if (command.startsWith('missing')) {
-        await expect(run(false)).rejects.toThrow(/configuration dependency.*foo\.patch.*patch path/i);
+        await expect(run(false)).rejects.toThrow(
+          /configuration dependency "@scope\/cfg@1\.0\.0" did not provide .*foo\.patch.*patch path/i
+        );
       } else if (command.startsWith('stale')) {
         await expect(run(false)).rejects.toThrow('outdated patches');
       } else {

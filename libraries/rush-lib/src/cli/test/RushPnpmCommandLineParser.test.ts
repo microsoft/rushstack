@@ -728,6 +728,8 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     ['pack -yhC .', 'pack -yhC .'],
     ['pack --dir -r', 'pack --dir -r'],
     ['pack --dir - -r', 'pack --dir - -r --filter=!generated'],
+    ['pack -F -x', 'pack -F -x'],
+    ['pack -C -x', 'pack -C -x'],
     ['pack -r', 'pack -r --filter=!generated'],
     ['recursive pack --recursive=false', 'recursive pack --recursive=false --filter=!generated'],
     ['recursive pack -- --arg', 'recursive pack --filter=!generated -- --arg'],
@@ -757,6 +759,41 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   });
 
+  it.each(['10.34.10', '11.29.1', '12.30.1'])(
+    'does not run pack after an option that PNPM %s may read differently',
+    async (version) => {
+      await setPnpmVersionAsync(version);
+      const commands = [
+        'recursive --json pack',
+        'm --dry-run pack -C ../../common/temp',
+        'multi --workspace-concurrency=1 pack'
+      ];
+      if (!version.startsWith('10.')) commands.push('pm --json pack -r', 'with current --color pack -r');
+      const execute: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const originalExitCode = process.exitCode;
+      try {
+        for (const command of [...commands, '--json pack -r', '--dry-run pack -C ../../common/temp']) {
+          const [name, ...args] = command.split(' ');
+          const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, name);
+          const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+          process.exitCode = 0;
+          await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, args);
+          expect(process.exitCode).toBe(1);
+          if (commands.includes(command)) {
+            expect(error).toHaveBeenLastCalledWith(
+              expect.stringContaining('Cannot determine how to check "pack"; put the command first')
+            );
+          }
+        }
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
   it.each([10, 11])('distinguishes PNPM %i flags from option values that start with a dash', (major) => {
     const folder = path.join(TEST_TEMP_FOLDER, 'common/temp');
     JsonFile.save({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
@@ -776,7 +813,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   });
 
-  it.each(['EACCES', 'EPERM'])('explains why a pack directory cannot be checked on %s', (code) => {
+  it.each(['EACCES', 'EPERM', 'UNKNOWN'])('explains why a pack directory cannot be checked on %s', (code) => {
     const target = path.resolve(TEST_TEMP_FOLDER, 'restricted');
     const native = realpathSync.native;
     const spy = jest.spyOn(realpathSync, 'native').mockImplementation((file) => {
@@ -785,11 +822,138 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     });
     try {
       expect(() => excludeRushWorkspaceFromPack(['pack', '-C', target], 0, TEST_TEMP_FOLDER, 12)).toThrow(
-        `Cannot check the pack directory "${target}". Check its permissions`
+        `Cannot check the pack directory "${target}"${code === 'UNKNOWN' ? ': ' : '. Check its permissions'}`
       );
+      // A recursive pack doesn't depend on that directory, so let PNPM report any problem with it.
+      expect(() =>
+        excludeRushWorkspaceFromPack(['pack', '-r', '-C', target], 0, TEST_TEMP_FOLDER, 12)
+      ).not.toThrow();
     } finally {
       spy.mockRestore();
     }
+  });
+
+  // PNPM reads "/X:/rest" and "X:rest" as drive-relative paths. Windows resolves these from the process
+  // cwd if it is on that drive, also with --dir. PNPM doesn't receive the current directories of other
+  // drives, so it starts from their root.
+  (process.platform === 'win32' ? it : it.skip)('resolves drive-relative pack paths like PNPM', () => {
+    const folder = path.join(TEST_TEMP_FOLDER, 'common', 'temp');
+    JsonFile.save({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+    const drive = folder.slice(0, 2);
+    const other = drive.toUpperCase() === 'C:' ? 'D:' : 'C:';
+    const fromRoot = folder.slice(3).replace(/\\/g, '/');
+    const fromCwd = path.relative(process.cwd(), folder).replace(/\\/g, '/');
+    const pack =
+      (...args: string[]): (() => void) =>
+      (): void =>
+        excludeRushWorkspaceFromPack(['pack', ...args], 0, folder, 12);
+    const elsewhere = path.join(TEST_TEMP_FOLDER, 'elsewhere');
+    for (const spec of [`${drive}${fromCwd}`, `file:${drive}${fromCwd}`, `/${drive}/${fromCwd}`]) {
+      expect(pack('--dir', elsewhere, spec)).toThrow('Cannot pack the generated Rush workspace');
+    }
+    expect(pack(`file:///${other}/${fromCwd}`)).not.toThrow();
+    expect(pack('--dir', `${other}${fromCwd}`)).not.toThrow();
+    // A UNC path with a drive for its server can't exist. Don't look it up.
+    const realpath = jest.spyOn(realpathSync, 'native');
+    expect(pack(`file://${drive}/${fromRoot}`)).not.toThrow();
+    expect(realpath).not.toHaveBeenCalledWith(expect.stringMatching(/^\\\\[a-z]:/i));
+    realpath.mockRestore();
+    // For example, "subst R: <repo>" can alias the workspace from another drive.
+    const cwd = jest.spyOn(process, 'cwd').mockReturnValue(`${other}\\`);
+    try {
+      for (const spec of [
+        `file:///${drive}/${fromRoot}`,
+        `${drive}${fromRoot}`,
+        `link:/${drive}//${fromRoot}`
+      ]) {
+        expect(pack(spec)).toThrow('Cannot pack the generated Rush workspace');
+      }
+      for (const major of [10, 12]) {
+        expect(() =>
+          excludeRushWorkspaceFromPack(['pack', '-C', `${drive}${fromRoot}`], 0, folder, major)
+        ).toThrow('Cannot pack the generated Rush workspace');
+      }
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
+  // Unlike Node, Windows drops a period that ends a folder name, and all periods and spaces that end the path.
+  (process.platform === 'win32' ? it : it.skip)(
+    'resolves trailing periods in pack paths like Windows',
+    () => {
+      const folder = path.join(TEST_TEMP_FOLDER, 'common', 'temp');
+      JsonFile.save({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+      const common = path.dirname(folder);
+      const cases: [number, string[]][] = [
+        [10, ['--dir', `${folder}.`]],
+        [10, ['--dir', `${common}\\temp. .`]],
+        [12, ['--dir', `${folder}\\...`]],
+        [12, ['--dir', `${common}\\temp.\\x\\..`]],
+        [12, ['--dir', folder, '...']],
+        [12, ['--dir', folder, '.. ']],
+        [12, ['--dir', common, './temp./']],
+        [12, ['--dir', `${folder}\\x`, '.../..']]
+      ];
+      for (const [major, args] of cases) {
+        expect(() => excludeRushWorkspaceFromPack(['pack', ...args], 0, folder, major)).toThrow(
+          'Cannot pack the generated Rush workspace'
+        );
+      }
+    }
+  );
+
+  it.each([9, 10, 11, 12])(
+    'follows a symlink before ".." in the pack directory like PNPM %i',
+    async (major) => {
+      const folder = path.join(TEST_TEMP_FOLDER, 'real', 'temp');
+      JsonFile.save({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+      await FileSystem.ensureFolderAsync(`${TEST_TEMP_FOLDER}/real/target`);
+      const alias = path.join(TEST_TEMP_FOLDER, 'alias');
+      await symlink(
+        `${TEST_TEMP_FOLDER}/real/target`,
+        alias,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+      const spec = `${alias}/../temp`;
+      // Windows normalizes ".." in the directory first. On POSIX, PNPM follows the symlink, except in
+      // JS PNPM's --prefix.
+      const posix = process.platform !== 'win32';
+      const cases: [string[], boolean][] = [
+        [['--dir', spec], posix],
+        [[`-C=${spec}`], posix],
+        [['--prefix', spec], posix && major >= 12]
+      ];
+      if (major === 10) cases.push([[`--config.prefix=${spec}`], false]);
+      for (const [args, physical] of cases) {
+        const pack = (): void => excludeRushWorkspaceFromPack(['pack', ...args], 0, folder, major);
+        if (physical) {
+          expect(pack).toThrow('Cannot pack the generated Rush workspace');
+        } else {
+          expect(pack).not.toThrow();
+        }
+      }
+    }
+  );
+
+  it.each([9, 10, 11, 12])('checks the directory that PNPM %i selects from --dir and --prefix', (major) => {
+    const folder = path.join(TEST_TEMP_FOLDER, 'common', 'temp');
+    JsonFile.save({ name: 'generated' }, `${folder}/package.json`, { ensureFolderExists: true });
+    // PNPM 12 and recent JS versions prefer --dir, but older ones, e.g. PNPM 10.27, prefer --prefix.
+    for (const args of [
+      ['--dir', '.', '--prefix', folder],
+      ['--prefix', folder, '--dir', '.']
+    ]) {
+      const pack = (): void => excludeRushWorkspaceFromPack(['pack', ...args], 0, folder, major);
+      if (major >= 12) {
+        expect(pack).not.toThrow();
+      } else {
+        expect(pack).toThrow('Cannot pack the generated Rush workspace');
+      }
+    }
+    expect(() =>
+      excludeRushWorkspaceFromPack(['pack', '--prefix', '.', '--dir', folder], 0, folder, major)
+    ).toThrow('Cannot pack the generated Rush workspace');
   });
 
   it.each(['9.15.9', '10.34.10', '11.29.1', '12.24.0', '12.30.1'])(
@@ -867,16 +1031,18 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
         await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, [
           '--dir',
           '.',
-          '--prefix',
-          alias,
           '--pack-destination',
           alias
         ]);
         expect(execute).toHaveBeenCalledTimes(1);
         expect(process.exitCode).toBe(0);
+        // PNPM 12 prefers --dir, but older JS versions, e.g. PNPM 10.27, prefer --prefix.
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['--dir', '.', '--prefix', alias]);
+        expect(execute).toHaveBeenCalledTimes(version.startsWith('12.') ? 2 : 1);
+        expect(process.exitCode).toBe(version.startsWith('12.') ? 0 : 1);
         if (version === '12.30.1') {
           await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, ['--dir', root, '../..']);
-          expect(execute).toHaveBeenCalledTimes(2);
+          expect(execute).toHaveBeenCalledTimes(3);
           expect(process.exitCode).toBe(0);
         }
       } finally {

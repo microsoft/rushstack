@@ -348,7 +348,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const folder: string = subspace.getSubspaceTempFolderPath();
     const patches: Record<string, string> | undefined =
       patchOverrides ?? getEffectivePatchedDependencies(pnpmOptions, pnpmMajor);
-    const configPatches: Set<string> = getConfigDependencyPatches(
+    const configPatches: Map<string, string> = getConfigDependencyPatches(
       folder,
       pnpmMajor >= 10 && !this.pnpmPatchSettings.unknown ? installSettings.configDependencies : undefined,
       patches
@@ -362,16 +362,16 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           )
         : 'current';
     const deferredFiles: Set<string> = new Set(
-      [...configPatches].filter((file) => configPatchState === 'outdated' || !FileSystem.exists(file))
+      [...configPatches.keys()].filter((file) => configPatchState === 'outdated' || !FileSystem.exists(file))
     );
     // Updates validate the generated lockfile before saving. A frozen install must instead verify
     // the selected lockfile against the files PNPM actually restored.
     this.#checkInstalledPatches = configPatches.size
       ? () => {
-          const missing: string | undefined = [...configPatches].find((file) => !FileSystem.exists(file));
+          const [missing, provider] = [...configPatches].find(([file]) => !FileSystem.exists(file)) ?? [];
           if (missing) {
             throw new Error(
-              `The PNPM configuration dependency did not provide "${missing}". Check the patch path and package version.`
+              `The PNPM configuration dependency "${provider}" did not provide "${missing}". Check the patch path and package version.`
             );
           }
           if (
