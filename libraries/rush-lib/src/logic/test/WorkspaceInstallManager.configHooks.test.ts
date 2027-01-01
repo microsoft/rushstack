@@ -841,6 +841,45 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       expect((await flag.tryLoadStateAsync())?.pnpmfileHash).toBe(hash);
     });
 
+    it.each([true, false])(
+      'requires the global pnpmfile even when its configuration package version matches (check-only: %s)',
+      async (checkOnly) => {
+        const { config, subspace, configDependencyFolder, installConfigDependencyAsync } =
+          await prepareConfigHookAsync('12.24.0', undefined, {
+            configDependencies: { 'hook-config': '1.0.0' }
+          });
+        await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
+        const hook = `${configDependencyFolder}/pnpmfile.cjs`;
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+          await installConfigDependencyAsync();
+          await FileSystem.writeFileAsync(hook, "module.exports = { hooks: require('./index.js') };");
+        });
+        const runAsync = (check: boolean): Promise<void> =>
+          createInstallManager(config, subspace, undefined, {
+            allowShrinkwrapUpdates: false,
+            checkOnly: check
+          }).doInstallAsync();
+        await runAsync(false);
+        await FileSystem.deleteFileAsync(hook);
+        // An older install flag has no hook digest that could independently force a rerun.
+        const flag = getCommonTempFlag(config, subspace);
+        const state = (await flag.tryLoadStateAsync())!;
+        delete state.pnpmfileHash;
+        await JsonFile.saveAsync(state, flag.path);
+        if (checkOnly) {
+          await expect(runAsync(true)).rejects.toThrow('Run "rush install" first.');
+          expect(install).toHaveBeenCalledTimes(1);
+          expect(await FileSystem.existsAsync(hook)).toBe(false);
+        } else {
+          process.env.CONFIG_HOOK = 'link';
+          await expect(runAsync(false)).rejects.toThrow(AlreadyReportedError);
+          expect(install).toHaveBeenCalledTimes(2);
+          expect(await FileSystem.existsAsync(flag.path)).toBe(false);
+        }
+      }
+    );
+
     it.each(['missing', 'linked to an older version'] as const)(
       'checks a global pnpmfile inside a configuration dependency after PNPM installs the dependency (%s)',
       async (installed) => {

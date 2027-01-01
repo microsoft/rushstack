@@ -961,10 +961,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     this.#configDependencyShrinkwrap = shrinkwrapFile;
     let projects: ITransformedProjectsCheck | undefined;
     // Rush can't know the hooks of a global pnpmfile until PNPM installs the package that contains it.
-    if (
-      configDependencyState === 'current' ||
-      (configDependencyState === 'missing' && !pendingGlobalPnpmfile)
-    ) {
+    if (!pendingGlobalPnpmfile && configDependencyState !== 'outdated') {
       try {
         projects = await checkProjectsAsync();
       } catch (error) {

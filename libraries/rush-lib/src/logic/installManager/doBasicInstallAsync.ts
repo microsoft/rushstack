@@ -21,7 +21,7 @@ export interface IRunInstallOptions {
   isDebug: boolean;
   terminal: ITerminal;
   variant: string | undefined;
-  subspace: Subspace;
+  subspaces: ReadonlySet<Subspace>;
 }
 
 export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<void> {
@@ -33,45 +33,47 @@ export async function doBasicInstallAsync(options: IRunInstallOptions): Promise<
     terminal,
     beforeInstallAsync,
     afterInstallAsync,
-    subspace
+    subspaces
   } = options;
 
-  VersionMismatchFinder.ensureConsistentVersions(rushConfiguration, terminal, {
-    variant,
-    subspace
-  });
+  for (const subspace of subspaces) {
+    VersionMismatchFinder.ensureConsistentVersions(rushConfiguration, terminal, { variant, subspace });
+  }
   SetupChecks.validate(rushConfiguration);
 
   const purgeManager: typeof PurgeManager.prototype = new PurgeManager(rushConfiguration, rushGlobalFolder);
 
-  const installManager: BaseInstallManager = await InstallManagerFactory.getInstallManagerAsync(
-    rushConfiguration,
-    rushGlobalFolder,
-    purgeManager,
-    {
-      debug: isDebug,
-      allowShrinkwrapUpdates: false,
-      checkOnly: false,
-      bypassPolicy: false,
-      noLink: false,
-      fullUpgrade: false,
-      recheckShrinkwrap: false,
-      offline: false,
-      collectLogFile: false,
-      pnpmFilterArgumentValues: [],
-      selectedProjects: new Set(rushConfiguration.projects),
-      maxInstallAttempts: 1,
-      networkConcurrency: undefined,
-      subspace,
-      terminal,
-      variant,
-      afterInstallAsync,
-      beforeInstallAsync
-    }
-  );
-
   try {
-    await installManager.doInstallAsync();
+    let remainingSubspaces: number = subspaces.size;
+    for (const subspace of subspaces) {
+      const installManager: BaseInstallManager = await InstallManagerFactory.getInstallManagerAsync(
+        rushConfiguration,
+        rushGlobalFolder,
+        purgeManager,
+        {
+          debug: isDebug,
+          allowShrinkwrapUpdates: false,
+          checkOnly: false,
+          bypassPolicy: false,
+          noLink: false,
+          fullUpgrade: false,
+          recheckShrinkwrap: false,
+          offline: false,
+          collectLogFile: false,
+          pnpmFilterArgumentValues: [],
+          selectedProjects: new Set(subspace.getProjects()),
+          maxInstallAttempts: 1,
+          networkConcurrency: undefined,
+          subspace,
+          terminal,
+          variant,
+          skipVariantUpdate: --remainingSubspaces > 0,
+          afterInstallAsync,
+          beforeInstallAsync
+        }
+      );
+      await installManager.doInstallAsync();
+    }
   } finally {
     await purgeManager.startDeleteAllAsync();
   }

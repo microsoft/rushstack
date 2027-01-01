@@ -257,7 +257,9 @@ the install and link flags if PNPM could have changed these configuration packag
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
 building again in these cases. Builds check the link flag and require an install flag matching the
 repository's installed variant in each selected subspace. You can build only installed projects, including
-dependencies selected by `--include-phase-deps`. The daemon checks each request under the repository lock
+dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
+install the selected subspaces before loading project configurations from rig packages.
+The daemon checks each request under the repository lock
 so that an install can finish first and an invalid subspace does not block unrelated requests in the same batch.
 A filtered install that is already up-to-date preserves the previous installation's full set of projects.
 To repair one subspace, run
@@ -283,7 +285,8 @@ names the entry instead of failing the installation, and the next installation r
 interrupted installation but not the project links. Rush does not check pnpmfiles that PNPM 10.13 or newer loads from plugin configuration
 dependencies (`pnpm-plugin-*`, `@pnpm/plugin-*` or `@scope/pnpm-plugin-*`). With a pnpmfile, `rush install --check-only`
 reports the same build policy errors as `rush install`, since the hooks receive the same environment. If a required
-import (with `require` or `import`) is missing or the installed configuration doesn't match the requested resolution,
+import (with `require` or `import`) or a configured global pnpmfile inside a configuration dependency
+is missing, or the installed configuration doesn't match the requested resolution,
 including a changed specifier on `rush update` or a range or dist-tag that `rush update --full` resolves again,
 Rush checks the hooks only after PNPM installs it, so run
 `rush install` before `rush install --check-only`. A missing configuration package that the pnpmfile doesn't import does not prevent
