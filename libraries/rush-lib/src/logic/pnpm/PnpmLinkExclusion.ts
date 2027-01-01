@@ -109,6 +109,14 @@ export async function getPnpmLinkExclusionAsync(
   if (included.value !== undefined) {
     value = included.value;
   }
+  // PNPM 12.15 and later also load plugins from configuration dependencies that a local file provides.
+  const { value: includedConfigDependencies } = await readIncludedSettingAsync(
+    workspace,
+    workingDirectory,
+    version,
+    env,
+    'configDependencies'
+  );
   const override: boolean | undefined = getPnpmBooleanOverride(
     version,
     env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE
@@ -124,7 +132,16 @@ export async function getPnpmLinkExclusionAsync(
     (included.unknown && override === undefined) ||
     (semver.gte(version, '10.8.0') &&
       (included.hooks ||
-        hasConfigHooks(rushConfiguration, workspace, npmrc, globalSettings, workingDirectory, env)))
+        hasConfigHooks(
+          rushConfiguration,
+          workspace,
+          npmrc,
+          globalSettings,
+          workingDirectory,
+          env,
+          workingDirectory,
+          includedConfigDependencies
+        )))
   ) {
     return undefined;
   }
@@ -421,7 +438,8 @@ export function hasConfigHooks(
   globalSettings: Settings,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  commandCwd: string = cwd
+  commandCwd: string = cwd,
+  includedConfigDependencies?: unknown
 ): boolean {
   const version: string = rushConfiguration.packageManagerToolVersion;
   // Rust PNPM resolves relative environment and global pnpmfile paths from the command directory.
@@ -441,7 +459,12 @@ export function hasConfigHooks(
         isPnpmfileSetting(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key], base)
     );
 
-  const configDependencies: Settings | undefined = getConfigDependencies(workspace, version, env);
+  const configDependencies: Settings | undefined = getConfigDependencies(
+    workspace,
+    version,
+    env,
+    includedConfigDependencies
+  );
   return (
     // The legacy .npmrc view already includes the npm_config_* environment overrides.
     hasUserPnpmfile(npmrc, cwd) ||

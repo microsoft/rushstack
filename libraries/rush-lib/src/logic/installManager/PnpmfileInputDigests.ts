@@ -60,7 +60,7 @@ export async function getPnpmfileInputDigestsAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   variant: string | undefined,
-  { ignorePnpmfile, globalPnpmfile }: IPnpmInstallSettings,
+  { ignorePnpmfile, globalPnpmfile, configDependencies, configDependenciesKnown }: IPnpmInstallSettings,
   npmrcText: string | undefined
 ): Promise<IPnpmfileInputDigests> {
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
@@ -71,6 +71,9 @@ export async function getPnpmfileInputDigestsAsync(
   };
   addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
   addSetting('the effective "globalPnpmfile" setting', globalPnpmfile);
+  // A local include can provide plugins and the packages that pnpmfiles load.
+  addSetting('the effective "configDependencies" setting', configDependencies);
+  addSetting('whether Rush can read the "configDependencies" setting', configDependenciesKnown);
   // Rush doesn't resolve every setting that selects pnpmfiles, so also digest those settings where PNPM
   // reads them, even if PNPM ignores pnpmfiles. Other settings in these files, such as credentials, can change.
   // PNPM 11 and newer don't read pnpmfile settings from .npmrc.

@@ -57,7 +57,8 @@ import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
   type IPnpmInstallSettings,
-  type PnpmLinkExclusion
+  type PnpmLinkExclusion,
+  readIncludedSettingAsync
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import {
@@ -1299,10 +1300,21 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       sources
     );
     const { pnpmfileFilename } = this.rushConfiguration.packageManagerWrapper as PnpmPackageManager;
+    // PNPM 12.15 and later also load plugins from configuration dependencies that a local file provides.
+    const { value: includedConfigDependencies } = await readIncludedSettingAsync(
+      workspaceSettings,
+      workingDirectory,
+      pnpmVersion,
+      environment,
+      'configDependencies'
+    );
     const hookSources: string[] = await getUpdateConfigHookSourcesAsync(
       pnpmVersion,
       settings,
-      workspaceSettings,
+      {
+        ...workspaceSettings,
+        configDependencies: includedConfigDependencies ?? workspaceSettings.configDependencies
+      },
       workingDirectory,
       [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename],
       environment,

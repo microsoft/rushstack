@@ -183,7 +183,9 @@ describe(WorkspaceInstallManager.name, () => {
       ['12.24.0', 'wildcard', true],
       ['12.24.0', 'include-env', false],
       ['12.24.0', 'config-include', undefined],
-      ['12.24.0', 'config-include-env', false]
+      ['12.24.0', 'config-include-env', false],
+      ['12.24.0', 'included-plugin', undefined],
+      ['12.14.0', 'included-plugin', false]
     ] as const)('checks PNPM %s %s exclusion even without links', async (pnpmVersion, source, expected) => {
       process.env.NPM_CONFIG_CHECK_EXCLUDE = 'true';
       process.env.CHECK_EXCLUDE = 'false';
@@ -253,6 +255,9 @@ describe(WorkspaceInstallManager.name, () => {
         if (source === 'include-env') {
           process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'false';
         }
+      } else if (source === 'included-plugin') {
+        // PNPM 12.15 and later load the plugin, which is not installed, from the local file.
+        workspaceSettings.include = { './settings.yaml': ['configDependencies'] };
       } else if (source !== 'default') {
         const extra =
           source === 'key'
@@ -287,7 +292,9 @@ describe(WorkspaceInstallManager.name, () => {
       if (workspaceSettings.include) {
         await FileSystem.writeFileAsync(
           `${workingDirectory}/settings.yaml`,
-          'excludeLinksFromLockfile: true'
+          source === 'included-plugin'
+            ? `configDependencies: { ${plugin}: '1.0.0+sha512-YQ==' }`
+            : 'excludeLinksFromLockfile: true'
         );
       }
       if (npmrcText) {

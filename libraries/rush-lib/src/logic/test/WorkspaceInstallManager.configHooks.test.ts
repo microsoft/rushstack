@@ -707,6 +707,37 @@ module.exports = { hooks };`
       }
     );
 
+    it('refuses before PNPM runs when beforeInstall changes the configuration dependencies in a local include', async () => {
+      const { config, subspace } = await prepareConfigHookAsync('12.24.0', '1.0.0', {
+        include: { './shared.yaml': ['configDependencies'] }
+      });
+      const shared: string = `${subspace.getSubspaceTempFolderPath()}/shared.yaml`;
+      await JsonFile.saveAsync({ configDependencies: { 'hook-config': '1.0.0+sha512-YQ==' } }, shared, {
+        ensureFolderExists: true
+      });
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      await expect(
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          beforeInstallAsync: async () => {
+            // For example, a new plugin or a package that the pnpmfile loads.
+            await JsonFile.saveAsync(
+              {
+                configDependencies: {
+                  'hook-config': '1.0.0+sha512-YQ==',
+                  'pnpm-plugin-other': '1.0.0+sha512-YQ=='
+                }
+              },
+              shared
+            );
+          }
+        }).doInstallAsync()
+      ).rejects.toThrow('the effective "configDependencies" setting');
+      expect(install).not.toHaveBeenCalled();
+      expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
+    });
+
     it('checks the hook after PNPM installs a configuration dependency from a local include', async () => {
       const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync(
         '12.24.0',

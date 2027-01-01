@@ -1111,6 +1111,28 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
+    it('rejects an updateConfig plugin from a local include on PNPM 12.24.0', async () => {
+      const config: RushConfiguration = await prepareRepoWithoutCatalogsAsync('12.24.0');
+      const subspace: Subspace = config.defaultSubspace;
+      Object.defineProperty(subspace.getPnpmOptions(), 'pnpmWorkspaceSettings', {
+        value: { include: { './plugins.yaml': ['configDependencies'] } }
+      });
+      await FileSystem.writeFileAsync(
+        `${subspace.getSubspaceTempFolderPath()}/plugins.yaml`,
+        "configDependencies: { pnpm-plugin-a: '1.0.0' }",
+        { ensureFolderExists: true }
+      );
+      mockPnpmConfig({}, {});
+      await expect(
+        createInstallManager(config).prepareCommonTempForTestAsync(
+          subspace,
+          await getShrinkwrapFileAsync('18.2.0')
+        )
+      ).rejects.toThrow(
+        '"updateConfig" hooks from the "pnpm-plugin-a" config dependency can change the lockfile settings'
+      );
+    });
+
     it.each([
       // PNPM applies config dependency plugins since 10.13, and runs "updateConfig" hooks since 10.8.
       { pnpmVersion: '10.12.4', configDependencies: { 'pnpm-plugin-a': '1.0.0' }, reported: {} },
