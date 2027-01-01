@@ -443,7 +443,8 @@ export abstract class BaseInstallManager {
       this.rushConfiguration,
       this.options.subspace
     ).tryLoadStateAsync();
-    this.#pnpmfileHash = hash;
+    // A frozen install can reuse the old transitive graph. Only an update can commit the hook change.
+    this.#pnpmfileHash = previous && !this.options.allowShrinkwrapUpdates ? previous.pnpmfileHash : hash;
     this.#pnpmfileChanged = !!previous && previous.pnpmfileHash !== hash;
     return this.#pnpmfileChanged;
   }
@@ -1021,6 +1022,7 @@ ${gitLfsHookHandling}
       }
 
       const { configuration: experiments } = this.rushConfiguration.experimentsConfiguration;
+      const refreshPnpmfile: boolean = allowShrinkwrapUpdates && this.#pnpmfileChanged;
 
       if (
         (experiments.usePnpmFrozenLockfileForRushInstall || validateFilteredLockfile) &&
@@ -1048,10 +1050,7 @@ ${gitLfsHookHandling}
           // On pnpm@8, disable the "dedupe-peer-dependents" feature when doing a filtered CI install so that filters take effect.
           args.push('--config.dedupe-peer-dependents=false');
         }
-      } else if (
-        experiments.usePnpmPreferFrozenLockfileForRushUpdate &&
-        !(allowShrinkwrapUpdates && this.#pnpmfileChanged)
-      ) {
+      } else if (experiments.usePnpmPreferFrozenLockfileForRushUpdate && !refreshPnpmfile) {
         // In workspaces, we want to avoid unnecessary lockfile churn
         args.push('--prefer-frozen-lockfile');
       } else if (!allowShrinkwrapUpdates && isPnpmLockfileDeterministic(this.rushConfiguration)) {
@@ -1064,6 +1063,10 @@ ${gitLfsHookHandling}
         // Ensure that Rush's tarball dependencies get synchronized properly with the pnpm-lock.yaml file.
         // See this GitHub issue: https://github.com/pnpm/pnpm/issues/1342
         args.push('--no-prefer-frozen-lockfile');
+        if (refreshPnpmfile && semver.gte(pnpmVersion, '10.1.0')) {
+          // After a frozen install, PNPM can skip resolution before it checks the global hook.
+          args.push('--config.optimistic-repeat-install=false');
+        }
       }
 
       if (onlyShrinkwrap) {

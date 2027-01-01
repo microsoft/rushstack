@@ -760,6 +760,7 @@ importers:
     it('reruns PNPM when only the active global pnpmfile path or contents change', async () => {
       const config = await prepareRepoWithoutCatalogsAsync('11.29.1');
       jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+        usePnpmFrozenLockfileForRushInstall: true,
         usePnpmPreferFrozenLockfileForRushUpdate: true
       });
       const subspace = config.defaultSubspace;
@@ -782,19 +783,27 @@ importers:
       expect(install.mock.calls[0][0].args).toContain('--prefer-frozen-lockfile');
       await updateAsync(1);
       await FileSystem.writeFileAsync(hook, source('1.0.2'));
-      await updateAsync(2);
-      expect(install.mock.calls[1][0].args).toContain('--no-prefer-frozen-lockfile');
-      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = other;
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(install.mock.calls[1][0].args).toContain('--frozen-lockfile');
       await updateAsync(3);
+      expect(install.mock.calls[2][0].args).toEqual(
+        expect.arrayContaining(['--no-prefer-frozen-lockfile', '--config.optimistic-repeat-install=false'])
+      );
+      await updateAsync(3);
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = other;
+      await updateAsync(4);
       process.env.PNPM_CONFIG_IGNORE_PNPMFILE = 'true';
-      await updateAsync(4);
-      await FileSystem.writeFileAsync(other, source('1.0.3'));
-      await updateAsync(4);
-      delete process.env.PNPM_CONFIG_IGNORE_PNPMFILE;
       await updateAsync(5);
+      await FileSystem.writeFileAsync(other, source('1.0.3'));
+      await updateAsync(5);
+      delete process.env.PNPM_CONFIG_IGNORE_PNPMFILE;
+      await updateAsync(6);
       delete process.env.PNPM_CONFIG_GLOBAL_PNPMFILE;
-      await updateAsync(6);
-      await updateAsync(6);
+      await updateAsync(7);
+      await updateAsync(7);
     });
 
     it.each([{ checkOnly: false }, { checkOnly: true }])(

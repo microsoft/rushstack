@@ -135,7 +135,8 @@ Rush checks the generated `package.json` overrides, including `resolutions` and 
 workspace folder, since PNPM would load it instead of Rush's pnpmfile. Do not replace Rush's generated
 shim using `PNPM_CONFIG_PNPMFILE` or an included `pnpmfile` setting. Put project hooks in the Rush
 configuration folder's `.pnpmfile.cjs` instead. Changing the active global pnpmfile's path or contents
-causes Rush to run PNPM again, even if only transitive dependencies are affected.
+causes Rush to run PNPM again. Run `rush update` to refresh transitive dependencies even if a frozen
+`rush install` succeeded after the change.
 
 Rush checks dependencies with the catalogs and overrides that it provides to PNPM. On PNPM 12.15 and newer,
 `pnpmWorkspaceSettings` can't `include` the `catalog`, `catalogs` or `overrides` settings; use `globalCatalogs`

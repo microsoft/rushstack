@@ -93,7 +93,8 @@ export interface ILastInstallFlagJson {
    */
   pnpmLockfileHash?: string;
   /**
-   * Fingerprint of the workspace's active global pnpmfile or the autoinstaller's default pnpmfile.
+   * Fingerprint of the workspace's global pnpmfile or the autoinstaller's default pnpmfile.
+   * A workspace install preserves the previous fingerprint until an update can save the new graph.
    */
   pnpmfileHash?: string;
 }
