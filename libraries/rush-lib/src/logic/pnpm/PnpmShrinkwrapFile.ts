@@ -46,6 +46,7 @@ import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 import { getPatchFileHash, getPnpm9PatchHash } from './RushPnpmSyncState';
+import { getRushUpdateCommand } from './RushUpdateCommand';
 import {
   getEffectivePatchedDependencies,
   getEffectivePnpmCatalogs,
@@ -979,17 +980,14 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       rushConfiguration
     ).pnpmOptions;
     const { pnpmLockfilePolicies } = pnpmOptions;
+    const updateCommand: string = getRushUpdateCommand(rushConfiguration, subspace, variant);
 
     if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
       // Rush checks the settings that disable lockfile writes before running PNPM.
-      const subspaceParameter: string = rushConfiguration.subspacesFeatureEnabled
-        ? ` --subspace ${subspace.subspaceName}`
-        : '';
-      const variantParameter: string = variant ? ` --variant ${variant}` : '';
       throw new Error(
         `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
           'save it. Update every project that uses the catalogs by running ' +
-          `"rush update${subspaceParameter}${variantParameter}".`
+          `"${updateCommand}".`
       );
     }
     const pnpmMajor: number = semver.major(rushConfiguration.packageManagerToolVersion);
@@ -1000,7 +998,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     ) {
       throw new Error(
         `PNPM left outdated patches in "${subspace.getTempShrinkwrapFilename()}". ` +
-          'Make sure lockfile generation is enabled and run "rush update" again.'
+          `Make sure lockfile generation is enabled and run "${updateCommand}" again.`
       );
     }
 

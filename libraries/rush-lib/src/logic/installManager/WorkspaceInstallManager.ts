@@ -101,6 +101,7 @@ import {
   type PnpmCatalogs
 } from '../pnpm/EffectivePnpmOptions';
 import { tryResolvePnpmCatalogReference } from '../pnpm/PnpmCatalogReference';
+import { getRushUpdateCommand } from '../pnpm/RushUpdateCommand';
 import { validateFilteredPnpmUpdate } from './PnpmFilteredUpdateValidation';
 import {
   checkPnpmfileInputsAsync,
@@ -404,7 +405,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
             shrinkwrapFile?.hasOutdatedPatches(folder, pnpmMajor, pnpmOptions, this.pnpmPatchSettings)
           ) {
             throw new Error(
-              'PNPM installed configuration dependencies with outdated patches. Run "rush update".'
+              'PNPM installed configuration dependencies with outdated patches. ' +
+                `Run "${getRushUpdateCommand(this.rushConfiguration, subspace, variant)}".`
             );
           }
         }

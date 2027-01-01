@@ -333,7 +333,12 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     expect(await FileSystem.existsAsync(installed)).toBe(false);
     expect(await FileSystem.readFileAsync(`${edits}/b/index.js`)).toBe('edit');
     const sync = jest.spyOn(Utilities, 'syncFile');
-    await expect(update()).rejects.toThrow('PNPM left outdated patches');
+    await expect(update()).rejects.toThrow(
+      'PNPM left outdated patches in "' +
+        subspace.getTempShrinkwrapFilename() +
+        '". Make sure lockfile ' +
+        'generation is enabled and run "rush update --subspace consumer-subspace --variant canary" again.'
+    );
     expect(await FileSystem.existsAsync(marker)).toBe(true);
     await update();
     expect(sync).toHaveBeenCalledWith(
@@ -658,7 +663,11 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
           /configuration dependency "@scope\/cfg@1\.0\.0" did not provide .*foo\.patch.*patch path/i
         );
       } else if (command.startsWith('stale')) {
-        await expect(run(false)).rejects.toThrow('outdated patches');
+        await expect(run(false)).rejects.toThrow(
+          command.endsWith('update')
+            ? 'run "rush update --subspace default" again'
+            : 'outdated patches. Run "rush update --subspace default".'
+        );
       } else {
         await run(false);
       }
