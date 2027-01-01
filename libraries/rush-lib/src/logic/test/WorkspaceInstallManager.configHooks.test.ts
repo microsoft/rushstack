@@ -17,6 +17,7 @@ import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
 import {
   cleanupWorkspaceTestAsync,
+  configResult,
   createInstallManager,
   getShrinkwrapText,
   createFixtureRepoAsync,
@@ -710,6 +711,65 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
       }
     );
+
+    it('checks the global pnpmfile of a current configuration package again after the beforeInstall hook', async () => {
+      const { config, subspace, configDependencyFolder } = await prepareConfigHookAsync('12.24.0', '1.0.0', {
+        configDependencies: { 'hook-config': '^1.0.0' }
+      });
+      await FileSystem.writeFileAsync(
+        subspace.getCommittedShrinkwrapFilePath(),
+        `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      hook-config: {specifier: ^1.0.0, version: 1.0.0}
+packages:
+  hook-config@1.0.0:
+    resolution: {integrity: sha512-YQ==}
+snapshots:
+  hook-config@1.0.0: {}
+---
+${getShrinkwrapText('catalog:')}`
+      );
+      await FileSystem.deleteFileAsync(subspace.getPnpmfilePath());
+      const globalPnpmfile: string = `${configDependencyFolder}/pnpmfile.cjs`;
+      const hooks: string = `${configDependencyFolder}/hooks.js`;
+      const installConfigPackageAsync = async (): Promise<void> => {
+        if (await FileSystem.existsAsync(globalPnpmfile)) {
+          return;
+        }
+        await JsonFile.saveAsync(
+          { name: 'hook-config', version: '1.0.0' },
+          `${configDependencyFolder}/package.json`,
+          { ensureFolderExists: true }
+        );
+        await FileSystem.writeFileAsync(globalPnpmfile, "module.exports = { hooks: require('./hooks.js') };");
+        await FileSystem.writeFileAsync(hooks, 'exports.readPackage = (p) => p;');
+      };
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = globalPnpmfile;
+      configQuery.mockResolvedValue(configResult({ globalPnpmfile }));
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockImplementation(installConfigPackageAsync);
+      jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      // The installation records the configuration graph that it installed.
+      await createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false
+      }).doInstallAsync();
+      expect(install).toHaveBeenCalledTimes(1);
+
+      // Rush doesn't digest the modules that a pnpmfile loads, so only loading the pnpmfile reveals the hook.
+      const beforeInstallAsync = (): Promise<void> =>
+        FileSystem.writeFileAsync(hooks, 'exports.updateConfig = (c) => c;');
+      await expect(
+        createInstallManager(config, subspace, undefined, {
+          recheckShrinkwrap: true,
+          beforeInstallAsync
+        }).doInstallAsync()
+      ).rejects.toThrow('"updateConfig" hooks from the "globalPnpmfile" setting');
+      expect(install).toHaveBeenCalledTimes(1);
+    });
 
     it('treats a dependency that a "-" override removes as undeclared', async () => {
       const prepared = await prepareConfigHookAsync('12.24.0');

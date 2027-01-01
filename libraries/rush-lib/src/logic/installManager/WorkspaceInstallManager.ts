@@ -73,6 +73,7 @@ import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifie
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
+import { type ILastInstallFlagJson, LastInstallFlag } from '../../api/LastInstallFlag';
 import { Stopwatch } from '../../utilities/Stopwatch';
 import {
   checkExternalVirtualStoreLayoutAsync,
@@ -198,6 +199,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   #linkCheck: PnpmPendingLinkCheck | undefined;
   #loadsUserPnpmfilesAsync: (() => Promise<boolean>) | undefined;
   #configDependencyShrinkwrap: PnpmShrinkwrapFile | undefined;
+  #configDependencyFlag: Partial<ILastInstallFlagJson> | undefined;
   #checkProjectsAfterInstallAsync:
     | ((links?: PnpmDirectLinks) => Promise<ITransformedProjectsCheck>)
     | undefined;
@@ -376,6 +378,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     );
     this.pnpmPatchSettings = { overrides: patchOverrides, unknown: unknownPatches || unverifiedHooks };
     const folder: string = subspace.getSubspaceTempFolderPath();
+    // Read the flag that records the installed configuration graph before BaseInstallManager moves it.
+    this.#configDependencyFlag = await new LastInstallFlag(folder).tryLoadStateAsync();
     const patches: Record<string, string> | undefined =
       patchOverrides ?? getEffectivePatchedDependencies(pnpmOptions, pnpmMajor);
     const configPatches: Map<string, string> = getConfigDependencyPatches(
@@ -387,7 +391,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       configPatches.size && installSettings.configDependencies
         ? await getConfigDependencyStateAsync(subspace, installSettings.configDependencies, shrinkwrapFile, {
             ...this.options,
-            pnpmVersion
+            pnpmVersion,
+            installFlag: this.#configDependencyFlag
           })
         : 'current';
     const deferredFiles: Set<string> = new Set(
@@ -1098,7 +1103,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       configDependencies && !configPatches.size
         ? await getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile, {
             ...this.options,
-            pnpmVersion
+            pnpmVersion,
+            installFlag: this.#configDependencyFlag
           })
         : configPatchState;
     this.#configDependencyShrinkwrap = shrinkwrapFile;
@@ -1230,7 +1236,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         installOptions: this.options,
         loadsPnpmfiles: !installSettings.ignorePnpmfile,
         deferredConfigDependencies: configDependencies,
-        configDependencyShrinkwrap: this.#configDependencyShrinkwrap
+        configDependencyShrinkwrap: this.#configDependencyShrinkwrap,
+        configDependencyFlag: this.#configDependencyFlag
       });
     if (
       allowShrinkwrapUpdates &&
@@ -1270,6 +1277,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       validation ??= {};
       validation.validateSettingsAsync = async (restoredFlag) => {
         await this.#checkPnpmfilesAfterHookAsync();
+        // Unless the hook restored an install flag, the previous one describes the installation.
+        this.#configDependencyFlag = restoredFlag ?? this.#configDependencyFlag;
         const environment: NodeJS.ProcessEnv = recheckLockfileSettings
           ? await validateEffectiveSettingsAsync()
           : await this.#getInstallEnvironmentAsync(subspace);

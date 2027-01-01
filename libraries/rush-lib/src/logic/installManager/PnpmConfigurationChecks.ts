@@ -16,7 +16,7 @@ import {
   Path
 } from '@rushstack/node-core-library';
 
-import { LastInstallFlag } from '../../api/LastInstallFlag';
+import type { ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
 import { resolvePnpmfilePath } from '../pnpm/PnpmLinkExclusion';
@@ -88,11 +88,16 @@ export function isMissingConfigImport(
   const realImporter: string = path.join(importerFolder, path.basename(importer));
   for (const name of Object.keys(configDependencies)) {
     const dependency: string = path.join(folder, name);
+    // PNPM 12 links each configuration dependency to its global virtual store.
+    const isInDependency = (target: string, equal: boolean): boolean =>
+      [dependency, tryGetRealPath(dependency)].some((root) =>
+        equal ? Path.isUnderOrEqual(target, root) : Path.isUnder(target, root)
+      );
     if (path.isAbsolute(request) || request.startsWith('.')) {
       // A broken relative import inside an installed package is a hook error, not a bootstrap request.
       if (
-        Path.isUnderOrEqual(tryGetRealPathOfAncestor(path.resolve(importerFolder, request)), dependency) &&
-        !Path.isUnder(realImporter, dependency)
+        isInDependency(tryGetRealPathOfAncestor(path.resolve(importerFolder, request)), true) &&
+        !isInDependency(realImporter, false)
       ) {
         return true;
       }
@@ -262,6 +267,11 @@ export interface IConfigDependencyStateOptions {
   /** Whether PNPM may resolve the configuration dependencies again, as for "rush update" */
   allowShrinkwrapUpdates: boolean;
   fullUpgrade: boolean;
+  /**
+   * The install flag of the installation that contains the configuration dependencies. BaseInstallManager
+   * moves the flag before its later checks, so read it before then.
+   */
+  installFlag: Partial<ILastInstallFlagJson> | undefined;
 }
 
 /**
@@ -272,7 +282,7 @@ export async function getConfigDependencyStateAsync(
   subspace: Subspace,
   configDependencies: Record<string, unknown>,
   shrinkwrapFile: PnpmShrinkwrapFile | undefined,
-  { pnpmVersion, allowShrinkwrapUpdates, fullUpgrade }: IConfigDependencyStateOptions
+  { pnpmVersion, allowShrinkwrapUpdates, fullUpgrade, installFlag }: IConfigDependencyStateOptions
 ): Promise<ConfigDependencyState> {
   const folder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm-config`;
   let compareLockfile: boolean = false;
@@ -321,8 +331,7 @@ export async function getConfigDependencyStateAsync(
   if (
     compareLockfile &&
     shrinkwrapFile?.environmentIntegrity &&
-    (await new LastInstallFlag(subspace.getSubspaceTempFolderPath()).tryLoadStateAsync())
-      ?.pnpmConfigDependenciesHash !== shrinkwrapFile.environmentIntegrity
+    installFlag?.pnpmConfigDependenciesHash !== shrinkwrapFile.environmentIntegrity
   ) {
     return 'outdated';
   }

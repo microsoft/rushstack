@@ -7,6 +7,7 @@ import { FileConstants } from '@rushstack/node-core-library';
 import { ConsoleTerminalProvider } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
+import type { ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import type { Subspace } from '../../api/Subspace';
 import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { Utilities } from '../../utilities/Utilities';
@@ -38,6 +39,8 @@ export interface IEffectiveLockfileSettingsOptions {
   deferredConfigDependencies?: Record<string, unknown>;
   /** The lockfile that the configuration dependency versions are compared with */
   configDependencyShrinkwrap: PnpmShrinkwrapFile | undefined;
+  /** The install flag of the installation that contains the configuration dependencies */
+  configDependencyFlag: Partial<ILastInstallFlagJson> | undefined;
 }
 
 /**
@@ -102,7 +105,8 @@ export async function validateEffectiveLockfileSettingsAsync({
   installOptions,
   loadsPnpmfiles,
   deferredConfigDependencies,
-  configDependencyShrinkwrap
+  configDependencyShrinkwrap,
+  configDependencyFlag
 }: IEffectiveLockfileSettingsOptions): Promise<NodeJS.ProcessEnv> {
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
@@ -137,7 +141,8 @@ export async function validateEffectiveLockfileSettingsAsync({
       deferredConfigDependencies &&
       (await getConfigDependencyStateAsync(subspace, deferredConfigDependencies, configDependencyShrinkwrap, {
         ...installOptions,
-        pnpmVersion
+        pnpmVersion,
+        installFlag: configDependencyFlag
       })) === 'outdated'
     ) {
       // The pnpmfile could load a configuration package that PNPM is about to replace.
