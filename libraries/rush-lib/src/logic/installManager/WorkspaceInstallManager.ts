@@ -830,7 +830,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     let sources: IPnpmLockfileSettingSources | undefined;
     if (pnpmMajor <= 10) {
       // PNPM 9 and 10 read some lockfile settings only from .npmrc files and environment variables, and
-      // others only from pnpm-workspace.yaml. Read the hook's edits to either source.
+      // others only from pnpm-workspace.yaml. Read both, since a beforeInstall hook can edit either source.
       sources = {
         npmrcSettings: await this.#getPnpmConfigAsync(workingDirectory, environment, [
           '--ignore-workspace',
