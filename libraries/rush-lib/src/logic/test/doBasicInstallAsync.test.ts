@@ -232,6 +232,18 @@ describe(doBasicInstallAsync.name, () => {
     await expect(
       install(createConfiguration('1.0.0'), { _ensureConsistentVersionsJsonValue: true })
     ).rejects.toThrow(changed);
+    // The install applies the exemption of each project from those checks, which rush.json can also change.
+    const withExemption = (skipRushCheck: boolean): RushConfiguration =>
+      Object.assign(createConfiguration('1.0.0'), {
+        projects: createConfiguration('1.0.0').projects.map((project) => ({ ...project, skipRushCheck }))
+      });
+    await expect(install(withExemption(true), { projects: withExemption(false).projects })).rejects.toThrow(
+      changed
+    );
+    await expect(install(withExemption(false), { projects: withExemption(true).projects })).rejects.toThrow(
+      changed
+    );
+    expect(doInstallAsync).not.toHaveBeenCalled();
 
     const filePath: string = `${folder}/common-versions.json`;
     await JsonFile.saveAsync({ preferredVersions: { one: '1.0.0' } }, filePath);

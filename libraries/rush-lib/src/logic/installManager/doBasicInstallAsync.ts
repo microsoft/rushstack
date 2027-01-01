@@ -63,6 +63,8 @@ function _getInstallInputs(rushConfiguration: RushConfiguration): string {
       project.projectRelativeFolder,
       project.subspace.subspaceName,
       [...project.decoupledLocalDependencies].sort(),
+      // The consistency check that runs before the install exempts these projects.
+      project.skipRushCheck,
       project.packageJson
     ]),
     pnpmOptions: rushConfiguration.isPnpm
