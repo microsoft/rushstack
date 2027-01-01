@@ -3,18 +3,21 @@
 
 import * as path from 'node:path';
 
-import {
-  type ILogMessageCallbackOptions,
-  LogMessageIdentifier,
-  type LogMessageDetails,
-  LogMessageKind,
-  pnpmSyncUpdateFileAsync
-} from 'pnpm-sync-lib';
+import type { ILogMessageCallbackOptions, LogMessageDetails } from 'pnpm-sync-lib';
 
-import { AlreadyReportedError, Async, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
+import {
+  AlreadyReportedError,
+  Async,
+  FileSystem,
+  JsonFile,
+  Path,
+  Import
+} from '@rushstack/node-core-library';
 import { Colorize, type ITerminal } from '@rushstack/terminal';
 
 import { RushConstants } from '../logic/RushConstants';
+
+const pnpmSyncLib: typeof import('pnpm-sync-lib') = Import.lazy('pnpm-sync-lib', require);
 
 interface IPnpmModulesForSync {
   layoutVersion?: number;
@@ -147,7 +150,7 @@ export class PnpmSyncUtilities {
       preparedTargets,
       async ([sourceProjectFolder, targetFolders]) => {
         await FileSystem.ensureFolderAsync(`${sourceProjectFolder}/${RushConstants.nodeModulesFolderName}`);
-        await pnpmSyncUpdateFileAsync({
+        await pnpmSyncLib.pnpmSyncUpdateFileAsync({
           sourceProjectFolder,
           targetFolders,
           lockfileId,
@@ -165,7 +168,7 @@ export class PnpmSyncUtilities {
 
     // Special formatting for interested messages
     switch (details.messageIdentifier) {
-      case LogMessageIdentifier.PREPARE_FINISHING:
+      case pnpmSyncLib.LogMessageIdentifier.PREPARE_FINISHING:
         terminal.writeVerboseLine(
           _addLinePrefix(
             `Regenerated ${RushConstants.pnpmSyncFilename} in ${Math.round(details.executionTimeInMs)} ms`
@@ -173,7 +176,7 @@ export class PnpmSyncUtilities {
         );
         return;
 
-      case LogMessageIdentifier.COPY_FINISHING:
+      case pnpmSyncLib.LogMessageIdentifier.COPY_FINISHING:
         {
           const customMessage: string =
             `Synced ${details.fileCount} ` +
@@ -184,7 +187,7 @@ export class PnpmSyncUtilities {
         }
         return;
 
-      case LogMessageIdentifier.PREPARE_REPLACING_FILE:
+      case pnpmSyncLib.LogMessageIdentifier.PREPARE_REPLACING_FILE:
         {
           const customMessage: string =
             `Expecting ${RushConstants.pnpmSyncFilename} version ${details.expectedVersion}, ` +
@@ -195,7 +198,7 @@ export class PnpmSyncUtilities {
         }
         return;
 
-      case LogMessageIdentifier.COPY_ERROR_INCOMPATIBLE_SYNC_FILE: {
+      case pnpmSyncLib.LogMessageIdentifier.COPY_ERROR_INCOMPATIBLE_SYNC_FILE: {
         terminal.writeErrorLine(
           _addLinePrefix(
             `The workspace was installed using an incompatible version of pnpm-sync.\n` +
@@ -216,16 +219,16 @@ export class PnpmSyncUtilities {
 
     // Default handling for other messages
     switch (options.messageKind) {
-      case LogMessageKind.ERROR:
+      case pnpmSyncLib.LogMessageKind.ERROR:
         terminal.writeErrorLine(Colorize.red('ERROR: pnpm-sync: ' + message));
         throw new AlreadyReportedError();
 
-      case LogMessageKind.WARNING:
+      case pnpmSyncLib.LogMessageKind.WARNING:
         terminal.writeWarningLine(Colorize.yellow('pnpm-sync: ' + message));
         return;
 
-      case LogMessageKind.INFO:
-      case LogMessageKind.VERBOSE:
+      case pnpmSyncLib.LogMessageKind.INFO:
+      case pnpmSyncLib.LogMessageKind.VERBOSE:
         terminal.writeDebugLine(_addLinePrefix(message));
         return;
     }

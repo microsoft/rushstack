@@ -1,9 +1,14 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { pnpmSyncGetJsonVersion } from 'pnpm-sync-lib';
-
-import { JsonFile, type JsonObject, Path, type IPackageJson, Objects } from '@rushstack/node-core-library';
+import {
+  JsonFile,
+  type JsonObject,
+  Path,
+  type IPackageJson,
+  Objects,
+  Import
+} from '@rushstack/node-core-library';
 
 import type { PackageManagerName } from './packageManager/PackageManager';
 import type { RushConfiguration } from './RushConfiguration';
@@ -12,6 +17,8 @@ import * as objectUtilities from '../utilities/objectUtilities';
 import type { Subspace } from './Subspace';
 import { Selection } from '../logic/Selection';
 import { FlagFile } from './FlagFile';
+
+const pnpmSyncLib: typeof import('pnpm-sync-lib') = Import.lazy('pnpm-sync-lib', require);
 
 const LAST_INSTALL_FLAG_FILE_NAME: string = 'last-install';
 
@@ -229,7 +236,7 @@ export function getCommonTempFlag(
     packageManagerVersion: rushConfiguration.packageManagerToolVersion,
     rushJsonFolder: rushConfiguration.rushJsonFolder,
     ignoreScripts: false,
-    pnpmSync: pnpmSyncGetJsonVersion(),
+    pnpmSync: pnpmSyncLib.pnpmSyncGetJsonVersion(),
     ...extraState
   };
 

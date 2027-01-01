@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { pnpmSyncUpdateFileAsync, pnpmSyncCopyAsync, type ILogMessageCallbackOptions } from 'pnpm-sync-lib';
+import type { ILogMessageCallbackOptions } from 'pnpm-sync-lib';
 import * as semver from 'semver';
 
 import { Colorize, type ITerminal } from '@rushstack/terminal';
@@ -14,7 +14,8 @@ import {
   JsonFile,
   JsonSchema,
   type INodePackageJson,
-  type IPackageJsonDependencyTable
+  type IPackageJsonDependencyTable,
+  Import
 } from '@rushstack/node-core-library';
 import { PackageExtractor } from '@rushstack/package-extractor';
 
@@ -26,6 +27,8 @@ import { BaseLinkManager, SymlinkKind } from '../logic/base/BaseLinkManager';
 import schema from '../schemas/rush-hotlink-state.schema.json';
 import { PURGE_ACTION_NAME } from './actionNameConstants';
 import type { Subspace } from '../api/Subspace';
+
+const pnpmSyncLib: typeof import('pnpm-sync-lib') = Import.lazy('pnpm-sync-lib', require);
 
 type HotlinkLinkType = 'LinkPackage' | 'BridgePackage';
 
@@ -81,15 +84,15 @@ export class HotlinkManager {
     const logMessageCallback = (logMessageOptions: ILogMessageCallbackOptions): void => {
       PnpmSyncUtilities.processLogMessage(logMessageOptions, terminal);
     };
-    await pnpmSyncUpdateFileAsync({
+    await pnpmSyncLib.pnpmSyncUpdateFileAsync({
       sourceProjectFolder: sourcePath,
-      // TODO: Update pnpmSyncUpdateFileAsync to take an Iterable<string>
+      // TODO: Update pnpmSyncLib.pnpmSyncUpdateFileAsync to take an Iterable<string>
       targetFolders: Array.from(targetFolder),
       lockfileId,
       logMessageCallback
     });
     const pnpmSyncJsonPath: string = `${sourcePath}/${RushConstants.nodeModulesFolderName}/${RushConstants.pnpmSyncFilename}`;
-    await pnpmSyncCopyAsync({
+    await pnpmSyncLib.pnpmSyncCopyAsync({
       pnpmSyncJsonPath,
       ensureFolderAsync: FileSystem.ensureFolderAsync,
       forEachAsyncWithConcurrency: Async.forEachAsync,
@@ -124,7 +127,7 @@ export class HotlinkManager {
       await Async.forEachAsync(
         rushLinkFileState,
         async ({ linkedPackagePath, affectedPnpmVirtualStoreFolderPaths = [] }) => {
-          await pnpmSyncUpdateFileAsync({
+          await pnpmSyncLib.pnpmSyncUpdateFileAsync({
             sourceProjectFolder: linkedPackagePath,
             targetFolders: [],
             lockfileId: subspaceName,

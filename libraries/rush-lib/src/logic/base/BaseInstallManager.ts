@@ -8,12 +8,7 @@ import { existsSync } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
 
 import * as semver from 'semver';
-import {
-  type ILockfile,
-  type ILogMessageCallbackOptions,
-  pnpmSyncGetJsonVersion,
-  pnpmSyncPrepareAsync
-} from 'pnpm-sync-lib';
+import type { ILockfile, ILogMessageCallbackOptions } from 'pnpm-sync-lib';
 
 import {
   FileSystem,
@@ -24,7 +19,8 @@ import {
   type FileSystemStats,
   Path,
   type FolderItem,
-  Async
+  Async,
+  Import
 } from '@rushstack/node-core-library';
 import { PrintUtilities, Colorize, type ITerminal } from '@rushstack/terminal';
 
@@ -63,6 +59,8 @@ import { FlagFile } from '../../api/FlagFile';
 import { PnpmSyncUtilities } from '../../utilities/PnpmSyncUtilities';
 import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { detectAndReportWorkspaceCycles } from '../WorkspaceCycleDetector';
+
+const pnpmSyncLib: typeof import('pnpm-sync-lib') = Import.lazy('pnpm-sync-lib', require);
 
 /**
  * Pnpm don't support --ignore-compatibility-db, so use --config.ignoreCompatibilityDb for now.
@@ -325,7 +323,7 @@ export abstract class BaseInstallManager {
             terminal: this._terminal
           });
         } else {
-          await pnpmSyncPrepareAsync({
+          await pnpmSyncLib.pnpmSyncPrepareAsync({
             lockfilePath: pnpmLockfilePath,
             dotPnpmFolder,
             lockfileId: subspace.subspaceName,
@@ -376,7 +374,7 @@ export abstract class BaseInstallManager {
         let existingPnpmSyncJsonFile: { version: string } | undefined;
         try {
           existingPnpmSyncJsonFile = JSON.parse((await readFile(pnpmSyncJsonPath)).toString());
-          if (existingPnpmSyncJsonFile?.version !== pnpmSyncGetJsonVersion()) {
+          if (existingPnpmSyncJsonFile?.version !== pnpmSyncLib.pnpmSyncGetJsonVersion()) {
             await unlink(pnpmSyncJsonPath);
           }
         } catch (e) {

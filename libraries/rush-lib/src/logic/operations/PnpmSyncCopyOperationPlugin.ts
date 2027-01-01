@@ -1,9 +1,9 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { type ILogMessageCallbackOptions, pnpmSyncCopyAsync } from 'pnpm-sync-lib';
+import type { ILogMessageCallbackOptions } from 'pnpm-sync-lib';
 
-import { Async, FileSystem } from '@rushstack/node-core-library';
+import { Async, FileSystem, Import } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
 import { OperationStatus } from './OperationStatus';
@@ -12,6 +12,8 @@ import type { IPhasedCommandPlugin, PhasedCommandHooks } from '../../pluginFrame
 import type { OperationExecutionRecord } from './OperationExecutionRecord';
 import { PnpmSyncUtilities } from '../../utilities/PnpmSyncUtilities';
 import { RushConstants } from '../RushConstants';
+
+const pnpmSyncLib: typeof import('pnpm-sync-lib') = Import.lazy('pnpm-sync-lib', require);
 
 const PLUGIN_NAME: 'PnpmSyncCopyOperationPlugin' = 'PnpmSyncCopyOperationPlugin';
 
@@ -47,7 +49,7 @@ export class PnpmSyncCopyOperationPlugin implements IPhasedCommandPlugin {
               /* webpackChunkName: 'PackageExtractor' */
               '@rushstack/package-extractor'
             );
-            await pnpmSyncCopyAsync({
+            await pnpmSyncLib.pnpmSyncCopyAsync({
               pnpmSyncJsonPath,
               ensureFolderAsync: FileSystem.ensureFolderAsync,
               forEachAsyncWithConcurrency: Async.forEachAsync,

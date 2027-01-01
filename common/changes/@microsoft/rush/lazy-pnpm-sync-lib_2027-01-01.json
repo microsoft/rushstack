@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Improve Rush startup time by loading pnpm-sync-lib only when it is needed.",
+      "type": "none"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}
