@@ -21,8 +21,10 @@ the new field.
    For compatibility with older `rush init` files, Rush ignores an empty `globalNeverBuiltDependencies`
    alongside the map on PNPM 11 and newer. `globalAllowBuilds` requires `useWorkspaces` and cannot be combined with
    `onlyBuiltDependenciesFile`: PNPM 10 can run a script from that file despite an explicit denial.
-   `dangerouslyAllowAllBuilds` permits unlisted packages to build. Rush blocks it when PNPM cannot
-   enforce individual denials. PNPM 12.12 honors package-name denials, but versions before 12.23
+   `dangerouslyAllowAllBuilds` permits unlisted packages to build. Rush blocks it, including from
+   `PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS`, when PNPM cannot enforce individual denials. Rush also
+   rejects that variable if `pnpmWorkspaceSettings` sets `dangerouslyAllowAllBuilds` to `false`.
+   PNPM 12.12 honors package-name denials, but versions before 12.23
    can still build `pkg@lab:1.0.0` from a named registry despite `"pkg@1.0.0": false`. Rush rejects
    both blanket grants and conflicting registry-specific approvals in that case. Remove the grant
    or upgrade to PNPM 12.23 or newer. On PNPM 12.15 through 12.22, if you use version-specific

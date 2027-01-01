@@ -1328,6 +1328,8 @@ export class RushPnpmCommandLineParser {
     const { globalOnlyBuiltDependencies, globalNeverBuiltDependencies } = pnpmOptions;
     const configFilename: string = RushConstants.pnpmConfigFilename;
     const version: string = this.#rushConfiguration.packageManagerToolVersion;
+    // Even answers that match the cached policy must still match the file, which can change while PNPM runs.
+    const recorded: boolean = decisions.approved.length > 0 || decisions.denied.length > 0;
     // PNPM runs the build scripts of a package that an approval selects, even when an ignored entry selects it too
     const isIgnoredByWorkspaceSettings: (selector: string) => boolean = (selector: string) =>
       ignoredByWorkspaceSettings.some((entry: string) =>
@@ -1365,9 +1367,9 @@ export class RushPnpmCommandLineParser {
       if (denials.length && !settings.includes('ignoredBuiltDependencies')) {
         throw new Error('Rush could not save the denials. No build decisions were saved.');
       }
+      if (recorded) await this.#checkCanSaveDecisionsAsync(pnpmOptions, settings);
       if (!approvals.length && !denials.length) return false;
 
-      await this.#checkCanSaveDecisionsAsync(pnpmOptions, settings);
       if (denials.length) {
         await pnpmOptions._addIgnoredBuiltDependenciesAsync(
           denials,
@@ -1442,10 +1444,8 @@ export class RushPnpmCommandLineParser {
       checkBuildDenials(version, { allowBuilds: approvedAllowBuilds });
     }
     const hasDecisions: boolean = newDecisions.approved.length > 0 || newDecisions.denied.length > 0;
-    if (hasDecisions) {
-      await this.#checkCanSaveDecisionsAsync(pnpmOptions, settings);
-      await pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds);
-    }
+    if (recorded) await this.#checkCanSaveDecisionsAsync(pnpmOptions, settings);
+    if (hasDecisions) await pnpmOptions.updateGlobalAllowBuildsAsync(approvedAllowBuilds);
     return hasDecisions;
   }
 
