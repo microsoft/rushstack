@@ -1078,18 +1078,29 @@ importers:
       }
     );
 
-    it.each(['10.27.0', '11.29.1', '12.24.0'])(
-      'checks for a missing configDependencies document starting with PNPM 11 (%s)',
-      async (pnpmVersion) => {
+    it.each([
+      ['10.27.0', false, false],
+      ['11.29.1', false, true],
+      ['12.24.0', false, true],
+      ['12.14.0', true, false],
+      ['12.15.0', true, true]
+    ] as const)(
+      'checks for a missing configDependencies document on PNPM %s (included: %s)',
+      async (pnpmVersion, included, stale) => {
         const { config, runAsync } = await preparePnpmfileLifecycleAsync(pnpmVersion);
-        Object.defineProperty(config.defaultSubspace.getPnpmOptions(), 'pnpmWorkspaceSettings', {
-          value: { configDependencies: { shared: '1.0.0+sha512-YQ==' } }
+        const subspace = config.defaultSubspace;
+        const settings = { configDependencies: { shared: '1.0.0+sha512-YQ==' } };
+        if (included) {
+          await JsonFile.saveAsync(settings, `${subspace.getSubspaceTempFolderPath()}/shared.yml`);
+        }
+        Object.defineProperty(subspace.getPnpmOptions(), 'pnpmWorkspaceSettings', {
+          value: included ? { include: { './shared.yml': ['configDependencies'] } } : settings
         });
         const check = runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
-        if (pnpmVersion === '10.27.0') {
-          await check;
-        } else {
+        if (stale) {
           await expect(check).rejects.toThrow(AlreadyReportedError);
+        } else {
+          await check;
         }
         expect(configQuery).not.toHaveBeenCalledWith(
           expect.objectContaining({ args: expect.arrayContaining(['list']) })
@@ -1122,6 +1133,8 @@ ${getShrinkwrapText('18.3.1')}`;
       ['12.24.0', '.npmrc', 'shared'],
       ['12.24.0', 'trusted .npmrc', 'shared'],
       ['12.24.0', 'include', 'shared'],
+      ['12.15.0', 'included dependency', 'shared'],
+      ['12.24.0', 'wildcard', 'shared'],
       ['11.28.6', 'artifactory', 'shared'],
       ['11.29.1', 'artifactory', '@team/shared'],
       ['12.17.0', 'artifactory', 'shared'],
@@ -1137,15 +1150,28 @@ ${getShrinkwrapText('18.3.1')}`;
           integrity: '1.0.0+sha512-YQ==',
           tarball: `${registry}@team/shared/-/${filename}-1.0.0.tgz`
         };
-        const settings: Record<string, unknown> = { configDependencies: { '@team/shared': dependency } };
+        const included = source === 'included dependency' || source === 'wildcard';
+        const configDependencies = { '@team/shared': dependency };
+        const settings: Record<string, unknown> = included ? {} : { configDependencies };
         Object.defineProperty(subspace.getPnpmOptions(), 'pnpmWorkspaceSettings', { value: settings });
         process.env.PNPM_CONFIG_REGISTRY = mirror;
         process.env.PNPM_CONFIG_NPMRC_AUTH_FILE = `${tempFolderPath}/.npmrc`;
         const folder = subspace.getSubspaceTempFolderPath();
         let scoped = registry;
+        const saveIncludedAsync = (): Promise<boolean> =>
+          JsonFile.saveAsync(
+            { configDependencies, registries: { '@team': registry } },
+            `${folder}/shared.yaml`
+          );
         if (source === 'include') {
           settings.include = { './shared.yaml': ['registries'] };
           await FileSystem.writeFileAsync(`${folder}/shared.yaml`, `registries:\n  '@team': ${registry}`);
+          scoped = mirror;
+        } else if (included) {
+          settings.include = {
+            './shared.yaml': source === 'wildcard' ? '*' : ['configDependencies', 'registries']
+          };
+          await saveIncludedAsync();
           scoped = mirror;
         } else if (source === 'artifactory') {
           settings.registries = { [registry]: { scopes: ['@team'], serverType: source } };
@@ -1174,6 +1200,9 @@ ${getShrinkwrapText('18.3.1')}`;
         await runAsync(check);
         await runAsync({ recheckShrinkwrap: true });
         dependency.tarball = dependency.tarball.replace(registry, mirror);
+        if (included) {
+          await saveIncludedAsync();
+        }
         await expect(runAsync(check)).rejects.toThrow(AlreadyReportedError);
         await expect(runAsync()).rejects.toThrow(/outdated configDependencies.*rush update --full/);
         expect(await recordedAsync()).toBeUndefined();

@@ -71,6 +71,7 @@ import {
   isPnpmPlugin,
   isUserPnpmfile,
   mayDefineUpdateConfigHookAsync,
+  resolveLocalPnpmConfig,
   resolvePnpmfilePath,
   type IPnpmInstallSettings,
   type PnpmLinkExclusion
@@ -374,10 +375,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
     const { workspaceFile, configuredOverrides, configuredOverrideEntries, configuredPackageExtensions } =
       pnpmSettings;
+    const commonTempFolder: string = subspace.getSubspaceTempFolderPath();
 
     if (
       shrinkwrapFile?.hasOutdatedConfigDependencies(
-        workspaceFile.additionalSettings?.configDependencies,
+        resolveLocalPnpmConfig(workspaceFile.additionalSettings, pnpmVersion, commonTempFolder)
+          .configDependencies,
         pnpmVersion,
         { rushConfiguration: this.rushConfiguration, subspace, npmrcText }
       )
@@ -391,7 +394,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Build a object for dependenciesMeta settings in projects' package.json
     // key is the package path, value is the dependenciesMeta info for that package
     const expectedDependenciesMetaByProjectRelativePath: Record<string, IDependenciesMetaTable> = {};
-    const commonTempFolder: string = subspace.getSubspaceTempFolderPath();
     const rushJsonFolder: string = this.rushConfiguration.rushJsonFolder;
     // get the relative path from common temp folder to repo root folder
     const relativeFromTempFolderToRootFolder: string = path.relative(commonTempFolder, rushJsonFolder);
@@ -1142,7 +1144,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   ): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
     const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
-      `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
+      workingDirectory,
+      this.rushConfiguration
     );
     const environment: NodeJS.ProcessEnv = await getPnpmWorkspaceInstallEnvironmentAsync(
       this.rushConfiguration,
@@ -1298,7 +1301,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         subspace,
         this.options,
         this.options.beforeInstallAsync
-          ? await readWorkspaceSettingsAsync(`${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`)
+          ? await readWorkspaceSettingsAsync(workingDirectory, this.rushConfiguration)
           : undefined
       ));
     const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
