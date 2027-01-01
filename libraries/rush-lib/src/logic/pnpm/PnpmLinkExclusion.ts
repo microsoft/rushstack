@@ -837,6 +837,50 @@ export async function readIncludedSettingAsync(
   return result;
 }
 
+// PNPM 12.31 reads "unused" as the default of a "patchedDependencies" section or as the setting of one rule.
+function mayPrunePatches(value: unknown): boolean {
+  if (!isMapping(value)) return false;
+  if (Object.hasOwn(value, 'unused') && value.unused === 'prune') return true;
+  const rules: unknown = Object.hasOwn(value, 'rules') ? value.rules : value;
+  return (
+    isMapping(rules) &&
+    Object.values(rules).some(
+      (rule) => isMapping(rule) && Object.hasOwn(rule, 'unused') && rule.unused === 'prune'
+    )
+  );
+}
+
+/**
+ * PNPM deletes the patch files of unused patches and edits the YAML file that lists them if it is set to
+ * prune them. Rush journals only the files it generates, so it cannot undo that if a command fails.
+ */
+export async function checkIncludedPatchPruningAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace
+): Promise<void> {
+  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+  if (semver.lt(rushConfiguration.packageManagerToolVersion, '12.15.0') || !isMapping(workspace.include)) {
+    return;
+  }
+  const folder: string = subspace.getSubspaceTempFolderPath();
+  for (const [source, selection] of Object.entries(workspace.include)) {
+    const owned: boolean =
+      selection === '*' ||
+      (Array.isArray(selection) &&
+        selection.some((key) => key === 'patchedDependencies' || key === 'patchedDependencies.unused'));
+    const included: Settings | undefined = owned
+      ? await readLocalPnpmIncludeAsync(folder, source)
+      : undefined;
+    if (mayPrunePatches(included?.patchedDependencies)) {
+      throw new Error(
+        `"${source}" in "include" prunes unused patches, so PNPM would delete patch files and edit the` +
+          ' included file, which Rush cannot restore if the command fails. Set "patchedDependencies.unused"' +
+          ' to another value there, or list other settings in "include", and run the command again.'
+      );
+    }
+  }
+}
+
 // @pnpm/npm-conf decodes quoted JSON, then boolean literals, and then substitutes variables.
 // An interpolated "false" is a string.
 function parseNpmrcFields(fields: Settings, env: NodeJS.ProcessEnv): Settings {

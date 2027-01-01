@@ -1444,4 +1444,98 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       }
     }
   );
+
+  it.each([
+    {
+      form: 'a section',
+      yaml: 'patchedDependencies:\n  unused: prune\n  rules:\n    a@1.0.0: a.patch\n',
+      include: ['patchedDependencies']
+    },
+    {
+      form: 'an entry',
+      yaml: 'patchedDependencies:\n  rules:\n    a@1.0.0:\n      path: a.patch\n      unused: prune\n',
+      include: ['patchedDependencies']
+    },
+    {
+      form: 'a section of all settings',
+      yaml: 'patchedDependencies:\n  unused: prune\n  rules:\n    a@1.0.0: a.patch\n',
+      include: '*'
+    },
+    {
+      form: 'a section selected by its own key',
+      yaml: 'patchedDependencies:\n  unused: prune\n',
+      include: ['patchedDependencies.unused']
+    }
+  ])('refuses commands that PNPM may prune patches of an include for: $form', async ({ yaml, include }) => {
+    await setPnpmVersionAsync('12.31.0');
+    const configFile = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+    await JsonFile.saveAsync(
+      {
+        ...(await JsonFile.loadAsync(configFile)),
+        pnpmWorkspaceSettings: { include: { './shared/patches.yaml': include } }
+      },
+      configFile
+    );
+    const execute: jest.Mock = jest.fn(async () => ({ exitCode: 0, signal: null }));
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const originalExitCode = process.exitCode;
+    try {
+      for (const [commandName, args] of [
+        ['update', []],
+        ['patch-remove', ['a@1.0.0']]
+      ] as const) {
+        const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, commandName);
+        const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+        await FileSystem.writeFileAsync(`${temp}/shared/patches.yaml`, yaml, { ensureFolderExists: true });
+        const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+        process.exitCode = 0;
+
+        await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, [...args]);
+
+        expect(process.exitCode).toBe(1);
+        expect(error).toHaveBeenCalledWith(
+          expect.stringContaining('delete patch files and edit the included file')
+        );
+        expect(execute).not.toHaveBeenCalled();
+        expect(await FileSystem.existsAsync(`${temp}/rush-pnpm-rollback.json`)).toBe(false);
+      }
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it.each([
+    { version: '12.31.0', yaml: 'patchedDependencies:\n  unused: warn\n', include: ['patchedDependencies'] },
+    { version: '12.31.0', yaml: 'patchedDependencies:\n  unused: prune\n', include: ['catalog'] },
+    { version: '12.14.0', yaml: 'patchedDependencies:\n  unused: prune\n', include: ['patchedDependencies'] }
+  ])('runs PNPM for an include that does not prune patches: $version $include', async (scenario) => {
+    await setPnpmVersionAsync(scenario.version);
+    const configFile = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+    await JsonFile.saveAsync(
+      {
+        ...(await JsonFile.loadAsync(configFile)),
+        pnpmWorkspaceSettings: { include: { './shared/patches.yaml': scenario.include } }
+      },
+      configFile
+    );
+    const execute: jest.Mock = jest.fn(async () => ({ exitCode: 0, signal: null }));
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'update');
+    await FileSystem.writeFileAsync(
+      `${parserOptions.subspace.getSubspaceTempFolderPath()}/shared/patches.yaml`,
+      scenario.yaml,
+      { ensureFolderExists: true }
+    );
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, []);
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(process.exitCode).toBe(0);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
 });

@@ -56,7 +56,11 @@ import {
   type PnpmCatalogs
 } from '../logic/pnpm/EffectivePnpmOptions';
 import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
-import { getPnpmConfigEnvironment, getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
+import {
+  checkIncludedPatchPruningAsync,
+  getPnpmConfigEnvironment,
+  getYamlSetting
+} from '../logic/pnpm/PnpmLinkExclusion';
 import { checkPnpmBuildGrantsAsync } from '../logic/pnpm/PnpmBuildPolicy';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import { getRushUpdateCommand } from '../logic/pnpm/RushUpdateCommand';
@@ -533,6 +537,11 @@ export class RushPnpmCommandLineParser {
     );
   }
 
+  // Help requests don't install. PNPM may prune patches that the journal can't restore from included settings.
+  async #checkPatchPruningAsync(): Promise<void> {
+    if (!this.#mayRequestHelp) await checkIncludedPatchPruningAsync(this.#rushConfiguration, this.#subspace);
+  }
+
   /** Restores the committed files that this command rewrote, if it failed before saving the mappings. */
   async #revertUnsavedPatchFilesAsync(): Promise<void> {
     const unsaved: Record<string, string> | undefined = this.#unsavedPatchFiles;
@@ -659,6 +668,7 @@ export class RushPnpmCommandLineParser {
     let before: IPnpmSyncSettings | undefined;
     let retriedPatches: string[] | undefined;
     if (commandName && RUSH_PNPM_CATALOG_COMMANDS.has(commandName)) {
+      await this.#checkPatchPruningAsync();
       const originalWorkspace: string = await FileSystem.readFileAsync(
         `${folder}/${RushConstants.pnpmWorkspaceFileName}`
       );
@@ -672,6 +682,7 @@ export class RushPnpmCommandLineParser {
           this.#rushConfiguration.packageManagerToolVersion
         );
       } else {
+        await this.#checkPatchPruningAsync();
         before = await this.#readPatchSettingsAsync();
         const targets: ReadonlySet<string> | undefined = this.#pnpm10PatchRemovalTargets;
         if (targets?.size && !this.#mayRequestHelp) {
