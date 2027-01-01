@@ -31,15 +31,11 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     subspace: Subspace,
     shrinkwrapFile?: PnpmShrinkwrapFile,
     npmrcText?: string
-  ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[] }> {
-    const { shrinkwrapIsUpToDate, shrinkwrapWarnings, validation } = await super.prepareCommonTempAsync(
-      subspace,
-      shrinkwrapFile,
-      npmrcText
-    );
+  ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[]; recommendFullUpdate?: boolean }> {
+    const { validation, ...result } = await super.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText);
     this.validation = validation;
     await validation?.validateBeforeSyncAsync?.();
-    return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
+    return result;
   }
 
   public async restoreInterruptedCommandStateForTestAsync(subspace: Subspace): Promise<void> {

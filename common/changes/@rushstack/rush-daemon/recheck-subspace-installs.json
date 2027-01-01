@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/rush-daemon",
+      "comment": "Recheck the selected projects' install and link flags under the repository lock before scheduling a queued build or adding it to a running batch.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/rush-daemon",
+  "email": "223556219+Copilot@users.noreply.github.com"
+}

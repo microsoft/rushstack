@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { realpath } from 'node:fs/promises';
 
 import { PhasedCommandEngineBusyError, RushConfiguration } from '@microsoft/rush-lib';
-import type { IInputsSnapshot, IOperationGraph, RushSession } from '@microsoft/rush-lib';
+import type { IInputsSnapshot, IOperationGraph, Operation, RushSession } from '@microsoft/rush-lib';
 
 import { WorkspaceInvalidationTracker } from './WorkspaceInvalidationTracker';
 import { WorkspaceSessionFileWatcher } from './WorkspaceSessionFileWatcher';
@@ -54,6 +54,8 @@ export interface IWorkspaceInvalidationWatcher extends AsyncDisposable {
 export interface IWorkspaceSessionComponents extends AsyncDisposable {
   /** Acquire once for graph reconciliation/execution, not separately for each merged client. */
   readonly acquireExecutionLeaseAsync?: () => Promise<AsyncDisposable>;
+  /** Rechecks the selected operations' installation under the native execution lease. */
+  readonly validateInstallStateAsync?: (operations: Iterable<Operation>) => Promise<void>;
   readonly engineShape?: IWorkspaceEngineShape;
   readonly inputsSnapshot?: IInputsSnapshot;
   readonly operationGraph?: IOperationGraph;
@@ -121,6 +123,8 @@ export interface IWorkspaceSession extends AsyncDisposable {
   retire?(): void;
   /** Optional execution lease retained through the coalesced iteration's output and resource cleanup. */
   acquireExecutionLeaseAsync?(): Promise<AsyncDisposable | undefined>;
+  /** Rechecks the selected operations' installation under the native execution lease. */
+  readonly validateInstallStateAsync?: (operations: Iterable<Operation>) => Promise<void>;
   readonly engineShape: IWorkspaceEngineShape | undefined;
   readonly inputsSnapshot: IInputsSnapshot | undefined;
   readonly invalidations: WorkspaceInvalidationTracker;
@@ -189,6 +193,10 @@ export class WorkspaceSession implements IWorkspaceSession {
 
   public get operationGraph(): IOperationGraph | undefined {
     return this.#components.operationGraph;
+  }
+
+  public get validateInstallStateAsync(): IWorkspaceSessionComponents['validateInstallStateAsync'] {
+    return this.#components.validateInstallStateAsync;
   }
 
   public get rushSession(): RushSession | undefined {

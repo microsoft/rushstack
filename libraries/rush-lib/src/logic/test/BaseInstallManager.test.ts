@@ -28,6 +28,7 @@ import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
+import { getInstallOptions } from './WorkspaceInstallManagerTestUtilities';
 
 class FakeBaseInstallManager extends BaseInstallManager {
   public constructor(
@@ -372,33 +373,38 @@ describe('PNPM configuration arguments', () => {
   ): { args: string[]; warnings: string } {
     jest.spyOn(npmrcUtilities, 'isVariableSetInNpmrcFile').mockReturnValue(npmrcSettings);
     const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
-    const manager: FakeBaseInstallManager = Object.create(FakeBaseInstallManager.prototype);
-    Object.assign(manager, {
-      rushConfiguration: {
-        packageManager: 'pnpm',
-        isPnpm: true,
-        packageManagerToolVersion: pnpmVersion,
-        pnpmOptions: {
-          pnpmStore: 'global',
-          pnpmStorePath: '/repo/common/temp/pnpm-store',
-          useWorkspaces,
-          ...pnpmOptions
-        },
-        experimentsConfiguration: {
-          configuration: { usePnpmFrozenLockfileForRushInstall: frozenLockfileForInstall }
-        }
-      },
-      _terminal: new Terminal(terminalProvider)
-    });
-    const args: string[] = [];
-    manager.pushConfigurationArgs(
-      args,
-      { pnpmFilterArgumentValues: [], allowShrinkwrapUpdates } as unknown as IInstallManagerOptions,
-      {
-        getSubspaceConfigFolderPath: () => '/repo/common/config/rush',
-        getPackageJsonInjectedDependenciesHash: () => (hasInjectedDependencies ? 'hash' : undefined)
-      } as unknown as Subspace
+    const config = RushConfiguration.loadFromConfigurationFile(
+      path.resolve(__dirname, 'ignoreCompatibilityDb/rush3.json')
     );
+    jest.replaceProperty(config, 'packageManagerToolVersion', pnpmVersion);
+    jest.replaceProperty(
+      config,
+      'pnpmOptions',
+      PnpmOptionsConfiguration.loadFromJsonObject(
+        { pnpmStore: 'global', strictPeerDependencies: true, useWorkspaces, ...pnpmOptions },
+        config.commonTempFolder
+      )
+    );
+    jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+      usePnpmFrozenLockfileForRushInstall: frozenLockfileForInstall
+    });
+    const options: IInstallManagerOptions = {
+      ...getInstallOptions(config),
+      allowShrinkwrapUpdates,
+      terminal: new Terminal(terminalProvider)
+    };
+    jest
+      .spyOn(options.subspace, 'getPackageJsonInjectedDependenciesHash')
+      .mockReturnValue(hasInjectedDependencies ? 'hash' : undefined);
+    const globalFolder = new RushGlobalFolder();
+    const manager = new FakeBaseInstallManager(
+      config,
+      globalFolder,
+      new PurgeManager(config, globalFolder),
+      options
+    );
+    const args: string[] = [];
+    manager.pushConfigurationArgs(args, options, options.subspace);
     return { args, warnings: terminalProvider.getWarningOutput() };
   }
 

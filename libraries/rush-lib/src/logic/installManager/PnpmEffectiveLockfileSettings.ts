@@ -9,11 +9,10 @@ import { ConsoleTerminalProvider } from '@rushstack/terminal';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import type { Subspace } from '../../api/Subspace';
-import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { Utilities } from '../../utilities/Utilities';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
-import { getPnpmConfigEnvironment, readIncludedSettingAsync } from '../pnpm/PnpmLinkExclusion';
+import { getPnpmConfigEnvironment } from '../pnpm/PnpmLinkExclusion';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { RushConstants } from '../RushConstants';
@@ -205,24 +204,11 @@ export async function validateEffectiveLockfileSettingsAsync({
     'the effective PNPM configuration (including environment variables)',
     sources
   );
-  const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
-  // PNPM 12.15 and later also load plugins from configuration dependencies that a local file provides.
-  const { value: includedConfigDependencies } = await readIncludedSettingAsync(
-    workspaceSettings,
-    workingDirectory,
-    pnpmVersion,
-    environment,
-    'configDependencies'
-  );
   const hookSources: string[] = await getUpdateConfigHookSourcesAsync(
     pnpmVersion,
     settings,
-    {
-      ...workspaceSettings,
-      configDependencies: includedConfigDependencies ?? workspaceSettings.configDependencies
-    },
+    workspaceSettings,
     workingDirectory,
-    [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename],
     environment,
     // Don't load a pnpmfile that PNPM ignores, since it may require a config dependency that isn't installed.
     loadsPnpmfiles ? checkGlobalPnpmfileAsync : undefined

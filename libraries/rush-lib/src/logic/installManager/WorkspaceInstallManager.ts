@@ -50,6 +50,7 @@ import {
   getPnpmConfigEnvironment,
   getPnpmInstallSettingsAsync,
   getPnpmLinkSettingsAsync,
+  getRealFolder,
   type IPnpmInstallSettings
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
@@ -60,15 +61,14 @@ import {
   isConfigDependencyMissingAsync,
   isInConfigDependency,
   isMissingConfigImport,
-  readWorkspaceSettingsAsync,
-  tryGetRealPath
+  readWorkspaceSettingsAsync
 } from './PnpmConfigurationChecks';
 import {
   getPnpmHookEnvironment,
   validateEffectiveLockfileSettingsAsync
 } from './PnpmEffectiveLockfileSettings';
 import { createObjectChecksumAsync, createObjectChecksumLegacy } from '../pnpm/PnpmObjectChecksum';
-import { PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
+import { hasReorderedOverrides, PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifier';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
@@ -705,15 +705,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       shrinkwrapIsUpToDate = false;
     }
 
-    // Check if the configured overrides match the shrinkwrap
-    const overridesAreEqual: boolean = Objects.areDeepEqual<Record<string, string>>(
-      configuredOverrides,
-      shrinkwrapFile?.overrides ? Object.fromEntries(shrinkwrapFile?.overrides) : {}
-    );
-
-    if (!overridesAreEqual) {
+    const recorded: ReadonlyMap<string, string> | undefined = shrinkwrapFile?.overrides;
+    if (!Objects.areDeepEqual(configuredOverrides, recorded ? Object.fromEntries(recorded) : {})) {
       shrinkwrapWarnings.push("The overrides settings doesn't match the current shrinkwrap.");
       shrinkwrapIsUpToDate = false;
+    } else if (recorded && hasReorderedOverrides(configuredOverrides, recorded, pnpmVersion)) {
+      // PNPM can reuse transitive resolutions from the old order, even on a non-frozen update.
+      const message: string = 'The order of competing PNPM overrides changed.';
+      if (allowShrinkwrapUpdates) {
+        throw new Error(`${message} Run "rush update --full" to resolve transitive dependencies again.`);
+      }
+      shrinkwrapWarnings.push(message);
+      shrinkwrapIsUpToDate = false;
+      recommendFullUpdate = true;
     }
 
     // Check if packageExtensionsChecksum matches the configured packageExtensions' hash
@@ -817,6 +821,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       installSettings,
       npmrcText
     );
+    // A global readPackage hook can change only transitive edges. Save those changes on update too.
+    if ((await this.trackPnpmfileAsync(pnpmfileInputDigests.globalPnpmfileHash)) && allowShrinkwrapUpdates) {
+      shrinkwrapIsUpToDate = false;
+    }
     const configDependencyGraphChange: 'modified' | 'retargeted' | undefined =
       installSettings.configDependenciesKnown
         ? shrinkwrapFile?.getConfigDependencyGraphChange(installSettings.configDependencies)
@@ -962,10 +970,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         ): void => {
           const target: string = getPnpmLinkTarget(rushProject, link, fromWorkspace);
           projectsByRealFolder ??= new Map(
-            this.rushConfiguration.projects.map((project) => [tryGetRealPath(project.projectFolder), project])
+            this.rushConfiguration.projects.map((project) => [getRealFolder(project.projectFolder), project])
           );
           const linkedProject: RushConfigurationProject | undefined = projectsByRealFolder.get(
-            tryGetRealPath(target)
+            getRealFolder(target)
           );
           if (!linkedProject) {
             return;
@@ -1167,7 +1175,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         shrinkwrapWarnings.push(...projects.warnings);
         shrinkwrapIsUpToDate = false;
       }
-      recommendFullUpdate = projects.recommendFullUpdate;
+      if (projects.recommendFullUpdate) {
+        recommendFullUpdate = true;
+      }
     }
     if (recommendFullUpdate && allowShrinkwrapUpdates) {
       shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');

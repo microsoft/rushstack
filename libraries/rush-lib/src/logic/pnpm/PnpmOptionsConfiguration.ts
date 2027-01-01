@@ -12,6 +12,7 @@ import {
   Import,
   JsonFile,
   type JsonObject,
+  JsonSchema,
   Objects,
   Path
 } from '@rushstack/node-core-library';
@@ -38,6 +39,8 @@ import {
   getStringArray,
   isRecord
 } from './PnpmFileSettingMerging';
+
+const pnpmConfigSchema: JsonSchema = JsonSchema.fromLoadedObject(schemaJson);
 
 const BUILD_POLICY_GUIDANCE: string =
   'For PNPM 10.x, use "globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them. ' +
@@ -127,6 +130,21 @@ const RUSH_MANAGED_PNPM_WORKSPACE_SETTINGS: ReadonlyMap<string, string> = new Ma
 // Each options instance belongs to a single Rush configuration, possibly shared by several subspaces.
 export const invalidateProjectGraphByPnpmOptions: WeakMap<PnpmOptionsConfiguration, () => void> =
   new WeakMap();
+
+interface IBuildFileOwner {
+  target: string;
+  owner: fs.BigIntStats;
+}
+
+const checkedBuildFiles: WeakMap<PnpmOptionsConfiguration, IBuildFileOwner> = new WeakMap();
+
+/** Retain the exact file being checked for shared ownership until the approval is saved. */
+export function pinBuildFile(options: PnpmOptionsConfiguration, filename: string): IBuildFileOwner {
+  const target: string = fs.realpathSync.native(filename);
+  const checked: IBuildFileOwner = { target, owner: fs.statSync(target, { bigint: true }) };
+  checkedBuildFiles.set(options, checked);
+  return checked;
+}
 
 // The new values of the settings, after pnpm-config.json was merged with the files that it extends.
 // A property that is present with the value `undefined` removes the setting.
@@ -409,6 +427,27 @@ function getStableJson(value: unknown): string | undefined {
   );
 }
 
+// Heft merges nested properties only when both maps exist. If a parent removes its entire map, the child's
+// null masks must stay on disk in case the map returns, but they aren't decisions in the resolved policy.
+function loadMergedConfig<T extends object>(filename: string): { config: T; schema: string | undefined } {
+  const loader: NonProjectConfigurationFile<T> = new NonProjectConfigurationFile({
+    jsonSchemaObject: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'object' }
+  });
+  const config: T = loader.loadConfigurationFile(new Terminal(new ConsoleTerminalProvider()), filename);
+  if ('globalAllowBuilds' in config && isRecord(config.globalAllowBuilds)) {
+    const map: Record<string, unknown> = config.globalAllowBuilds;
+    if (Object.values(map).includes(null)) {
+      const source: string = loader.getObjectSourceFilePath(map) ?? filename;
+      if (getInheritanceType(JsonFile.load(source), 'globalAllowBuilds') === 'merge') {
+        for (const [selector, decision] of Object.entries(map)) {
+          if (decision === null) delete map[selector];
+        }
+      }
+    }
+  }
+  return { config, schema: loader.getSchemaPropertyOriginalValue(config) };
+}
+
 // Loads the files that pnpm-config.json extends, without the file itself, to learn which settings they define.
 // Only the settings of the file after it was merged with the files that it extends must be valid, so a file
 // that is only valid together with the file that extends it is loaded without validating it against the schema.
@@ -418,14 +457,7 @@ function loadInheritedBuildSettings(filename: string, fileJson: JsonObject): IIn
   }
 
   const parentFilename: string = resolveParentFilename(filename, fileJson.extends);
-  const parentConfigFile: NonProjectConfigurationFile<Record<string, unknown>> =
-    new NonProjectConfigurationFile({
-      jsonSchemaObject: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'object' }
-    });
-  const parent: Record<string, unknown> = parentConfigFile.loadConfigurationFile(
-    new Terminal(new ConsoleTerminalProvider()),
-    parentFilename
-  );
+  const { config: parent } = loadMergedConfig<Record<string, unknown>>(parentFilename);
   // A setting that is defined with a value of another type is still defined: it is not valid, but it would
   // become the value of the file if the file stopped defining the setting.
   const getList: (value: unknown) => string[] | undefined = (value) =>
@@ -1136,12 +1168,14 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
             'Review the file, move the intended approvals into "globalAllowBuilds" and remove "onlyBuiltDependenciesFile".'
         );
       }
-      // PNPM 10.26 and newer merge "allowBuilds" with the legacy lists, and reject "neverBuiltDependencies"
-      // combined with "onlyBuiltDependencies", so the legacy lists would make the effective policy ambiguous.
+      // Older rush init templates left an empty denylist behind when PNPM 11 approvals were saved.
+      // PNPM 10 still requires checking this combination at install time.
       for (const legacySettingName of [
         'globalOnlyBuiltDependencies',
         'globalNeverBuiltDependencies'
       ] as const) {
+        if (legacySettingName === 'globalNeverBuiltDependencies' && json[legacySettingName]?.length === 0)
+          continue;
         if (json[legacySettingName] !== undefined) {
           throw new Error(
             `The "${legacySettingName}" and "globalAllowBuilds" settings cannot both be specified` +
@@ -1198,23 +1232,20 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     jsonFilePath: string,
     commonTempFolder: string
   ): PnpmOptionsConfiguration {
-    // TODO: plumb through the terminal
-    const terminal: Terminal = new Terminal(new ConsoleTerminalProvider());
-
-    const pnpmOptionsConfigFile: NonProjectConfigurationFile<IPnpmOptionsJson> =
-      new NonProjectConfigurationFile({
-        jsonSchemaObject: schemaJson
-      });
-    let pnpmConfigJson: IPnpmOptionsJson;
+    let merged: { config: IPnpmOptionsJson; schema: string | undefined };
     try {
       checkForUnresolvedBackupsOfExtendedFiles(jsonFilePath);
-      pnpmConfigJson = pnpmOptionsConfigFile.loadConfigurationFile(terminal, jsonFilePath);
+      merged = loadMergedConfig<IPnpmOptionsJson>(jsonFilePath);
     } catch (error) {
       if (FileSystem.isNotExistError(error)) checkMissingPnpmConfig(jsonFilePath);
       throw error;
     }
-    pnpmConfigJson.$schema = pnpmOptionsConfigFile.getSchemaPropertyOriginalValue(pnpmConfigJson);
-    return new PnpmOptionsConfiguration(pnpmConfigJson || {}, commonTempFolder, jsonFilePath);
+    const { config: pnpmConfigJson, schema } = merged;
+    pnpmConfigSchema.validateObject(pnpmConfigJson, jsonFilePath, {
+      customErrorHeader: 'Resolved configuration object does not match schema:'
+    });
+    pnpmConfigJson.$schema = schema;
+    return new PnpmOptionsConfiguration(pnpmConfigJson, commonTempFolder, jsonFilePath);
   }
 
   /** @internal */
@@ -1475,6 +1506,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     const filename: string = this.#getJsonFilenameOrThrow();
     try {
       const target: string = await fs.promises.realpath(filename);
+      const checked: IBuildFileOwner | undefined = checkedBuildFiles.get(this);
+      if (checked && !Path.isEqual(target, checked.target)) {
+        throw new Error('The configuration target changed after checking subspace ownership.');
+      }
       const fileHandle: fs.promises.FileHandle = await fs.promises.open(target, 'r+');
       await fileHandle.close();
       const temporary: string = path.join(path.dirname(target), `.pnpm-config-${randomUUID()}.tmp`);
@@ -1692,14 +1727,19 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     const { target, temporary } = await this.#stageBuildFileAsync();
     try {
       await FileSystem.writeFileAsync(temporary, updateJsonText(previousJson, content));
+      const owner: fs.BigIntStats | undefined = checkedBuildFiles.get(this)?.owner;
+      const current: fs.BigIntStats = fs.statSync(target, { bigint: true });
       // The copy may already include an intervening edit. Compare against the input used to build the edit.
       if (
+        (owner &&
+          (owner.dev !== current.dev || owner.ino !== current.ino || owner.nlink !== current.nlink)) ||
         (content.extends && this._getBuildSettingsChangedOnDisk().length > 0) ||
         !trySavePnpmConfigFile(filename, target, previousJson, temporary)
       ) {
         throw new Error(`Cannot save ${filename} because it changed while Rush was preparing the update.`);
       }
       await deleteStagedBuildFileAsync(temporary);
+      checkedBuildFiles.delete(this);
     } catch (error) {
       try {
         await deleteStagedBuildFileAsync(temporary);

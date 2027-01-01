@@ -87,7 +87,7 @@ import { LegacySkipInvalidationPlugin, LegacySkipPlugin } from '../../logic/oper
 import { ValidateOperationsPlugin } from '../../logic/operations/ValidateOperationsPlugin';
 import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhaseOperationPlugin';
 import { FlagFile } from '../../api/FlagFile';
-import { LastInstallFlag } from '../../api/LastInstallFlag';
+import { type ILastInstallFlagJson, LastInstallFlag } from '../../api/LastInstallFlag';
 import { getVariantAsync, VARIANT_PARAMETER } from '../../api/Variants';
 import { Selection } from '../../logic/Selection';
 import { NodeDiagnosticDirPlugin } from '../../logic/operations/NodeDiagnosticDirPlugin';
@@ -684,10 +684,8 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       }
     }
     if (this.rushConfiguration.subspacesFeatureEnabled) {
-      // An engine's graph contains every project, but each request can select different subspaces.
-      await this.#validateInstallStateAsync(
-        new Set(Array.from(selected.keys(), (operation) => operation.associatedProject.subspace))
-      );
+      // An engine's graph contains every project, but each request can select different projects.
+      await this.#validateEngineInstallStateAsync(selected.keys());
     }
     if (this.#changedProjectsOnlyParameter?.value) {
       for (const operation of selected.keys()) {
@@ -775,7 +773,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     }
 
     if (!subspacesFeatureEnabled) {
-      await this.#validateInstallStateAsync([defaultSubspace]);
+      await this.#validateInstallStateAsync();
     }
     abortSignal?.throwIfAborted();
 
@@ -1063,11 +1061,11 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
 
       if (subspacesFeatureEnabled && !onEngine) {
         // Include phase dependencies, but not disabled operations used for hashing or a full watch graph.
-        const subspaces: Set<Subspace> = new Set();
+        const projects: Set<RushConfigurationProject> = new Set();
         for (const operation of operations) {
-          if (operation.enabled) subspaces.add(operation.associatedProject.subspace);
+          if (operation.enabled) projects.add(operation.associatedProject);
         }
-        await this.#validateInstallStateAsync(subspaces);
+        await this.#validateInstallStateAsync(projects);
       }
 
       const [getInputsSnapshotAsync, initialSnapshot] = await measureAsyncFn(
@@ -1124,7 +1122,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
               // Git reads the repository state while the configuration is checked
               runDuringChecksAsync(getInputsSnapshotAsync, async () => {
                 if (!subspacesFeatureEnabled) {
-                  await this.#validateInstallStateAsync([defaultSubspace]);
+                  await this.#validateInstallStateAsync();
                 }
                 const currentConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration> =
                   await this.#loadEngineProjectConfigurationsAsync(relevantProjects, terminal);
@@ -1236,6 +1234,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           rushSession: this.rushSession,
           inputsSnapshot: initialSnapshot,
           getInputsSnapshotAsync: getGraphInputsSnapshotAsync,
+          validateInstallStateAsync: subspacesFeatureEnabled
+            ? (selected) => this.#validateEngineInstallStateAsync(selected)
+            : undefined,
           isIncremental: this.#isEngineIncrementalBuildAllowed,
           phaseNames: Array.from(new Set(Array.from(operations, (op) => op.associatedPhase.name))).sort(),
           pluginNames: Array.from(
@@ -1440,12 +1441,20 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     }
   }
 
-  async #validateInstallStateAsync(subspaces: Iterable<Subspace>): Promise<void> {
+  #validateEngineInstallStateAsync(selected: Iterable<Operation>): Promise<void> {
+    return this.#validateInstallStateAsync(
+      new Set(Array.from(selected, (operation) => operation.associatedProject))
+    );
+  }
+
+  async #validateInstallStateAsync(projects?: ReadonlySet<RushConfigurationProject>): Promise<void> {
     if (!this._runsBeforeInstall) {
       await measureAsyncFn(`${PERF_PREFIX}:checkInstallFlag`, async () => {
-        const { subspacesFeatureEnabled } = this.rushConfiguration;
+        const subspaces: Iterable<Subspace> = projects
+          ? this.rushConfiguration.getSubspacesForProjects(projects)
+          : [this.rushConfiguration.defaultSubspace];
         let variant: string | undefined;
-        if (subspacesFeatureEnabled) {
+        if (projects) {
           // Another command may have switched variants between requests to the same engine.
           this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
           variant = await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
@@ -1460,18 +1469,29 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           ).isValidAsync();
           // A terminated command may have modified node_modules without reaching its flag cleanup.
           if (await FileSystem.existsAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`)) {
-            const selection: string = subspacesFeatureEnabled ? ` --subspace ${subspace.subspaceName}` : '';
+            const selection: string = projects ? ` --subspace ${subspace.subspaceName}` : '';
             throw new Error(
               `A "rush-pnpm" command is in progress or was interrupted. ` +
                 `Wait for it to finish and run "rush install${selection}" before building.`
             );
           }
-          if (subspacesFeatureEnabled) {
+          if (projects) {
+            const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
+              folder
+            ).tryLoadStateAsync();
+            const installed: Set<string> | undefined =
+              flag?.selectedProjectNames === undefined
+                ? undefined
+                : new Set(Array.isArray(flag.selectedProjectNames) ? flag.selectedProjectNames : []);
             // A partial switch can leave a linked subspace on the previous variant. Only an explicit
             // null identifies a default install, not a missing or legacy flag.
             if (
               !linked ||
-              (await new LastInstallFlag(folder).tryLoadStateAsync())?.variant !== (variant ?? null)
+              flag?.variant !== (variant ?? null) ||
+              (installed &&
+                subspace
+                  .getProjects()
+                  .some((project) => projects.has(project) && !installed.has(project.packageName)))
             ) {
               const variantArgument: string = variant ? ` --variant ${variant}` : '';
               throw new Error(

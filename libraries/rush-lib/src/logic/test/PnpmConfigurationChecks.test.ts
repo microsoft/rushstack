@@ -61,11 +61,15 @@ describe(isMissingConfigImport.name, () => {
       );
       expect(isMissingConfigImport(error, subspace, { cfg: '1.0.0' })).toBe(true);
       // A broken relative import inside the installed package is still a hook error.
+      await FileSystem.writeFileAsync(path.join(store, 'package.json'), '{"name":"cfg","version":"1.0.0"}');
       const relative: Error & { code?: string; requireStack?: string[] } = new Error(
         "Cannot find module './missing'"
       );
       relative.code = 'MODULE_NOT_FOUND';
       relative.requireStack = [path.join(store, 'index.js')];
+      expect(isMissingConfigImport(relative, subspace, { cfg: '1.0.0' })).toBe(false);
+      // A parse error while classifying the failure must not replace the original import diagnostic.
+      await FileSystem.writeFileAsync(path.join(store, 'package.json'), '{');
       expect(isMissingConfigImport(relative, subspace, { cfg: '1.0.0' })).toBe(false);
     } finally {
       await FileSystem.deleteFolderAsync(root);
@@ -83,7 +87,6 @@ describe(getUpdateConfigHookSourcesAsync.name, () => {
       { globalPnpmfile: '~/hook.cjs' },
       {},
       workingDirectory,
-      [],
       { HOME: home, USERPROFILE: home },
       checkGlobalPnpmfileAsync
     );

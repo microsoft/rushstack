@@ -1363,8 +1363,12 @@ snapshots:
       ['11.29.0', physicalRepo, physicalTarget, relative, false],
       ['12.24.0', physicalRepo, physicalTarget, relative, false],
       ['12.24.0', physicalRepo, absolute, relative, true],
+      ['12.24.0', 'EPERM on workspace', absolute, relative, false],
+      ['12.24.0', 'EPERM on workspace', absolute, 'link:../../vendor/other', true],
       ...(isWindows
         ? ([
+            ['12.24.0', 'EPERM on drive root', absolute, relative, false],
+            ['12.24.0', 'EPERM on drive root', absolute, 'link:../../vendor/other', true],
             ['11.29.0', networkRepo, absolute, relative, true],
             ['12.18.0', networkRepo, absolute, absolute, false],
             ['12.18.0', networkRepo, absolute, relative, true],
@@ -1392,13 +1396,14 @@ snapshots:
           version: '1.0.0',
           dependencies: { ms: '^2.1.0' }
         });
-        jest
-          .spyOn(realpathSync, 'native')
-          .mockImplementation((folder) =>
-            folder === path.parse(workspaceRoot).root
-              ? `${networkShare.toUpperCase()}\\`
-              : path.join(physicalRoot, 'common', 'config')
-          );
+        jest.spyOn(realpathSync, 'native').mockImplementation((folder) => {
+          const drive = folder === path.parse(workspaceRoot).root;
+          if (physicalRoot === 'EPERM on workspace' || (drive && physicalRoot === 'EPERM on drive root')) {
+            throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+          }
+          const root = physicalRoot === 'EPERM on drive root' ? networkRepo : physicalRoot;
+          return drive ? `${networkShare.toUpperCase()}\\` : path.join(root, 'common', 'config');
+        });
         const lockfile = await PnpmShrinkwrapFile.loadFromStringAsync(
           JSON.stringify({
             lockfileVersion: '9.0',

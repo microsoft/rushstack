@@ -627,6 +627,10 @@ class PhasedRequestBatchCoordinator {
         return;
       }
 
+      // Selection happened before the lease, and more requests can join during reconciliation.
+      await this.#workspaceSession.validateInstallStateAsync?.(
+        participants.flatMap((entry) => entry.selection.activeOperations)
+      );
       // Each client learns that its request left the queue before the batch applies anything from it.
       await Promise.all(participants.map((entry: IBatchEntry) => writeRequestStartedAsync(entry.client)));
       applyRequestSettings(this.#graph, participants[0].requestSettings);

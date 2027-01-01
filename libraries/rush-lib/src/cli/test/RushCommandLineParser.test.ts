@@ -207,26 +207,38 @@ describe('RushCommandLineParser', () => {
         lockSpy.mockRestore();
       });
 
-      it.each(['--only a', '--to b', '--only b --include-phase-deps'])(
-        'requires reinstall before executing a selection that includes tools: %s',
-        async (selection: string) => {
-          const { RushCommandLineParser } = await import('../RushCommandLineParser');
-          const parser = new RushCommandLineParser({ cwd: repoPath });
-          const spawnMock = setSpawnMock();
-          const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-          const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-          try {
-            await parser.executeAsync(['build', ...selection.split(' ')]);
-            await new Promise<void>((resolve) => setImmediate(resolve));
-            expect(exitSpy).toHaveBeenCalledWith(1);
-            expect(spawnMock).not.toHaveBeenCalled();
-            expect(errorSpy.mock.calls.flat().join(' ')).toContain('rush install --subspace tools');
-          } finally {
-            exitSpy.mockRestore();
-            errorSpy.mockRestore();
-          }
+      it.each([
+        ['--only a', 'tools'],
+        ['--to b', 'tools'],
+        ['--only b --include-phase-deps', 'tools'],
+        ['--only a', 'default'],
+        ['--only b --include-phase-deps', 'default']
+      ])('requires reinstall for %s in %s when the project is not installed', async (selection, subspace) => {
+        if (subspace === 'default') {
+          const rushJson: { projects: { subspaceName?: string }[] } = JsonFile.load(`${repoPath}/rush.json`);
+          delete rushJson.projects[0].subspaceName;
+          JsonFile.save(rushJson, `${repoPath}/rush.json`);
+          JsonFile.save(
+            { variant: null, selectedProjectNames: ['b'] },
+            `${repoPath}/common/temp/default/last-install.flag`
+          );
         }
-      );
+        const { RushCommandLineParser } = await import('../RushCommandLineParser');
+        const parser = new RushCommandLineParser({ cwd: repoPath });
+        const spawnMock = setSpawnMock();
+        const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+          await parser.executeAsync(['build', ...selection.split(' ')]);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(exitSpy).toHaveBeenCalledWith(1);
+          expect(spawnMock).not.toHaveBeenCalled();
+          expect(errorSpy.mock.calls.flat().join(' ')).toContain(`rush install --subspace ${subspace}`);
+        } finally {
+          exitSpy.mockRestore();
+          errorSpy.mockRestore();
+        }
+      });
 
       it('does not require a subspace used only by a disabled dependency', async () => {
         const { RushCommandLineParser } = await import('../RushCommandLineParser');
@@ -304,6 +316,12 @@ describe('RushCommandLineParser', () => {
             'rush install --subspace tools --variant canary'
           );
           JsonFile.save({ variant: 'canary' }, installFlag);
+          expect((await buildA.selectOperationsAsync(operationGraph)).size).toBe(1);
+          JsonFile.save({ variant: 'canary', selectedProjectNames: [] }, installFlag);
+          await expect(buildA.selectOperationsAsync(operationGraph)).rejects.toThrow(
+            'rush install --subspace tools --variant canary'
+          );
+          JsonFile.save({ variant: 'canary', selectedProjectNames: ['a'] }, installFlag);
           expect((await buildA.selectOperationsAsync(operationGraph)).size).toBe(1);
         } finally {
           snapshotSpy.mockRestore();

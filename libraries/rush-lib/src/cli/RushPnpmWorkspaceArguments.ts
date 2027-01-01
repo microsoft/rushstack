@@ -1,12 +1,12 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { FileConstants, FileSystem, JsonFile, PackageName, Path } from '@rushstack/node-core-library';
 
-import { tryGetRealPathOfAncestor } from '../logic/installManager/PnpmConfigurationChecks';
 import {
   type DirectorySetting,
   getPnpmWorkspaceArgument,
@@ -98,6 +98,22 @@ function resolvePnpmPath(local: string, base: string, physical: boolean, major: 
         : path.join(folder, windowsNames ? part.replace(/[. ]+$/, '') : part);
   }
   return getPackDirectory(folder);
+}
+
+/**
+ * Resolves the nearest existing ancestor, so that a missing path uses the same spelling as real paths.
+ * Unlike the install checks, a path that can't be read is an error: PNPM would not pack there either.
+ */
+function tryGetRealPathOfAncestor(target: string): string {
+  try {
+    return realpathSync.native(target);
+  } catch (error) {
+    if (!FileSystem.isNotExistError(error)) {
+      throw error;
+    }
+  }
+  const parent: string = path.dirname(target);
+  return parent === target ? target : path.join(tryGetRealPathOfAncestor(parent), path.basename(target));
 }
 
 function getPackDirectory(folder: string, windowsNames: boolean = false): string {

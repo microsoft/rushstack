@@ -1129,6 +1129,38 @@ process.exit(23);
     }
   });
 
+  it('rechecks the selected subspace under the execution lease before scheduling a queued build', async () => {
+    const fixture = await createFixtureAsync(false, 'direct', { subspaces: true });
+    try {
+      expect((await runAsync(fixture, 'warm', ['build', '--only', 'a'])).terminal).toMatchObject({
+        kind: 'requestResult',
+        payload: { exitCode: 0 }
+      });
+      await fixture.session.quiesceWarmSetAsync();
+      const schedule = jest.spyOn(fixture.session.operationGraph!, 'scheduleIterationAsync');
+      const acquireAsync = fixture.session.acquireExecutionLeaseAsync.bind(fixture.session);
+      const flag = path.join(fixture.repoRoot, 'common/temp/tools/last-link.flag');
+      jest.spyOn(fixture.session, 'acquireExecutionLeaseAsync').mockImplementationOnce(async () => {
+        // The request has selected c, but another process invalidates its links before releasing the lock.
+        fs.rmSync(flag);
+        return await acquireAsync();
+      });
+      expect((await runAsync(fixture, 'queued', ['build', '--only', 'c'])).terminal).toMatchObject({
+        kind: 'requestRejected',
+        payload: { message: expect.stringContaining('rush install --subspace tools') }
+      });
+      expect(schedule).not.toHaveBeenCalled();
+      expect(runs(fixture)).toEqual(['a:one:']);
+      expect((await runAsync(fixture, 'other', ['build', '--only', 'b'])).terminal).toMatchObject({
+        kind: 'requestResult',
+        payload: { exitCode: 0 }
+      });
+    } finally {
+      jest.restoreAllMocks();
+      await fixture[Symbol.asyncDispose]();
+    }
+  });
+
   it('rechecks installation state under the execution lease and releases the lock when reconciliation fails', async () => {
     const fixture: IFixture = await createFixtureAsync();
     try {

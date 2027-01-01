@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,7 +18,14 @@ import {
 import type { ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
-import { resolvePnpmfilePath } from '../pnpm/PnpmLinkExclusion';
+import {
+  getRealFolder,
+  isPnpmfileSetting,
+  isPnpmPlugin,
+  isUserPnpmfile,
+  readIncludedSettingAsync,
+  resolvePnpmfilePath
+} from '../pnpm/PnpmLinkExclusion';
 import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
 import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 
@@ -37,13 +43,13 @@ export function getConfigDependencyPatches(
       const pin: unknown = Objects.isRecord(specifier) ? specifier.integrity : specifier;
       const version: string = typeof pin === 'string' ? `@${pin.split('+')[0]}` : '';
       return [
-        tryGetRealPathOfAncestor(path.join(folder, 'node_modules', '.pnpm-config', name)),
+        getRealFolder(path.join(folder, 'node_modules', '.pnpm-config', name)),
         name + version
       ];
     });
     for (const file of Object.values(patches)) {
       const absolute: string = path.resolve(folder, file);
-      const real: string = tryGetRealPathOfAncestor(absolute);
+      const real: string = getRealFolder(absolute);
       const provider: [string, string] | undefined = packages.find(([dependency]) =>
         Path.isUnder(real, dependency)
       );
@@ -80,65 +86,44 @@ export function isMissingConfigImport(
   }
   // Compare real paths, since either path can use a symlink or (on Windows) a short folder name.
   const folder: string = path.join(
-    tryGetRealPath(subspace.getSubspaceTempFolderPath()),
+    getRealFolder(subspace.getSubspaceTempFolderPath()),
     'node_modules',
     '.pnpm-config'
   );
-  const importerFolder: string = tryGetRealPath(path.dirname(importer));
+  const importerFolder: string = getRealFolder(path.dirname(importer));
   const realImporter: string = path.join(importerFolder, path.basename(importer));
+  const requestedPath: string | undefined =
+    path.isAbsolute(request) || request.startsWith('.')
+      ? getRealFolder(path.resolve(importerFolder, request))
+      : undefined;
   for (const name of Object.keys(configDependencies)) {
     const dependency: string = path.join(folder, name);
     // PNPM 12 links each configuration dependency to its global virtual store.
-    const isInDependency = (target: string, equal: boolean): boolean =>
-      [dependency, tryGetRealPath(dependency)].some((root) =>
-        equal ? Path.isUnderOrEqual(target, root) : Path.isUnder(target, root)
-      );
-    if (path.isAbsolute(request) || request.startsWith('.')) {
-      // A broken relative import inside an installed package is a hook error, not a bootstrap request.
-      if (
-        isInDependency(tryGetRealPathOfAncestor(path.resolve(importerFolder, request)), true) &&
-        !isInDependency(realImporter, false)
-      ) {
-        return true;
+    const roots: string[] = [dependency, getRealFolder(dependency)];
+    if (roots.some((root) => Path.isUnder(realImporter, root))) {
+      // The hook file can survive a partial install even when its manifest and helpers are missing.
+      let manifest: IPackageJson;
+      try {
+        manifest = JsonFile.load(path.join(dependency, FileConstants.PackageJson));
+      } catch (manifestError) {
+        // Only a missing manifest warrants a retry. Otherwise report the original hook import error.
+        return FileSystem.isNotExistError(manifestError);
       }
-    } else if (Path.isUnder(realImporter, tryGetRealPath(dependency))) {
+      // A broken relative import inside an installed package is a hook error, not a bootstrap request.
       // PNPM can repair a missing optional child without replacing its parent's package.json.
-      const manifest: IPackageJson = JsonFile.load(path.join(dependency, FileConstants.PackageJson));
       if (
+        !requestedPath &&
         Object.keys(manifest.optionalDependencies ?? {}).some(
           (child) => request === child || request.startsWith(`${child}/`)
         )
       ) {
         return true;
       }
+    } else if (requestedPath && roots.some((root) => Path.isUnderOrEqual(requestedPath, root))) {
+      return true;
     }
   }
   return false;
-}
-
-/** Resolves the nearest existing ancestor, so that a missing path uses the same spelling as real paths. */
-export function tryGetRealPathOfAncestor(target: string): string {
-  try {
-    return realpathSync.native(target);
-  } catch (error) {
-    if (!FileSystem.isNotExistError(error)) {
-      throw error;
-    }
-  }
-  const parent: string = path.dirname(target);
-  return parent === target ? target : path.join(tryGetRealPathOfAncestor(parent), path.basename(target));
-}
-
-// A missing path can't be a Rush project folder, so keep it unchanged.
-export function tryGetRealPath(folder: string): string {
-  try {
-    return realpathSync.native(folder);
-  } catch (error) {
-    if (!FileSystem.isNotExistError(error)) {
-      throw error;
-    }
-    return folder;
-  }
 }
 
 /** Whether a path is in the folder where PNPM installs one of these configuration dependencies. */
@@ -150,15 +135,15 @@ export function isInConfigDependency(
   const tempFolder: string = subspace.getSubspaceTempFolderPath();
   const getFolder = (root: string, name: string): string =>
     path.join(root, RushConstants.nodeModulesFolderName, '.pnpm-config', name);
-  const realTempFolder: string = tryGetRealPath(tempFolder);
+  const realTempFolder: string = getRealFolder(tempFolder);
   const resolvedTarget: string = path.resolve(target);
-  const realTarget: string = tryGetRealPathOfAncestor(resolvedTarget);
+  const realTarget: string = getRealFolder(resolvedTarget);
   // PNPM 12 links each configuration dependency to its global virtual store.
   return Object.keys(configDependencies).some(
     (name) =>
       Path.isUnder(resolvedTarget, getFolder(tempFolder, name)) ||
       Path.isUnder(realTarget, getFolder(realTempFolder, name)) ||
-      Path.isUnder(realTarget, tryGetRealPath(getFolder(tempFolder, name)))
+      Path.isUnder(realTarget, getRealFolder(getFolder(tempFolder, name)))
   );
 }
 
@@ -181,8 +166,6 @@ export async function readWorkspaceSettingsAsync(
     : {};
 }
 
-const PNPMFILE_SETTING_NAMES: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
-
 /**
  * Since PNPM 10.8, "updateConfig" hooks can change any setting after "pnpm config list" reports it.
  * Rush's generated pnpmfiles don't have this hook, so only other pnpmfiles and config dependency plugins matter.
@@ -197,35 +180,25 @@ export async function getUpdateConfigHookSourcesAsync(
   settings: Record<string, unknown>,
   workspaceSettings: Record<string, unknown>,
   workingDirectory: string,
-  rushPnpmfiles: string[],
   environment: NodeJS.ProcessEnv,
   checkGlobalPnpmfileAsync: ((filename: string) => Promise<string | undefined>) | undefined
 ): Promise<string[]> {
   if (semver.lt(pnpmVersion, '10.8.0')) {
     return [];
   }
-  // PNPM resolves relative paths from the folder where Rush runs it, which contains Rush's pnpmfiles.
-  const rushPnpmfilePaths: string[] = rushPnpmfiles.map((filename) =>
-    path.resolve(workingDirectory, filename)
-  );
-  const isOtherPnpmfile = (value: unknown): boolean =>
-    Array.isArray(value)
-      ? value.some(isOtherPnpmfile)
-      : !!value &&
-        (typeof value !== 'string' ||
-          !rushPnpmfilePaths.some((filename) =>
-            Path.isEqual(path.resolve(workingDirectory, value), filename)
-          ));
   const sources: string[] = [];
   for (const [key, value] of Object.entries(settings)) {
-    const name: string = key.replace(/[-_]/g, '').toLowerCase();
-    if (!PNPMFILE_SETTING_NAMES.has(name) || !isOtherPnpmfile(value)) {
+    if (!isPnpmfileSetting(key) || !isUserPnpmfile(value, workingDirectory)) {
       continue;
     }
+    const name: string = key.replace(/[-_]/g, '').toLowerCase();
     if (name === 'globalpnpmfile' && checkGlobalPnpmfileAsync && typeof value === 'string') {
-      const reason: string | undefined = await checkGlobalPnpmfileAsync(
-        resolvePnpmfilePath(value, workingDirectory, environment)
-      );
+      const filename: string = resolvePnpmfilePath(value, workingDirectory, environment);
+      // PNPM 10.13 made explicitly configured pnpmfiles mandatory. A missing import is still an error.
+      if (semver.lt(pnpmVersion, '10.13.0') && !(await FileSystem.existsAsync(filename))) {
+        continue;
+      }
+      const reason: string | undefined = await checkGlobalPnpmfileAsync(filename);
       if (reason) {
         sources.push(`the "${key}" setting (${reason})`);
       }
@@ -233,15 +206,18 @@ export async function getUpdateConfigHookSourcesAsync(
       sources.push(`the "${key}" setting`);
     }
   }
-  // PNPM 10.13 added config dependency plugins.
-  const { configDependencies } = workspaceSettings;
+  // PNPM 10.13 added config dependency plugins. PNPM 12.15 also loads them from local includes.
+  const { value: included } = await readIncludedSettingAsync(
+    workspaceSettings,
+    workingDirectory,
+    pnpmVersion,
+    environment,
+    'configDependencies'
+  );
+  const configDependencies: unknown = included ?? workspaceSettings.configDependencies;
   if (semver.gte(pnpmVersion, '10.13.0') && configDependencies && typeof configDependencies === 'object') {
     for (const name of Object.keys(configDependencies)) {
-      if (
-        name.startsWith('pnpm-plugin-') ||
-        name.startsWith('@pnpm/plugin-') ||
-        name.includes('/pnpm-plugin-')
-      ) {
+      if (isPnpmPlugin(name)) {
         sources.push(`the "${name}" config dependency`);
       }
     }

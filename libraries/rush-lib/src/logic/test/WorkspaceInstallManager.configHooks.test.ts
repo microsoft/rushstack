@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { AlreadyReportedError, FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
@@ -19,6 +20,7 @@ import {
   cleanupWorkspaceTestAsync,
   configResult,
   createInstallManager,
+  getConfigListArgs,
   getShrinkwrapText,
   createFixtureRepoAsync,
   setupWorkspaceTestAsync
@@ -320,6 +322,7 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
     it.each([
       ['interrupted', 'failed'],
       ['interrupted', 'filtered'],
+      ['interrupted', 'unreadable scope'],
       ['interrupted', 'none'],
       ['legacy errors', 'none'],
       ['truncated', 'none'],
@@ -329,7 +332,11 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
       async (kind, retry) => {
         const { config, subspace, installConfigDependencyAsync } = await prepareConfigHookAsync('12.24.0');
         const a: string = config.getProjectByName('a')!.projectFolder;
-        const link: string = path.join(a, 'node_modules', 'manual');
+        const link: string = path.join(
+          a,
+          'node_modules',
+          retry === 'unreadable scope' ? '@scope/manual' : 'manual'
+        );
         const marker: string = path.join(
           subspace.getSubspaceTempFolderPath(),
           'rush-pnpm-link-check.pending'
@@ -376,6 +383,21 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
             pnpmFilterArgumentValues: ['c'],
             selectedProjects: new Set([config.getProjectByName('c')!])
           }).doInstallAsync();
+        } else if (retry === 'unreadable scope') {
+          const scope: string = path.dirname(link);
+          const saved: string = `${tempFolderPath}/saved-scope`;
+          await FileSystem.moveAsync({ sourcePath: scope, destinationPath: saved });
+          // A cycle makes reading the scope fail with ELOOP until the folder is restored.
+          const other: string = `${tempFolderPath}/other-scope`;
+          await FileSystem.ensureFolderAsync(other);
+          FileSystem.createSymbolicLinkJunction({ newLinkPath: scope, linkTargetPath: other });
+          FileSystem.deleteFolder(other);
+          FileSystem.createSymbolicLinkJunction({ newLinkPath: other, linkTargetPath: scope });
+          await createInstallManager(config, subspace, undefined, options).doInstallAsync();
+          expect(terminalProvider.getWarningOutput()).toContain('ELOOP');
+          FileSystem.deleteFile(scope);
+          FileSystem.deleteFile(other);
+          await FileSystem.moveAsync({ sourcePath: saved, destinationPath: scope });
         }
         if (retry !== 'none') {
           expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: true, added: [] });
@@ -612,7 +634,7 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         expect(await FileSystem.existsAsync(`${ownerFolder}/node_modules`)).toBe(true);
         expect(await FileSystem.existsAsync(marker)).toBe(!!redirect);
         if (redirect) {
-          expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: false });
+          expect(await JsonFile.loadAsync(marker)).toMatchObject({ interrupted: true, retry: false });
           expect(terminalProvider.getWarningOutput()).toContain(path.join('node_modules', name));
         } else {
           expect(terminalProvider.getWarningOutput()).toBe('');
@@ -711,6 +733,98 @@ exports.hooks = { readPackage: (pkg) => transform(pkg) };`
         expect(await FileSystem.existsAsync(getCommonTempFlag(config, subspace).path)).toBe(false);
       }
     );
+
+    it.each([
+      ['update', '12.24.0', false, 'cjs'],
+      ['update', '11.29.0', false, 'cjs'],
+      ['check-only', '12.24.0', true, 'cjs'],
+      // An ES module reports a missing import without a require stack.
+      ['update', '12.24.0', false, 'mjs'],
+      ['update', '11.29.0', false, 'mjs'],
+      ['check-only', '12.24.0', true, 'mjs'],
+      // PNPM replaces an installed package that the request no longer matches, before it loads the hook.
+      ['update', '12.24.0', false, 'outdated'],
+      ['update', '11.29.0', false, 'outdated'],
+      ['check-only', '12.24.0', true, 'outdated'],
+      // PNPM installs the configuration dependencies before it loads a global pnpmfile from one of them.
+      ['update', '12.24.0', false, 'inside'],
+      ['update', '11.29.0', false, 'inside'],
+      ['check-only', '12.24.0', true, 'inside'],
+      // PNPM 12 links the package to its global virtual store. An older version may lack the pnpmfile.
+      ['update', '12.24.0', false, 'inside-linked'],
+      ['check-only', '12.24.0', true, 'inside-linked']
+    ])(
+      'checks a global pnpmfile that loads a missing or outdated configuration dependency after the installation: %s (PNPM %s, check-only=%s, %s)',
+      async (command, pnpmVersion, checkOnly, format) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { configDependencies: { cfg: '1.0.0' } }
+        });
+        const configPackage = `${config.defaultSubspace.getSubspaceTempFolderPath()}/node_modules/.pnpm-config/cfg`;
+        const hook =
+          format === 'inside' || format === 'inside-linked'
+            ? `${configPackage}/pnpmfile.cjs`
+            : `${tempFolderPath}/bootstrap.${format === 'mjs' ? 'mjs' : 'cjs'}`;
+        if (format === 'outdated') {
+          await JsonFile.saveAsync({ name: 'cfg', version: '0.9.0' }, `${configPackage}/package.json`, {
+            ensureFolderExists: true
+          });
+        }
+        if (format === 'inside-linked') {
+          const storeFolder = `${tempFolderPath}/global-store/cfg`;
+          await JsonFile.saveAsync({ name: 'cfg', version: '0.9.0' }, `${storeFolder}/package.json`, {
+            ensureFolderExists: true
+          });
+          await FileSystem.ensureFolderAsync(path.dirname(configPackage));
+          await FileSystem.createSymbolicLinkJunctionAsync({
+            linkTargetPath: storeFolder,
+            newLinkPath: configPackage
+          });
+        } else if (format !== 'inside') {
+          await FileSystem.writeFileAsync(
+            hook,
+            format === 'outdated'
+              ? `if (require(${JSON.stringify(`${configPackage}/package.json`)}).version !== '1.0.0') throw new Error('old cfg');\nexports.hooks = {};`
+              : format === 'cjs'
+                ? `require(${JSON.stringify(configPackage)});\nexports.hooks = {};`
+                : `import ${JSON.stringify(pathToFileURL(`${configPackage}/index.js`).href)};\nexport const hooks = {};`
+          );
+        }
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        configQuery.mockResolvedValue(configResult({ globalPnpmfile: hook }));
+        const result = createInstallManager(config, undefined, undefined, {
+          checkOnly
+        }).prepareCommonTempForTestAsync(config.defaultSubspace);
+        if (checkOnly) {
+          await expect(result).rejects.toThrow('Run "rush install" first.');
+        } else {
+          // The check after PNPM installs the configuration dependency loads the hook before saving.
+          await expect(result).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+          // PNPM 11 would load the hook to report its settings.
+          const configArgs: string[][] = configQuery.mock.calls.map(([{ args }]) => args);
+          expect(configArgs).toContainEqual(getConfigListArgs(pnpmVersion));
+        }
+      }
+    );
+
+    it.each([
+      ['rejects', {}],
+      ['allows an environment override for', { PNPM_CONFIG_GLOBAL_PNPMFILE: 'global.cjs' }],
+      ['allows ignored hooks for', { PNPM_CONFIG_IGNORE_PNPMFILE: 'true' }]
+    ])('%s a globalPnpmfile that a configuration dependency can include', async (outcome, env) => {
+      Object.assign(process.env, env);
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.24.0',
+        workspaceSettings: { configDependencies: { cfg: '1.0.0' }, include: { cfg: ['globalPnpmfile'] } }
+      });
+      Object.defineProperty(config, 'subspacesFeatureEnabled', { value: false });
+      const result = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
+      if (outcome === 'rejects') {
+        await expect(result).rejects.toThrow('can set "globalPnpmfile", which Rush cannot read');
+      } else {
+        await expect(result).resolves.toBeDefined();
+      }
+    });
 
     it('checks the global pnpmfile of a current configuration package again after the beforeInstall hook', async () => {
       const { config, subspace, configDependencyFolder } = await prepareConfigHookAsync('12.24.0', '1.0.0', {
@@ -1144,6 +1258,25 @@ exports.readPackage = pkg => {
       ).rejects.toThrow('Rush cannot check catalog references for a filtered update');
       expect(install).not.toHaveBeenCalled();
     });
+
+    it.each(['./missing-helper', 'missing-package'])(
+      'lets PNPM restore a configuration package missing its manifest and %s',
+      async (request) => {
+        const { config, configDependencyFolder, installConfigDependencyAsync } = await prepareConfigHookAsync(
+          '12.24.0',
+          '1.0.0'
+        );
+        await FileSystem.deleteFileAsync(`${configDependencyFolder}/package.json`);
+        await FileSystem.writeFileAsync(`${configDependencyFolder}/index.js`, `require('${request}');`);
+        const install = jest
+          .spyOn(Utilities, 'executeCommandWithRetryAsync')
+          .mockImplementation(installConfigDependencyAsync);
+        await createInstallManager(config, config.defaultSubspace, undefined, {
+          allowShrinkwrapUpdates: false
+        }).doInstallAsync();
+        expect(install).toHaveBeenCalledTimes(1);
+      }
+    );
 
     it('reports a broken local import inside the installed hook before running PNPM', async () => {
       const { config, configDependencyFolder } = await prepareConfigHookAsync('10.27.0', '1.0.0');

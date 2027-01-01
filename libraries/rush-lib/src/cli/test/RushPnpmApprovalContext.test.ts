@@ -9,23 +9,17 @@ import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { RushConfiguration } from '../../api/RushConfiguration';
-import * as dotenv from '../../logic/dotenv';
-import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
-import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
 import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
 import * as RushPnpmSyncState from '../../logic/pnpm/RushPnpmSyncState';
 import { hooks, reset } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { SubspacePnpmfileConfiguration } from '../../logic/pnpm/SubspacePnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
-
-class PrepareOnlyInstallManager extends WorkspaceInstallManager {
-  public override async doInstallAsync(): Promise<void> {
-    const { subspace } = this.options;
-    await this.prepareCommonTempAsync(subspace, undefined);
-    await subspace.getRepoState().refreshStateAsync(this.rushConfiguration, subspace);
-  }
-}
+import {
+  type IApprovalSetup,
+  PrepareOnlyInstallManager,
+  setupApproval
+} from './RushPnpmApprovalContextTestUtilities';
 
 // Like BaseRushAction, exit without releasing the lock so the next owner sees a native command.
 function tryNativeCommand(commonTempFolder: string): boolean {
@@ -83,64 +77,55 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     const name = 'consumer-subspace';
     const providerFile = `${folder}/catalog-provider/package.json`;
 
-    function setup(
-      pnpmVersion: string = '12.24.0',
-      duringPrompt?: () => void
-    ): {
-      config: RushConfiguration;
-      owner: string;
-      temp: string;
-      before: string;
-      runPnpm: jest.Mock;
-      update: jest.SpiedFunction<typeof InstallManagerFactory.getInstallManagerAsync>;
-      initializeAsync: () => Promise<RushPnpmCommandLineParser>;
-      errors: () => string;
-      warnings: () => string;
-    } {
-      JsonFile.save({ ...JsonFile.load(rushFile), pnpmVersion }, rushFile);
-      const config = RushConfiguration.loadFromConfigurationFile(rushFile);
-      const subspace = config.getSubspace(name);
-      const owner = subspace.getPnpmConfigFilePath();
-      const before = FileSystem.readFile(owner);
-      const temp = subspace.getSubspaceTempFolderPath();
-      const workspace = `${temp}/pnpm-workspace.yaml`;
-      const terminalProvider = new StringBufferTerminalProvider();
-      FileSystem.writeFile(config.packageManagerToolFilename, '', { ensureFolderExists: true });
-      JsonFile.save({ packages: [] }, workspace, { ensureFolderExists: true });
-      jest.replaceProperty(process, 'argv', ['node', 'rush-pnpm', '--subspace', name, 'approve-builds']);
-      jest.spyOn(process, 'cwd').mockReturnValue(temp);
-      jest.spyOn(dotenv, 'initializeDotEnv').mockImplementation(() => {});
-      jest.spyOn(RushConfiguration, 'tryFindRushJsonLocation').mockReturnValue(rushFile);
-      jest.spyOn(process, 'exit').mockImplementation((code) => {
-        throw new Error(`exit ${code}`);
-      });
-      const update = jest
-        .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
-        .mockImplementation(async (...args) => new PrepareOnlyInstallManager(...args));
-      const runPnpm: jest.Mock = jest.fn(async () => {
-        duringPrompt?.();
-        if (pnpmVersion === '10.25.0') {
-          const pnpm = { onlyBuiltDependencies: ['allowed'], ignoredBuiltDependencies: ['declined'] };
-          JsonFile.save({ name: 'rush-common', pnpm }, `${temp}/package.json`);
-        } else {
-          const settings = JsonFile.load(workspace);
-          JsonFile.save({ ...settings, allowBuilds: { ...settings.allowBuilds, allowed: true } }, workspace);
+    const setup = (pnpmVersion: string = '12.24.0', duringPrompt?: () => void): IApprovalSetup =>
+      setupApproval(rushFile, name, pnpmVersion, duringPrompt);
+
+    it.each(['10.25.0', '12.24.0'])(
+      'rejects a redirected approval target even with identical contents on PNPM %s',
+      async (version) => {
+        const { initializeAsync, owner, before, errors, update } = setup(version);
+        const parser = await initializeAsync();
+        const shared = `${folder}/common/config/rush/pnpm-config.json`;
+        FileSystem.writeFile(shared, before);
+        const directory = path.dirname(owner);
+        const realpath = fs.promises.realpath;
+        let redirected = false;
+        jest.spyOn(fs.promises, 'realpath').mockImplementation(async (file) => {
+          if (!redirected && file === owner) {
+            fs.renameSync(directory, `${directory}-original`);
+            fs.symlinkSync(path.dirname(shared), directory, 'junction');
+            redirected = true;
+          }
+          return realpath(file);
+        });
+        try {
+          await parser.executeAsync();
+          expect(redirected).toBe(true);
+          expect(process.exitCode).toBe(1);
+          expect(errors()).toMatch(/pnpm-config\.json.*changed/);
+          expect(update).not.toHaveBeenCalled();
+          expect(FileSystem.readFile(shared)).toBe(before);
+        } finally {
+          if (redirected) fs.unlinkSync(directory);
         }
-        return { exitCode: 0, signal: null };
+      }
+    );
+
+    it('refuses an identical replacement at the checked path during staging', async () => {
+      const { initializeAsync, owner, before, errors, update } = setup();
+      const parser = await initializeAsync();
+      const copy = fs.promises.copyFile;
+      jest.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+        await copy(...args);
+        fs.renameSync(owner, `${owner}.original`);
+        FileSystem.writeFile(owner, before);
       });
-      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(runPnpm);
-      // The fixture has no PNPM executable to answer the update's "pnpm config list --json" query.
-      jest
-        .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
-        .mockResolvedValue({ stdout: '{}', stderr: '', exitCode: 0, signal: null });
-      const errors = (): string =>
-        terminalProvider.getErrorOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
-      const warnings = (): string =>
-        terminalProvider.getWarningOutput({ normalizeSpecialCharacters: false }).replace(/\s+/g, ' ');
-      const initializeAsync = (): Promise<RushPnpmCommandLineParser> =>
-        RushPnpmCommandLineParser.initializeAsync({ terminalProvider });
-      return { config, owner, temp, before, runPnpm, update, initializeAsync, errors, warnings };
-    }
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toMatch(/pnpm-config\.json.*changed/);
+      expect(update).not.toHaveBeenCalled();
+      expect(FileSystem.readFile(owner)).toBe(before);
+    });
 
     it('rejects a PNPM downgrade during initial project enumeration', async () => {
       const { initializeAsync, runPnpm, owner, before, errors, update } = setup();
@@ -1069,6 +1054,17 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       await (await initializeAsync()).executeAsync();
       expect(errors()).toBe('');
       expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
+    });
+
+    it('checks stale PNPM 12 permissions against configured denials before rebuild', async () => {
+      const { initializeAsync, owner, temp, runPnpm, errors } = setup();
+      JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: { probe: false } }, owner);
+      JsonFile.save({ permissions: { rules: { probe: { build: true } } } }, `${temp}/pnpm-workspace.yaml`);
+      process.argv.splice(4, 1, 'rebuild');
+      await (await initializeAsync()).executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toMatch(/probe.*denial.*stale workspace.*rush update/);
+      expect(runPnpm).not.toHaveBeenCalled();
     });
 
     it('checks a generated versioned denial against a PNPM 12.17 global grant before recursive rebuild', async () => {

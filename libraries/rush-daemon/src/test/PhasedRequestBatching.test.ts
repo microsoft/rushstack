@@ -1184,6 +1184,12 @@ describe('shared phased request batching', () => {
       events.push('reconcile');
       input.read();
     };
+    fixture.session.validateInstallStateAsync = async (operations) => {
+      events.push('validate');
+      expect(new Set(operations)).toEqual(
+        new Set([fixture.operations.get(OPERATION_A), fixture.operations.get(OPERATION_C)])
+      );
+    };
     const scheduleSpy: jest.SpyInstance = jest.spyOn(fixture.graph, 'scheduleIterationAsync');
     const router: PhasedRequestRouter = new PhasedRequestRouter(fixture.session);
     const first = router.executeAsync(
@@ -1203,7 +1209,7 @@ describe('shared phased request batching', () => {
 
     expect(await first).toMatchObject({ exitCode: 0, outcome: 'success' });
     expect(await second).toMatchObject({ exitCode: 0, outcome: 'success' });
-    expect(events).toEqual(['edit', 'reconcile', 'run:C snapshot=1 disk=1']);
+    expect(events).toEqual(['edit', 'reconcile', 'validate', 'run:C snapshot=1 disk=1']);
     expect(scheduleSpy).toHaveBeenCalledTimes(1);
   });
 

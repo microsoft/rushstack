@@ -28,6 +28,7 @@ import {
 import {
   getOnlyBuiltDependenciesFile,
   getPnpmBuildPolicySources,
+  pinBuildFile,
   type PnpmBuildSetting,
   type PnpmOptionsConfiguration
 } from '../logic/pnpm/PnpmOptionsConfiguration';
@@ -277,12 +278,15 @@ export function throwIfSharedBuildConfig(
 
   // stat follows symlinks and also identifies hard links. Check the current paths, not cached subspace
   // settings: another subspace can start or stop using the common fallback while PNPM waits for answers.
-  const owner: fs.BigIntStats = fs.statSync(filename, { bigint: true });
+  const { target, owner } = pinBuildFile(
+    getApproveBuildsPnpmOptionsOrThrow(original.subspace, original.rushConfiguration),
+    filename
+  );
   const isOwner = (source: string, file: fs.BigIntStats): boolean => {
     if (hasFileId(owner) && hasFileId(file)) {
       return file.dev === owner.dev && file.ino === owner.ino;
     }
-    if (Path.isEqual(fs.realpathSync.native(filename), fs.realpathSync.native(source))) {
+    if (Path.isEqual(target, fs.realpathSync.native(source))) {
       return true;
     }
     if (owner.nlink > 1n && file.nlink > 1n && owner.size === file.size) {

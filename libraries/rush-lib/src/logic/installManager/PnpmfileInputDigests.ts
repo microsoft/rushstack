@@ -30,6 +30,8 @@ export interface IPnpmfileInputDigests {
   settings: Map<string, string>;
   /** Digests of the pnpmfiles that PNPM loads, by path */
   files: Map<string, string>;
+  /** Fingerprint of the active global pnpmfile's path and contents for the install flag. */
+  globalPnpmfileHash: string | undefined;
 }
 
 function getDigest(value: string | Buffer): string {
@@ -88,7 +90,10 @@ export async function getPnpmfileInputDigestsAsync(
   const { linkExclusion: exclusion } = await getPnpmLinkSettingsAsync(
     rushConfiguration,
     subspace,
-    npmrcText ?? ''
+    npmrcText ?? '',
+    undefined,
+    undefined,
+    true
   );
   addSetting('the effective "excludeLinksFromLockfile" setting', exclusion);
   // A local include can provide plugins and the packages that pnpmfiles load.
@@ -175,7 +180,11 @@ export async function getPnpmfileInputDigestsAsync(
       files.set(filename, contents ? getDigest(contents) : 'missing');
     }
   }
-  return { settings, files };
+  const globalPnpmfileHash: string | undefined =
+    globalPnpmfile && !ignorePnpmfile
+      ? getDigest(JSON.stringify([globalPnpmfile, files.get(globalPnpmfile)]))
+      : undefined;
+  return { settings, files, globalPnpmfileHash };
 }
 
 /**

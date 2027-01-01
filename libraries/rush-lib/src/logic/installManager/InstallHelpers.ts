@@ -244,7 +244,10 @@ export class InstallHelpers {
     // Derive the "pnpm" field of common/temp/package.json
     //
     let neverBuiltDependencies: ICommonPackageJsonPnpmSection['neverBuiltDependencies'];
-    if (globalNeverBuiltDependencies) {
+    if (
+      globalNeverBuiltDependencies &&
+      !(isPnpm11 && globalAllowBuilds && !globalNeverBuiltDependencies.length)
+    ) {
       if (isPnpm11) {
         terminal.writeWarningLine(
           Colorize.yellow(
@@ -966,6 +969,12 @@ function validatePnpm10BuildSettings(
   version: string,
   configLocation: string
 ): void {
+  if (options.globalNeverBuiltDependencies && options.globalAllowBuilds) {
+    throw new Error(
+      `PNPM 10 cannot combine "globalNeverBuiltDependencies" with "globalAllowBuilds". ` +
+        `Remove the empty denylist from ${configLocation}.`
+    );
+  }
   const extra: Record<string, unknown> = getPnpmManifestSettings(options);
   const supportsMap: boolean = semver.gte(version, '10.26.0');
   const injected: string | undefined = PNPM_MANIFEST_BUILD_SETTINGS.find(

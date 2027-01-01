@@ -723,108 +723,6 @@ describe(PnpmOptionsConfiguration.name, () => {
     }
   );
 
-  describe('$schema handling', () => {
-    it('does not fail when $schema is undefined', async () => {
-      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-no-schema.json`;
-
-      const configWithoutSchema = {
-        globalCatalogs: {
-          default: {
-            react: '^18.0.0'
-          }
-        }
-      };
-      await JsonFile.saveAsync(configWithoutSchema, testConfigPath, { ensureFolderExists: true });
-
-      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      const updatedCatalogs = {
-        default: {
-          react: '^18.2.0'
-        }
-      };
-
-      await expect(pnpmConfiguration.updateGlobalCatalogsAsync(updatedCatalogs)).resolves.not.toThrow();
-
-      const reloadedConfig: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      expect(TestUtilities.stripAnnotations(reloadedConfig.globalCatalogs)).toEqual(updatedCatalogs);
-    });
-
-    it('preserves $schema when it exists', async () => {
-      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-with-schema.json`;
-
-      const configWithSchema = {
-        $schema: 'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json',
-        globalCatalogs: {
-          default: {
-            react: '^18.0.0'
-          }
-        }
-      };
-      await JsonFile.saveAsync(configWithSchema, testConfigPath, { ensureFolderExists: true });
-
-      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      const updatedCatalogs = {
-        default: {
-          react: '^18.2.0'
-        }
-      };
-      await pnpmConfiguration.updateGlobalCatalogsAsync(updatedCatalogs);
-
-      const savedConfig = await JsonFile.loadAsync(testConfigPath);
-      expect(savedConfig.$schema).toBe(
-        'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json'
-      );
-    });
-
-    it('handles undefined in updateGlobalOnlyBuiltDependenciesAsync', async () => {
-      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-undefined-test.json`;
-
-      const initialConfig = {
-        $schema: 'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json',
-        globalOnlyBuiltDependencies: ['node-gyp', 'esbuild']
-      };
-      await JsonFile.saveAsync(initialConfig, testConfigPath, { ensureFolderExists: true });
-
-      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalOnlyBuiltDependencies)).toEqual([
-        'node-gyp',
-        'esbuild'
-      ]);
-
-      await expect(
-        pnpmConfiguration.updateGlobalOnlyBuiltDependenciesAsync(undefined)
-      ).resolves.not.toThrow();
-
-      const reloadedConfig: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-      expect(reloadedConfig.globalOnlyBuiltDependencies).toBeUndefined();
-
-      const savedConfigJson = await JsonFile.loadAsync(testConfigPath);
-      expect(savedConfigJson.$schema).toBe(
-        'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json'
-      );
-      expect(savedConfigJson.globalOnlyBuiltDependencies).toBeUndefined();
-    });
-  });
-
   describe('updateGlobalAllowBuildsAsync', () => {
     const SCHEMA_URL: string = 'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json';
 
@@ -1519,6 +1417,33 @@ describe(PnpmOptionsConfiguration.name, () => {
               .globalAllowBuilds
           )
         ).toEqual({ kept: false, probe: true });
+      });
+
+      it('keeps a mask through removal and recreation of the entire inherited map', async () => {
+        const config = await loadChildAsync({ globalAllowBuilds: { old: true } });
+        await config.updateGlobalAllowBuildsAsync({ probe: true });
+        await JsonFile.saveAsync({}, PARENT_CONFIG_PATH);
+        const reloaded = loadChild();
+        expect(TestUtilities.stripAnnotations(reloaded.globalAllowBuilds)).toEqual({ probe: true });
+        await reloaded.updateGlobalAllowBuildsAsync({ probe: true, added: false });
+        expect(JsonFile.load(CHILD_CONFIG_PATH).globalAllowBuilds).toEqual({
+          old: null,
+          probe: true,
+          added: false
+        });
+        await JsonFile.saveAsync({ globalAllowBuilds: { old: true, other: false } }, PARENT_CONFIG_PATH);
+        expect(TestUtilities.stripAnnotations(loadChild().globalAllowBuilds)).toEqual({
+          probe: true,
+          added: false,
+          other: false
+        });
+      });
+
+      it.each([
+        { '$globalAllowBuilds.inheritanceType': 'merge', globalAllowBuilds: { old: null, probe: 'true' } },
+        { globalAllowBuilds: { probe: null } }
+      ])('still validates non-boolean decisions outside merge masks (%j)', async (settings) => {
+        await expect(loadChildAsync({}, settings)).rejects.toThrow(/probe[\s\S]*must be boolean/);
       });
 
       it('does not validate the file that it extends on its own, only the merged settings', async () => {

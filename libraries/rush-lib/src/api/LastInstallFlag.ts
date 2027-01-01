@@ -95,7 +95,8 @@ export interface ILastInstallFlagJson {
    */
   pnpmLockfileHash?: string;
   /**
-   * Fingerprint of the autoinstaller's active default PNPM hook file.
+   * Fingerprint of the workspace's global pnpmfile or the autoinstaller's default pnpmfile.
+   * A workspace install preserves the previous fingerprint until an update can save the new graph.
    */
   pnpmfileHash?: string;
 }
@@ -146,6 +147,16 @@ export class LastInstallFlag extends FlagFile<Partial<ILastInstallFlagJson>> {
     } catch (err) {
       // A missing or corrupt marker cannot establish a successful prior install.
       return undefined;
+    }
+  }
+
+  /** Retain the coverage of a validated installation when refreshing its flag without running PNPM. */
+  public async retainProjectSelectionAsync(): Promise<void> {
+    const { selectedProjectNames }: ILastInstallFlagJson = await JsonFile.loadAsync(this.path);
+    if (selectedProjectNames) {
+      this._state.selectedProjectNames = selectedProjectNames;
+    } else {
+      delete this._state.selectedProjectNames;
     }
   }
 
