@@ -1918,7 +1918,9 @@ describe('rush-pnpm approve-builds repository inputs', () => {
           fs.symlinkSync(copy, directory, 'junction');
         });
         expect(process.exitCode).toBe(1);
-        expect(error).toMatch(/pnpm-config\.json was replaced or redirected.*"declined"/);
+        expect(error).toMatch(
+          /approvals are blocked because .*pnpm-config\.json was replaced or redirected.*"declined"/
+        );
         expect(doRushUpdateAsync).not.toHaveBeenCalled();
         expect(FileSystem.readFile(`${copy}/pnpm-config.json`)).toBe(before);
         expect(FileSystem.readFile(`${directory}-original/pnpm-config.json`)).toBe(before);

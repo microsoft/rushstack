@@ -96,7 +96,9 @@ export function pinBuildFile(
     owner.dev !== pinned.owner.dev ||
     owner.ino !== pinned.owner.ino
   ) {
-    throw new Error(`${filename} was replaced or redirected after Rush checked its ownership.`);
+    throw new Error(
+      `Build approvals are blocked because ${filename} was replaced or redirected after Rush checked its ownership.`
+    );
   }
   return { target, owner };
 }
