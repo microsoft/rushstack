@@ -378,7 +378,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     if (
       shrinkwrapFile?.hasOutdatedConfigDependencies(
         workspaceFile.additionalSettings?.configDependencies,
-        pnpmVersion
+        pnpmVersion,
+        { rushConfiguration: this.rushConfiguration, subspace, npmrcText }
       )
     ) {
       shrinkwrapWarnings.push('The configDependencies setting does not match the current shrinkwrap.');

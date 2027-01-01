@@ -47,8 +47,10 @@ import { tryGetPnpmCatalogVersion, tryResolvePnpmCatalogReference } from './Pnpm
 import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
+  getPnpmRegistryTarballMatcher,
   getRealFolder,
   type IPnpmInstallSettings,
+  type IPnpmRegistryContext,
   type PnpmLinkExclusion
 } from './PnpmLinkExclusion';
 import { PnpmOverrides, type ResolvePnpmOverride } from './PnpmOverrides';
@@ -844,7 +846,11 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return !Objects.areDeepEqual(this.#environmentLockfile, other.#environmentLockfile);
   }
 
-  public hasOutdatedConfigDependencies(configured: unknown, pnpmVersion: string): boolean {
+  public hasOutdatedConfigDependencies(
+    configured: unknown,
+    pnpmVersion: string,
+    context?: IPnpmRegistryContext
+  ): boolean {
     if ((!this.#environmentLockfile && configured === undefined) || semver.lt(pnpmVersion, '11.0.0')) {
       return false;
     }
@@ -865,9 +871,12 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     ) {
       return true;
     }
+    let matchesRegistryTarball: ReturnType<typeof getPnpmRegistryTarballMatcher> | undefined;
     return names.some((name) => {
       const dependency: unknown = declared[name];
-      const spec: unknown = Objects.isRecord(dependency) ? dependency.integrity : dependency;
+      const { integrity: spec, tarball } = Objects.isRecord(dependency)
+        ? dependency
+        : { integrity: dependency };
       const entry: unknown = recorded[name];
       if (typeof spec !== 'string' || !Objects.isRecord(entry) || typeof entry.version !== 'string') {
         return true;
@@ -875,15 +884,26 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       // PNPM splits a pin such as 1.0.0+sha512-... between the importer and the package resolution.
       const pin: number = spec.search(/\+sha\d+-/);
       if (pin < 0) {
-        return entry.specifier !== spec;
+        return tarball != null || entry.specifier !== spec;
       }
       const id: string = PnpmShrinkwrapFile.getLockfileV9PackageId(name, entry.version);
       const resolution: unknown = this.#environmentLockfile?.packages?.[id]?.resolution;
-      return (
+      if (
         entry.specifier !== spec.slice(0, pin) ||
         !Objects.isRecord(resolution) ||
         resolution.integrity !== spec.slice(pin + 1)
-      );
+      ) {
+        return true;
+      }
+      if (tarball == null) {
+        return false;
+      }
+      if (resolution.tarball !== undefined) {
+        return resolution.tarball !== tarball;
+      }
+      // PNPM omits the URL only when it can reconstruct it from the registry, package and version.
+      matchesRegistryTarball ??= getPnpmRegistryTarballMatcher(pnpmVersion, context);
+      return typeof tarball !== 'string' || !matchesRegistryTarball(name, entry.version, tarball);
     });
   }
 
@@ -969,21 +989,19 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     terminal: ITerminal,
     variant?: string
   ): void {
-    const pnpmOptions: PnpmOptionsConfiguration = getEffectivePnpmOptions(
-      subspace,
-      rushConfiguration
-    ).pnpmOptions;
+    const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
     const { pnpmLockfilePolicies } = pnpmOptions;
 
     if (
       this.hasOutdatedConfigDependencies(
         pnpmOptions.pnpmWorkspaceSettings?.configDependencies,
-        rushConfiguration.packageManagerToolVersion
+        rushConfiguration.packageManagerToolVersion,
+        { rushConfiguration, subspace }
       )
     ) {
       throw new Error(
         `PNPM left outdated configDependencies in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
-          'save it. Check the configured versions and integrity pins, then run "rush update --full".'
+          'save it. Check the configured versions, integrity pins and tarball URLs, then run "rush update --full".'
       );
     }
 
