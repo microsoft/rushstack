@@ -208,6 +208,20 @@ describe('RushCommandLineParser', () => {
         lockSpy.mockRestore();
       });
 
+      function mockSnapshotProvider(): jest.SpiedFunction<
+        ProjectChangeAnalyzer['_tryGetSnapshotProviderAsync']
+      > {
+        return jest
+          .spyOn(ProjectChangeAnalyzer.prototype, '_tryGetSnapshotProviderAsync')
+          .mockResolvedValue(async () => ({
+            hashes: new Map(),
+            rootDirectory: repoPath,
+            hasUncommittedChanges: false,
+            getTrackedFileHashesForOperation: () => new Map(),
+            getOperationOwnStateHash: (project) => project.projectRelativeFolder
+          }));
+      }
+
       it.each([
         ['--only a', 'tools', false],
         ['--only a', 'tools', true],
@@ -259,10 +273,20 @@ describe('RushCommandLineParser', () => {
           subspaces: ['default'],
           upstream: false
         },
-        { selection: '--only b --include-phase-deps', alwaysInstall: false, subspaces: ['default', 'tools'] }
+        { selection: '--only b --include-phase-deps', alwaysInstall: false, subspaces: ['default', 'tools'] },
+        { selection: '--watch --only a', alwaysInstall: true, subspaces: ['tools'], fullGraph: false },
+        { selection: '--watch --only a', alwaysInstall: false, subspaces: ['tools', 'default'], builds: 1 },
+        { selection: '--watch', alwaysInstall: true, subspaces: ['tools', 'default'], builds: 0 }
       ])(
-        'installs the selected subspaces for $selection (alwaysInstall: $alwaysInstall)',
-        async ({ selection, alwaysInstall, subspaces, upstream = true }) => {
+        'installs the required subspaces for $selection (alwaysInstall: $alwaysInstall)',
+        async ({
+          selection,
+          alwaysInstall,
+          subspaces,
+          upstream = true,
+          fullGraph = true,
+          builds = subspaces.length
+        }) => {
           const phase = '_phase:compile';
           if (selection === '--to-version-policy sdk') {
             const rushJson = JsonFile.load(`${repoPath}/rush.json`);
@@ -282,6 +306,11 @@ describe('RushCommandLineParser', () => {
                   commandKind: 'phased',
                   summary: 'Compile',
                   phases: [phase],
+                  watchOptions: {
+                    alwaysWatch: false,
+                    watchPhases: [phase],
+                    includeAllProjectsInWatchGraph: fullGraph
+                  },
                   installOptions: { alwaysInstall }
                 }
               ]
@@ -297,6 +326,16 @@ describe('RushCommandLineParser', () => {
           const { RushCommandLineParser } = await import('../RushCommandLineParser');
           const parser = new RushCommandLineParser({ cwd: repoPath });
           const spawnMock = setSpawnMock();
+          const snapshotSpy = selection.includes('--watch') ? mockSnapshotProvider() : undefined;
+          if (snapshotSpy) {
+            parser.rushSession.hooks.runAnyPhasedCommand.tap('WatchTest', (command) => {
+              command.hooks.onGraphCreatedAsync.tap('WatchTest', (graph) => {
+                graph.hooks.onIdle.tap({ name: 'WatchTest', stage: Infinity }, () =>
+                  command.sessionAbortController.abort()
+                );
+              });
+            });
+          }
           const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
           const installs = jest
             .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
@@ -326,8 +365,9 @@ describe('RushCommandLineParser', () => {
               ]);
             }
             expect(exitSpy).not.toHaveBeenCalled();
-            expect(spawnMock).toHaveBeenCalledTimes(subspaces.length);
+            expect(spawnMock).toHaveBeenCalledTimes(builds);
           } finally {
+            snapshotSpy?.mockRestore();
             installs.mockRestore();
             exitSpy.mockRestore();
           }
@@ -353,15 +393,7 @@ describe('RushCommandLineParser', () => {
             terminalProvider: new StringBufferTerminalProvider()
           });
         const buildB = await parseAsync('b');
-        const snapshotSpy = jest
-          .spyOn(ProjectChangeAnalyzer.prototype, '_tryGetSnapshotProviderAsync')
-          .mockResolvedValue(async () => ({
-            hashes: new Map(),
-            rootDirectory: repoPath,
-            hasUncommittedChanges: false,
-            getTrackedFileHashesForOperation: () => new Map(),
-            getOperationOwnStateHash: (project) => project.projectRelativeFolder
-          }));
+        const snapshotSpy = mockSnapshotProvider();
         let engine: Awaited<ReturnType<PhasedCommandEngine['createEngineAsync']>> | undefined;
         try {
           engine = await buildB.createEngineAsync();
@@ -385,6 +417,9 @@ describe('RushCommandLineParser', () => {
           JsonFile.save({ variant: null }, installFlag);
           await validateAsync();
           JsonFile.save({ variant: 'canary' }, `${repoPath}/common/temp/current-variants.json`);
+          // The last named variant was removed from rush.json, but is still recorded on disk.
+          await expect(validateAsync()).rejects.toThrow('Run "rush install --subspace tools"');
+          jest.replaceProperty(rushConfiguration, 'variants', new Set(['canary']));
           await expect(validateAsync()).rejects.toThrow('rush install --subspace tools --variant canary');
           JsonFile.save({ variant: 'canary' }, installFlag);
           await validateAsync();

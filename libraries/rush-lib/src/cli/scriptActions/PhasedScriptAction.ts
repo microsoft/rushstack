@@ -775,7 +775,10 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
               includeExternalDependencies: true,
               enableFiltering: false
             });
-          subspaces = this.rushConfiguration.getSubspacesForProjects(getBuildProjects(projects));
+          // A full watch graph loads every project's rig, even when no operations are initially enabled.
+          subspaces = this.rushConfiguration.getSubspacesForProjects(
+            generateFullGraph ? this.rushConfiguration.projects : getBuildProjects(projects)
+          );
         } else {
           subspaces = new Set([defaultSubspace]);
         }
@@ -1485,7 +1488,8 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
                   .getProjects()
                   .some((project) => projects.has(project) && !installed.has(project.packageName)))
             ) {
-              const variantArgument: string = variant ? ` --variant ${variant}` : '';
+              const variantArgument: string =
+                variant && this.rushConfiguration.variants.has(variant) ? ` --variant ${variant}` : '';
               throw new Error(
                 `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".\n` +
                   `Run "rush install --subspace ${subspace.subspaceName}${variantArgument}" before building.`

@@ -258,14 +258,15 @@ removing links or running a `beforeInstall` plugin. Run `rush install` before ru
 building again in these cases. Builds check the link flag and require an install flag matching the
 repository's installed variant in each selected subspace. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
-install the selected subspaces before loading project configurations from rig packages.
+install the selected subspaces before loading project configurations from rig packages. In watch mode
+with `includeAllProjectsInWatchGraph`, they install every project's subspace so Rush can load all rigs,
+even when no projects are initially selected.
 The daemon checks each request under the repository lock
 so that an install can finish first and an invalid subspace does not block unrelated requests in the same batch.
 A filtered install that is already up-to-date preserves the previous installation's full set of projects.
-To repair one subspace, run
-`rush install --subspace <name>`, adding `--variant <variant>` for a named variant. If Rush was interrupted
-or could not restore the files, run `rush install --purge` instead: the remaining success flags may not
-describe the installed packages.
+To repair one subspace, run `rush install --subspace <name>`, adding `--variant <variant>` only if the
+installed variant is still defined in `rush.json`. If Rush was interrupted or could not restore the files,
+run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
 
 A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
 Rush checks how these hooks change the projects using the packages PNPM actually installed, before accepting
