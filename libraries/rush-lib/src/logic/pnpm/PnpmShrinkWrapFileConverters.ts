@@ -24,9 +24,14 @@ import type {
   ResolvedDependencies
 } from '@pnpm/lockfile.types-900';
 
-import * as pnpmKitV9 from '@rushstack/rush-pnpm-kit-v9';
+import { Import } from '@rushstack/node-core-library';
 
 import { removeNullishProps } from '../../utilities/objectUtilities';
+
+const pnpmKitV9: typeof import('@rushstack/rush-pnpm-kit-v9') = Import.lazy(
+  '@rushstack/rush-pnpm-kit-v9',
+  require
+);
 
 type DepPath = string & { __brand: 'DepPath' };
 // eslint-disable-next-line @typescript-eslint/typedef
