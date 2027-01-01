@@ -482,11 +482,12 @@ export abstract class BaseInstallManager {
     ).tryLoadStateAsync();
     // A fresh clone or an older Rush flag provides no evidence that the hook changed.
     const baseline: string = previous?.pnpmfileHash ?? current;
+    if (checkOnly) {
+      // A pulled lockfile or a different variant need not have been installed on this machine.
+      return baseline !== current;
+    }
     const hashes: Record<string, string> | undefined = previous?.pnpmfileLockfileHashes;
     const differentLockfile: boolean = !!hashes && hashes[variant] !== lockfileHash;
-    if (checkOnly) {
-      return baseline !== current || differentLockfile;
-    }
     // A first frozen install can reuse a lockfile produced without the hook. Resolve on the first update,
     // not on every install. Before PNPM 12, a filtered update resolves only the selected projects.
     const needsUpdate: boolean = previous ? !!previous.pnpmfileNeedsUpdate : !!filename;

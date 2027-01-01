@@ -847,7 +847,7 @@ importers:
     }
 
     it.each(['another variant', 'another branch'])(
-      'does not reuse the global pnpmfile fingerprint for a lockfile from %s',
+      'resolves a lockfile from %s on update even after check-only succeeds',
       async (source) => {
         const { config, hook, install, runAsync } = await preparePnpmfileLifecycleAsync('11.29.1');
         process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
@@ -871,8 +871,9 @@ importers:
         if (!variant) {
           await FileSystem.writeFileAsync(path, original);
         }
-        await expect(runAsync({ ...check, variant })).rejects.toThrow(AlreadyReportedError);
+        await runAsync({ ...check, variant });
         await runAsync({ variant });
+        expect(install).toHaveBeenCalledTimes(3);
         expect(install.mock.lastCall![0].args).toContain('--no-prefer-frozen-lockfile');
         await runAsync({ ...check, variant });
         await runAsync(check);
@@ -880,7 +881,7 @@ importers:
     );
 
     it.each([undefined, 'canary'])(
-      'adopts a newly installed lockfile with an unchanged global pnpmfile (variant: %s)',
+      'checks a new lockfile without installing it when the global pnpmfile is unchanged (variant: %s)',
       async (variant) => {
         const { config, hook, install, runAsync } = await preparePnpmfileLifecycleAsync('12.24.0');
         process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
@@ -892,7 +893,11 @@ importers:
           ensureFolderExists: true
         });
         const check = { allowShrinkwrapUpdates: false, checkOnly: true, variant };
-        await expect(runAsync(check)).rejects.toThrow(AlreadyReportedError);
+        const flag = getCommonTempFlag(config, config.defaultSubspace);
+        const previous = await flag.tryLoadStateAsync();
+        await runAsync(check);
+        expect(await flag.tryLoadStateAsync()).toEqual(previous);
+        expect(install).toHaveBeenCalledTimes(1);
         await runAsync({ allowShrinkwrapUpdates: false, variant });
         expect(install.mock.lastCall![0].args).toContain('--frozen-lockfile');
         await runAsync(check);

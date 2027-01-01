@@ -138,9 +138,9 @@ configuration folder's `.pnpmfile.cjs` instead. Changing the active global pnpmf
 causes Rush to run PNPM again. On a fresh clone or after `rush purge`, the first `rush install` records
 the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
 The first `rush update` still resolves dependencies with that hook. Rush also adopts the current pnpmfile
-when upgrading from an older version that didn't record it. Rush records which variant lockfiles it checked
-with that global pnpmfile. After pulling a different lockfile or switching to a new variant, run
-`rush install` for that variant before `--check-only`. If the hook itself changed, `rush update` must
+when upgrading from an older version that didn't record it. Rush tracks the installed lockfile for each
+variant so it knows when to run PNPM again. `--check-only` doesn't require a local install after pulling
+a new lockfile or switching variants. If the hook itself changed, `rush update` must
 resolve every project for that variant. A frozen install or, before PNPM 12, a filtered update can't do that.
 Rush checks `excludeLinksFromLockfile` with a `readPackage`-only global hook. If the effective setting
 depends on `updateConfig` or a hook that PNPM hasn't installed yet, Rush leaves that check to PNPM.
