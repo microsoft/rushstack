@@ -929,16 +929,18 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     }
     const configured: Record<string, string> =
       patchSettings?.overrides ?? getEffectivePatchedDependencies(pnpmOptions, pnpmMajor) ?? {};
-    // The v9 lockfile types describe PNPM 9 and 10. PNPM 11+ stores just the hash.
+    // The v9 lockfile types describe PNPM 9 and 10. PNPM 11+ stores just the hash, but installs from the
+    // `{ hash, path }` entries of PNPM 10 as well and ignores their path.
     const locked: Record<string, PatchFile | string> = this.#shrinkwrapJson.patchedDependencies ?? {};
     if (Object.keys(configured).length !== Object.keys(locked).length) return true;
 
-    const hashOnly: boolean = pnpmMajor >= 11;
+    const legacyFormat: boolean = pnpmMajor < 11;
     for (const [key, file] of Object.entries(configured)) {
       const patch: PatchFile | string | undefined = locked[key];
-      if (!patch || (typeof patch === 'string') !== hashOnly) return true;
+      if (!patch || (legacyFormat && typeof patch === 'string')) return true;
       const absolute: string = path.resolve(tempFolder, file);
       if (
+        legacyFormat &&
         typeof patch !== 'string' &&
         patch.path !== Path.convertToSlashes(path.relative(tempFolder, absolute))
       ) {
