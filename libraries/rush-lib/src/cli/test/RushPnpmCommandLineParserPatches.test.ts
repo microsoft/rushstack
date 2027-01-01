@@ -1533,8 +1533,9 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       await RushPnpmCommandLineParser._runForTestingAsync(parserOptions, []);
 
       expect(process.exitCode).toBe(1);
+      // The configuration no longer has the include, so regenerating the workspace resolves the refusal.
       expect(error).toHaveBeenCalledWith(
-        expect.stringContaining('delete patch files and edit the included file')
+        expect.stringMatching(/delete patch files[\s\S]*generated[\s\S]*"rush update"/)
       );
       expect(execute).not.toHaveBeenCalled();
     } finally {

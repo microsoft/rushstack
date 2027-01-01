@@ -930,11 +930,23 @@ export async function checkIncludedPatchPruningAsync(
   const generated: Settings = (await FileSystem.existsAsync(generatedFilename))
     ? await readYamlAsync(generatedFilename)
     : {};
-  const includes: [string, unknown][] = [];
-  for (const workspace of [getWorkspaceSettings(rushConfiguration, subspace), generated]) {
-    if (isMapping(workspace.include)) includes.push(...Object.entries(workspace.include));
+  const configured: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+  // Whether an include exists only in the generated workspace, so that regenerating it resolves a refusal.
+  const includes: [string, unknown, boolean][] = [];
+  if (isMapping(configured.include)) {
+    for (const [source, selection] of Object.entries(configured.include))
+      includes.push([source, selection, false]);
   }
-  for (const [source, selection] of includes) {
+  if (isMapping(generated.include)) {
+    for (const [source, selection] of Object.entries(generated.include)) {
+      const current: boolean = includes.some(
+        ([other, otherSelection]) =>
+          other === source && JSON.stringify(otherSelection) === JSON.stringify(selection)
+      );
+      if (!current) includes.push([source, selection, true]);
+    }
+  }
+  for (const [source, selection, stale] of includes) {
     const owned: boolean =
       selection === '*' ||
       (Array.isArray(selection) &&
@@ -946,7 +958,11 @@ export async function checkIncludedPatchPruningAsync(
       throw new Error(
         `"${source}" in "include" prunes unused patches, so PNPM would delete patch files and edit the` +
           ' included file, which Rush cannot restore if the command fails. Set "patchedDependencies.unused"' +
-          ' to another value there, or list other settings in "include", and run the command again.'
+          ' to another value there, or list other settings in "include", and run the command again.' +
+          (stale
+            ? ` The generated ${RushConstants.pnpmWorkspaceFileName} still has this include, so run "rush update"` +
+              ' to regenerate it.'
+            : '')
       );
     }
   }
