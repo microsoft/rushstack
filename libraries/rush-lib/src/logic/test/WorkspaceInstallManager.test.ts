@@ -572,7 +572,12 @@ importers:
 
     it.each([
       ['12.8.0', 'probe@lab:1.0.0', true],
+      ['12.12.0', 'probe@tool:1.0.0', true],
+      ['12.12.1', 'probe@tool:1.0.0', false],
       ['12.17.0', 'probe@lab:1.0.0', true],
+      ['12.17.0', 'probe@aqua:1.0.0', true],
+      ['12.17.0', 'probe@FILE:1.0.0', true],
+      ['12.17.0', 'probe@PKG:1.0.0', false],
       ['12.17.0', 'probe@lab:3.0.0', false],
       ['12.17.0', 'probe@file:1.0.0', false],
       ['12.23.0', 'probe@lab:1.0.0', false]
@@ -586,7 +591,7 @@ importers:
         });
         const preparing = prepareWithBuildPolicyAsync(config);
         if (reject) {
-          await expect(preparing).rejects.toThrow(/probe@lab:1\.0\.0.*probe@1\.0\.0.*12\.23/);
+          await expect(preparing).rejects.toThrow(/despite the build denial for "probe@1\.0\.0.*12\.23/);
           expect(configQuery).not.toHaveBeenCalled();
         } else {
           await preparing;
@@ -613,6 +618,62 @@ importers:
       await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(/dangerouslyAllowAllBuilds/);
       expect(configQuery).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ['*', undefined],
+      [['allowBuilds'], undefined],
+      [['permissions'], undefined],
+      [['dangerouslyAllowAllBuilds'], 'probe']
+    ] as const)(
+      'leaves config dependency selection %j to PNPM without a vulnerable denial',
+      async (selection, denied) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.17.0',
+          workspaceSettings: {
+            configDependencies: { 'shared-config': '1.0.0+sha512-YQ==' },
+            include: { 'shared-config': selection }
+          }
+        });
+        if (denied)
+          await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ [denied]: false });
+        // PNPM, not the build policy check, validates the include syntax (including '*').
+        await prepareWithBuildPolicyAsync(config);
+        expect(configQuery).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each(['globalAllowBuilds', 'local include'])(
+      'checks an unknown config dependency grant against a version denial from %s',
+      async (source) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.17.0',
+          workspaceSettings: {
+            configDependencies: { 'shared-config': '1.0.0+sha512-YQ==' },
+            include: {
+              'shared-config': ['dangerouslyAllowAllBuilds'],
+              ...(source === 'local include' && { './settings.yaml': '*' })
+            }
+          }
+        });
+        const subspace = config.defaultSubspace;
+        if (source === 'local include') {
+          JsonFile.save(
+            { permissions: { 'probe@1.0.0': { build: false } } },
+            `${subspace.getSubspaceTempFolderPath()}/settings.yaml`
+          );
+        } else {
+          await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ 'probe@1.0.0': false });
+        }
+        await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(
+          /dangerouslyAllowAllBuilds.*include/
+        );
+        expect(configQuery).not.toHaveBeenCalled();
+
+        process.env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS = 'false';
+        await prepareWithBuildPolicyAsync(config);
+        expect(configQuery).toHaveBeenCalledTimes(1);
+      }
+    );
 
     it('preserves PNPM 10.12 denials already enforced by neverBuiltDependencies', async () => {
       const config = await prepareFixtureRepoAsync({

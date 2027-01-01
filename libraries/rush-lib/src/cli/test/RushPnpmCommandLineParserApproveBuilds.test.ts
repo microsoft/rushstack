@@ -787,6 +787,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
     it.each([
       ['10.27.0', IGNORED_PACKAGE, IGNORED_PACKAGE_KEYS[1]],
+      ['12.8.0', `${IGNORED_PACKAGE}@1.0.0`, `${IGNORED_PACKAGE}@tool:1.0.0`],
       ['12.17.0', `${IGNORED_PACKAGE}@1.0.0`, `${IGNORED_PACKAGE}@lab:1.0.0`],
       ['12.24.0', IGNORED_PACKAGE, IGNORED_PACKAGE_KEYS[1]],
       ['12.24.0', `${IGNORED_PACKAGE}@1.0.0`, IGNORED_PACKAGE]

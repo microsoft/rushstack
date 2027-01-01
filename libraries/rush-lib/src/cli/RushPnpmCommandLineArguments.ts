@@ -4,12 +4,17 @@
 import * as semver from 'semver';
 
 const DISPATCH_COMMANDS: ReadonlySet<string> = new Set(['recursive', 'multi', 'm', 'pm', 'with']);
+const PROGRAM_COMMANDS: ReadonlySet<string> = new Set(['run', 'run-script', 'exec']);
 const PREFIX_FLAGS: ReadonlySet<string> = new Set([
   '--silent',
   '-s',
   '--recursive',
   '-r',
   '--no-color',
+  '--no-sort',
+  '--parallel',
+  '--report-summary',
+  '--sort',
   '--stream',
   '-w',
   '--workspace-root'
@@ -22,11 +27,7 @@ const SCRIPT_FLAGS: ReadonlySet<string> = new Set([
   '--if-present',
   '--json',
   '--no-bail',
-  '--no-sort',
-  '--parallel',
-  '--report-summary',
   '--sequential',
-  '--sort',
   '--use-stderr',
   '--yes',
   '-y'
@@ -42,9 +43,8 @@ export const PNPM_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
   '--loglevel'
 ]);
 const ATTACHED_OPTION: RegExp =
-  /^--(?:filter|filter-prod|dir|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/;
+  /^--(?:filter|filter-prod|dir|workspace-concurrency|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/;
 export const PNPM_SEPARATOR: RegExp = /^-{2,}$/;
-const INFORMATIONAL_FLAG: RegExp = /^(-[hH?v]+|--(help|usage|version)(=true)?)$/;
 
 // PNPM handles help itself for these commands. For `exec`, `test` and implicit scripts, `--help`
 // can instead be forwarded to a program after PNPM has already installed its dependencies.
@@ -115,6 +115,21 @@ function isAttachedFilter(arg: string, version: string): boolean {
   return arg.startsWith('-F') && arg.length > 2 && parseInt(version, 10) >= 12;
 }
 
+function takesPrefixValue(arg: string, version: string): boolean {
+  // Earlier JS versions can dispatch `2` instead of `run` in `m --workspace-concurrency 2 run ...`.
+  return (
+    PNPM_OPTIONS_WITH_VALUE.has(arg) && (arg !== '--workspace-concurrency' || semver.gte(version, '11.29.0'))
+  );
+}
+
+function isInformationalFlag(arg: string, version: string, allowVersion: boolean): boolean {
+  if (parseInt(version, 10) >= 12) {
+    // Rust PNPM accepts -v at the top level but not after a command such as `rebuild`.
+    return /^(-h[hv]*|--help)$/.test(arg) || (allowVersion && /^(-v[hv]*|--version)$/.test(arg));
+  }
+  return /^(-[hH?v]+|--(help|usage|version)(=true)?)$/.test(arg);
+}
+
 // Before PNPM introduced a verb it could be a project script, even with a trailing --help.
 function isScript(command: string, version: string): boolean {
   if (command === 'approve' || command === 'permissions') return semver.lt(version, '12.11.0');
@@ -147,21 +162,30 @@ export function getPnpmCommandIndex(args: readonly string[], pnpmVersion: string
         }
         return i;
       }
-    } else if (!separated && PNPM_OPTIONS_WITH_VALUE.has(arg) && next && !next.startsWith('-')) {
+    } else if (!separated && takesPrefixValue(arg, pnpmVersion) && next && !next.startsWith('-')) {
       i++;
     } else if (!separated && PREFIX_FLAGS.has(arg)) {
       if ((next === 'true' || next === 'false') && parseInt(pnpmVersion, 10) < 12) i++;
     } else if (
       separated ||
-      !(INFORMATIONAL_FLAG.test(arg) || ATTACHED_OPTION.test(arg) || isAttachedFilter(arg, pnpmVersion))
+      !(
+        isInformationalFlag(arg, pnpmVersion, true) ||
+        ATTACHED_OPTION.test(arg) ||
+        isAttachedFilter(arg, pnpmVersion)
+      )
     ) {
       // An unknown option might consume the next word. Do not mistake a value for the verb, or
-      // let PNPM run a later verb without its Rush checks and write-back.
-      const command: string | undefined = args.slice(i).find((word) => MUTATING_COMMANDS.has(word));
-      if (command) {
-        throw new Error(
-          `Cannot determine how to check "${command}"; put the command first: rush-pnpm ${command} ...`
-        );
+      // let PNPM run a later verb without its Rush checks and write-back. For programs we also
+      // need to know whether a later option (e.g. `git -C`) belongs to PNPM or the program.
+      let program: string | undefined;
+      for (const word of args.slice(i + 1)) {
+        if (PROGRAM_COMMANDS.has(word)) program ??= word;
+        if (MUTATING_COMMANDS.has(word) || (program && word.startsWith('-'))) {
+          const command: string = program ?? word;
+          throw new Error(
+            `Cannot determine how to check "${command}"; put the command first: rush-pnpm ${command} ...`
+          );
+        }
       }
       return 0;
     }
@@ -175,11 +199,12 @@ export function isPnpmInformationalRequest(
   version: string
 ): boolean {
   const command: string = args[commandIndex];
-  if (args.length === 1) return INFORMATIONAL_FLAG.test(command);
+  if (args.length === 1) return isInformationalFlag(command, version, true);
   const runHelp: boolean =
     command === 'run' && args.length === commandIndex + 2 && /^(-h|--help)$/.test(args[commandIndex + 1]);
-  if (!runHelp && isScript(command, version)) return false;
   for (let i: number = 0; i < args.length; i++) {
+    // `m --help run task` asks PNPM for help, but `m run task --help` runs the script.
+    if (i === commandIndex && !runHelp && isScript(command, version)) return false;
     const arg: string = args[i];
     // `--` also applies before the verb in `m -- approve-builds pkg --help`. JS PNPM can split
     // `--reporter=--loglevel` and consume the following help flag as an option value.
@@ -187,11 +212,15 @@ export function isPnpmInformationalRequest(
     if (PNPM_OPTIONS_WITH_VALUE.has(arg)) {
       if (args[i + 1]?.startsWith('-')) return false;
       i++;
-    } else if (INFORMATIONAL_FLAG.test(arg)) {
+    } else if (
+      isInformationalFlag(arg, version, i < commandIndex || command === 'pm' || command === 'with')
+    ) {
       return i === args.length - 1 || i < commandIndex;
     } else if (
       arg.startsWith('-') &&
       !PREFIX_FLAGS.has(arg) &&
+      arg !== '--yes' &&
+      arg !== '-y' &&
       !ATTACHED_OPTION.test(arg) &&
       !isAttachedFilter(arg, version)
     ) {
@@ -225,7 +254,7 @@ export function getPnpmBuildArgs(
   const end: number = separator < 0 ? args.length : separator;
   if (!forwardsArgs) return args.slice(0, end);
   let i: number = Math.min(commandIndex + 1, end);
-  if (['run', 'run-script', 'exec'].includes(command)) {
+  if (PROGRAM_COMMANDS.has(command)) {
     for (; i < end; i++) {
       const arg: string = args[i];
       if (!arg.startsWith('-')) break;

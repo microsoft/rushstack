@@ -132,25 +132,30 @@ function getWorkspaceBuildSettings(
   };
 }
 
+interface IResolvedBuildSettings {
+  settings: Settings;
+  unknownGrant?: PnpmYamlSettingName;
+}
+
 // PNPM 12.15 introduced includes before it fixed named-registry denials in 12.23.
 async function resolveBuildIncludesAsync(
   workspace: Settings,
   files: IPnpmConfigFileOptions
-): Promise<Settings> {
+): Promise<IResolvedBuildSettings> {
   const { version, env, workspaceFolder } = files;
-  if (!workspace.include || !semver.satisfies(version, '>=12.15.0 <12.23.0')) return workspace;
+  if (!workspace.include || !semver.satisfies(version, '>=12.15.0 <12.23.0')) return { settings: workspace };
   const settings: Settings = { ...workspace };
+  let unknownGrant: PnpmYamlSettingName | undefined;
+  // Resolve all local denials first. An environment override can mask only the blanket switch, not a map.
   for (const key of ['allowBuilds', 'permissions', 'dangerouslyAllowAllBuilds'] as const) {
     const { value, unknown } = await readIncludedSettingAsync(workspace, workspaceFolder, version, env, key);
-    if (unknown) {
-      throw new Error(
-        `Rush cannot check "${key}" from a config dependency in "include" before installation. ` +
-          'Keep the build rules in pnpm-config.json or upgrade to PNPM 12.23 or newer.'
-      );
+    if (value !== undefined) {
+      settings[key] = value;
+    } else if (unknown && !Object.hasOwn(settings, key)) {
+      unknownGrant ??= key;
     }
-    if (value !== undefined) settings[key] = value;
   }
-  return settings;
+  return { settings, unknownGrant };
 }
 
 // Starting in 10.13 PNPM discards global grants if the project defines any build option,
@@ -191,7 +196,7 @@ export function checkBuildDenials(version: string, workspace: Settings): boolean
         if (allowed === false && semver.valid(part)) {
           deniedVersions.set(`${name}@${part}`, selector);
         } else if (allowed === true) {
-          const unqualified: string | undefined = getNamedRegistryVersion(part);
+          const unqualified: string | undefined = getNamedRegistryVersion(part, version);
           if (unqualified) namedGrants.set(`${name}@${unqualified}`, selector);
         }
       }
@@ -277,13 +282,14 @@ export async function checkPnpmBuildGrantsAsync(
 ): Promise<void> {
   const { version, env, workspaceFolder, cwd } = files;
   const major: number = semver.major(version);
-  const workspace: Settings = await resolveBuildIncludesAsync(
+  const configured: IResolvedBuildSettings = await resolveBuildIncludesAsync(
     getWorkspaceBuildSettings(pnpmOptions, version),
     files
   );
-  const active: Settings = generated
+  const { settings: workspace } = configured;
+  const { settings: active, unknownGrant } = generated
     ? await resolveBuildIncludesAsync(getWorkspaceBuildSettings(pnpmOptions, version, generated), files)
-    : workspace;
+    : configured;
   // JS PNPM reparses an attached option-like value, e.g. `--reporter=--dangerously` or `--reporter=-C=...`.
   const tokens: readonly string[] | undefined =
     major < 12 ? args?.flatMap((arg) => arg.split(/=(?=-)/)) : args;
@@ -361,6 +367,13 @@ export async function checkPnpmBuildGrantsAsync(
   const configuredRisk: boolean = checkBuildDenials(version, workspace);
   const generatedRisk: boolean = !!generated && checkBuildDenials(version, active);
   if (!configuredRisk && !generatedRisk) return;
+  if (unknownGrant && (unknownGrant !== 'dangerouslyAllowAllBuilds' || override !== false)) {
+    throw new Error(
+      `Rush cannot check "${unknownGrant}" from a config dependency in "include" before installation. ` +
+        `It could override a version-specific build denial on PNPM ${version}. ` +
+        'Keep the build rules in pnpm-config.json or upgrade to PNPM 12.23 or newer.'
+    );
+  }
   const blanket: unknown =
     override ??
     getYamlSetting(active, version, env, 'dangerouslyAllowAllBuilds', true) ??
@@ -624,7 +637,7 @@ export async function checkApprovalSelectorsAsync(
   for (const selector of operands) {
     if (selector.startsWith('!')) continue;
     const denied: string | undefined = denials.find((entry) =>
-      InstallHelpers.doBuildSelectorsOverlap(selector, entry)
+      InstallHelpers.doBuildSelectorsOverlap(selector, entry, version)
     );
     if (denied !== undefined) {
       throw new Error(
@@ -640,7 +653,7 @@ export async function checkApprovalSelectorsAsync(
   for (const pending of ignoredBuilds) {
     const selector: string = InstallHelpers.getPendingBuildSelector(pending, version);
     const denied: string | undefined = denials.find((entry) =>
-      InstallHelpers.doBuildSelectorsOverlap(selector, entry)
+      InstallHelpers.doBuildSelectorsOverlap(selector, entry, version)
     );
     if (denied !== undefined) {
       throw new Error(

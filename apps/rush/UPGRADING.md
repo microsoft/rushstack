@@ -24,8 +24,10 @@ the new field.
    enforce individual denials. PNPM 12.12 honors package-name denials, but versions before 12.23
    can still build `pkg@lab:1.0.0` from a named registry despite `"pkg@1.0.0": false`. Rush rejects
    both blanket grants and conflicting registry-specific approvals in that case. Remove the grant
-   or upgrade to PNPM 12.23 or newer. These checks also apply to `pnpmWorkspaceSettings.permissions`
-   and to `rush-pnpm` commands that can install or rebuild dependencies.
+   or upgrade to PNPM 12.23 or newer. On PNPM 12.15 through 12.22, if you use version-specific
+   denials, keep grants in the workspace rather than delegating them to a config dependency via
+   `include`. Rush cannot check that dependency before installing it. These checks also apply to
+   `pnpmWorkspaceSettings.permissions` and to `rush-pnpm` commands that can install or rebuild dependencies.
    To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
    and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
    The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
