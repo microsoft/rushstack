@@ -3,7 +3,7 @@
 
 import * as ts from 'typescript';
 
-import { InternalError } from '@rushstack/node-core-library';
+import { InternalError, type PackageJsonLookup } from '@rushstack/node-core-library';
 
 import { TypeScriptHelpers } from './TypeScriptHelpers';
 import { AstSymbol } from './AstSymbol';
@@ -60,6 +60,7 @@ interface IAstModuleReference {
 export class ExportAnalyzer {
   readonly #program: ts.Program;
   readonly #typeChecker: ts.TypeChecker;
+  readonly #packageJsonLookup: PackageJsonLookup;
   readonly #bundledPackageNames: ReadonlySet<string>;
   readonly #astSymbolTable: IAstSymbolTable;
 
@@ -74,11 +75,13 @@ export class ExportAnalyzer {
   public constructor(
     program: ts.Program,
     typeChecker: ts.TypeChecker,
+    packageJsonLookup: PackageJsonLookup,
     bundledPackageNames: ReadonlySet<string>,
     astSymbolTable: IAstSymbolTable
   ) {
     this.#program = program;
     this.#typeChecker = typeChecker;
+    this.#packageJsonLookup = packageJsonLookup;
     this.#bundledPackageNames = bundledPackageNames;
     this.#astSymbolTable = astSymbolTable;
   }
@@ -295,7 +298,12 @@ export class ExportAnalyzer {
     }
 
     // Either something like `jquery` or `@microsoft/api-extractor`.
-    const packageName: string | undefined = resolvedModule.packageId?.name;
+    let packageName: string | undefined = resolvedModule.packageId?.name;
+    if (packageName === undefined && ts.isExternalModuleNameRelative(moduleSpecifier)) {
+      // The compiler doesn't provide a "packageId" for a relative import of a folder, such as "./some-folder"
+      // that resolves to "./some-folder/index.d.ts", so look for the package that contains the file
+      packageName = this.#packageJsonLookup.tryLoadNodePackageJsonFor(resolvedModule.resolvedFileName)?.name;
+    }
     if (packageName !== undefined && this.#bundledPackageNames.has(packageName)) {
       return false;
     }
