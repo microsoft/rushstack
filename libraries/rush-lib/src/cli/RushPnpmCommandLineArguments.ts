@@ -285,6 +285,15 @@ function getPackPrefixOptionLength(
   ) {
     return PNPM_SEPARATOR.test(next ?? '') ? 0 : 1;
   }
+  // JS PNPM reads a following "true" or "false" as the value of a boolean option, so it is not the
+  // verb. A cluster takes the value of its last flag, but -s, -d and -q expand to "--loglevel <level>".
+  if (
+    major < 12 &&
+    (next === 'true' || next === 'false') &&
+    (name === '--yes' || (option?.name === 'flags' && !/[sdq]$/.test(option.flags ?? '')))
+  ) {
+    return 1;
+  }
   if (
     (option?.value !== undefined && !option.value.startsWith('-')) ||
     option?.name === 'flags' ||
