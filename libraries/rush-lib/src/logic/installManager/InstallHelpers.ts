@@ -967,14 +967,15 @@ function validatePnpm10BuildSettings(
   version: string,
   configLocation: string
 ): void {
-  if (options.globalNeverBuiltDependencies && options.globalAllowBuilds) {
+  const supportsMap: boolean = semver.gte(version, '10.26.0');
+  // PNPM 10.26 and newer reject "neverBuiltDependencies" with "allowBuilds". Older versions ignore the map.
+  if (supportsMap && options.globalNeverBuiltDependencies && options.globalAllowBuilds) {
     throw new Error(
       `PNPM 10 cannot combine "globalNeverBuiltDependencies" with "globalAllowBuilds". ` +
         `Remove the empty denylist from ${configLocation}.`
     );
   }
   const extra: Record<string, unknown> = getPnpmManifestSettings(options);
-  const supportsMap: boolean = semver.gte(version, '10.26.0');
   const injected: string | undefined = PNPM_MANIFEST_BUILD_SETTINGS.find(
     (key) =>
       key !== 'ignoredBuiltDependencies' && (supportsMap || key !== 'allowBuilds') && extra[key] !== undefined

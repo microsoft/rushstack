@@ -4,6 +4,8 @@
 import type * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import * as semver from 'semver';
+
 import { FileSystem, Objects } from '@rushstack/node-core-library';
 
 import { RushConstants } from '../logic/RushConstants';
@@ -130,7 +132,9 @@ export function getUnsavedDecisionsAdvice(
   }
   const denials: string[] = denied.filter((name) => !configuredDenials.has(name));
   const blocked: string[] = [...configuredDenials, ...denials];
-  const hasPermissions: boolean = pnpmOptions?.pnpmWorkspaceSettings?.permissions !== undefined;
+  // PNPM 12.11 and newer record decisions in "permissions". Older versions ignore it and use "allowBuilds".
+  const hasPermissions: boolean =
+    semver.gte(pnpmVersion, '12.11.0') && pnpmOptions?.pnpmWorkspaceSettings?.permissions !== undefined;
   const approvals: string[] =
     pnpmOptions &&
     !hasPermissions &&
