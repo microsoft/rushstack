@@ -27,6 +27,7 @@ import { DependencySpecifier, DependencySpecifierType } from '../DependencySpeci
 import {
   type PackageJsonEditor,
   DependencyType,
+  type PackageJsonDependency,
   type PackageJsonDependencyMeta
 } from '../../api/PackageJsonEditor';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
@@ -60,6 +61,33 @@ import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfigura
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
+}
+
+interface ICatalogEntryReference {
+  catalogName: string;
+  name: string;
+}
+
+/**
+ * Returns the dependencies that the lockfile resolved from a catalog for a project.
+ */
+function getLockfileCatalogReferences(
+  shrinkwrapFile: PnpmShrinkwrapFile,
+  subspace: Subspace,
+  project: RushConfigurationProject
+): ICatalogEntryReference[] {
+  const importerKey: string = shrinkwrapFile.getImporterKeyByPath(
+    subspace.getSubspaceTempFolderPath(),
+    project.projectFolder
+  );
+  const references: ICatalogEntryReference[] = [];
+  for (const [name, specifier] of Object.entries(shrinkwrapFile.getImporter(importerKey)?.specifiers ?? {})) {
+    const catalogName: string | undefined = tryParsePnpmCatalogName(specifier);
+    if (catalogName !== undefined) {
+      references.push({ catalogName, name });
+    }
+  }
+  return references;
 }
 
 export interface IGlobalVirtualStoreValidationOptions {
@@ -585,6 +613,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         subspace,
         shrinkwrapFile,
         catalogs,
+        catalogsChanged,
         !!injectedHash && injectedInputsChanged
       );
     }
@@ -625,12 +654,14 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    * Rush projects are outside the PNPM workspace root, so before PNPM 12, a filtered PNPM install only
    * resolves the selected projects. It doesn't update the other projects that use a changed catalog entry
    * or the injected dependencies of the other projects, and PNPM before 11.28.6 also removes the lockfile
-   * catalog entries that only the other projects use. PNPM 12 updates them.
+   * catalog entries that only the other projects use. PNPM 12 updates them. Like PNPM 11, prereleases of
+   * PNPM 12 are checked, which can only refuse an update unnecessarily.
    */
   #validateFilteredUpdate(
     subspace: Subspace,
     shrinkwrapFile: PnpmShrinkwrapFile | undefined,
     catalogs: PnpmCatalogs | undefined,
+    catalogsChanged: boolean,
     injectedInputsChanged: boolean
   ): void {
     const { pnpmFilterArgumentValues, selectedProjects, variant } = this.options;
@@ -644,34 +675,65 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       return;
     }
 
+    const variantParameter: string = variant ? ` --variant ${variant}` : '';
     const advice: string =
-      `Run "rush update --subspace ${subspace.subspaceName}", or run "rush update" without ` +
-      'selecting projects.';
+      `Run "rush update --subspace ${subspace.subspaceName}${variantParameter}", or run ` +
+      `"rush update${variantParameter}" without selecting projects.`;
+    // Like pushConfigurationArgs(). If only .npmrc enables "auto-install-peers", PNPM decides, and ignoring
+    // the peer dependencies of the selected projects can only refuse an update unnecessarily.
+    const autoInstallPeers: boolean = this.rushConfiguration.pnpmOptions.autoInstallPeers === true;
     const selectedEntries: Set<string> = new Set();
-    const unselectedReferences: { project: RushConfigurationProject; catalogName: string; name: string }[] =
-      [];
+    const unselectedReferences: (ICatalogEntryReference & {
+      project: RushConfigurationProject;
+      isInLockfile: boolean;
+    })[] = [];
     for (const project of subspace.getProjects()) {
       const isSelected: boolean = selectedProjects.has(project);
       const { dependencyList, devDependencyList } = project.packageJsonEditor;
-      for (const { name, version, dependencyType } of [...dependencyList, ...devDependencyList]) {
+      const dependencies: PackageJsonDependency[] = [...dependencyList, ...devDependencyList];
+      // With "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the
+      // project also has another kind of dependency on that package.
+      const nonPeerNames: Set<string> = new Set(
+        dependencies
+          .filter(({ dependencyType }) => dependencyType !== DependencyType.Peer)
+          .map(({ name }) => name)
+      );
+      for (const { name, version, dependencyType } of dependencies) {
         const catalogName: string | undefined =
-          dependencyType === DependencyType.Peer ? undefined : tryParsePnpmCatalogName(version);
+          dependencyType === DependencyType.Peer && (!autoInstallPeers || nonPeerNames.has(name))
+            ? undefined
+            : tryParsePnpmCatalogName(version);
         if (catalogName === undefined) {
           continue;
         } else if (isSelected) {
           selectedEntries.add(`${catalogName}\0${name}`);
         } else {
-          unselectedReferences.push({ project, catalogName, name });
+          unselectedReferences.push({ project, catalogName, name, isInLockfile: false });
+        }
+      }
+      if (!isSelected) {
+        // PNPM 11.28.6 and newer keep the catalog entries that the lockfile uses for unselected projects.
+        for (const reference of getLockfileCatalogReferences(shrinkwrapFile, subspace, project)) {
+          unselectedReferences.push({ project, ...reference, isInLockfile: true });
         }
       }
     }
 
     const dropsEntries: boolean = semver.lt(pnpmVersion, '11.28.6');
-    for (const { project, catalogName, name } of unselectedReferences) {
-      // Like hasOutdatedCatalogs(), ignore the entries that PNPM didn't record, such as overridden ones.
+    for (const { project, catalogName, name, isInLockfile } of unselectedReferences) {
       const recordedSpecifier: string | undefined = shrinkwrapFile.tryGetCatalogSpecifier(catalogName, name);
       if (recordedSpecifier === undefined) {
-        continue;
+        // Like hasOutdatedCatalogs(), ignore the entries that PNPM didn't record, such as overridden ones.
+        // A filtered update with PNPM before 11.28.6 removed the entries that only unselected projects use.
+        // PNPM doesn't always add them again, even for a full update, so only refuse if they could be outdated.
+        if (!isInLockfile || !catalogsChanged) {
+          continue;
+        }
+        throw new Error(
+          `The PNPM catalogs changed, and project "${project.packageName}", which uses the "${name}" entry ` +
+            `of the "${catalogName}" PNPM catalog, is not selected. The lockfile doesn't record that entry, so ` +
+            `with PNPM ${pnpmVersion}, a filtered "rush update" could leave that project out of date. ${advice}`
+        );
       }
 
       if (recordedSpecifier !== tryGetPnpmCatalogVersion(catalogs, catalogName, name)) {
