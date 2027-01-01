@@ -3,6 +3,7 @@
 
 import { AlreadyReportedError, FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
+import yaml from 'js-yaml';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import { DependencyType } from '../../api/PackageJsonEditor';
@@ -804,6 +805,31 @@ importers:
       }
     );
 
+    it.each([
+      ['12.24.0', 'probe', { rules: { probe: { build: true } } }],
+      ['12.31.0', 'build', { unused: 'ignore', rules: { build: { build: true } } }],
+      ['12.31.0', 'rules', { rules: { build: true } }],
+      ['12.31.0', 'probe', { rules: {}, probe: { build: true } }]
+    ] as const)(
+      'checks grouped and flat PNPM %s permissions for "%s" (%j)',
+      async (pnpmVersion, selector, permissions) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion, workspaceSettings: { permissions } });
+        await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ [selector]: false });
+        await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(/permissions.*allowBuilds/);
+        expect(configQuery).not.toHaveBeenCalled();
+      }
+    );
+
+    it('does not interpret permissions.rules as a selector map before PNPM 12.24', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.23.0',
+        workspaceSettings: { permissions: { rules: { probe: { build: true } } } }
+      });
+      await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+      await prepareWithBuildPolicyAsync(config);
+      expect(configQuery).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['12.17.0', '12.24.0'])(
       'keeps a more specific denial with a distinct PNPM %s permissions grant',
       async (pnpmVersion) => {
@@ -968,6 +994,87 @@ importers:
       expect(configQuery).toHaveBeenCalledTimes(2);
     });
 
+    async function validateAfterBuildHookAsync(
+      config: RushConfiguration,
+      beforeInstallAsync: () => Promise<void>
+    ): Promise<void> {
+      const subspace = config.defaultSubspace;
+      const manager = createInstallManager(config, subspace, undefined, {
+        recheckShrinkwrap: true,
+        beforeInstallAsync
+      });
+      const { validateAfterHookAsync } = (await manager.prepareCommonTempForTestAsync(subspace)) as {
+        validateAfterHookAsync?: () => Promise<void>;
+      };
+      await beforeInstallAsync();
+      await validateAfterHookAsync!();
+    }
+
+    it.each([
+      ['workspace', { allowBuilds: { probe: false, 'probe@1.0.0': true } }],
+      ['workspace', { allowBuilds: { 'probe@1.0.0': true } }],
+      ['workspace', { onlyBuiltDependencies: ['probe@1.0.0'] }],
+      ['manifest', { allowBuilds: { 'probe@1.0.0': true } }],
+      ['manifest', { onlyBuiltDependencies: ['probe@1.0.0'] }],
+      ['workspace', { onlyBuiltDependenciesFile: './approved.json' }],
+      ['configured file', { allowBuilds: { probe: false } }],
+      ['legacy denial', { onlyBuiltDependencies: ['probe'] }],
+      ['generated denial', { allowBuilds: { probe: false }, onlyBuiltDependencies: ['probe@1.0.0'] }],
+      ['generated denial', { ignoredBuiltDependencies: ['probe'], onlyBuiltDependencies: ['probe@1.0.0'] }]
+    ] as const)('rechecks PNPM 10 approvals after a beforeInstall hook (%s, %j)', async (source, changes) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.27.0',
+        workspaceSettings:
+          source === 'configured file' ? { onlyBuiltDependenciesFile: './approved.json' } : undefined,
+        buildSettings: source === 'legacy denial' ? { globalNeverBuiltDependencies: ['probe'] } : undefined
+      });
+      const subspace = config.defaultSubspace;
+      if (source === 'workspace' || source === 'manifest') {
+        await subspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+      }
+      const beforeInstallAsync = async (): Promise<void> => {
+        const folder = subspace.getSubspaceTempFolderPath();
+        if (source === 'manifest' || source === 'legacy denial') {
+          const file = `${folder}/package.json`;
+          const manifest = await JsonFile.loadAsync(file);
+          if (source === 'legacy denial') delete manifest.pnpm.neverBuiltDependencies;
+          await JsonFile.saveAsync({ ...manifest, pnpm: { ...manifest.pnpm, ...changes } }, file);
+        } else {
+          if ('onlyBuiltDependenciesFile' in changes || source === 'configured file') {
+            await JsonFile.saveAsync(['probe'], `${folder}/approved.json`);
+          }
+          const file = `${folder}/pnpm-workspace.yaml`;
+          const settings = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+          await FileSystem.writeFileAsync(file, yaml.dump({ ...settings, ...changes }));
+        }
+      };
+      await expect(validateAfterBuildHookAsync(config, beforeInstallAsync)).rejects.toThrow(
+        'onlyBuiltDependenciesFile' in changes || source === 'configured file'
+          ? /onlyBuiltDependenciesFile/
+          : /probe(@1\.0\.0)?.*conflicts with "probe"/
+      );
+      expect(configQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['10.12.1', '10.19.0'])(
+      'checks versioned legacy approvals only when PNPM %s supports them',
+      async (pnpmVersion) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { ignoredBuiltDependencies: ['probe'] }
+        });
+        const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        const validated = validateAfterBuildHookAsync(config, () =>
+          FileSystem.appendToFileAsync(file, 'onlyBuiltDependencies: [probe@1.0.0]\n')
+        );
+        if (pnpmVersion === '10.12.1') {
+          await validated;
+        } else {
+          await expect(validated).rejects.toThrow(/probe@1\.0\.0.*conflicts with "probe"/);
+        }
+      }
+    );
+
     it.each(['10.27.0', '11.29.1'])(
       'rechecks the generated PNPM %s blanket setting after a beforeInstall hook',
       async (pnpmVersion) => {
@@ -997,15 +1104,9 @@ importers:
             await FileSystem.appendToFileAsync(filename, 'dangerouslyAllowAllBuilds: true\n');
           }
         };
-        const manager = createInstallManager(config, subspace, undefined, {
-          recheckShrinkwrap: true,
-          beforeInstallAsync
-        });
-        const { validateAfterHookAsync } = (await manager.prepareCommonTempForTestAsync(subspace)) as {
-          validateAfterHookAsync?: () => Promise<void>;
-        };
-        await beforeInstallAsync();
-        await expect(validateAfterHookAsync!()).rejects.toThrow(/dangerouslyAllowAllBuilds/);
+        await expect(validateAfterBuildHookAsync(config, beforeInstallAsync)).rejects.toThrow(
+          /dangerouslyAllowAllBuilds/
+        );
         expect(configQuery).toHaveBeenCalledTimes(legacy ? 2 : 1);
       }
     );

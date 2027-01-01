@@ -40,6 +40,7 @@ import type { Subspace } from '../api/Subspace';
 import {
   getOnlyBuiltDependenciesFile,
   getPnpmBuildPolicySources,
+  getStringArray,
   type PnpmBuildSetting,
   type PnpmOptionsConfiguration
 } from '../logic/pnpm/PnpmOptionsConfiguration';
@@ -1841,10 +1842,6 @@ interface IBuildDecisions {
 // Some Windows network file systems return zero or all ones instead of a file ID.
 function hasFileId(file: fs.BigIntStats): boolean {
   return file.dev > 0n && file.ino > 0n && file.ino !== 0xffffffffffffffffn;
-}
-
-function getStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 }
 
 // PNPM 12.30+ can add an optional "node" peer before rebuilding. Rush regenerates these entries on update.

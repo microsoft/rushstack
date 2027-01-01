@@ -5,7 +5,7 @@ import * as path from 'node:path';
 
 import * as semver from 'semver';
 
-import { FileSystem, Objects, Path } from '@rushstack/node-core-library';
+import { FileConstants, FileSystem, Objects, Path } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
@@ -41,6 +41,7 @@ import {
 import {
   getPnpm10IgnoredBuilds,
   getPnpmManifestSettings,
+  getStringArray,
   PNPM_MANIFEST_BUILD_SETTINGS,
   PnpmOptionsConfiguration
 } from './PnpmOptionsConfiguration';
@@ -181,6 +182,60 @@ function usesPnpm10FallbackGrants(version: string, workspace: Settings): boolean
   );
 }
 
+// PNPM 10 can reapply package.json approvals even when the workspace has its own map.
+// Check both generated files separately: merging them first can hide a conflicting decision.
+async function checkPnpm10GeneratedBuildsAsync(
+  configured: Settings,
+  generated: Settings,
+  { version, workspaceFolder }: IPnpmConfigFileOptions
+): Promise<void> {
+  const { pnpm } = await InstallHelpers.readCommonPackageJsonAsync(
+    path.join(workspaceFolder, FileConstants.PackageJson)
+  );
+  const manifest: Settings = Objects.isRecord(pnpm) ? pnpm : {};
+  const approvals: string[] = [];
+  const denials: Set<string> = new Set();
+  const supportsMap: boolean = semver.gte(version, '10.26.0');
+  const supportsVersions: boolean = semver.gte(version, '10.19.0');
+  const collect = (settings: Settings, includeApprovals: boolean): void => {
+    if (includeApprovals) {
+      for (const selector of getStringArray(settings.onlyBuiltDependencies)) {
+        if (supportsVersions || !parseBuildSelector(selector).versions) approvals.push(selector);
+      }
+    }
+    for (const key of ['ignoredBuiltDependencies', 'neverBuiltDependencies'] as const) {
+      for (const selector of getStringArray(settings[key])) denials.add(selector);
+    }
+    if (supportsMap && Objects.isRecord(settings.allowBuilds)) {
+      for (const [selector, allowed] of Object.entries(settings.allowBuilds)) {
+        if (allowed === false) denials.add(selector);
+        if (allowed === true && includeApprovals) approvals.push(selector);
+      }
+    }
+  };
+  // Only generated approvals can run, but a hook must not erase a configured denial.
+  collect(configured, false);
+  const configuredDenials: number = denials.size;
+  collect(generated, true);
+  collect(manifest, true);
+  InstallHelpers.checkPnpm10BuildConflicts(approvals, [...denials], RushConstants.pnpmConfigFilename);
+  // A file may itself be installed by PNPM. Don't introduce a file/denial combination in a hook.
+  if (
+    denials.size &&
+    [generated, manifest].some(
+      ({ onlyBuiltDependenciesFile }) =>
+        onlyBuiltDependenciesFile &&
+        (denials.size > configuredDenials ||
+          onlyBuiltDependenciesFile !== configured.onlyBuiltDependenciesFile)
+    )
+  ) {
+    throw new Error(
+      'A generated "onlyBuiltDependenciesFile" can override PNPM 10 build denials. ' +
+        'Remove the generated setting and specify the approvals in pnpm-config.json.'
+    );
+  }
+}
+
 /**
  * Reject conflicting approvals and report whether the blanket grant can override a denial.
  * PNPM 12.12 respects denials except that it still compares `pkg@lab:1.0.0` only with the qualified
@@ -191,7 +246,17 @@ export function checkBuildDenials(version: string, workspace: Settings): boolean
   const decisions: [string, unknown][] =
     semver.gte(version, '10.26.0') && Objects.isRecord(allowBuilds) ? Object.entries(allowBuilds) : [];
   if (semver.gte(version, '12.11.0') && Objects.isRecord(permissions)) {
-    for (const [selector, entry] of Object.entries(permissions)) {
+    // Starting in 12.24 a nonempty map of package entries denotes a section. A flat package
+    // named "rules" can still have its own build decision, or be empty alongside other packages.
+    const { rules } = permissions;
+    const entries: Settings =
+      semver.gte(version, '12.24.0') &&
+      Objects.isRecord(rules) &&
+      Object.keys(rules).length > 0 &&
+      Object.values(rules).every((rule) => Objects.isRecord(rule))
+        ? rules
+        : permissions;
+    for (const [selector, entry] of Object.entries(entries)) {
       if (!Objects.isRecord(entry)) continue;
       // PNPM merges these maps by exact key before evaluating version selectors.
       if (entry.build === true && Objects.isRecord(allowBuilds) && allowBuilds[selector] === false) {
@@ -291,7 +356,15 @@ function hasBlanketBuildOption(major: number, args: readonly string[]): boolean 
   return false;
 }
 
-/** Check the effective blanket grant against both Rush's policy and the workspace PNPM will read. */
+function isAllowBuildsOption(arg: string): boolean {
+  const key: string | undefined = /^--config\.([^=]+)=/.exec(arg)?.[1];
+  if (!key) return false;
+  // Rust PNPM accepts both camelCase and word separators such as "-", "_" and ".".
+  const words: string = key.replace(/([a-z])([A-Z])/g, '$1-$2').replace(/([A-Z])([A-Z][a-z])/g, '$1-$2');
+  return /^[^a-z0-9]*allow[^a-z0-9]+builds[^a-z0-9]*$/i.test(words);
+}
+
+/** Check grants against both Rush's policy and the workspace PNPM will read. */
 export async function checkPnpmBuildGrantsAsync(
   pnpmOptions: PnpmOptionsConfiguration,
   files: IPnpmConfigFileOptions,
@@ -311,6 +384,15 @@ export async function checkPnpmBuildGrantsAsync(
   // JS PNPM reparses an attached option-like value, e.g. `--reporter=--dangerously` or `--reporter=-C=...`.
   const tokens: readonly string[] | undefined =
     major < 12 ? args?.flatMap((arg) => arg.split(/=(?=-)/)) : args;
+  if (major >= 12 && tokens?.some(isAllowBuildsOption)) {
+    throw new Error(
+      'The "--config.allow-builds" option replaces the workspace build policy. ' +
+        'Remove it and use "globalAllowBuilds" in pnpm-config.json.'
+    );
+  }
+  if (major === 10 && generated && semver.gte(version, '10.6.0')) {
+    await checkPnpm10GeneratedBuildsAsync(workspace, generated, files);
+  }
   if (
     tokens &&
     [workspace, active].some(

@@ -190,7 +190,7 @@ function getEffectiveSettings(config: IEffectiveSettings): IEffectiveSettings {
   };
 }
 
-function getStringArray(value: unknown): string[] {
+export function getStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 }
 

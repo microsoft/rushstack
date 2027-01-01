@@ -30,6 +30,8 @@ the new field.
    `pnpmWorkspaceSettings.permissions` and to `rush-pnpm` commands that can install or rebuild dependencies.
    On PNPM 12.11 and newer, Rush rejects a `permissions` build grant that overrides a denial for the
    same selector in `globalAllowBuilds`, including when both rules come from a local YAML file.
+   This includes `permissions.rules` starting in PNPM 12.24. On PNPM 10, Rush also checks approvals
+   in the generated workspace and `package.json` against denials after `beforeInstall` hooks run.
    To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
    and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
    The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it
@@ -80,6 +82,7 @@ the new field.
    saved decisions, such as `lockfileDir`, `modulesDir` or PNPM 11's `settingsDir`.
    On PNPM 12, remove `PNPM_CONFIG_ALLOW_BUILDS` and its
    `npm_config_allow_builds` alias: they replace the workspace policy, even during a regular install.
+   For the same reason, `rush-pnpm` rejects `--config.allow-builds` on commands that can install or rebuild.
    PNPM 12.15+ installs honor `ignoreScripts: true` in local YAML includes even if the environment
    sets it to `false`. Remove that override if the setting comes from a config dependency that Rush
    cannot read before installing. Keep build settings and hooks out of `include` when using
