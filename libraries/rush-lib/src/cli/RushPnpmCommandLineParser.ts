@@ -59,6 +59,7 @@ import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import { getPnpmConfigEnvironment, getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
 import { checkPnpmBuildGrantsAsync } from '../logic/pnpm/PnpmBuildPolicy';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
+import { getRushUpdateCommand } from '../logic/pnpm/RushUpdateCommand';
 import { excludeRushWorkspaceFromPack } from './RushPnpmWorkspaceArguments';
 import {
   addDefaultRecursiveFlagIfNeeded,
@@ -1423,16 +1424,32 @@ export class RushPnpmCommandLineParser {
           configFile: string | undefined,
           editedFiles: readonly string[] = []
         ): void => {
-          const conflicts: string[] = [...affected].flatMap(([name, file]) => {
+          const conflicts: string[] = [];
+          const stale: string[] = [];
+          for (const [name, file] of affected) {
             const latest: string | undefined = saved && Object.hasOwn(saved, name) ? saved[name] : undefined;
             const original: string | undefined = base && Object.hasOwn(base, name) ? base[name] : undefined;
-            return latest !== original && latest !== file ? [name] : [];
-          });
+            if (latest === file) continue;
+            if (latest !== original) {
+              conflicts.push(name);
+            } else if (!changes.has(name)) {
+              // Rush saves no mapping for a rewritten patch, so the saved one must already be PNPM's.
+              stale.push(name);
+            }
+          }
           if (conflicts.length) {
             throw new Error(
               `The patches of ${conflicts.map((name) => `"${name}"`).join(', ')} changed in ` +
                 `${configFile ?? RushConstants.pnpmConfigFilename} while "rush-pnpm" was running.` +
                 ' Run the command again.'
+            );
+          }
+          if (stale.length) {
+            throw new Error(
+              `The patches of ${stale.map((name) => `"${name}"`).join(', ')} in ` +
+                `${configFile ?? RushConstants.pnpmConfigFilename} are not the ones that PNPM changed. Run ` +
+                `"${getRushUpdateCommand(this.#rushConfiguration, this.#subspace, variant)}" to apply the ` +
+                'saved patches, then run the command again.'
             );
           }
           if (editedFiles.length) {

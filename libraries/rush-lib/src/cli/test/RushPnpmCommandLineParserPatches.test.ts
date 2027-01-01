@@ -566,6 +566,58 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
   );
 
   it.each([
+    { change: 'remapped', mappings: { 'a@1.0.0': 'patches/manual.patch' } },
+    { change: 'removed', mappings: undefined }
+  ])(
+    'refuses a recommit of a patch that was $change in pnpm-config.json before the command started',
+    async ({ mappings }) => {
+      await setPnpmVersionAsync('11.29.0');
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'patch-commit');
+      const temp = parserOptions.subspace.getSubspaceTempFolderPath();
+      const committed = `${TEST_TEMP_FOLDER}/common/pnpm-patches/a.patch`;
+      const generated = `${temp}/patches/a.patch`;
+      const config: Record<string, unknown> = await JsonFile.loadAsync(pnpmConfigFilename);
+      delete config.globalPatchedDependencies;
+      const edited = mappings ? { ...config, globalPatchedDependencies: mappings } : config;
+      // The generated workspace still has the mapping from before the configuration changed.
+      await JsonFile.saveAsync(edited, pnpmConfigFilename);
+      await FileSystem.appendToFileAsync(
+        `${temp}/pnpm-workspace.yaml`,
+        '\npatchedDependencies: { a@1.0.0: patches/a.patch }\n'
+      );
+      await FileSystem.writeFileAsync(committed, 'V1', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(generated, 'V1', { ensureFolderExists: true });
+      // PNPM rewrites the contents of the patch, but not its mapping.
+      const execute: jest.Mock = jest.fn(async () => {
+        await FileSystem.writeFileAsync(generated, 'V2');
+        return { exitCode: 0, signal: null };
+      });
+      jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+      const error = jest.spyOn(parserOptions.terminal, 'writeErrorLine');
+      const doRushUpdateAsync = jest.fn();
+      const originalExitCode = process.exitCode;
+      try {
+        await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync }, [
+          'edit'
+        ]);
+        expect(process.exitCode).toBe(1);
+        expect(error).toHaveBeenCalledWith(
+          // The terminal wraps long messages.
+          expect.stringMatching(
+            /patches of "a@1\.0\.0" in[\s\S]*are not the ones that PNPM changed[\s\S]*rush update/
+          )
+        );
+        expect(await FileSystem.readFileAsync(committed)).toBe('V1');
+        expect(await JsonFile.loadAsync(pnpmConfigFilename)).toEqual(edited);
+        expect(doRushUpdateAsync).not.toHaveBeenCalled();
+      } finally {
+        jest.restoreAllMocks();
+        process.exitCode = originalExitCode;
+      }
+    }
+  );
+
+  it.each([
     { change: 'remapped', mappings: { 'a@1.0.0': 'patches/manual.patch' }, edit: undefined },
     { change: 'removed', mappings: undefined, edit: undefined },
     { change: 'edited', mappings: { 'a@1.0.0': 'patches/a.patch' }, edit: 'USER' }
