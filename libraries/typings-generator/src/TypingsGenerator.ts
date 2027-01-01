@@ -237,6 +237,7 @@ export class TypingsGenerator<TFileContents = string> {
    * Delete generated files for explicitly supplied inputs, relative to `srcFolder`.
    * Includes declarations, enabled declaration maps, secondary copies and additional outputs.
    * Missing outputs are ignored, and an empty array is a no-op.
+   * All output deletions finish before the promise rejects with the first deletion error.
    *
    * @remarks
    * The caller determines which inputs were removed. No files are discovered, no folders are
@@ -262,9 +263,21 @@ export class TypingsGenerator<TFileContents = string> {
       }
     }
 
-    await Async.forEachAsync(outputFilePaths, (output) => FileSystem.deleteFileAsync(output), {
-      concurrency: 20
-    });
+    const errors: unknown[] = [];
+    await Async.forEachAsync(
+      outputFilePaths,
+      async (output) => {
+        try {
+          await FileSystem.deleteFileAsync(output);
+        } catch (error) {
+          errors.push(error);
+        }
+      },
+      { concurrency: 20 }
+    );
+    if (errors.length > 0) {
+      throw errors[0];
+    }
   }
 
   /**

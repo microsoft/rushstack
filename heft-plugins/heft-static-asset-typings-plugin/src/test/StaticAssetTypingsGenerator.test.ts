@@ -254,6 +254,79 @@ describe('Static asset incremental generation', () => {
       await expect(FileSystem.readFileAsync(files[3])).resolves.toBe('v1');
     }
   );
+
+  it('waits for a delayed sibling deletion before rejecting and accepting a re-add', async () => {
+    const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync();
+    await generator.runIncrementalAsync(runOptions());
+    const files: string[] = outputFiles(INPUT);
+    const failure: Error = new Error('Sibling deletion failed');
+    let release!: () => void;
+    let notifyStarted!: () => void;
+    let notifyCompleted!: () => void;
+    const gate: Promise<void> = new Promise((resolve) => {
+      release = resolve;
+    });
+    const started: Promise<void> = new Promise((resolve) => {
+      notifyStarted = resolve;
+    });
+    const completed: Promise<void> = new Promise((resolve) => {
+      notifyCompleted = resolve;
+    });
+    const deleteFileAsync: typeof FileSystem.deleteFileAsync = FileSystem.deleteFileAsync;
+    const remove: jest.SpyInstance = jest
+      .spyOn(FileSystem, 'deleteFileAsync')
+      .mockImplementation(async (file) => {
+        if (file === files[0]) {
+          await started;
+          throw failure;
+        }
+
+        if (file === files[2]) {
+          notifyStarted();
+          await gate;
+          try {
+            await deleteFileAsync(file);
+          } finally {
+            notifyCompleted();
+          }
+        } else {
+          await deleteFileAsync(file);
+        }
+      });
+    setSnapshot([]);
+    const operation: Promise<void> = generator.runIncrementalAsync(runOptions());
+    let finished: boolean = false;
+    const observed: Promise<void> = operation.then(
+      () => {
+        finished = true;
+      },
+      () => {
+        finished = true;
+      }
+    );
+    try {
+      await started;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(finished).toBe(false);
+      release();
+      await completed;
+      await expect(operation).rejects.toBe(failure);
+      remove.mockRestore();
+
+      setSnapshot([INPUT]);
+      await generator.runIncrementalAsync(runOptions());
+      for (const file of files) {
+        await expect(FileSystem.existsAsync(file)).resolves.toBe(true);
+      }
+    } finally {
+      release();
+      await completed;
+      await observed;
+      remove.mockRestore();
+    }
+  });
 });
 
 describe('hasChanges', () => {
