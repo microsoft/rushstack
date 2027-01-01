@@ -122,12 +122,14 @@ describe(WorkspaceInstallManager.name, () => {
       exitCode: 0,
       signal: null
     });
-    // PNPM 10 and 11 would otherwise install config dependencies while Rush reads the settings.
+    // PNPM 9 to 11 would otherwise load the pnpmfiles, and PNPM 10 and 11 would install config dependencies,
+    // while Rush reads the settings.
     const getConfigListArgs = (pnpmVersion: string, ...args: string[]): string[] => [
       'config',
       'list',
       '--json',
       ...args,
+      '--config.ignore-pnpmfile=true',
       ...(/^1[01]\./.test(pnpmVersion) ? ['--config.config-dependencies='] : [])
     ];
 
@@ -901,6 +903,11 @@ importers:
             await getShrinkwrapFileAsync('18.2.0')
           )
         ).rejects.toThrow(`"updateConfig" hooks from ${hookSource} can change the lockfile settings`);
+        // Rush rejects the hooks before PNPM runs them, since they could change the installation.
+        expect(configQuery).toHaveBeenCalled();
+        for (const [{ args }] of configQuery.mock.calls) {
+          expect(args).toContain('--config.ignore-pnpmfile=true');
+        }
       }
     );
 
