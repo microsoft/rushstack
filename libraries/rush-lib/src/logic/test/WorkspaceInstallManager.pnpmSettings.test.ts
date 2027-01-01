@@ -183,7 +183,9 @@ describe(WorkspaceInstallManager.name, () => {
       ['12.24.0', 'wildcard', true],
       ['12.24.0', 'include-env', false],
       ['12.24.0', 'config-include', undefined],
-      ['12.24.0', 'config-include-env', false]
+      ['12.24.0', 'config-include-env', false],
+      ['12.24.0', 'included-plugin', undefined],
+      ['12.14.0', 'included-plugin', false]
     ] as const)('checks PNPM %s %s exclusion even without links', async (pnpmVersion, source, expected) => {
       process.env.NPM_CONFIG_CHECK_EXCLUDE = 'true';
       process.env.CHECK_EXCLUDE = 'false';
@@ -253,6 +255,9 @@ describe(WorkspaceInstallManager.name, () => {
         if (source === 'include-env') {
           process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'false';
         }
+      } else if (source === 'included-plugin') {
+        // PNPM 12.15 and later load the plugin, which is not installed, from the local file.
+        workspaceSettings.include = { './settings.yaml': ['configDependencies'] };
       } else if (source !== 'default') {
         const extra =
           source === 'key'
@@ -287,7 +292,9 @@ describe(WorkspaceInstallManager.name, () => {
       if (workspaceSettings.include) {
         await FileSystem.writeFileAsync(
           `${workingDirectory}/settings.yaml`,
-          'excludeLinksFromLockfile: true'
+          source === 'included-plugin'
+            ? `configDependencies: { ${plugin}: '1.0.0+sha512-YQ==' }`
+            : 'excludeLinksFromLockfile: true'
         );
       }
       if (npmrcText) {
@@ -869,8 +876,7 @@ describe(WorkspaceInstallManager.name, () => {
 
     const linkHook: string =
       "exports.hooks = { readPackage: (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p };";
-    const pnpmfilesChanged: string =
-      'The pnpmfiles that PNPM loads, or the settings that select them, changed';
+    const inputsChanged: string = 'PNPM settings or pnpmfiles changed';
     /**
      * Runs a stale update whose "beforeInstall" hook calls `change`. When Rush rejects the change, it must keep
      * the temporary lockfile and the installed variant. The hook may have changed the installation, so Rush
@@ -892,7 +898,8 @@ describe(WorkspaceInstallManager.name, () => {
       const subspace = config.defaultSubspace;
       const temp = subspace.getSubspaceTempFolderPath();
       const flags = [`${temp}/last-install.flag`, `${temp}/last-link.flag`];
-      for (const file of [...flags, subspace.getTempShrinkwrapFilename()]) {
+      const tempShrinkwrap = subspace.getTempShrinkwrapFilename();
+      for (const file of [...flags, tempShrinkwrap]) {
         await FileSystem.writeFileAsync(file, 'previous');
       }
       const beforeInstallAsync = jest.fn(change);
@@ -907,19 +914,17 @@ describe(WorkspaceInstallManager.name, () => {
           () => new Error('Expected the installation to fail'),
           (e: Error) => e
         );
-      expect(error.message).toContain(rejected ? pnpmfilesChanged : 'PNPM ran');
+      expect(error.message).toContain(rejected ? inputsChanged : 'PNPM ran');
       for (const input of changedInputs) {
         expect(error.message).toContain(input);
       }
       expect(beforeInstallAsync).toHaveBeenCalledTimes(1);
       expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
       if (rejected) {
-        await expect(FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).resolves.toBe(
-          'previous'
-        );
-        for (const file of flags) {
-          await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
+        for (const flag of flags) {
+          await expect(FileSystem.existsAsync(flag)).resolves.toBe(false);
         }
+        await expect(FileSystem.readFileAsync(tempShrinkwrap)).resolves.toBe('previous');
         await expect(FileSystem.existsAsync(config.currentVariantJsonFilePath)).resolves.toBe(false);
       }
       return {
@@ -950,6 +955,32 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
+    // PNPM 11 and newer let an inherited environment variable override the workspace file, which a
+    // "beforeInstall" hook can change after Rush loaded the settings.
+    it.each([
+      ['12.24.0', {}, 'ignoreScripts: true', 'false', 'true'],
+      ['11.29.0', { ignoreScripts: true }, 'ignoreScripts: false', undefined, undefined]
+    ] as const)(
+      'applies the PNPM %s script suppression of the workspace after a beforeInstall hook (configured %j, hook %s)',
+      async (pnpmVersion, workspaceSettings, setting, override, expected) => {
+        if (override !== undefined) process.env.PNPM_CONFIG_IGNORE_SCRIPTS = override;
+        const config = await prepareFixtureRepoAsync({ pnpmVersion, workspaceSettings });
+        const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        await expectBeforeInstallChangeAsync(
+          config,
+          async () => {
+            const lines: string[] = (await FileSystem.readFileAsync(file))
+              .split('\n')
+              .filter((line) => !line.startsWith('ignoreScripts:'));
+            await FileSystem.writeFileAsync(file, [...lines, setting, ''].join('\n'));
+          },
+          false
+        );
+        const [[{ environment }]] = jest.mocked(Utilities.executeCommandWithRetryAsync).mock.calls;
+        expect(environment?.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
     it.each([
       ['9.15.9', '.npmrc', 'global-pnpmfile=HOOK', true],
       ['10.27.0', '.npmrc', 'global-pnpmfile=HOOK', true],
@@ -958,6 +989,11 @@ describe(WorkspaceInstallManager.name, () => {
       ['10.27.0', '.npmrc', '//registry.example/:_authToken=changed', false],
       // PNPM ignores an .npmrc file with an undefined variable, including the global pnpmfile that Rush sets.
       ['10.27.0', '.npmrc', '//registry.example/:_authToken=${RUSH_TEST_UNDEFINED_VARIABLE}', true],
+      ['9.15.9', 'pnpm-workspace.yaml', 'overrides: {foo: "link:../../../a"}', false],
+      ['10.5.1', 'pnpm-workspace.yaml', 'overrides: {foo: "link:../../../a"}', true],
+      ['10.27.0', 'pnpm-workspace.yaml', 'overrides: {foo: "link:../../../a"}', true],
+      ['11.29.1', 'pnpm-workspace.yaml', 'overrides: {foo: "link:../../../a"}', true],
+      ['12.30.1', 'pnpm-workspace.yaml', 'overrides: {foo: "link:../../../a"}', true],
       // PNPM 11 and newer don't read pnpmfile settings from .npmrc.
       ['11.29.0', '.npmrc', 'global-pnpmfile=HOOK', false],
       ['11.29.0', 'pnpm-workspace.yaml', 'globalPnpmfile: HOOK', true],
@@ -969,7 +1005,7 @@ describe(WorkspaceInstallManager.name, () => {
       ['11.29.0', '.pnpmfile.mjs', 'export const hooks = {};', true],
       ['12.24.0', '.pnpmfile.mjs', 'export const hooks = {};', true]
     ])(
-      'checks the pnpmfile settings before PNPM %s runs after a beforeInstall hook changes %s: %s',
+      'checks settings before PNPM %s runs after a beforeInstall hook changes %s: %s',
       async (pnpmVersion, filename, line, rejected) => {
         const hook = `${tempFolderPath}/settings-hook.cjs`;
         await FileSystem.writeFileAsync(hook, linkHook);
@@ -994,6 +1030,104 @@ describe(WorkspaceInstallManager.name, () => {
               ? ['the effective "globalPnpmfile" setting', 'because an environment variable is undefined']
               : [`"${key}" in ${file}`];
         await expectBeforeInstallChangeAsync(config, changeSettingAsync, rejected, changedInputs);
+      }
+    );
+
+    it.each([
+      ['9.15.9', '.npmrc', undefined],
+      ['9.15.9', '.npmrc', false],
+      ['10.27.0', '.npmrc', undefined],
+      ['10.27.0', 'pnpm-workspace.yaml', undefined],
+      ['10.27.0', 'pnpm-workspace.yaml', false]
+    ] as const)(
+      'checks a beforeInstall peer setting change on PNPM %s in %s with autoInstallPeers=%s',
+      async (pnpmVersion, filename, configured) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion });
+        const subspace = config.defaultSubspace;
+        jest.replaceProperty(config.pnpmOptions, 'autoInstallPeers', configured);
+        const peer = pnpmVersion === '9.15.9' ? 'link:../b' : 'workspace:*';
+        config.getProjectByName('a')!.packageJsonEditor.addOrUpdateDependency('b', peer, DependencyType.Peer);
+        await FileSystem.writeFileAsync(
+          `${subspace.getSubspaceConfigFolderPath()}/.npmrc`,
+          'auto-install-peers=false'
+        );
+        const file = `${subspace.getSubspaceTempFolderPath()}/${filename}`;
+        const setting = filename === '.npmrc' ? 'auto-install-peers=true' : 'autoInstallPeers: true';
+        // An explicit pnpm-config.json setting overrides .npmrc on the command line.
+        await expectBeforeInstallChangeAsync(
+          config,
+          () => FileSystem.appendToFileAsync(file, `\n${setting}\n`),
+          configured === undefined,
+          configured === undefined ? ['"autoInstallPeers"'] : []
+        );
+      }
+    );
+
+    it.each([
+      ['9.15.9', 'overrides', true],
+      ['10.27.0', 'resolutions', true],
+      ['10.27.0', 'overrides', true],
+      ['11.29.1', 'overrides', false]
+    ] as const)(
+      'checks PNPM %s beforeInstall changes to package.json %s',
+      async (pnpmVersion, setting, rejected) => {
+        const config = await prepareFixtureRepoAsync({ pnpmVersion });
+        const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/package.json`;
+        const overrides = { 'foo@1': 'link:../../../a' };
+        await expectBeforeInstallChangeAsync(
+          config,
+          async () => {
+            const json = await JsonFile.loadAsync(file);
+            if (setting === 'overrides') {
+              json.pnpm = { ...json.pnpm, overrides };
+            } else {
+              json.resolutions = overrides;
+            }
+            await JsonFile.saveAsync(json, file);
+          },
+          rejected,
+          rejected ? [`"${setting}"`, file] : []
+        );
+      }
+    );
+
+    it('ignores PNPM 10 YAML overrides shadowed by package.json', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '10.27.0',
+        globalOverrides: { other: '1.0.0' }
+      });
+      const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+      await expectBeforeInstallChangeAsync(
+        config,
+        () => FileSystem.appendToFileAsync(file, '\noverrides: {foo: "link:../../../a"}\n'),
+        false
+      );
+    });
+
+    it.each([false, true])(
+      'checks a beforeInstall rewrite of overlapping overrides (reverse=%s)',
+      async (reverse) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion: '12.30.1',
+          globalOverrides: { 'foo@^1': 'link:../../../vendor', 'foo@1': 'link:../../../a' }
+        });
+        const file = `${config.defaultSubspace.getSubspaceTempFolderPath()}/pnpm-workspace.yaml`;
+        await expectBeforeInstallChangeAsync(
+          config,
+          async () => {
+            const workspace = yaml.load(await FileSystem.readFileAsync(file)) as {
+              overrides: Record<string, string>;
+            };
+            const entries = Object.entries(workspace.overrides);
+            if (reverse) {
+              entries.reverse();
+            }
+            workspace.overrides = Object.fromEntries(entries);
+            await FileSystem.writeFileAsync(file, yaml.dump(workspace, { flowLevel: 1 }));
+          },
+          reverse,
+          reverse ? [`"overrides" in ${file}`] : []
+        );
       }
     );
 
@@ -1148,6 +1282,7 @@ describe(WorkspaceInstallManager.name, () => {
       ['ignored global pnpmfile', false],
       ['PNPM_CONFIG_IGNORE_PNPMFILE', true],
       ['pnpmfile setting in pnpm-workspace.yaml', true],
+      ['link override', true],
       ['.pnpmfile.mjs', true]
     ])('checks a %s again before a frozen install: %s', async (changed, rejected) => {
       const hook = `${tempFolderPath}/frozen-${changed.replace(/ /g, '-')}.cjs`;
@@ -1174,6 +1309,12 @@ describe(WorkspaceInstallManager.name, () => {
       } else if (changed === '.pnpmfile.mjs') {
         changedInput = `${temp}/.pnpmfile.mjs`;
         await FileSystem.writeFileAsync(changedInput, 'export const hooks = {};');
+      } else if (changed === 'link override') {
+        const file = `${temp}/pnpm-workspace.yaml`;
+        const workspace = yaml.load(await FileSystem.readFileAsync(file)) as Record<string, unknown>;
+        workspace.overrides = { foo: 'link:../../../a' };
+        await FileSystem.writeFileAsync(file, yaml.dump(workspace));
+        changedInput = `"overrides" in ${file}`;
       } else if (changed.startsWith('pnpmfile setting')) {
         const file = `${temp}/pnpm-workspace.yaml`;
         const text: string = await FileSystem.readFileAsync(file);
@@ -1188,7 +1329,7 @@ describe(WorkspaceInstallManager.name, () => {
         () => new Error('Expected the installation to fail'),
         (e: Error) => e
       );
-      expect(error.message).toContain(rejected ? pnpmfilesChanged : 'PNPM ran');
+      expect(error.message).toContain(rejected ? inputsChanged : 'PNPM ran');
       expect(error.message).toContain(changedInput ?? '');
       expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
     });
@@ -1239,11 +1380,7 @@ describe(WorkspaceInstallManager.name, () => {
           await expect(result).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
           // PNPM 11 would load the hook to report its settings.
           const configArgs: string[][] = configQuery.mock.calls.map(([{ args }]) => args);
-          expect(configArgs).toContainEqual(
-            pnpmVersion.startsWith('11.')
-              ? [...getConfigListArgs(pnpmVersion), '--config.ignore-pnpmfile=true']
-              : getConfigListArgs(pnpmVersion)
-          );
+          expect(configArgs).toContainEqual(getConfigListArgs(pnpmVersion));
         }
       }
     );

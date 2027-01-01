@@ -155,26 +155,6 @@ export async function readWorkspaceSettingsAsync(
     : {};
 }
 
-export async function hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string): Promise<boolean> {
-  let packageJson: Record<string, unknown>;
-  try {
-    packageJson = await JsonFile.loadAsync(packageJsonFilename);
-  } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return false;
-    }
-    // Do not include excerpts of the PNPM configuration in the error.
-    throw new Error(`Unable to read the PNPM settings from ${packageJsonFilename}.`);
-  }
-  const { pnpm } = packageJson;
-  const configDependencies: unknown =
-    pnpm && typeof pnpm === 'object' ? (pnpm as Record<string, unknown>).configDependencies : undefined;
-  return (
-    !!configDependencies &&
-    (typeof configDependencies !== 'object' || Object.keys(configDependencies).length > 0)
-  );
-}
-
 const PNPMFILE_SETTING_NAMES: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
 
 /**
@@ -256,6 +236,13 @@ export async function isConfigDependencyMissingAsync(
   return false;
 }
 
+export interface IConfigDependencyStateOptions {
+  pnpmVersion: string;
+  /** Whether PNPM may resolve the configuration dependencies again, as for "rush update" */
+  allowShrinkwrapUpdates: boolean;
+  fullUpgrade: boolean;
+}
+
 /**
  * "outdated" means the hook must not run before PNPM replaces a package. "missing" means a package
  * is absent, which the hook may not need.
@@ -264,7 +251,7 @@ export async function getConfigDependencyStateAsync(
   subspace: Subspace,
   configDependencies: Record<string, unknown>,
   shrinkwrapFile: PnpmShrinkwrapFile | undefined,
-  fullUpgrade: boolean
+  { pnpmVersion, allowShrinkwrapUpdates, fullUpgrade }: IConfigDependencyStateOptions
 ): Promise<ConfigDependencyState> {
   const folder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}/.pnpm-config`;
   let compareLockfile: boolean = false;
@@ -288,6 +275,17 @@ export async function getConfigDependencyStateAsync(
       return 'outdated';
     }
     const locked: string | undefined = shrinkwrapFile?.getConfigDependencyVersion(name);
+    if (
+      !locked &&
+      allowShrinkwrapUpdates &&
+      typeof pin === 'string' &&
+      /\+sha\d+-/.test(pin) &&
+      semver.gte(pnpmVersion, '11.0.0')
+    ) {
+      // Without a locked resolution, PNPM 11 and later install a pinned integrity even at the installed
+      // version. Only a frozen install keeps the installed package, and it fails instead.
+      return 'outdated';
+    }
     if (
       typeof installed !== 'string' ||
       (range !== undefined && !semver.satisfies(installed, range)) ||

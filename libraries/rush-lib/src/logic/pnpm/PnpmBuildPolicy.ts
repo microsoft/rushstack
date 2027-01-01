@@ -426,7 +426,8 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
     generated
   );
   if (semver.major(version) >= 11) {
-    const workspace: Settings = pnpmOptions.pnpmWorkspaceSettings ?? {};
+    // A "beforeInstall" hook can change the file that PNPM reads after Rush loaded the settings.
+    const workspace: Settings = generated ?? pnpmOptions.pnpmWorkspaceSettings ?? {};
     if (getYamlSetting(workspace, version, childEnv, 'ignoreScripts', true)) {
       env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
     } else if (getPnpmBooleanOverride(version, childEnv.PNPM_CONFIG_IGNORE_SCRIPTS) === false) {

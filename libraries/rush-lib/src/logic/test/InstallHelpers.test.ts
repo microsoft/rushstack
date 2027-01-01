@@ -412,7 +412,8 @@ describe(InstallHelpers.name, () => {
 
     async function getChildEnvironmentAsync(
       pnpmVersion: string,
-      options: IPnpmOptionsJson = {}
+      options: IPnpmOptionsJson = {},
+      generated?: Record<string, unknown>
     ): Promise<NodeJS.ProcessEnv> {
       const rushJson = `${folder}/rush.json`;
       JsonFile.save(
@@ -423,10 +424,15 @@ describe(InstallHelpers.name, () => {
         ensureFolderExists: true
       });
       const config = RushConfiguration.loadFromConfigurationFile(rushJson);
-      const environment = await getPnpmWorkspaceInstallEnvironmentAsync(config, config.defaultSubspace, {
-        terminal: new Terminal(new StringBufferTerminalProvider()),
-        suppressOutput: true
-      });
+      const environment = await getPnpmWorkspaceInstallEnvironmentAsync(
+        config,
+        config.defaultSubspace,
+        {
+          terminal: new Terminal(new StringBufferTerminalProvider()),
+          suppressOutput: true
+        },
+        generated
+      );
       return Utilities.createEnvironmentForRushCommand({
         initialEnvironment: environment,
         preserveNpmUserConfig: InstallHelpers.getPackageManagerExecutionOptions(config).preserveNpmUserConfig
@@ -491,6 +497,22 @@ describe(InstallHelpers.name, () => {
         const environment = await getChildEnvironmentAsync(pnpmVersion, {
           pnpmWorkspaceSettings: { include: { '../../shared.yaml': keys } }
         });
+        expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
+    // PNPM 11 and newer let an environment variable override the workspace file, so Rush reinforces
+    // the suppression in the file that PNPM will read, including after a "beforeInstall" hook.
+    it.each([
+      ['12.30.1', {}, { ignoreScripts: true }, 'false', 'true'],
+      ['11.29.1', { ignoreScripts: true }, { ignoreScripts: false }, undefined, undefined],
+      ['12.30.1', {}, { include: { '../../shared.yaml': ['ignoreScripts'] } }, 'false', 'true']
+    ] as const)(
+      'resolves PNPM %s ignoreScripts from the generated workspace instead of %j: %j',
+      async (pnpmVersion, pnpmWorkspaceSettings, generated, override, expected) => {
+        JsonFile.save({ ignoreScripts: true }, `${folder}/shared.yaml`);
+        if (override !== undefined) process.env.PNPM_CONFIG_IGNORE_SCRIPTS = override;
+        const environment = await getChildEnvironmentAsync(pnpmVersion, { pnpmWorkspaceSettings }, generated);
         expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
       }
     );
@@ -974,9 +996,12 @@ describe(InstallHelpers.name, () => {
 
     it('rejects globalAllowBuilds without useWorkspaces, where Rush does not generate pnpm-workspace.yaml', () => {
       // Rush writes "globalAllowBuilds" only to pnpm-workspace.yaml.
+      // PNPM fails with CONFIG_CONFLICT_BUILT_DEPENDENCIES if both legacy lists are set.
       expect(() =>
         resolveWithBuildSettings('10.27.0', { globalAllowBuilds: { esbuild: true } }, false)
-      ).toThrow(/"globalAllowBuilds".*requires "useWorkspaces": true.*"globalOnlyBuiltDependencies"/);
+      ).toThrow(
+        /"globalAllowBuilds".*requires "useWorkspaces": true.*"globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them, but not both/
+      );
     });
 
     it('still accepts the legacy build lists without useWorkspaces', () => {

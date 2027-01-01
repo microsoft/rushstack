@@ -1621,7 +1621,11 @@ ${gitLfsHookHandling}
     // Without a previous installation, there are no shim settings to restore.
     if (previousPnpmfileSettings) {
       this.#previousPnpmfileSettings = undefined;
-      await FileSystem.writeFileAsync(this.#getPnpmfileSettingsPath(subspace), previousPnpmfileSettings);
+      const pnpmfileSettingsPath: string = this.#getPnpmfileSettingsPath(subspace);
+      // A "beforeInstall" cache restore can link the file to its cache.
+      // Replace the link instead of writing through it.
+      await FileSystem.deleteFileAsync(pnpmfileSettingsPath);
+      await FileSystem.writeFileAsync(pnpmfileSettingsPath, previousPnpmfileSettings);
     }
   }
 

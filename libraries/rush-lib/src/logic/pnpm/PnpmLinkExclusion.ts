@@ -166,6 +166,14 @@ export async function getPnpmLinkSettingsAsync(
   if (included.value !== undefined) {
     value = included.value;
   }
+  // PNPM 12.15 and later also load plugins from configuration dependencies that a local file provides.
+  const { value: includedConfigDependencies } = await readIncludedSettingAsync(
+    workspace,
+    workingDirectory,
+    version,
+    env,
+    'configDependencies'
+  );
   const override: boolean | undefined = getPnpmBooleanOverride(
     version,
     env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE
@@ -192,7 +200,8 @@ export async function getPnpmLinkSettingsAsync(
       workingDirectory,
       env,
       workingDirectory,
-      skipGlobal
+      skipGlobal,
+      includedConfigDependencies
     );
   const hooks: boolean = semver.gte(version, '10.8.0') && hasHooks(false);
   const checkedGlobal: string | undefined = installSettings?.globalPnpmfile;
@@ -218,6 +227,15 @@ export interface IPnpmInstallSettings {
   configDependenciesKnown: boolean;
   /** The absolute path of the global pnpmfile, whose hooks PNPM runs before the project pnpmfile. */
   globalPnpmfile: string | undefined;
+}
+
+/** BaseInstallManager only omits "--config.auto-install-peers" when delegating to legacy PNPM settings. */
+export function usesNpmrcAutoInstallPeers(rushConfiguration: RushConfiguration, subspace: Subspace): boolean {
+  return (
+    rushConfiguration.pnpmOptions.autoInstallPeers === undefined &&
+    semver.major(rushConfiguration.packageManagerToolVersion) < 11 &&
+    isVariableSetInNpmrcFile(subspace.getSubspaceConfigFolderPath(), 'auto-install-peers', true)
+  );
 }
 
 /**
@@ -266,16 +284,10 @@ export async function getPnpmInstallSettingsAsync(
     'configDependencies'
   );
 
-  let autoInstallPeers: boolean | undefined = rushConfiguration.pnpmOptions.autoInstallPeers;
-  if (autoInstallPeers === undefined) {
+  let autoInstallPeers: boolean | undefined;
+  if (usesNpmrcAutoInstallPeers(rushConfiguration, subspace)) {
     const fromNpmrc: unknown = npmrc['auto-install-peers'];
     if (
-      !legacyNpmrc ||
-      !isVariableSetInNpmrcFile(subspace.getSubspaceConfigFolderPath(), 'auto-install-peers', true)
-    ) {
-      // BaseInstallManager passes "--config.auto-install-peers=false".
-      autoInstallPeers = false;
-    } else if (
       (typeof fromNpmrc === 'boolean' || typeof fromNpmrc === 'string') &&
       !(
         semver.gte(version, '10.8.0') &&
@@ -285,6 +297,8 @@ export async function getPnpmInstallSettingsAsync(
       // npm-conf parses boolean literals before interpolation, so even an interpolated "false" is truthy.
       autoInstallPeers = !!fromNpmrc;
     }
+  } else {
+    autoInstallPeers = rushConfiguration.pnpmOptions.autoInstallPeers ?? false;
   }
   return {
     autoInstallPeers,
@@ -498,7 +512,8 @@ export function hasConfigHooks(
   cwd: string,
   env: NodeJS.ProcessEnv,
   commandCwd: string = cwd,
-  skipGlobal: boolean = false
+  skipGlobal: boolean = false,
+  includedConfigDependencies?: unknown
 ): boolean {
   const version: string = rushConfiguration.packageManagerToolVersion;
   // Rust PNPM resolves relative environment and global pnpmfile paths from the command directory.
@@ -519,7 +534,12 @@ export function hasConfigHooks(
         isUserPnpmfile(settings[key], base)
     );
 
-  const configDependencies: Settings | undefined = getConfigDependencies(workspace, version, env);
+  const configDependencies: Settings | undefined = getConfigDependencies(
+    workspace,
+    version,
+    env,
+    includedConfigDependencies
+  );
   return (
     // The legacy .npmrc view already includes the npm_config_* environment overrides.
     hasUserPnpmfile(npmrc, cwd) ||

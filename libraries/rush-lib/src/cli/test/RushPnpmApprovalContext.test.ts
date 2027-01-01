@@ -1565,6 +1565,21 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expectLockReleased(config.commonTempFolder, false);
     });
 
+    it('rechecks that no other subspace inherits the approvals after initialization and before spawning PNPM', async () => {
+      const { config, initializeAsync, runPnpm, owner, before, errors, update } = setup();
+      const parser = await initializeAsync();
+      const other = config.getSubspace('unrelated-subspace').getPnpmConfigFilePath();
+      JsonFile.save({ ...JsonFile.load(other), extends: '../consumer-subspace/pnpm-config.json' }, other);
+
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(runPnpm).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(errors()).toMatch(/shares .*pnpm-config\.json with the "unrelated-subspace" subspace/);
+      expect(FileSystem.readFile(owner)).toBe(before);
+      expectLockReleased(config.commonTempFolder, false);
+    });
+
     it.each([false, true])(
       'invalidates daemon state even if PNPM rebuilds without changing policy (dirty: %s)',
       async (dirty) => {

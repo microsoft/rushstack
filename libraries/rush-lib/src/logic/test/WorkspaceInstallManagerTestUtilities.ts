@@ -62,12 +62,16 @@ export const configResult = (settings: object): IWaitForExitResult<string> => ({
   signal: null
 });
 
-/** PNPM 10 and 11 would otherwise install config dependencies while Rush reads the settings. */
+/**
+ * PNPM 9 to 11 would otherwise load the pnpmfiles, and PNPM 10 and 11 would install config dependencies,
+ * while Rush reads the settings.
+ */
 export const getConfigListArgs = (pnpmVersion: string, ...args: string[]): string[] => [
   'config',
   'list',
   '--json',
   ...args,
+  '--config.ignore-pnpmfile=true',
   ...(/^1[01]\./.test(pnpmVersion) ? ['--config.config-dependencies='] : [])
 ];
 

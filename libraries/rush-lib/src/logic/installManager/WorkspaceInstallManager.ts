@@ -206,6 +206,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   readonly #recoveredSubspaces: Set<Subspace> = new Set();
   #needsPatchValidation: boolean = false;
   #checkInstalledPatches: (() => void) | undefined;
+  // The hooks that PNPM ran changed the projects after Rush found the shrinkwrap file up to date.
+  #projectsChangedDuringInstall: boolean = false;
   #checkValidatedPnpmfilesAsync: (() => Promise<IPnpmInstallSettings>) | undefined;
 
   public override async doInstallAsync(): Promise<void> {
@@ -380,12 +382,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     );
     const configPatchState: ConfigDependencyState =
       configPatches.size && installSettings.configDependencies
-        ? await getConfigDependencyStateAsync(
-            subspace,
-            installSettings.configDependencies,
-            shrinkwrapFile,
-            !!this.options.fullUpgrade
-          )
+        ? await getConfigDependencyStateAsync(subspace, installSettings.configDependencies, shrinkwrapFile, {
+            ...this.options,
+            pnpmVersion
+          })
         : 'current';
     const deferredFiles: Set<string> = new Set(
       [...configPatches.keys()].filter((file) => configPatchState === 'outdated' || !FileSystem.exists(file))
@@ -801,7 +801,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       );
       await FileSystem.deleteFileAsync(esmPnpmfile);
     }
-    // Digest the pnpmfiles before loading them, so that later edits are detected.
+    // Snapshot the settings and pnpmfiles before validating the dependencies they affect.
     const pnpmfileInputDigests: IPnpmfileInputDigests = await getPnpmfileInputDigestsAsync(
       this.rushConfiguration,
       subspace,
@@ -910,11 +910,20 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       for (const rushProject of subspace.getProjects()) {
         // Validate the same post-hook dependencies even for "update --full" or a missing importer.
         const editor: PackageJsonEditor = await transformProject(rushProject);
+        const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
         result.dependencyNames.set(
           rushProject.projectFolder,
-          new Set([...editor.dependencyList, ...editor.devDependencyList].map(({ name }) => name))
+          new Set(
+            [...editor.dependencyList, ...editor.devDependencyList]
+              // Without autoInstallPeers, PNPM doesn't link a peer unless an override makes it a dependency.
+              .filter(
+                (dependency) =>
+                  autoInstallPeers ||
+                  overrides.getDependencyType(dependency, resolveOverride(dependency)) !== DependencyType.Peer
+              )
+              .map(({ name }) => name)
+          )
         );
-        const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
         const validateLink = (
           dependency: PackageJsonDependency,
           link: string,
@@ -1066,12 +1075,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       configDependencies || configPatches.size ? shrinkwrapFile?.environmentIntegrity : undefined;
     const configDependencyState: ConfigDependencyState =
       configDependencies && !configPatches.size
-        ? await getConfigDependencyStateAsync(
-            subspace,
-            configDependencies,
-            shrinkwrapFile,
-            !!this.options.fullUpgrade
-          )
+        ? await getConfigDependencyStateAsync(subspace, configDependencies, shrinkwrapFile, {
+            ...this.options,
+            pnpmVersion
+          })
         : configPatchState;
     this.#configDependencyShrinkwrap = shrinkwrapFile;
     let projects: ITransformedProjectsCheck | undefined;
@@ -1198,7 +1205,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         subspace,
         installOptions: this.options,
         loadsPnpmfiles: !installSettings.ignorePnpmfile,
-        globalPnpmfile: installSettings.globalPnpmfile,
         deferredConfigDependencies: configDependencies,
         configDependencyShrinkwrap: this.#configDependencyShrinkwrap
       });
@@ -1326,6 +1332,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     variant: string | undefined,
     shrinkwrapIsUpToDate: boolean
   ): Promise<boolean> {
+    if (this.#projectsChangedDuringInstall) {
+      shrinkwrapIsUpToDate = false;
+    }
     if (shrinkwrapIsUpToDate && this.#mayAddConfigDependencyDocument) {
       const installed: PnpmShrinkwrapFile | undefined = await PnpmShrinkwrapFile.loadFromFileAsync(
         subspace.getTempShrinkwrapFilename(),
@@ -1648,6 +1657,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     try {
       this.#checkInstalledPatches?.();
       check = await this.#checkProjectsAfterInstallAsync?.(this.#directLinks);
+      // "rush update" saves the lockfile that PNPM resolved with these hooks.
+      this.#projectsChangedDuringInstall = !!check?.warnings.length;
       if (check?.warnings.length && !this.options.allowShrinkwrapUpdates) {
         this.reportShrinkwrapWarnings(check.warnings);
         this.reportOutdatedShrinkwrap(check.recommendFullUpdate);

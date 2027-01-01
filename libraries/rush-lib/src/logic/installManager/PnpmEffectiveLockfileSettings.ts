@@ -3,7 +3,7 @@
 
 import * as semver from 'semver';
 
-import { FileConstants, FileSystem } from '@rushstack/node-core-library';
+import { FileConstants } from '@rushstack/node-core-library';
 import { ConsoleTerminalProvider } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
@@ -12,7 +12,7 @@ import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageMan
 import { Utilities } from '../../utilities/Utilities';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
-import { getPnpmConfigEnvironment } from '../pnpm/PnpmLinkExclusion';
+import { getPnpmConfigEnvironment, readIncludedSettingAsync } from '../pnpm/PnpmLinkExclusion';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { RushConstants } from '../RushConstants';
@@ -20,7 +20,6 @@ import { InstallHelpers, type IPnpmLockfileSettingSources } from './InstallHelpe
 import {
   getConfigDependencyStateAsync,
   getUpdateConfigHookSourcesAsync,
-  hasPackageJsonConfigDependenciesAsync,
   isMissingConfigImport,
   readWorkspaceSettingsAsync
 } from './PnpmConfigurationChecks';
@@ -31,8 +30,6 @@ export interface IEffectiveLockfileSettingsOptions {
   installOptions: IInstallManagerOptions;
   /** Whether PNPM loads pnpmfiles, so that Rush may load them to inspect their hooks */
   loadsPnpmfiles: boolean;
-  /** The global pnpmfile that Rush resolved for PNPM */
-  globalPnpmfile?: string;
   /**
    * If specified, a global pnpmfile that imports one of these configuration dependencies before PNPM
    * installs it is checked after the installation instead. While PNPM is about to replace one of them,
@@ -96,14 +93,14 @@ async function getPnpmConfigAsync(
 /**
  * Verifies that PNPM will write the shared workspace lockfile, using the environment that the
  * installation will use. The effective configuration is not printed, since it can contain credentials.
- * This check must not change the installation, since Rush keeps the previous installation flag if it fails.
+ * This check must not change the installation: if it fails before a beforeInstall hook runs, Rush keeps the
+ * previous installation flag.
  */
 export async function validateEffectiveLockfileSettingsAsync({
   rushConfiguration,
   subspace,
   installOptions,
   loadsPnpmfiles,
-  globalPnpmfile,
   deferredConfigDependencies,
   configDependencyShrinkwrap
 }: IEffectiveLockfileSettingsOptions): Promise<NodeJS.ProcessEnv> {
@@ -122,7 +119,9 @@ export async function validateEffectiveLockfileSettingsAsync({
   if (
     pnpmMajor === 10 &&
     semver.gte(pnpmVersion, '10.8.0') &&
-    (await hasPackageJsonConfigDependenciesAsync(`${workingDirectory}/${FileConstants.PackageJson}`))
+    (await InstallHelpers.hasPackageJsonConfigDependenciesAsync(
+      `${workingDirectory}/${FileConstants.PackageJson}`
+    ))
   ) {
     throw new Error(
       `PNPM ${pnpmVersion} installs the "configDependencies" in the "pnpm" field of package.json when Rush ` +
@@ -132,20 +131,16 @@ export async function validateEffectiveLockfileSettingsAsync({
   }
   // Undefined if the pnpmfile has no "updateConfig" hook, or if Rush checks it after the installation.
   const checkedPnpmfiles: Map<string, Promise<string | undefined>> = new Map();
-  let deferredPnpmfile: boolean = false;
   const loadGlobalPnpmfileAsync = async (filename: string): Promise<string | undefined> => {
     // Check the installed packages now, since a beforeInstall plugin can restore an older one.
     if (
       deferredConfigDependencies &&
-      (await getConfigDependencyStateAsync(
-        subspace,
-        deferredConfigDependencies,
-        configDependencyShrinkwrap,
-        !!installOptions.fullUpgrade
-      )) === 'outdated'
+      (await getConfigDependencyStateAsync(subspace, deferredConfigDependencies, configDependencyShrinkwrap, {
+        ...installOptions,
+        pnpmVersion
+      })) === 'outdated'
     ) {
       // The pnpmfile could load a configuration package that PNPM is about to replace.
-      deferredPnpmfile = true;
       return undefined;
     }
     try {
@@ -158,7 +153,6 @@ export async function validateEffectiveLockfileSettingsAsync({
     } catch (error) {
       if (deferredConfigDependencies && isMissingConfigImport(error, subspace, deferredConfigDependencies)) {
         // The check after the installation loads it before Rush accepts the installation.
-        deferredPnpmfile = true;
         return undefined;
       }
       return `Rush cannot load its pnpmfile: ${(error as Error).message}`;
@@ -172,22 +166,15 @@ export async function validateEffectiveLockfileSettingsAsync({
     }
     return result;
   };
-  if (
-    loadsPnpmfiles &&
-    deferredConfigDependencies &&
-    globalPnpmfile &&
-    (await FileSystem.existsAsync(globalPnpmfile))
-  ) {
-    await checkGlobalPnpmfileAsync(globalPnpmfile);
-  }
-  // PNPM 10 and 11 install the config dependencies from pnpm-workspace.yaml even for "pnpm config list".
-  // Clearing them doesn't change the other reported settings.
-  const configArgs: string[] = pnpmMajor === 10 || pnpmMajor === 11 ? ['--config.config-dependencies='] : [];
-  if (deferredPnpmfile && configArgs.length > 0) {
-    // These versions load the pnpmfiles to report the settings, but this one needs the configuration
-    // dependency. Rush checks its hooks itself, and still checks the other reported pnpmfiles.
-    configArgs.push('--config.ignore-pnpmfile=true');
-  }
+  // PNPM 9 to 11 load the pnpmfiles even for "pnpm config list", and PNPM 10 and 11 run their "updateConfig"
+  // hooks before Rush can reject them. The ignore-pnpmfile setting prevents that but still reports the
+  // pnpmfile settings. These versions reject the --ignore-pnpmfile option for this command.
+  // PNPM 10 and 11 also install the config dependencies from pnpm-workspace.yaml. Clearing them doesn't
+  // change the other reported settings.
+  const configArgs: string[] = [
+    '--config.ignore-pnpmfile=true',
+    ...(pnpmMajor === 10 || pnpmMajor === 11 ? ['--config.config-dependencies='] : [])
+  ];
   const settings: Record<string, unknown> = await getPnpmConfigAsync(
     rushConfiguration,
     workingDirectory,
@@ -197,7 +184,7 @@ export async function validateEffectiveLockfileSettingsAsync({
   let sources: IPnpmLockfileSettingSources | undefined;
   if (pnpmMajor <= 10) {
     // PNPM 9 and 10 read some lockfile settings only from .npmrc files and environment variables, and
-    // others only from pnpm-workspace.yaml. Read the hook's edits to either source.
+    // others only from pnpm-workspace.yaml. Read both, since a beforeInstall hook can edit either source.
     sources = {
       npmrcSettings: await getPnpmConfigAsync(rushConfiguration, workingDirectory, environment, [
         '--ignore-workspace',
@@ -214,10 +201,21 @@ export async function validateEffectiveLockfileSettingsAsync({
     sources
   );
   const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
+  // PNPM 12.15 and later also load plugins from configuration dependencies that a local file provides.
+  const { value: includedConfigDependencies } = await readIncludedSettingAsync(
+    workspaceSettings,
+    workingDirectory,
+    pnpmVersion,
+    environment,
+    'configDependencies'
+  );
   const hookSources: string[] = await getUpdateConfigHookSourcesAsync(
     pnpmVersion,
     settings,
-    workspaceSettings,
+    {
+      ...workspaceSettings,
+      configDependencies: includedConfigDependencies ?? workspaceSettings.configDependencies
+    },
     workingDirectory,
     [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename],
     environment,

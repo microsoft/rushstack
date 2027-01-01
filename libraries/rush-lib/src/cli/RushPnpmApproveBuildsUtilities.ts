@@ -687,7 +687,10 @@ export async function checkApprovalCommandAsync(
     denials,
     getApprovalOperands(command.args, command.commandIndex)
   );
+  const settings: PnpmBuildSetting[] = getBuildSettingsToUpdate(rushConfiguration, pnpmOptions, semver);
   checkBuildSettingsUnchanged(pnpmOptions, 'before PNPM could start');
+  // Another subspace may have started to inherit the policy since the check during initialization.
+  throwIfSharedBuildConfig(settings, rushConfiguration, { rushConfiguration, subspace });
   return ignoreScripts;
 }
 

@@ -812,6 +812,42 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
+  it.each(['resolution-only run', 'refused install'])(
+    'restores the PNPM hook settings without writing through a link that beforeInstall restored after a %s',
+    async (scenario) => {
+      const { config, subspace } = await prepareVariantSwitchAsync('10.27.0');
+      const pnpmfileSettings: string = `${subspace.getSubspaceTempFolderPath()}/pnpmfileSettings.json`;
+      const cache: string = `${tempFolderPath}/settings-cache/pnpmfileSettings.json`;
+      await FileSystem.writeFileAsync(pnpmfileSettings, '{ "installed": "default" }');
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      let cached: string | undefined;
+      const result: Promise<void> = createInstallManager(config, subspace, 'canary', {
+        allowShrinkwrapUpdates: false,
+        resolutionOnly: scenario === 'resolution-only run',
+        beforeInstallAsync: async () => {
+          // For example, a plugin restores common/temp from a cache with hard links. A refused
+          // install restores settings that differ from the ones that Rush checked.
+          cached =
+            scenario === 'refused install'
+              ? '{ "cached": "other" }'
+              : await FileSystem.readFileAsync(pnpmfileSettings);
+          await FileSystem.writeFileAsync(cache, cached, { ensureFolderExists: true });
+          await FileSystem.deleteFileAsync(pnpmfileSettings);
+          await FileSystem.createHardLinkAsync({ linkTargetPath: cache, newLinkPath: pnpmfileSettings });
+        }
+      }).doInstallAsync();
+      if (scenario === 'refused install') {
+        await expect(result).rejects.toThrow('changed after Rush checked the dependencies');
+        expect(install).not.toHaveBeenCalled();
+      } else {
+        await result;
+        expect(install).toHaveBeenCalledTimes(1);
+      }
+      expect(await FileSystem.readFileAsync(pnpmfileSettings)).toBe('{ "installed": "default" }');
+      expect(await FileSystem.readFileAsync(cache)).toBe(cached);
+    }
+  );
+
   it.each(['failed', 'succeeded'])(
     'reports an incomplete rollback without restoring success flags after the hook %s',
     async (outcome) => {
