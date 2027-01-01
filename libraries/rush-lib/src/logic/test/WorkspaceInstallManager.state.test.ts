@@ -37,6 +37,55 @@ describe('WorkspaceInstallManager install state', () => {
     await cleanupWorkspaceTestAsync(tempFolderPath);
   });
 
+  it.each([
+    { initial: 'filtered install', selection: ['b', 'c'] },
+    { initial: 'full install', selection: [] },
+    { initial: 'full install before variant removal', selection: [], removedVariant: true }
+  ])(
+    'retains the projects covered by a $initial when a subset is already up-to-date',
+    async ({ selection, removedVariant }) => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+      const subspace = config.defaultSubspace;
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      await FileSystem.writeFileAsync(
+        subspace.getCommittedShrinkwrapFilePath(),
+        getShrinkwrapText('catalog:')
+      );
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        await FileSystem.ensureFolderAsync(`${subspace.getSubspaceTempFolderPath()}/node_modules`);
+      });
+      const runAsync = (...names: string[]): Promise<void> =>
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          skipVariantUpdate: removedVariant && names.length > 0,
+          pnpmFilterArgumentValues: names,
+          selectedProjects: new Set(
+            names.length ? names.map((name) => config.getProjectByName(name)!) : subspace.getProjects()
+          )
+        }).doInstallAsync();
+      const flag = getCommonTempFlag(config, subspace);
+      // c depends on b. Installing just b must not invalidate a subsequent build of c.
+      await runAsync(...selection);
+      const previous = await flag.tryLoadStateAsync();
+      expect(previous).toBeDefined();
+      expect(previous?.selectedProjectNames).toEqual(selection.length ? selection : undefined);
+      if (removedVariant) {
+        // Another subspace installed the last named variant, which has since been removed.
+        await JsonFile.saveAsync({ variant: 'canary' }, config.currentVariantJsonFilePath);
+      }
+      await runAsync('b');
+      expect(install).toHaveBeenCalledTimes(1);
+      expect(await flag.tryLoadStateAsync()).toEqual(previous);
+      if (removedVariant) {
+        // The last subspace in the command publishes the repo-wide variant.
+        await JsonFile.saveAsync({ variant: null }, config.currentVariantJsonFilePath);
+      }
+      await runAsync(...selection);
+      expect(install).toHaveBeenCalledTimes(1);
+    }
+  );
+
   async function prepareInstalledSubspaceAsync(pnpmVersion?: string): Promise<{
     config: RushConfiguration;
     subspace: Subspace;

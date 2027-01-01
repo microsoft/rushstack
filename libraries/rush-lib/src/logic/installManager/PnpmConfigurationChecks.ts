@@ -70,10 +70,8 @@ export function isMissingConfigImport(
       try {
         manifest = JsonFile.load(path.join(dependency, FileConstants.PackageJson));
       } catch (manifestError) {
-        if (FileSystem.isNotExistError(manifestError)) {
-          return true;
-        }
-        throw manifestError;
+        // Only a missing manifest warrants a retry. Otherwise report the original hook import error.
+        return FileSystem.isNotExistError(manifestError);
       }
       // A broken relative import inside an installed package is a hook error, not a bootstrap request.
       // PNPM can repair a missing optional child without replacing its parent's package.json.

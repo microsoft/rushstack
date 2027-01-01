@@ -246,8 +246,9 @@ or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles,
 the install and link flags if PNPM could have changed these configuration packages or if Rush started
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
 building again in these cases. Builds check the link flag and require an install flag matching the
-repository's installed variant in each selected subspace. After a filtered install, you can build only
-the installed projects. This includes dependencies selected by `--include-phase-deps`. To repair one subspace, run
+repository's installed variant in each selected subspace. You can build only installed projects, including
+dependencies selected by `--include-phase-deps`. A filtered install that is already up-to-date preserves
+the previous installation's full set of projects. To repair one subspace, run
 `rush install --subspace <name>`, adding `--variant <variant>` for a named variant. If Rush was interrupted
 or could not restore the files, run `rush install --purge` instead: the remaining success flags may not
 describe the installed packages.

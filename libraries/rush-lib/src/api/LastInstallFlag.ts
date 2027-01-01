@@ -149,6 +149,16 @@ export class LastInstallFlag extends FlagFile<Partial<ILastInstallFlagJson>> {
     }
   }
 
+  /** Retain the coverage of a validated installation when refreshing its flag without running PNPM. */
+  public async retainProjectSelectionAsync(): Promise<void> {
+    const { selectedProjectNames }: ILastInstallFlagJson = await JsonFile.loadAsync(this.path);
+    if (selectedProjectNames) {
+      this._state.selectedProjectNames = selectedProjectNames;
+    } else {
+      delete this._state.selectedProjectNames;
+    }
+  }
+
   async #isValidAsync(
     checkValidAndReportStoreIssues: boolean,
     { rushVerb = 'update', statePropertiesToIgnore }: ILockfileValidityCheckOptions = {}

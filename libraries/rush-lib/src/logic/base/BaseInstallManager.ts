@@ -219,9 +219,7 @@ export abstract class BaseInstallManager {
     console.log('\n' + Colorize.bold(`Checking installation in "${subspace.getSubspaceTempFolderPath()}"`));
 
     // This marker file indicates that the last "rush install" completed successfully.
-    // Always perform a clean install if filter flags were provided. Additionally, if
-    // "--purge" was specified, or if the last install was interrupted, then we will
-    // need to perform a clean install.  Otherwise, we can do an incremental install.
+    // A filtered request can reuse an installation that covers all of its projects.
     const commonTempInstallFlag: LastInstallFlag = getCommonTempFlag(this.rushConfiguration, subspace, {
       npmrcHash: npmrcHash || '<NO NPMRC>',
       // Older Rush versions marked installs current even when PNPM resolved different peer variants.
@@ -377,6 +375,10 @@ export abstract class BaseInstallManager {
         }
       }
     } else {
+      if (isFilteredInstall) {
+        // Publishing the variant can clear the old flag even when no packages changed.
+        await commonTempInstallFlag.retainProjectSelectionAsync();
+      }
       // The installed variant is current, so its regenerated settings are kept.
       this.#previousPnpmfileSettings = undefined;
       this.#syncTempShrinkwrap(subspace, hasShrinkwrap);

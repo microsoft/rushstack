@@ -68,6 +68,9 @@ describe(isMissingConfigImport.name, () => {
       relative.code = 'MODULE_NOT_FOUND';
       relative.requireStack = [path.join(store, 'index.js')];
       expect(isMissingConfigImport(relative, subspace, { cfg: '1.0.0' })).toBe(false);
+      // A parse error while classifying the failure must not replace the original import diagnostic.
+      await FileSystem.writeFileAsync(path.join(store, 'package.json'), '{');
+      expect(isMissingConfigImport(relative, subspace, { cfg: '1.0.0' })).toBe(false);
     } finally {
       await FileSystem.deleteFolderAsync(root);
     }
