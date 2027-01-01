@@ -804,15 +804,18 @@ importers:
       }
     );
 
-    it('keeps a more specific denial with a distinct PNPM 12 permissions grant', async () => {
-      const config = await prepareFixtureRepoAsync({
-        pnpmVersion: '12.24.0',
-        workspaceSettings: { permissions: { probe: { build: true } } }
-      });
-      await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ 'probe@1.0.0': false });
-      await prepareWithBuildPolicyAsync(config);
-      expect(configQuery).toHaveBeenCalled();
-    });
+    it.each(['12.17.0', '12.24.0'])(
+      'keeps a more specific denial with a distinct PNPM %s permissions grant',
+      async (pnpmVersion) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { permissions: { probe: { build: true } } }
+        });
+        await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ 'probe@1.0.0': false });
+        await prepareWithBuildPolicyAsync(config);
+        expect(configQuery).toHaveBeenCalled();
+      }
+    );
 
     it.each([
       ['12.11.2', 'probe', 'permissions', true],
@@ -898,15 +901,17 @@ importers:
     });
 
     it.each([
-      ['*', undefined],
-      [['allowBuilds'], undefined],
-      [['permissions'], undefined],
-      [['dangerouslyAllowAllBuilds'], 'probe']
+      ['12.17.0', '*', undefined],
+      ['12.17.0', ['allowBuilds'], undefined],
+      ['12.17.0', ['permissions'], undefined],
+      ['12.17.0', ['dangerouslyAllowAllBuilds'], 'probe'],
+      ['12.24.0', ['allowBuilds'], undefined],
+      ['12.30.1', ['permissions'], undefined]
     ] as const)(
-      'leaves config dependency selection %j to PNPM without a vulnerable denial',
-      async (selection, denied) => {
+      'lets PNPM %s resolve config dependency selection %j without a vulnerable denial',
+      async (pnpmVersion, selection, denied) => {
         const config = await prepareFixtureRepoAsync({
-          pnpmVersion: '12.17.0',
+          pnpmVersion,
           workspaceSettings: {
             configDependencies: { 'shared-config': '1.0.0+sha512-YQ==' },
             include: { 'shared-config': selection }
