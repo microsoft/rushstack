@@ -7,6 +7,7 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import { DependencyType } from '../../api/PackageJsonEditor';
 import { RushConfiguration } from '../../api/RushConfiguration';
+import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
@@ -363,6 +364,234 @@ importers:
         )
       ).rejects.toThrow('cannot disable the shared PNPM lockfile');
     });
+
+    it.each([
+      {
+        pnpmVersion: '10.27.0',
+        react: '^18.0.0',
+        selected: 'b',
+        error: 'remove that entry from the lockfile'
+      },
+      {
+        pnpmVersion: '11.28.5',
+        react: '^18.0.0',
+        selected: 'b',
+        error: 'remove that entry from the lockfile'
+      },
+      { pnpmVersion: '11.28.6', react: '^18.0.0', selected: 'b', error: undefined },
+      { pnpmVersion: '10.27.0', react: '^18.0.0', selected: 'a', error: undefined },
+      { pnpmVersion: '11.29.0', react: '^19.0.0', selected: 'b', error: 'leave that project out of date' },
+      { pnpmVersion: '11.29.0', react: '^19.0.0', selected: 'a', error: 'leave that project out of date' },
+      { pnpmVersion: '12.24.0', react: '^19.0.0', selected: 'a', error: undefined }
+    ])(
+      'checks the catalog entries of unselected projects before "rush update --to $selected" with PNPM $pnpmVersion and react $react',
+      async ({ pnpmVersion, react, selected, error }) => {
+        const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion });
+        const subspace: Subspace = config.defaultSubspace;
+        // Projects a and c use the "react" entry, and b doesn't use catalogs.
+        config
+          .getProjectByName('c')!
+          .packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Regular);
+        await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react } });
+        const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(
+          `${getShrinkwrapText('catalog:')}      react: { specifier: 'catalog:', version: 18.3.1 }\n`,
+          { subspaceHasNoProjects: false }
+        );
+        const installManager: TestWorkspaceInstallManager = createInstallManager(
+          config,
+          subspace,
+          undefined,
+          {
+            pnpmFilterArgumentValues: [selected],
+            selectedProjects: new Set([config.getProjectByName(selected)!])
+          }
+        );
+
+        const preparation: Promise<unknown> = installManager.prepareCommonTempForTestAsync(
+          subspace,
+          lockfile
+        );
+        if (error) {
+          await expect(preparation).rejects.toThrow(error);
+          await expect(preparation).rejects.toThrow('Run "rush update --subspace default"');
+          // Rush refuses before it runs PNPM, even to read its settings.
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await expect(preparation).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        }
+      }
+    );
+
+    it.each([
+      // b only has a peer dependency on react, which PNPM installed with "autoInstallPeers".
+      { scenario: 'unselected peer', pnpmVersion: '10.27.0', autoInstallPeers: true, error: 'out of date' },
+      { scenario: 'unselected peer', pnpmVersion: '11.29.0', autoInstallPeers: true, error: 'out of date' },
+      { scenario: 'selected peer', pnpmVersion: '10.27.0', autoInstallPeers: true, error: undefined },
+      {
+        scenario: 'selected peer',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: false,
+        error: 'remove that entry'
+      },
+      // An older filtered update removed the catalog entry that only b uses.
+      {
+        scenario: 'unrecorded',
+        pnpmVersion: '11.29.0',
+        autoInstallPeers: false,
+        error: 'run "rush update --full --subspace default", which records that entry again'
+      },
+      // Without a catalog change, the entry is still current, and a full update might not add it again.
+      { scenario: 'unrecorded unchanged', pnpmVersion: '11.29.0', autoInstallPeers: false, error: undefined }
+    ])(
+      'checks the $scenario catalog reference before a filtered "rush update" with PNPM $pnpmVersion and autoInstallPeers=$autoInstallPeers',
+      async ({ scenario, pnpmVersion, autoInstallPeers, error }) => {
+        const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion });
+        const subspace: Subspace = config.defaultSubspace;
+        Object.defineProperty(config.pnpmOptions, 'autoInstallPeers', { value: autoInstallPeers });
+        const b: RushConfigurationProject = config.getProjectByName('b')!;
+        let lockfileText: string = getShrinkwrapText('catalog:');
+        if (scenario.startsWith('unrecorded')) {
+          b.packageJsonEditor.addOrUpdateDependency('foo', 'catalog:tools', DependencyType.Regular);
+          await subspace
+            .getPnpmOptions()!
+            .updateGlobalCatalogsAsync({ default: { react: '^18.0.0' }, tools: { foo: '~1.0.0' } });
+          lockfileText = lockfileText.replace(
+            'foo: { specifier: ~1.0.0',
+            "foo: { specifier: 'catalog:tools'"
+          );
+          if (scenario === 'unrecorded unchanged') {
+            await subspace.getRepoState().refreshStateAsync(config, subspace);
+            // The selected project changed, so "rush update" runs PNPM.
+            config
+              .getProjectByName('a')!
+              .packageJsonEditor.addOrUpdateDependency('is-number', '7.0.0', DependencyType.Regular);
+          }
+        } else {
+          b.packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Peer);
+          await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({
+            default: { react: scenario === 'unselected peer' ? '^19.0.0' : '^18.0.0' }
+          });
+          lockfileText = lockfileText.replace(
+            'foo: { specifier: ~1.0.0, version: 1.0.0 }',
+            "foo: { specifier: ~1.0.0, version: 1.0.0 }\n      react: { specifier: 'catalog:', version: 18.3.1 }"
+          );
+        }
+        const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(lockfileText, {
+          subspaceHasNoProjects: false
+        });
+        const selected: RushConfigurationProject = config.getProjectByName(
+          scenario === 'selected peer' ? 'b' : 'a'
+        )!;
+        const installManager: TestWorkspaceInstallManager = createInstallManager(
+          config,
+          subspace,
+          undefined,
+          {
+            pnpmFilterArgumentValues: [selected.packageName],
+            selectedProjects: new Set([selected])
+          }
+        );
+
+        const preparation: Promise<unknown> = installManager.prepareCommonTempForTestAsync(
+          subspace,
+          lockfile
+        );
+        if (error) {
+          await expect(preparation).rejects.toThrow(error);
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await expect(preparation).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        }
+      }
+    );
+
+    it.each([
+      { pnpmVersion: '11.28.6', change: 'catalog', selected: 'sibling', variant: undefined, error: true },
+      { pnpmVersion: '11.29.0', change: 'manifest', selected: 'sibling', variant: undefined, error: true },
+      {
+        pnpmVersion: '11.29.0',
+        change: 'catalog',
+        selected: 'catalog-consumer',
+        variant: undefined,
+        error: false
+      },
+      { pnpmVersion: '12.24.0', change: 'catalog', selected: 'sibling', variant: undefined, error: false },
+      { pnpmVersion: '11.29.0', change: 'sibling', selected: 'sibling', variant: undefined, error: false },
+      // The canary variant has no recorded injected dependencies hash.
+      { pnpmVersion: '11.29.0', change: 'sibling', selected: 'sibling', variant: 'canary', error: true }
+    ])(
+      'checks the injected dependencies of unselected projects before "rush update --to $selected" with PNPM $pnpmVersion after a $change change for variant $variant',
+      async ({ pnpmVersion, change, selected, variant, error }) => {
+        const initialConfig: RushConfiguration = await prepareFixtureRepoAsync({
+          injected: true,
+          pnpmVersion
+        });
+        // Add a project without injected dependencies to the subspace of catalog-consumer
+        const rushJson: { projects: object[] } = await JsonFile.loadAsync(initialConfig.rushJsonFile);
+        rushJson.projects.push({
+          packageName: 'sibling',
+          projectFolder: 'sibling',
+          subspaceName: 'consumer-subspace'
+        });
+        await JsonFile.saveAsync(rushJson, initialConfig.rushJsonFile, { updateExistingFile: true });
+        const siblingPackageJsonPath: string = `${initialConfig.rushJsonFolder}/sibling/package.json`;
+        await JsonFile.saveAsync({ name: 'sibling', version: '1.0.0' }, siblingPackageJsonPath, {
+          ensureFolderExists: true
+        });
+        const config: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          initialConfig.rushJsonFile
+        );
+        const consumer: Subspace = config.getSubspace('consumer-subspace');
+        await FileSystem.ensureFolderAsync(consumer.getSubspaceTempFolderPath());
+        await consumer.getRepoState().refreshStateAsync(config, consumer);
+        // catalog-consumer injects catalog-provider
+        if (change === 'catalog') {
+          config.pnpmOptions.globalCatalogs!.default.semver = '~7.6.0';
+          await config.pnpmOptions.updateGlobalCatalogsAsync(config.pnpmOptions.globalCatalogs);
+        } else if (change === 'manifest') {
+          const providerPackageJsonPath: string = `${config.rushJsonFolder}/catalog-provider/package.json`;
+          const providerPackageJson: { dependencies: Record<string, string> } =
+            await JsonFile.loadAsync(providerPackageJsonPath);
+          providerPackageJson.dependencies['left-pad'] = '^1.2.0';
+          await JsonFile.saveAsync(providerPackageJson, providerPackageJsonPath);
+        } else {
+          await JsonFile.saveAsync(
+            { name: 'sibling', version: '1.0.0', dependencies: { 'left-pad': '^1.3.0' } },
+            siblingPackageJsonPath
+          );
+        }
+
+        const reloaded: RushConfiguration = RushConfiguration.loadFromConfigurationFile(config.rushJsonFile);
+        const subspace: Subspace = reloaded.getSubspace('consumer-subspace');
+        const installManager: TestWorkspaceInstallManager = createInstallManager(
+          reloaded,
+          subspace,
+          variant,
+          {
+            pnpmFilterArgumentValues: [selected],
+            selectedProjects: new Set([reloaded.getProjectByName(selected)!])
+          }
+        );
+        const preparation: Promise<unknown> = installManager.prepareCommonTempForTestAsync(
+          subspace,
+          await getInjectedLockfileAsync()
+        );
+        if (error) {
+          await expect(preparation).rejects.toThrow(
+            'project "catalog-consumer", which has injected dependencies, is not selected'
+          );
+          const variantParameter: string = variant ? ` --variant ${variant}` : '';
+          await expect(preparation).rejects.toThrow(
+            `Run "rush update --subspace consumer-subspace${variantParameter}", or run ` +
+              `"rush update${variantParameter}" without selecting projects.`
+          );
+          // Rush refuses before it runs PNPM, even to read its settings.
+          expect(configQuery).not.toHaveBeenCalled();
+        } else {
+          await expect(preparation).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });
+        }
+      }
+    );
 
     async function prepareInstalledSubspaceAsync(): Promise<{
       config: RushConfiguration;

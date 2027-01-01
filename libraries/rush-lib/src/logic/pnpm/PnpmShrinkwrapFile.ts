@@ -604,6 +604,44 @@ export async function createPnpmProjectTransformerAsync(
     );
 }
 
+/**
+ * Copies the `untrackedPnpmfileReadPackageHook` field from the previous lockfile if the new lockfile doesn't
+ * have it. Returns `undefined` if nothing changes.
+ */
+export function restoreUntrackedPnpmfileReadPackageHook(
+  lockfileText: string,
+  previousLockfileText: string
+): string | undefined {
+  const field: string | undefined = /^untrackedPnpmfileReadPackageHook: [^\r\n]*/m.exec(
+    previousLockfileText
+  )?.[0];
+  if (!field || /^untrackedPnpmfileReadPackageHook:/m.test(lockfileText)) {
+    return undefined;
+  }
+
+  // PNPM can write the lockfile of config dependencies as a separate YAML document before the workspace
+  // lockfile, which is the last document.
+  const documentMarker: RegExp = /^---[ \t]*$/gm;
+  let workspaceLockfileStart: number = 0;
+  while (documentMarker.exec(lockfileText)) {
+    workspaceLockfileStart = documentMarker.lastIndex;
+  }
+
+  // PNPM writes the field after these root fields, and before the others, such as "importers".
+  const nextFieldRegExp: RegExp =
+    /^(?!(?:lockfileVersion|settings|catalogs|overrides|packageExtensionsChecksum|pnpmfileChecksum):)[A-Za-z]/gm;
+  nextFieldRegExp.lastIndex = workspaceLockfileStart;
+  const nextField: RegExpExecArray | null = nextFieldRegExp.exec(lockfileText);
+  if (!nextField) {
+    return undefined;
+  }
+
+  const newline: string = lockfileText.includes('\r\n') ? '\r\n' : '\n';
+  return (
+    lockfileText.slice(0, nextField.index) + field + newline + newline + lockfileText.slice(nextField.index)
+  );
+}
+
 const cacheByLockfileHash: Map<string, PnpmShrinkwrapFile | undefined> = new Map();
 // Importer keys are paths and package keys include a version, so this key can't collide with either.
 const CONFIG_DEPENDENCIES_INTEGRITY_KEY: string = 'configDependencies';
@@ -868,10 +906,25 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return false;
   }
 
+  /**
+   * Returns the specifier of a catalog entry that PNPM recorded in the lockfile, if any.
+   */
+  public tryGetCatalogSpecifier(catalogName: string, packageName: string): string | undefined {
+    const catalogs: Lockfile['catalogs'] = this.#shrinkwrapJson.catalogs;
+    if (!catalogs || !Object.prototype.hasOwnProperty.call(catalogs, catalogName)) {
+      return undefined;
+    }
+    const entries: NonNullable<Lockfile['catalogs']>[string] = catalogs[catalogName];
+    return Object.prototype.hasOwnProperty.call(entries, packageName)
+      ? entries[packageName].specifier
+      : undefined;
+  }
+
   public override validateShrinkwrapAfterUpdate(
     rushConfiguration: RushConfiguration,
     subspace: Subspace,
-    terminal: ITerminal
+    terminal: ITerminal,
+    variant?: string
   ): void {
     const pnpmOptions: PnpmOptionsConfiguration = getEffectivePnpmOptions(
       subspace,
@@ -880,9 +933,15 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     const { pnpmLockfilePolicies } = pnpmOptions;
 
     if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
+      // Rush checks the settings that disable lockfile writes before running PNPM.
+      const subspaceParameter: string = rushConfiguration.subspacesFeatureEnabled
+        ? ` --subspace ${subspace.subspaceName}`
+        : '';
+      const variantParameter: string = variant ? ` --variant ${variant}` : '';
       throw new Error(
-        `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}". ` +
-          'Make sure lockfile generation is enabled and run "rush update" again.'
+        `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
+          'save it. Update every project that uses the catalogs by running ' +
+          `"rush update${subspaceParameter}${variantParameter}".`
       );
     }
 
