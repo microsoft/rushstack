@@ -14,13 +14,17 @@ import type {
 import { BaseRushAction } from './BaseRushAction';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
 import { getPnpmInstallSettingsAsync } from '../../logic/pnpm/PnpmLinkExclusion';
-import { createPnpmManifestTransformerAsync } from '../../logic/pnpm/PnpmShrinkwrapFile';
+import {
+  createPnpmManifestTransformerAsync,
+  type TransformPnpmManifest
+} from '../../logic/pnpm/PnpmShrinkwrapFile';
 import type { ILogger } from '../../pluginFramework/logging/Logger';
 import type {
   DeployScenarioConfiguration,
   IDeployScenarioProjectJson
 } from '../../logic/deploy/DeployScenarioConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
+import type { Subspace } from '../../api/Subspace';
 
 export class DeployAction extends BaseRushAction {
   readonly #logger: ILogger;
@@ -162,40 +166,26 @@ export class DeployAction extends BaseRushAction {
     }
 
     const projects: RushConfigurationProject[] = this.rushConfiguration.projects;
-    // The extractor only selects a transform for packages under a PNPM install folder.
     if (this.rushConfiguration.isPnpm && !scenarioConfiguration.json.omitPnpmWorkaroundLinks) {
-      const currentlyInstalledVariant: string | undefined =
-        await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
-      for (const project of projects) {
-        const subspaceName: string = project.subspace.subspaceName;
+      for (const { subspace } of projects) {
+        const { subspaceName } = subspace;
         if (subspaces.has(subspaceName)) {
           continue;
         }
-        const tempFolder: string = project.subspace.getSubspaceTempFolderPath();
-        const subspace: IExtractorSubspace = { subspaceName, pnpmInstallFolder: tempFolder };
-        // Like installation, treat a missing .npmrc file as empty, since PNPM still reads the user settings.
-        let npmrcText: string = '';
-        try {
-          npmrcText = await FileSystem.readFileAsync(`${tempFolder}/.npmrc`);
-        } catch (error) {
-          if (!FileSystem.isNotExistError(error)) {
-            throw error;
-          }
-        }
-        // PNPM did not run an ignored pnpmfile, which might require an uninstalled config dependency.
-        subspace.transformPackageJson = await createPnpmManifestTransformerAsync(
-          this.rushConfiguration,
-          project.subspace,
-          currentlyInstalledVariant,
-          await getPnpmInstallSettingsAsync(
-            this.rushConfiguration,
-            project.subspace,
-            npmrcText,
-            this.#logger.terminal
-          )
-        );
 
-        subspaces.set(subspaceName, subspace);
+        // The extractor may visit several packages concurrently, or none in an uninstalled subspace.
+        const pnpmInstallFolder: string = subspace.getSubspaceTempFolderPath();
+        let transformPromise: Promise<TransformPnpmManifest | undefined> | undefined;
+        const transformPackageJsonAsync: TransformPnpmManifest = async (packageJson) => {
+          transformPromise ??= this.#loadPnpmTransformAsync(subspace, pnpmInstallFolder);
+          const transform: TransformPnpmManifest | undefined = await transformPromise;
+          return transform?.(packageJson) ?? packageJson;
+        };
+        subspaces.set(subspaceName, {
+          subspaceName,
+          pnpmInstallFolder,
+          transformPackageJson: transformPackageJsonAsync
+        });
       }
     }
 
@@ -238,5 +228,28 @@ export class DeployAction extends BaseRushAction {
       createArchiveOnly,
       subspaces: Array.from(subspaces.values())
     });
+  }
+
+  async #loadPnpmTransformAsync(
+    subspace: Subspace,
+    pnpmInstallFolder: string
+  ): Promise<TransformPnpmManifest | undefined> {
+    // Like installation, treat a missing .npmrc file as empty, since PNPM still reads the user settings.
+    let npmrcText: string = '';
+    try {
+      npmrcText = await FileSystem.readFileAsync(`${pnpmInstallFolder}/.npmrc`);
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error)) {
+        throw error;
+      }
+    }
+
+    const { rushConfiguration } = this;
+    return createPnpmManifestTransformerAsync(
+      rushConfiguration,
+      subspace,
+      await rushConfiguration.getCurrentlyInstalledVariantAsync(),
+      await getPnpmInstallSettingsAsync(rushConfiguration, subspace, npmrcText, this.#logger.terminal)
+    );
   }
 }
