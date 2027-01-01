@@ -1161,6 +1161,31 @@ process.exit(23);
     }
   });
 
+  it('waits for the execution lease when an install temporarily removes a selected subspace flag', async () => {
+    const fixture = await createFixtureAsync(false, 'direct', { subspaces: true });
+    try {
+      await runAsync(fixture, 'warm', ['build', '--only', 'a']);
+      await fixture.session.quiesceWarmSetAsync();
+      const acquireAsync = fixture.session.acquireExecutionLeaseAsync.bind(fixture.session);
+      const flag = path.join(fixture.repoRoot, 'common/temp/tools/last-link.flag');
+      const original = fs.readFileSync(flag);
+      fs.rmSync(flag);
+      jest.spyOn(fixture.session, 'acquireExecutionLeaseAsync').mockImplementationOnce(async () => {
+        // The installation publishes its flag before it gives up the repository lock.
+        fs.writeFileSync(flag, original);
+        return await acquireAsync();
+      });
+      expect((await runAsync(fixture, 'queued', ['build', '--only', 'c'])).terminal).toMatchObject({
+        kind: 'requestResult',
+        payload: { exitCode: 0 }
+      });
+      expect(runs(fixture)).toEqual(['a:one:', 'c:one:']);
+    } finally {
+      jest.restoreAllMocks();
+      await fixture[Symbol.asyncDispose]();
+    }
+  });
+
   it('rechecks installation state under the execution lease and releases the lock when reconciliation fails', async () => {
     const fixture: IFixture = await createFixtureAsync();
     try {

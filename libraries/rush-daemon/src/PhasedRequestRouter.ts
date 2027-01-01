@@ -614,6 +614,20 @@ class PhasedRequestBatchCoordinator {
       }
       this.#acceptingCurrentBatch = false;
 
+      // Selection precedes the lease. A subspace invalidated while waiting affects only its own requests.
+      if (this.#workspaceSession.validateInstallStateAsync) {
+        for (const entry of [...batch]) {
+          if (!this.#isEntryLive(entry)) continue;
+          try {
+            await this.#workspaceSession.validateInstallStateAsync(entry.selection.activeOperations);
+          } catch (error) {
+            // The last rejection, like any single-request failure, follows lease release.
+            if (batch.length === 1) throw error;
+            batch.splice(batch.indexOf(entry), 1);
+            await this.#rejectEntryAsync(entry, error);
+          }
+        }
+      }
       const participants: IBatchEntry[] = batch.filter((entry: IBatchEntry) => this.#isEntryLive(entry));
       if (participants.length === 0) {
         const beforeResultAsync: (() => Promise<void>) | undefined = executionLease
@@ -627,10 +641,6 @@ class PhasedRequestBatchCoordinator {
         return;
       }
 
-      // Selection happened before the lease, and more requests can join during reconciliation.
-      await this.#workspaceSession.validateInstallStateAsync?.(
-        participants.flatMap((entry) => entry.selection.activeOperations)
-      );
       // Each client learns that its request left the queue before the batch applies anything from it.
       await Promise.all(participants.map((entry: IBatchEntry) => writeRequestStartedAsync(entry.client)));
       applyRequestSettings(this.#graph, participants[0].requestSettings);
