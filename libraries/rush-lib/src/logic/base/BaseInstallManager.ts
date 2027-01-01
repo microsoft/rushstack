@@ -5,15 +5,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, readFile, rename, stat, unlink, utimes } from 'node:fs/promises';
+import { copyFile, readFile, rename, stat, utimes } from 'node:fs/promises';
 
 import * as semver from 'semver';
-import {
-  type ILockfile,
-  type ILogMessageCallbackOptions,
-  pnpmSyncGetJsonVersion,
-  pnpmSyncPrepareAsync
-} from 'pnpm-sync-lib';
 
 import {
   FileSystem,
@@ -34,7 +28,7 @@ import type { BaseShrinkwrapFile } from './BaseShrinkwrapFile';
 import { EnvironmentConfiguration } from '../../api/EnvironmentConfiguration';
 import { Git } from '../Git';
 import {
-  type LastInstallFlag,
+  LastInstallFlag,
   getCommonTempFlag,
   clearSubspaceInstallFlagsAfterVariantRemovalAsync,
   type ILastInstallFlagJson
@@ -58,7 +52,7 @@ import {
   PnpmShrinkwrapFile,
   restoreUntrackedPnpmfileReadPackageHook
 } from '../pnpm/PnpmShrinkwrapFile';
-import type { IInstallManagerOptions } from './BaseInstallManagerTypes';
+import type { FinalizeInstallAsync, IInstallManagerOptions } from './BaseInstallManagerTypes';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import type { PnpmResolutionMode } from '../pnpm/PnpmOptionsConfiguration';
 import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfiguration';
@@ -295,6 +289,7 @@ export abstract class BaseInstallManager {
     };
 
     let shouldCreateInstallFlag: boolean = true;
+    let finalizeInstallAsync: FinalizeInstallAsync | void = undefined;
     if (
       resolutionOnly ||
       cleanInstall ||
@@ -328,7 +323,11 @@ export abstract class BaseInstallManager {
 
       const { beforeInstallAsync } = this.options;
       const preflight: IInstallValidation | undefined = resolutionOnly
-        ? { validateLockfileAsync: () => this.installAsync(false, subspace) }
+        ? {
+            validateLockfileAsync: async () => {
+              await this.installAsync(false, subspace);
+            }
+          }
         : (validation ?? (this.rushConfiguration.isPnpm && beforeInstallAsync ? {} : undefined));
       if (preflight) {
         // The hook and PNPM must see the requested lockfiles, but only a real installation
@@ -377,15 +376,17 @@ export abstract class BaseInstallManager {
       }
 
       // A failed graph write must not release the repository lock while PNPM is still running.
-      const results: PromiseSettledResult<void>[] = await Promise.allSettled([
+      const [installation, graph] = await Promise.allSettled([
         this.installAsync(cleanInstall, subspace),
         allowShrinkwrapUpdates ? projectImpactGraphGenerator?.generateAsync() : undefined
       ]);
-      for (const result of results) {
-        if (result.status === 'rejected') {
-          throw result.reason;
-        }
+      if (installation.status === 'rejected') {
+        throw installation.reason;
       }
+      if (graph.status === 'rejected') {
+        throw graph.reason;
+      }
+      finalizeInstallAsync = installation.value;
 
       shouldCreateInstallFlag = await this.saveShrinkwrapAfterInstallAsync(
         subspace,
@@ -417,7 +418,7 @@ export abstract class BaseInstallManager {
       console.log('Installation is already up-to-date.');
     }
 
-    await this.#preparePnpmSyncAsync(subspace);
+    await PnpmSyncUtilities.prepareAsync(this.rushConfiguration, subspace, this._terminal);
     await this.postInstallAsync(subspace);
 
     if (shouldCreateInstallFlag) {
@@ -434,101 +435,12 @@ export abstract class BaseInstallManager {
     if (this.options.afterInstallAsync !== undefined) {
       await this.options.afterInstallAsync(subspace);
     }
+    if (shouldCreateInstallFlag && finalizeInstallAsync) {
+      await finalizeInstallAsync();
+    }
 
     // eslint-disable-next-line no-console
     console.log('');
-  }
-
-  async #preparePnpmSyncAsync(subspace: Subspace): Promise<void> {
-    const { configuration: experiments } = this.rushConfiguration.experimentsConfiguration;
-    // if usePnpmSyncForInjectedDependencies is true
-    // the pnpm-sync will generate the pnpm-sync.json based on lockfile
-    if (this.rushConfiguration.isPnpm && experiments?.usePnpmSyncForInjectedDependencies) {
-      const pnpmLockfilePath: string = subspace.getTempShrinkwrapFilename();
-      const dotPnpmFolder: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm`;
-      const modulesFilePath: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.modules.yaml`;
-      const useInstalledInjectedDeps: boolean = semver.gte(
-        this.rushConfiguration.packageManagerToolVersion,
-        '12.0.0'
-      );
-
-      // we have an edge case here
-      // if a package.json has no dependencies, pnpm will still generate the pnpm-lock.yaml but not .pnpm folder
-      // Native PNPM records its virtual-store location in .modules.yaml instead.
-      if (
-        (await FileSystem.existsAsync(pnpmLockfilePath)) &&
-        (await FileSystem.existsAsync(modulesFilePath)) &&
-        (useInstalledInjectedDeps || (await FileSystem.existsAsync(dotPnpmFolder)))
-      ) {
-        if (useInstalledInjectedDeps) {
-          await PnpmSyncUtilities.prepareFromModulesAsync({
-            modulesFilePath,
-            lockfileFolder: path.dirname(pnpmLockfilePath),
-            lockfileId: subspace.subspaceName,
-            pnpmVersion: this.rushConfiguration.packageManagerToolVersion,
-            sourceProjectFolders: this.rushConfiguration.projects.map((project) => project.projectFolder),
-            terminal: this._terminal
-          });
-        } else {
-          await pnpmSyncPrepareAsync({
-            lockfilePath: pnpmLockfilePath,
-            dotPnpmFolder,
-            lockfileId: subspace.subspaceName,
-            ensureFolderAsync: FileSystem.ensureFolderAsync.bind(FileSystem),
-            // eslint-disable-next-line @typescript-eslint/naming-convention
-            readPnpmLockfile: async (lockfilePath: string, options): Promise<ILockfile | undefined> => {
-              const pnpmLockFolder: string = path.dirname(lockfilePath);
-
-              // TODO: Rework this to pre-parse out the version first, then load
-              // the relevant `@rushstack/rush-pnpm-kit-*` package.
-              const { lockfileFs: lockfileFsV9 } = await import('@rushstack/rush-pnpm-kit-v9');
-              const lockfileV9: ILockfile | null = (await lockfileFsV9.readWantedLockfile(
-                pnpmLockFolder,
-                options
-                // TODO: pnpm-sync-lib.d.ts was at some point generalized to support multiple lockfile formats,
-                // however its API still returns a single "ILockfile" that is incompatible with the newer interfaces
-              )) as ILockfile | null;
-
-              if (lockfileV9?.lockfileVersion.toString().startsWith('9')) {
-                return lockfileV9;
-              }
-
-              const { lockfileFs: lockfileFsV6 } = await import('@rushstack/rush-pnpm-kit-v8');
-              const lockfileV6: ILockfile | null = await lockfileFsV6.readWantedLockfile(
-                pnpmLockFolder,
-                options
-              );
-
-              if (lockfileV6?.lockfileVersion.toString().startsWith('6')) {
-                return lockfileV6;
-              }
-
-              return undefined;
-            },
-            logMessageCallback: (logMessageOptions: ILogMessageCallbackOptions) =>
-              PnpmSyncUtilities.processLogMessage(logMessageOptions, this._terminal)
-          });
-        }
-      }
-
-      // clean up the out of date .pnpm-sync.json
-      for (const rushProject of subspace.getProjects()) {
-        const pnpmSyncJsonPath: string = `${rushProject.projectFolder}/${RushConstants.nodeModulesFolderName}/${RushConstants.pnpmSyncFilename}`;
-        if (!existsSync(pnpmSyncJsonPath)) {
-          continue;
-        }
-
-        let existingPnpmSyncJsonFile: { version: string } | undefined;
-        try {
-          existingPnpmSyncJsonFile = JSON.parse((await readFile(pnpmSyncJsonPath)).toString());
-          if (existingPnpmSyncJsonFile?.version !== pnpmSyncGetJsonVersion()) {
-            await unlink(pnpmSyncJsonPath);
-          }
-        } catch (e) {
-          await unlink(pnpmSyncJsonPath);
-        }
-      }
-    }
   }
 
   /**
@@ -599,7 +511,10 @@ export abstract class BaseInstallManager {
     validation?: IInstallValidation;
   }>;
 
-  protected abstract installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void>;
+  protected abstract installAsync(
+    cleanInstall: boolean,
+    subspace: Subspace
+  ): Promise<void | FinalizeInstallAsync>;
 
   protected abstract postInstallAsync(subspace: Subspace): Promise<void>;
 
@@ -1706,6 +1621,19 @@ ${gitLfsHookHandling}
       this._terminal.writeErrorLine(
         `Rush could not restore the previous installation files: ${(error as Error).message}`
       );
+      // Settings can be replaced before a provisional install moves the success flags out of the way.
+      const installFlag: LastInstallFlag = new LastInstallFlag(
+        this.options.subspace.getSubspaceTempFolderPath()
+      );
+      for (const flag of [installFlag, this.#commonTempLinkFlag]) {
+        try {
+          await flag.clearAsync();
+        } catch (flagError) {
+          this._terminal.writeErrorLine(
+            `Rush could not clear "${flag.path}": ${(flagError as Error).message}`
+          );
+        }
+      }
       this._terminal.writeErrorLine(
         'Run "rush install --purge" before running "rush link" or building again.'
       );

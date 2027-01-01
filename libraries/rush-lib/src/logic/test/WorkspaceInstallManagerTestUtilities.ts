@@ -52,8 +52,8 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     return super.prepareAsync(subspace, this.options.variant, undefined);
   }
 
-  public installForTestAsync(subspace: Subspace): Promise<void> {
-    return super.installAsync(false, subspace);
+  public async installForTestAsync(subspace: Subspace): Promise<void> {
+    await super.installAsync(false, subspace);
   }
 }
 

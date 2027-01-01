@@ -86,9 +86,14 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
-  it.each(['11.29.0', '12.24.0'])(
-    'removes a project link left by PNPM %s after a failed install without a user hook',
-    async (pnpmVersion) => {
+  it.each([
+    ['11.29.0', 'postinstall'],
+    ['12.24.0', 'postinstall'],
+    ['11.29.0', 'shrinkwrap-deps.json'],
+    ['11.29.0', 'afterInstall']
+  ])(
+    'removes a project link left by PNPM %s after a failure in %s without a user hook',
+    async (pnpmVersion, failure) => {
       const config = await prepareFixtureRepoAsync({ pnpmVersion });
       const subspace = config.defaultSubspace;
       await subspace.getRepoState().refreshStateAsync(config, subspace);
@@ -99,6 +104,10 @@ describe('WorkspaceInstallManager install state', () => {
       const a = config.getProjectByName('a')!;
       const link = `${a.projectFolder}/node_modules/b`;
       const marker = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+      const fingerprint = `${a.projectRushTempFolder}/shrinkwrap-deps.json`;
+      if (failure === 'shrinkwrap-deps.json') {
+        await FileSystem.ensureFolderAsync(fingerprint);
+      }
       a.packageJsonEditor.addOrUpdateDependency('b', 'workspace:*', DependencyType.Regular);
       await a.packageJsonEditor.saveIfModifiedAsync();
       jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
@@ -110,12 +119,22 @@ describe('WorkspaceInstallManager install state', () => {
             newLinkPath: link,
             linkTargetPath: config.getProjectByName('b')!.projectFolder
           });
-          throw new Error('postinstall failed');
+          if (failure === 'postinstall') throw new Error('postinstall failed');
         })
         .mockResolvedValueOnce(undefined);
-      await expect(createInstallManager(config).doInstallAsync()).rejects.toThrow('postinstall failed');
+      await expect(
+        createInstallManager(config, subspace, undefined, {
+          afterInstallAsync: async () => {
+            if (failure === 'afterInstall') throw new Error('afterInstall failed');
+          }
+        }).doInstallAsync()
+      ).rejects.toThrow(failure);
       expect(await FileSystem.existsAsync(link)).toBe(true);
+      expect(await FileSystem.existsAsync(marker)).toBe(true);
 
+      if (failure === 'shrinkwrap-deps.json') {
+        await FileSystem.deleteFolderAsync(fingerprint);
+      }
       a.packageJsonEditor.removeDependency('b', DependencyType.Regular);
       await a.packageJsonEditor.saveIfModifiedAsync();
       await createInstallManager(config, subspace, undefined, {
@@ -208,6 +227,61 @@ describe('WorkspaceInstallManager install state', () => {
     await flag.createAsync();
     return { ...fixture, flag };
   }
+
+  it('keeps the pending link check when lockfile drift prevents marking an install current', async () => {
+    const { config, subspace, flag } = await prepareVariantSwitchAsync();
+    const marker = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
+    const install = jest
+      .spyOn(Utilities, 'executeCommandWithRetryAsync')
+      .mockImplementationOnce(async () => {
+        await FileSystem.writeFileAsync(
+          subspace.getTempShrinkwrapFilename(),
+          `${installedInjectedLockfile}# drift\n`
+        );
+      })
+      .mockResolvedValue(undefined);
+    const runAsync = (): Promise<void> =>
+      createInstallManager(config, subspace, 'canary', { allowShrinkwrapUpdates: false }).doInstallAsync();
+    await runAsync();
+    expect(await FileSystem.existsAsync(flag.path)).toBe(false);
+    expect(await FileSystem.existsAsync(marker)).toBe(true);
+    await runAsync();
+    expect(install).toHaveBeenCalledTimes(2);
+    expect(await FileSystem.existsAsync(flag.path)).toBe(true);
+    expect(await FileSystem.existsAsync(marker)).toBe(false);
+  });
+
+  it.each([true, false])(
+    'invalidates both flags if settings rollback fails before staging lockfiles (checkOnly: %s)',
+    async (checkOnly) => {
+      const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
+      const temp = subspace.getSubspaceTempFolderPath();
+      const linkFlag = `${temp}/last-link.flag`;
+      const settings = path.join(temp, 'pnpmfileSettings.json');
+      const previous = '{ "installed": "default" }';
+      await JsonFile.saveAsync({}, linkFlag);
+      await FileSystem.writeFileAsync(settings, previous);
+      // A store mismatch stops an ordinary install, but does not affect --check-only.
+      flag.mergeFromObject({ storePath: `${config.rushJsonFolder}/other-store` });
+      await flag.createAsync();
+      const writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
+      jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (file, contents, options) => {
+        if (file === settings && contents.toString() === previous) throw new Error('settings restore failed');
+        await writeFileAsync(file, contents, options);
+      });
+      const output = new StringBufferTerminalProvider();
+      const result = createInstallManager(config, subspace, 'canary', {
+        allowShrinkwrapUpdates: false,
+        checkOnly,
+        terminal: new Terminal(output)
+      }).doInstallAsync();
+      await expect(result).rejects.toThrow(checkOnly ? AlreadyReportedError : 'store path does not match');
+      expect(output.getErrorOutput()).toContain('settings restore failed');
+      expect(await FileSystem.existsAsync(settings)).toBe(false);
+      expect(await FileSystem.existsAsync(flag.path)).toBe(false);
+      expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
+    }
+  );
 
   // PNPM 9 has no build policy or lockfile preflight for these installations.
   it.each(

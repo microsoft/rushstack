@@ -29,7 +29,7 @@ jest.mock(`@rushstack/package-deps-hash`, () => {
 import './mockRushCommandLineParser';
 
 import type { SpawnOptions } from 'node:child_process';
-import { FileSystem, JsonFile, LockFile, Path } from '@rushstack/node-core-library';
+import { Async, FileSystem, JsonFile, LockFile, Path } from '@rushstack/node-core-library';
 import type { IDetailedRepoState } from '@rushstack/package-deps-hash';
 import type { IReporterEmitEventInput, IReporterEventSink } from '@rushstack/rush-reporter';
 import type { CommandLineAction } from '@rushstack/ts-command-line';
@@ -39,7 +39,7 @@ import { Autoinstaller } from '../../logic/Autoinstaller';
 import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
 import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceInstallManager';
 import { ProjectChangeAnalyzer } from '../../logic/ProjectChangeAnalyzer';
-import type { IOperationGraphRequestResult } from '../../logic/operations/IOperationGraph';
+import type { IOperationGraph, IOperationGraphRequestResult } from '../../logic/operations/IOperationGraph';
 import { OperationStatus } from '../../logic/operations/OperationStatus';
 import type { IRepositoryLockWait } from '../../logic/RepositoryLockWait';
 import type { ITelemetryData } from '../../logic/Telemetry';
@@ -222,6 +222,36 @@ describe('RushCommandLineParser', () => {
           }));
       }
 
+      const phase = '_phase:compile';
+      function configurePhasedBuild(alwaysInstall: boolean, upstream: boolean, fullGraph: boolean): void {
+        JsonFile.save(
+          {
+            phases: [{ name: phase, dependencies: { upstream: upstream ? [phase] : [] } }],
+            commands: [
+              {
+                name: 'build',
+                commandKind: 'phased',
+                summary: 'Compile',
+                phases: [phase],
+                watchOptions: {
+                  alwaysWatch: false,
+                  watchPhases: [phase],
+                  includeAllProjectsInWatchGraph: fullGraph
+                },
+                installOptions: { alwaysInstall }
+              }
+            ]
+          },
+          `${repoPath}/common/config/rush/command-line.json`
+        );
+        for (const project of ['a', 'b']) {
+          const filename = `${repoPath}/${project}/package.json`;
+          const manifest = JsonFile.load(filename);
+          manifest.scripts[phase] = manifest.scripts.build;
+          JsonFile.save(manifest, filename);
+        }
+      }
+
       it.each([
         ['--only a', 'tools', false],
         ['--only a', 'tools', true],
@@ -302,6 +332,27 @@ describe('RushCommandLineParser', () => {
           dependencyConfig: 'local relative',
           builds: 1
         },
+        {
+          selection: '--only b',
+          alwaysInstall: false,
+          subspaces: ['default', 'rigs', 'tools'],
+          dependencyConfig: 'local linked profile',
+          builds: 1
+        },
+        {
+          selection: '--only b',
+          alwaysInstall: false,
+          subspaces: ['default', 'rigs', 'tools'],
+          dependencyConfig: 'local shared file',
+          builds: 1
+        },
+        {
+          selection: '--only b',
+          alwaysInstall: true,
+          subspaces: ['default', 'rigs', 'tools'],
+          dependencyConfig: 'local chain',
+          builds: 1
+        },
         { selection: '--only b', alwaysInstall: false, subspaces: ['default'], dependencyConfig: 'own' },
         {
           selection: '--only b --include-phase-deps',
@@ -324,7 +375,6 @@ describe('RushCommandLineParser', () => {
           fullGraph = true,
           builds = subspaces.length
         }) => {
-          const phase = '_phase:compile';
           const localProvider = dependencyConfig?.startsWith('local');
           const providerName = '@scope/local-rig';
           const profile = 'profiles/default/config/rush-project.json';
@@ -344,26 +394,41 @@ describe('RushCommandLineParser', () => {
               {
                 name: providerName,
                 version: '1.0.0',
-                dependencies: { a: 'workspace:*' },
+                // The relative chain reaches a project outside the dependency graph.
+                dependencies: dependencyConfig === 'local chain' ? {} : { a: 'workspace:*' },
                 scripts: { [phase]: 'echo rig' }
               },
               `${repoPath}/rig/package.json`,
               { ensureFolderExists: true }
             );
             // Neither provider has its own project configuration. The profile needs a's installation.
-            JsonFile.save({ extends: 'a/base.json' }, `${repoPath}/rig/${profile}`, {
+            const profileBase =
+              dependencyConfig === 'local chain' ? '../../../../a/base.json' : 'a/base.json';
+            JsonFile.save({ extends: profileBase }, `${repoPath}/rig/${profile}`, {
               ensureFolderExists: true
             });
             JsonFile.save({ extends: `fixture-rig/${profile}` }, `${repoPath}/a/base.json`);
             const configFolder = `${repoPath}/b/config`;
-            FileSystem.ensureFolder(configFolder);
+            if (dependencyConfig === 'local linked profile') {
+              FileSystem.createSymbolicLinkJunction({
+                newLinkPath: configFolder,
+                linkTargetPath: `${repoPath}/rig/profiles/default/config`
+              });
+            } else {
+              FileSystem.ensureFolder(configFolder);
+            }
             if (dependencyConfig === 'local rig') {
               JsonFile.save({ rigPackageName: providerName }, `${configFolder}/rig.json`);
-            } else if (dependencyConfig === 'local relative') {
+            } else if (dependencyConfig === 'local relative' || dependencyConfig === 'local chain') {
               JsonFile.save({ extends: `../../rig/${profile}` }, `${configFolder}/rush-project.json`);
+            } else if (dependencyConfig === 'local shared file') {
+              JsonFile.save({ extends: '../../common/shared.json' }, `${configFolder}/rush-project.json`);
+              JsonFile.save({ extends: `../rig/${profile}` }, `${repoPath}/common/shared.json`);
             } else {
               JsonFile.save({ extends: './base.json' }, `${configFolder}/rush-project.json`);
-              JsonFile.save({ extends: `${providerName}/${profile}` }, `${configFolder}/base.json`);
+              const base =
+                dependencyConfig === 'local linked profile' ? profileBase : `${providerName}/${profile}`;
+              JsonFile.save({ extends: base }, `${configFolder}/base.json`);
             }
           } else if (dependencyConfig === 'own') {
             JsonFile.save(
@@ -391,32 +456,7 @@ describe('RushCommandLineParser', () => {
               `${repoPath}/common/config/rush/version-policies.json`
             );
           }
-          JsonFile.save(
-            {
-              phases: [{ name: phase, dependencies: { upstream: upstream ? [phase] : [] } }],
-              commands: [
-                {
-                  name: 'build',
-                  commandKind: 'phased',
-                  summary: 'Compile',
-                  phases: [phase],
-                  watchOptions: {
-                    alwaysWatch: false,
-                    watchPhases: [phase],
-                    includeAllProjectsInWatchGraph: fullGraph
-                  },
-                  installOptions: { alwaysInstall }
-                }
-              ]
-            },
-            `${repoPath}/common/config/rush/command-line.json`
-          );
-          for (const project of ['a', 'b']) {
-            const filename = `${repoPath}/${project}/package.json`;
-            const manifest = JsonFile.load(filename);
-            manifest.scripts[phase] = manifest.scripts.build;
-            JsonFile.save(manifest, filename);
-          }
+          configurePhasedBuild(alwaysInstall, upstream, fullGraph);
           const { RushCommandLineParser } = await import('../RushCommandLineParser');
           const parser = new RushCommandLineParser({ cwd: repoPath });
           const spawnMock = setSpawnMock();
@@ -448,7 +488,7 @@ describe('RushCommandLineParser', () => {
                     linkTargetPath: `${repoPath}/rig`
                   });
                 }
-                if (localProvider && subspace.subspaceName === 'rigs') {
+                if (localProvider && dependencyConfig !== 'local chain' && subspace.subspaceName === 'rigs') {
                   FileSystem.ensureFolder(`${repoPath}/rig/node_modules`);
                   FileSystem.createSymbolicLinkJunction({
                     newLinkPath: `${repoPath}/rig/node_modules/a`,
@@ -507,6 +547,58 @@ describe('RushCommandLineParser', () => {
         await parser.executeAsync(['build', '--only', 'b']);
         expect(spawnMock).toHaveBeenCalledTimes(1);
         cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/b`);
+      });
+
+      it('checks newly enabled watch operations before dispatch and permits a repaired retry', async () => {
+        configurePhasedBuild(false, true, true);
+        const { RushCommandLineParser } = await import('../RushCommandLineParser');
+        const parser = new RushCommandLineParser({ cwd: repoPath });
+        const spawnMock = setSpawnMock();
+        const snapshotSpy = mockSnapshotProvider();
+        const output = jest.spyOn(parser.rushSession.terminalProvider, 'write');
+        const [idle, markIdle] = Async.getSignal();
+        let graph!: IOperationGraph;
+        parser.rushSession.hooks.runAnyPhasedCommand.tap('WatchTest', (command) => {
+          command.hooks.onGraphCreatedAsync.tap('WatchTest', (created) => {
+            graph = created;
+            graph.hooks.onIdle.tap({ name: 'WatchTest', stage: Infinity }, markIdle);
+          });
+        });
+        const run = parser.executeAsync(['build', '--watch', '--only', 'b']);
+        try {
+          await Promise.race([idle, run]);
+          expect(graph.status).toBe(OperationStatus.Success);
+          expect(spawnMock).toHaveBeenCalledTimes(1);
+          cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/b`);
+
+          // Like rush-serve-plugin, enable a previously disabled operation on the same graph.
+          graph.setEnabledStates(graph.operations, false, 'unsafe');
+          const operations = [...graph.operations].filter(
+            (operation) => operation.associatedProject.packageName === 'a'
+          );
+          graph.setEnabledStates(operations, true, 'safe');
+          await graph.scheduleIterationAsync({});
+          // Changing the next selection doesn't disable work that's already scheduled.
+          graph.setEnabledStates(operations, false, 'unsafe');
+          await graph.executeScheduledIterationAsync();
+          expect(graph.status).toBe(OperationStatus.Failure);
+          expect(output.mock.calls.map(([text]) => text).join('')).toContain('rush install --subspace tools');
+          expect(spawnMock).toHaveBeenCalledTimes(1);
+
+          JsonFile.save({}, `${repoPath}/common/temp/tools/last-link.flag`, { ensureFolderExists: true });
+          JsonFile.save({ variant: null }, `${repoPath}/common/temp/tools/last-install.flag`);
+          graph.setEnabledStates(operations, true, 'safe');
+          await graph.scheduleIterationAsync({});
+          await graph.executeScheduledIterationAsync();
+          expect(graph.status).toBe(OperationStatus.Success);
+          expect(spawnMock).toHaveBeenCalledTimes(2);
+          cwdOptionEquals(spawnMock.mock.calls[1], `${repoPath}/a`);
+        } finally {
+          graph?.abortController.abort();
+          await run;
+          output.mockRestore();
+          snapshotSpy.mockRestore();
+        }
       });
 
       it('checks each engine request, not all the projects in the shared graph', async () => {

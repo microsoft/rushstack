@@ -25,7 +25,7 @@ import {
 } from '@rushstack/terminal';
 
 import { BaseInstallManager, type IInstallValidation } from '../base/BaseInstallManager';
-import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
+import type { FinalizeInstallAsync, IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
 import {
@@ -90,11 +90,7 @@ import {
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
-import {
-  type IPendingLinkCheck,
-  PnpmPendingLinkCheck,
-  removeUndeclaredProjectLinksAfterInstallAsync
-} from '../pnpm/PnpmPendingLinkCheck';
+import { PnpmPendingLinkCheck } from '../pnpm/PnpmPendingLinkCheck';
 import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 import { tryResolvePnpmCatalogReference } from '../pnpm/PnpmCatalogReference';
 import { validateFilteredPnpmUpdate } from './PnpmFilteredUpdateValidation';
@@ -1472,7 +1468,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   /**
    * Runs "pnpm install" in the common folder.
    */
-  protected async installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void> {
+  protected async installAsync(
+    cleanInstall: boolean,
+    subspace: Subspace
+  ): Promise<void | FinalizeInstallAsync> {
     // A "beforeInstall" plugin hook runs after Rush validated the dependencies that the pnpmfiles add.
     await this.#checkValidatedPnpmfilesAsync?.();
 
@@ -1567,21 +1566,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       throw error;
     }
     await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders);
-    let remaining: IPendingLinkCheck | undefined = linkCheck?.previous;
-    if (remaining && check) {
-      remaining = await removeUndeclaredProjectLinksAfterInstallAsync(
-        this.rushConfiguration,
-        subspace,
-        remaining,
-        check.dependencyNames,
-        new Set(installedProjectFolders),
-        this._terminal
-      );
-    }
-    await linkCheck?.finishAsync(remaining);
+    const finalizeInstallAsync: FinalizeInstallAsync | undefined = await linkCheck?.reconcileAsync(
+      this.rushConfiguration,
+      subspace,
+      check?.dependencyNames,
+      installedProjectFolders,
+      this._terminal
+    );
 
     // eslint-disable-next-line no-console
     console.log('');
+    return finalizeInstallAsync;
   }
 
   async #reconcileDirectLinksAsync(

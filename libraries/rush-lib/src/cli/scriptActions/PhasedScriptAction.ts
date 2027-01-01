@@ -793,7 +793,10 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           if (!generateFullGraph && installSubspaces.size < this.rushConfiguration.subspaces.length) {
             // Input hashing also loads the configurations of disabled dependencies.
             const configurationProjects: ReadonlySet<RushConfigurationProject> =
-              await getProjectsForConfigurationInstallAsync(getConfigurationProjects(projects));
+              await getProjectsForConfigurationInstallAsync(
+                this.rushConfiguration,
+                getConfigurationProjects(projects)
+              );
             for (const project of configurationProjects) {
               installSubspaces.add(project.subspace);
             }
@@ -1099,15 +1102,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       );
       abortSignal?.throwIfAborted();
 
-      if (subspacesFeatureEnabled && !onEngine) {
-        // Include phase dependencies, but not disabled operations used for hashing or a full watch graph.
-        const projects: Set<RushConfigurationProject> = new Set();
-        for (const operation of operations) {
-          if (operation.enabled) projects.add(operation.associatedProject);
-        }
-        await this.#validateInstallStateAsync(projects);
-      }
-
       const [getInputsSnapshotAsync, initialSnapshot] = await measureAsyncFn(
         `${PERF_PREFIX}:analyzeRepoState`,
         async () => {
@@ -1213,6 +1207,26 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           }
         );
       } else {
+        if (subspacesFeatureEnabled) {
+          // A plugin can enable more operations between watch iterations. Check the prepared records,
+          // not the mutable graph selection, which can change again before a paused iteration starts.
+          graph.hooks.beforeExecuteIterationAsync.tapPromise(
+            'PhasedScriptAction',
+            async (records): Promise<OperationStatus | undefined> => {
+              const projects: Set<RushConfigurationProject> = new Set();
+              for (const [operation, record] of records) {
+                if (record.enabled) projects.add(operation.associatedProject);
+              }
+              try {
+                await this.#validateInstallStateAsync(projects);
+              } catch (error) {
+                // A scheduled watch iteration has no caller to handle a rejection. Fail just this iteration.
+                terminal.writeErrorLine((error as Error).message);
+                return OperationStatus.Failure;
+              }
+            }
+          );
+        }
         // A native command makes one request for each iteration. An engine host invokes this hook itself, once for
         // each request that it serves.
         graph.hooks.afterExecuteIterationAsync.tapPromise(

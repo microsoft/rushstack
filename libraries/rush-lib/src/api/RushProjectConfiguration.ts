@@ -964,32 +964,40 @@ function getOwnConfigurationFilePath(project: RushConfigurationProject): string 
 
 interface IConfigurationInstallInput {
   project: RushConfigurationProject;
-  provider?: RushConfigurationProject;
+  providers: Set<RushConfigurationProject>;
 }
 
 async function tryGetConfigurationInstallInputAsync(
-  project: RushConfigurationProject
+  project: RushConfigurationProject,
+  realRoot: string
 ): Promise<IConfigurationInstallInput | undefined> {
+  const providers: Set<RushConfigurationProject> = new Set();
+  let owner: RushConfigurationProject | undefined = project;
   let file: string = getOwnConfigurationFilePath(project);
+  let exists: boolean = await FileSystem.existsAsync(file);
   let specifier: unknown;
-  if (await FileSystem.existsAsync(file)) {
-    // Follow local "extends" paths until we reach another project or a package reference.
+  if (exists) {
+    const { rushConfiguration } = project;
     const visited: Set<string> = new Set();
     for (;;) {
+      // Import.resolveModuleAsync resolves "extends" from the real directory containing this file.
+      if (exists) {
+        file = path.join(await FileSystem.getRealPathAsync(path.dirname(file)), path.basename(file));
+      }
+      owner = rushConfiguration
+        .getProjectLookupForRoot(rushConfiguration.rushJsonFolder)
+        .findChildPath(Path.convertToSlashes(path.relative(realRoot, file)));
+      if (owner && owner !== project) providers.add(owner);
+      // A shared file outside a project can extend another project's configuration. Only the loader
+      // can diagnose missing files and cycles after installation.
+      if (!exists || visited.has(file)) return { project, providers };
       visited.add(file);
       specifier = (await JsonFile.loadAsync(file))?.extends;
       if (typeof specifier !== 'string' || (!specifier.startsWith('.') && !path.isAbsolute(specifier))) {
         break;
       }
       file = path.resolve(path.dirname(file), specifier);
-      const { rushConfiguration } = project;
-      const { rushJsonFolder } = rushConfiguration;
-      const provider: RushConfigurationProject | undefined = rushConfiguration
-        .getProjectLookupForRoot(rushJsonFolder)
-        .findChildPath(Path.convertToSlashes(path.relative(rushJsonFolder, file)));
-      if (provider !== project) return { project, provider };
-      // The configuration loader diagnoses cycles and missing files after installation.
-      if (visited.has(file) || !(await FileSystem.existsAsync(file))) return { project };
+      exists = await FileSystem.existsAsync(file);
     }
   } else {
     // As in the configuration loader, the rig profile is a fallback for a missing project file.
@@ -997,23 +1005,25 @@ async function tryGetConfigurationInstallInputAsync(
     if (!(await FileSystem.existsAsync(rigFile))) return undefined;
     specifier = (await JsonFile.loadAsync(rigFile))?.rigPackageName;
   }
-  if (typeof specifier === 'string' && specifier) {
+  if (owner && typeof specifier === 'string' && specifier) {
     const packageName: string = specifier.split('/', specifier.startsWith('@') ? 2 : 1).join('/');
-    const provider: RushConfigurationProject | undefined = tryGetProjectDependency(project, packageName);
-    if (provider && project.dependencyProjects.has(provider)) {
-      return { project, provider };
+    const provider: RushConfigurationProject | undefined = tryGetProjectDependency(owner, packageName);
+    if (provider && owner.dependencyProjects.has(provider)) {
+      providers.add(provider);
     }
   }
-  return { project };
+  return { project, providers };
 }
 
 /** Find the installations needed to load project configurations before node_modules is available. */
 export async function getProjectsForConfigurationInstallAsync(
+  rushConfiguration: RushConfiguration,
   projects: Iterable<RushConfigurationProject>
 ): Promise<ReadonlySet<RushConfigurationProject>> {
+  const realRoot: string = await FileSystem.getRealPathAsync(rushConfiguration.rushJsonFolder);
   const inputs: (IConfigurationInstallInput | undefined)[] = await Async.mapAsync(
     projects,
-    tryGetConfigurationInstallInputAsync,
+    (project) => tryGetConfigurationInstallInputAsync(project, realRoot),
     { concurrency: 50 }
   );
   const configured: Set<RushConfigurationProject> = new Set();
@@ -1021,7 +1031,7 @@ export async function getProjectsForConfigurationInstallAsync(
   for (const input of inputs) {
     if (input) {
       configured.add(input.project);
-      if (input.provider) providers.add(input.provider);
+      for (const provider of input.providers) providers.add(provider);
     }
   }
   // A linked profile can itself extend another package from the provider's node_modules.

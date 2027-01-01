@@ -261,21 +261,25 @@ PNPM can change `node_modules/.pnpm-config` even during a frozen lockfile check,
 or, on PNPM 10 and 11, a settings query. When restoring the temporary lockfiles, Rush invalidates both
 the install and link flags if PNPM could have changed these configuration packages or if Rush started
 removing links or running a `beforeInstall` plugin. Run `rush install` before running `rush link` or
-building again in these cases. Builds check the link flag and require an install flag matching the
-repository's installed variant in each selected subspace. You can build only installed projects, including
+building again in these cases. If Rush cannot restore the previous settings or lockfiles, it also
+invalidates both flags, even for `--check-only`. Run `rush install --purge` in that case.
+
+In each selected subspace, builds check the link flag and require an install flag matching the
+repository's installed variant. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
 install the selected subspaces and those of dependencies with `config/rig.json` or `config/rush-project.json`.
-If a local project provides a rig or extended configuration, Rush also installs its subspace and those
-of its dependencies. Rush needs those configurations to hash inputs even when `--only` skips building
-the dependencies. In watch mode with `includeAllProjectsInWatchGraph`, automatic installation covers
-every project's subspace so Rush can load all rigs, even when no projects are initially selected.
+Rush also installs local configuration providers and their dependencies, following `extends` paths
+through linked directories, shared files and other projects. Rush needs those configurations to hash
+inputs even when `--only` skips building the dependencies. In watch mode with `includeAllProjectsInWatchGraph`,
+automatic installation covers every project's subspace so Rush can load all rigs, even when no projects
+are initially selected. Rush checks the operations enabled for each watch iteration before running them.
 The daemon checks each request under the repository lock so that an install can finish first and an
 invalid subspace does not block unrelated requests in the same batch. `daemon graph resume` checks
 enabled operations under the same lock and leaves the iteration paused if installation needs repair.
 A filtered install that is already up-to-date preserves the previous installation's full set of projects.
 To repair one subspace, run `rush install --subspace <name>`, adding `--variant <variant>` only if the
-installed variant is still defined in `rush.json`. If Rush was interrupted or could not restore the files,
-run `rush install --purge` instead: the remaining success flags may not describe the installed packages.
+installed variant is still defined in `rush.json`. If Rush was interrupted, run `rush install --purge`
+instead: the remaining success flags may not describe the installed packages.
 
 A pnpmfile can load its hooks from a configuration dependency (`configDependencies` in `pnpmWorkspaceSettings`).
 Rush checks how these hooks change the projects using the packages PNPM actually installed, before accepting
@@ -284,7 +288,9 @@ dependencies, in the subspace's temporary folder with PNPM's environment, includ
 `pnpm-config.json` and the settings that Rush passes to PNPM, such as `ignoreScripts`. When a `beforeInstall` plugin or a
 configuration dependency can change the hooks, for example through a module that a pnpmfile loads, Rush checks the
 projects again after PNPM runs, using the environment passed to PNPM after the plugin ran.
-Even without a pnpmfile, if PNPM fails or Rush rejects the result, the next installation removes
+Even without a pnpmfile, Rush keeps a record of new links until lockfile validation, post-install
+writes and `afterInstall` plugins succeed and Rush marks the installation current.
+If PNPM fails or Rush rejects the result, the next installation removes
 undeclared links to Rush projects only if they appeared during the failed installation and have not been
 replaced since. If Rush was interrupted before it could record those links or the record is corrupt, it
 reports unverified links for manual review instead of deleting them. Rush remembers the interruption

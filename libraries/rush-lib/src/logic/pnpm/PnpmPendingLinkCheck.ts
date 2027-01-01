@@ -8,6 +8,7 @@ import type { ITerminal } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
+import type { FinalizeInstallAsync } from '../base/BaseInstallManagerTypes';
 import {
   captureLinkIdentitiesAsync,
   removeUndeclaredProjectLinksAsync,
@@ -15,7 +16,7 @@ import {
 } from './PnpmDirectLinks';
 import { type IPnpmShrinkwrapImporterYaml, PnpmShrinkwrapFile } from './PnpmShrinkwrapFile';
 
-export interface IPendingLinkCheck {
+interface IPendingLinkCheck {
   added: string[];
   interrupted: boolean;
   retry: boolean;
@@ -107,12 +108,27 @@ export class PnpmPendingLinkCheck {
     return added;
   }
 
-  public async finishAsync(remaining: IPendingLinkCheck | undefined): Promise<void> {
-    if (!remaining) {
-      await FileSystem.deleteFileAsync(this.filePath);
-    } else {
-      await saveLinkStateAsync(this.filePath, remaining);
-    }
+  /** Repair earlier failures now, but keep this install's snapshot until all subsequent writes succeed. */
+  public async reconcileAsync(
+    rushConfiguration: RushConfiguration,
+    subspace: Subspace,
+    dependencyNames: ReadonlyMap<string, ReadonlySet<string>> | undefined,
+    installedProjectFolders: readonly string[],
+    terminal: ITerminal
+  ): Promise<FinalizeInstallAsync> {
+    const remaining: IPendingLinkCheck | undefined =
+      this.previous && dependencyNames
+        ? await removeUndeclaredProjectLinksAfterInstallAsync(
+            rushConfiguration,
+            subspace,
+            this.previous,
+            dependencyNames,
+            new Set(installedProjectFolders),
+            terminal
+          )
+        : this.previous;
+    return () =>
+      remaining ? saveLinkStateAsync(this.filePath, remaining) : FileSystem.deleteFileAsync(this.filePath);
   }
 }
 
@@ -123,7 +139,7 @@ export class PnpmPendingLinkCheck {
  * doesn't repair the other projects, so a later installation checks them.
  * @returns The state to retain for the next installation, or undefined if Rush checked every link.
  */
-export async function removeUndeclaredProjectLinksAfterInstallAsync(
+async function removeUndeclaredProjectLinksAfterInstallAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   previous: IPendingLinkCheck,
