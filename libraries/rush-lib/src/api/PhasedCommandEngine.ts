@@ -43,6 +43,8 @@ export interface IPhasedCommandEngine extends AsyncDisposable {
   [Symbol.asyncDispose](): Promise<void>;
   /** Acquire once per coalesced iteration, before input reconciliation; dispose after output and runner cleanup. */
   readonly acquireExecutionLeaseAsync?: () => Promise<AsyncDisposable>;
+  /** Recheck the selected operations' subspace installations under the execution lease before scheduling. */
+  readonly validateInstallStateAsync?: (operations: Iterable<Operation>) => Promise<void>;
   readonly operationGraph: IOperationGraph;
   readonly rushSession: RushSession;
   readonly inputsSnapshot: IInputsSnapshot;

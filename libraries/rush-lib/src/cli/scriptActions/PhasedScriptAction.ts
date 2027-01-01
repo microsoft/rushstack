@@ -679,9 +679,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     }
     if (this.rushConfiguration.subspacesFeatureEnabled) {
       // An engine's graph contains every project, but each request can select different projects.
-      await this.#validateInstallStateAsync(
-        new Set(Array.from(selected.keys(), (operation) => operation.associatedProject))
-      );
+      await this.#validateEngineInstallStateAsync(selected.keys());
     }
     if (this.#changedProjectsOnlyParameter?.value) {
       for (const operation of selected.keys()) {
@@ -1207,6 +1205,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           rushSession: this.rushSession,
           inputsSnapshot: initialSnapshot,
           getInputsSnapshotAsync: getGraphInputsSnapshotAsync,
+          validateInstallStateAsync: subspacesFeatureEnabled
+            ? (selected) => this.#validateEngineInstallStateAsync(selected)
+            : undefined,
           isIncremental: this.#isEngineIncrementalBuildAllowed,
           phaseNames: Array.from(new Set(Array.from(operations, (op) => op.associatedPhase.name))).sort(),
           pluginNames: Array.from(
@@ -1408,6 +1409,12 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       // file, native Rush cannot analyze the repo state either, so report it: "rush install" fixes both.
       throw (await tryGetMissingProjectShrinkwrapFileErrorAsync(this.rushConfiguration)) ?? error;
     }
+  }
+
+  #validateEngineInstallStateAsync(selected: Iterable<Operation>): Promise<void> {
+    return this.#validateInstallStateAsync(
+      new Set(Array.from(selected, (operation) => operation.associatedProject))
+    );
   }
 
   async #validateInstallStateAsync(projects?: ReadonlySet<RushConfigurationProject>): Promise<void> {

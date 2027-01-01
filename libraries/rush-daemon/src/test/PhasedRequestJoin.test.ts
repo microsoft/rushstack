@@ -1165,6 +1165,31 @@ describe('a request that cannot join the executing iteration', () => {
     ]);
   });
 
+  it('does not add an uninstalled project to an executing iteration', async () => {
+    const joinFixture = createJoinFixture([OPERATION_C]);
+    const { fixture, gates, router } = joinFixture;
+    fixture.session.validateInstallStateAsync = async (operations) => {
+      if (Array.from(operations).includes(fixture.operations.get(OPERATION_A)!)) {
+        throw new Error('Missing installation for project-a');
+      }
+    };
+    const first = router.executeAsync(
+      createRequest('first', [OPERATION_C]),
+      new TestPhasedRequestClient('first')
+    );
+    await gates.get(OPERATION_C)!.started.promise;
+    const late = router.executeAsync(
+      createRequest('late', [OPERATION_A]),
+      new TestPhasedRequestClient('late')
+    );
+    await settleAsync();
+    gates.get(OPERATION_C)!.released.resolve();
+    await expect(late).rejects.toThrow('Missing installation for project-a');
+    expect((await first).outcome).toBe('success');
+    expect(joinFixture.scheduleSpy).toHaveBeenCalledTimes(1);
+    expect(fixture.runners.get(OPERATION_A)?.runCount).toBe(0);
+  });
+
   it('waits for the iteration to end if reading the inputs fails', async () => {
     const joinFixture: IJoinFixture = createJoinFixture([OPERATION_C]);
     joinFixture.peekAsync = async () => {

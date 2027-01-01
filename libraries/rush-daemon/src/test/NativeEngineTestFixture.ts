@@ -59,6 +59,8 @@ export interface IFixtureOptions {
   readonly buildEventHook?: boolean;
   /** Uses PNPM, which installs a dependency file (shrinkwrap-deps.json) that change detection hashes per project. */
   readonly pnpm?: boolean;
+  /** Enables PNPM subspaces and puts c in a separate subspace. */
+  readonly subspaces?: boolean;
   readonly telemetryEnabled?: boolean;
   /** Sets `daemon.compatiblePlugins` in rush.json. */
   readonly compatiblePlugins?: ReadonlyArray<string>;
@@ -155,7 +157,7 @@ export async function createFixtureAsync(
     'rush.json',
     JSON.stringify({
       rushVersion: RUSH_VERSION,
-      ...(options.pnpm ? { pnpmVersion: '9.15.9' } : { npmVersion: '10.0.0' }),
+      ...(options.pnpm || options.subspaces ? { pnpmVersion: '9.15.9' } : { npmVersion: '10.0.0' }),
       // Retention assertions must not depend on the surrounding Jest worker's accumulated RSS.
       daemon: {
         warmMemoryBudgetMB: 100_000,
@@ -169,13 +171,22 @@ export async function createFixtureAsync(
       projectFolderMaxDepth: 2,
       projects: ['a', 'b', 'c'].map((name) => ({
         packageName: name,
+        ...(options.subspaces && name === 'c' ? { subspaceName: 'tools' } : {}),
         projectFolder: `projects/${name}`
       }))
     })
   );
   write('.gitignore', 'common/temp/\n**/.rush/\n**/rush-logs/\n**/lib/\n**/node_modules/\nruns.txt\n');
   write('common/temp/last-link.flag', '{}');
-  if (options.pnpm) {
+  if (options.subspaces) {
+    write('common/config/rush/pnpm-config.json', '{"useWorkspaces":true}');
+    write('common/config/rush/subspaces.json', '{"subspacesEnabled":true,"subspaceNames":["tools"]}');
+    for (const name of ['default', 'tools']) {
+      write(`common/config/subspaces/${name}/pnpm-lock.yaml`, "lockfileVersion: '9.0'\n");
+      write(`common/temp/${name}/last-link.flag`, '{}');
+      write(`common/temp/${name}/last-install.flag`, '{"variant":null}');
+    }
+  } else if (options.pnpm) {
     write('common/config/rush/pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
   } else {
     write('common/config/rush/npm-shrinkwrap.json', '{"lockfileVersion":3,"packages":{}}');
@@ -268,7 +279,7 @@ export async function createFixtureAsync(
       })
     );
     write(`projects/${name}/input.txt`, 'one');
-    if (options.pnpm) write(`projects/${name}/.rush/temp/shrinkwrap-deps.json`, '{}');
+    if (options.pnpm || options.subspaces) write(`projects/${name}/.rush/temp/shrinkwrap-deps.json`, '{}');
     write(
       `projects/${name}/test.cjs`,
       `require('node:fs').appendFileSync('../../runs.txt', 'test-${name}\\n');\n`

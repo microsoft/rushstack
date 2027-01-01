@@ -293,6 +293,8 @@ export class PhasedIterationJoiner {
     }
     try {
       const reconcileStartTimeMs: number = performance.now();
+      // This request was not part of the batch's installation check.
+      await this.#host.workspaceSession.validateInstallStateAsync?.(request.selection.activeOperations);
       let peek: IWorkspaceInvalidationPeek | undefined;
       try {
         peek = await this.#host.workspaceSession.peekInvalidationsAsync?.({
