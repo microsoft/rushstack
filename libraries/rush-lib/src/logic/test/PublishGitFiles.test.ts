@@ -52,6 +52,7 @@ describe('Generated version files', () => {
     configuration = {
       rushJsonFolder: rushFolder,
       rushJsonFile: path.join(rushFolder, 'rush.json'),
+      versionPolicyConfigurationFilePath: `${rushFolder}/common/config/rush/version-policies.json`,
       commonRushConfigFolder: path.join(rushFolder, 'common', 'config', 'rush'),
       changesFolder,
       projects: [{ projectFolder }],
@@ -138,6 +139,7 @@ describe('Generated version files', () => {
       ...configuration,
       rushJsonFolder: remap(configuration.rushJsonFolder),
       rushJsonFile: remap(configuration.rushJsonFile),
+      versionPolicyConfigurationFilePath: remap(configuration.versionPolicyConfigurationFilePath),
       commonRushConfigFolder: remap(configuration.commonRushConfigFolder),
       changesFolder: remap(configuration.changesFolder),
       projects: configuration.projects.map((project) => ({ projectFolder: remap(project.projectFolder) }))
@@ -169,7 +171,10 @@ describe('Generated version files', () => {
           getSubspaceConfigFolderPath: () => configFolder,
           getSubspacePnpmPatchesFolderPath: () => path.join(configFolder, 'pnpm-patches'),
           getCommittedShrinkwrapFilePath: () => path.join(configFolder, 'pnpm-lock.yaml'),
-          getRepoStateFilePath: () => path.join(configFolder, 'repo-state.json')
+          getRepoStateFilePath: () => path.join(configFolder, 'repo-state.json'),
+          getPnpmConfigFilePath: () => `${configFolder}/pnpm-config.json`,
+          getCommonVersionsFilePath: () => `${configFolder}/common-versions.json`,
+          getPnpmfilePath: () => `${configFolder}/.pnpmfile.cjs`
         }
       ]
     } as unknown as RushConfiguration;
@@ -195,7 +200,10 @@ describe('Generated version files', () => {
           getSubspaceConfigFolderPath: () => configFolder,
           getSubspacePnpmPatchesFolderPath: () => patchesFolder,
           getCommittedShrinkwrapFilePath: () => path.join(configFolder, 'pnpm-lock.yaml'),
-          getRepoStateFilePath: () => path.join(configFolder, 'repo-state.json')
+          getRepoStateFilePath: () => path.join(configFolder, 'repo-state.json'),
+          getPnpmConfigFilePath: () => `${configFolder}/pnpm-config.json`,
+          getCommonVersionsFilePath: () => `${configFolder}/common-versions.json`,
+          getPnpmfilePath: () => `${configFolder}/.pnpmfile.cjs`
         }
       ]
     } as unknown as RushConfiguration;
@@ -205,19 +213,18 @@ describe('Generated version files', () => {
     ).rejects.toThrow('pre-existing edits');
   });
 
-  it('matches Windows path casing without changing Git path spelling', async () => {
-    await fs.writeFile(packagePath, '{"version":"1.0.1"}\n');
-    const configuredPath: string = packagePath.replace(
-      `${path.sep}packages${path.sep}`,
-      `${path.sep}Packages${path.sep}`
-    );
-    const windowsConfiguration: RushConfiguration = {
-      ...configuration,
-      projects: [{ projectFolder: path.dirname(configuredPath) }]
-    } as unknown as RushConfiguration;
-    const platform: PropertyDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-    try {
+  (process.platform === 'win32' ? it : it.skip)(
+    'matches Windows path casing without changing Git path spelling',
+    async () => {
+      await fs.writeFile(packagePath, '{"version":"1.0.1"}\n');
+      const configuredPath: string = packagePath.replace(
+        `${path.sep}packages${path.sep}`,
+        `${path.sep}Packages${path.sep}`
+      );
+      const windowsConfiguration: RushConfiguration = {
+        ...configuration,
+        projects: [{ projectFolder: path.dirname(configuredPath) }]
+      } as unknown as RushConfiguration;
       const windowsGit: Git = new Git(windowsConfiguration);
       const changes: IGeneratedVersionChanges = await PublishGit.getGeneratedChangesAsync(
         windowsGit,
@@ -229,10 +236,8 @@ describe('Generated version files', () => {
       await expect(
         PublishGit.assertCleanVersionInputsAsync(windowsGit, windowsConfiguration)
       ).rejects.toThrow('pre-existing edits');
-    } finally {
-      Object.defineProperty(process, 'platform', platform);
     }
-  });
+  );
 
   it('cleans inherited hook environment for status and staging', async () => {
     await fs.writeFile(packagePath, '{"version":"1.0.1"}\n');
@@ -325,6 +330,7 @@ describe('Generated version files', () => {
           ? {
               rushJsonFolder: alias,
               rushJsonFile: remap(configuration.rushJsonFile),
+              versionPolicyConfigurationFilePath: remap(configuration.versionPolicyConfigurationFilePath),
               commonRushConfigFolder: remap(configuration.commonRushConfigFolder),
               changesFolder: remap(configuration.changesFolder)
             }
@@ -375,6 +381,88 @@ describe('Generated version files', () => {
       PublishGit.getGeneratedChangesAsync(git, configuration, new Set([packagePath]))
     ).rejects.toThrow('Git submodule');
   });
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'keeps literal POSIX backslashes distinct from separators',
+    async () => {
+      const unrelatedPath: string = `${path.dirname(packagePath)}\\package.json`;
+      await fs.writeFile(unrelatedPath, '{}\n');
+      const changes: IGeneratedVersionChanges = await PublishGit.getGeneratedChangesAsync(
+        git,
+        configuration,
+        new Set([packagePath])
+      );
+      expect(changes.packageChanges).toEqual([]);
+      await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).resolves.toBeUndefined();
+    }
+  );
+
+  it('does not select an unowned file symlink to an updated manifest', async () => {
+    await fs.writeFile(packagePath, '{"version":"1.0.1"}\n');
+    await fs.symlink(packagePath, `${root}/unowned.json`);
+    const changes: IGeneratedVersionChanges = await PublishGit.getGeneratedChangesAsync(
+      git,
+      configuration,
+      new Set([packagePath])
+    );
+    expect(changes.packageChanges).toEqual([path.relative(root, packagePath).split(path.sep).join('/')]);
+  });
+
+  it('guards both a symlinked policy target and an unstaged config symlink retarget', async () => {
+    const policyTarget: string = `${root}/policy.json`;
+    const npmrcTarget: string = `${root}/npmrc.txt`;
+    await fs.mkdir(configuration.commonRushConfigFolder, { recursive: true });
+    await fs.writeFile(policyTarget, '[]\n');
+    await fs.writeFile(npmrcTarget, 'before\n');
+    await fs.symlink(policyTarget, configuration.versionPolicyConfigurationFilePath);
+    const npmrcPath: string = `${configuration.commonRushConfigFolder}/.npmrc`;
+    await fs.symlink(npmrcTarget, npmrcPath);
+    runGit('add', '.');
+    runGit('commit', '-m', 'Config links');
+    await fs.writeFile(policyTarget, '[{}]\n');
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'pre-existing edits'
+    );
+    await fs.writeFile(policyTarget, '[]\n');
+    await fs.unlink(npmrcPath);
+    await fs.symlink(policyTarget, npmrcPath);
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'pre-existing edits'
+    );
+  });
+
+  it.each([
+    '.npmrc',
+    'pnpm-config.json',
+    'variants/release/common-versions.json',
+    'variants/release/.pnpmfile.cjs'
+  ])(
+    'guards actual %s inputs when a project occupies its subspace config folder',
+    async (relativePath: string) => {
+      const configFolder: string = `${configuration.rushJsonFolder}/common/config/subspaces/example`;
+      const configFile: string = `${configFolder}/${relativePath}`;
+      await fs.mkdir(path.dirname(configFile), { recursive: true });
+      await fs.writeFile(configFile, '{}\n');
+      const overlapping: RushConfiguration = {
+        ...configuration,
+        projects: [...configuration.projects, { projectFolder: configFolder }],
+        subspaces: [
+          {
+            getSubspaceConfigFolderPath: () => configFolder,
+            getSubspacePnpmPatchesFolderPath: () => `${configFolder}/pnpm-patches`,
+            getCommittedShrinkwrapFilePath: () => `${configFolder}/variants/release/pnpm-lock.yaml`,
+            getRepoStateFilePath: () => `${configFolder}/repo-state.json`,
+            getPnpmConfigFilePath: () => `${configFolder}/pnpm-config.json`,
+            getCommonVersionsFilePath: () => `${configFolder}/variants/release/common-versions.json`,
+            getPnpmfilePath: () => `${configFolder}/variants/release/.pnpmfile.cjs`
+          }
+        ]
+      } as unknown as RushConfiguration;
+      await expect(
+        PublishGit.assertCleanVersionInputsAsync(new Git(overlapping), overlapping, 'release')
+      ).rejects.toThrow('pre-existing edits');
+    }
+  );
 
   it('rejects a staged rename of a managed input even when its destination is unrelated', async () => {
     await fs.mkdir(path.join(root, 'archive'));

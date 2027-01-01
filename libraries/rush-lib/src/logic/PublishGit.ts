@@ -6,7 +6,7 @@ import type { ChildProcess } from 'node:child_process';
 
 import { getRepoRoot } from '@rushstack/package-deps-hash';
 import { getCleanGitEnvironment } from '@rushstack/package-deps-hash/lib/getRepoState';
-import { Executable, FileConstants, FileSystem } from '@rushstack/node-core-library';
+import { Executable, FileConstants, FileSystem, Path } from '@rushstack/node-core-library';
 
 import { PublishUtilities } from './PublishUtilities';
 import { Utilities } from '../utilities/Utilities';
@@ -15,17 +15,21 @@ import type { Git } from './Git';
 import type { RushConfiguration } from '../api/RushConfiguration';
 import { ChangelogGenerator } from './ChangelogGenerator';
 import type { IGitStatusEntry } from './GitStatusParser';
+import { RushConstants } from './RushConstants';
 
 const DUMMY_BRANCH_NAME: string = '-branch-name-';
 
-function normalizeVersionPath(filePath: string): string {
+function resolveVersionPath(filePath: string, preserveLeaf: boolean = false): string {
   let ancestor: string = path.resolve(filePath);
   const suffix: string[] = [];
+  if (preserveLeaf) {
+    suffix.push(path.basename(ancestor));
+    ancestor = path.dirname(ancestor);
+  }
   // Deleted and newly created paths still need their existing symlinked ancestors resolved.
   for (;;) {
     try {
-      const normalized: string = [FileSystem.getRealPath(ancestor), ...suffix].join('/').replace(/\\/g, '/');
-      return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+      return [FileSystem.getRealPath(ancestor), ...suffix].join('/');
     } catch (error) {
       if (!FileSystem.isNotExistError(error as Error)) {
         throw error;
@@ -45,12 +49,12 @@ function normalizeVersionPath(filePath: string): string {
 function assertNotSubmoduleInput(
   entry: IGitStatusEntry,
   absolute: string,
-  ownedFiles: ReadonlySet<string>
+  ownedFiles: readonly string[]
 ): void {
   if (
     'isInSubmodule' in entry &&
     entry.isInSubmodule &&
-    [...ownedFiles].some((filePath) => filePath.startsWith(`${absolute}/`))
+    ownedFiles.some((filePath) => Path.isUnder(filePath, absolute))
   ) {
     throw new Error(
       `Cannot automatically commit version changes inside Git submodule "${entry.path}". ` +
@@ -81,7 +85,12 @@ export class PublishGit {
     configuration: RushConfiguration,
     variant?: string
   ): Promise<void> {
-    const managed: Set<string> = new Set([configuration.rushJsonFile]);
+    const managed: Set<string> = new Set([
+      configuration.rushJsonFile,
+      configuration.versionPolicyConfigurationFilePath,
+      `${configuration.commonRushConfigFolder}/.npmrc`,
+      `${configuration.commonRushConfigFolder}/${RushConstants.pnpmConfigFilename}`
+    ]);
     for (const project of configuration.projects) {
       managed.add(`${project.projectFolder}/${FileConstants.PackageJson}`);
       for (const filePath of Object.values(ChangelogGenerator.getChangelogPaths(project.projectFolder))) {
@@ -92,24 +101,34 @@ export class PublishGit {
     for (const subspace of configuration.subspaces) {
       managed.add(subspace.getCommittedShrinkwrapFilePath(variant));
       managed.add(subspace.getRepoStateFilePath());
+      managed.add(`${subspace.getSubspaceConfigFolderPath()}/.npmrc`);
+      managed.add(subspace.getPnpmConfigFilePath());
+      managed.add(subspace.getCommonVersionsFilePath(variant));
+      managed.add(subspace.getPnpmfilePath(variant));
     }
     const configFolders: string[] = [
-      `${normalizeVersionPath(configuration.commonRushConfigFolder)}/`,
-      ...[...configuration.subspaces].map(
-        (subspace) => `${normalizeVersionPath(subspace.getSubspaceConfigFolderPath())}/`
+      resolveVersionPath(configuration.commonRushConfigFolder),
+      ...[...configuration.subspaces].map((subspace) =>
+        resolveVersionPath(subspace.getSubspaceConfigFolderPath())
       )
     ];
-    const patchFolders: string[] = [...configuration.subspaces].map(
-      (subspace) => `${normalizeVersionPath(subspace.getSubspacePnpmPatchesFolderPath())}/`
+    const patchFolders: string[] = [...configuration.subspaces].map((subspace) =>
+      resolveVersionPath(subspace.getSubspacePnpmPatchesFolderPath())
     );
-    const projectFolders: string[] = configuration.projects.map(
-      ({ projectFolder }) => `${normalizeVersionPath(projectFolder)}/`
+    const projectFolders: string[] = configuration.projects.map(({ projectFolder }) =>
+      resolveVersionPath(projectFolder)
     );
-    const normalizedManaged: Set<string> = new Set([...managed].map(normalizeVersionPath));
+    const normalizedManaged: string[] = [...managed].flatMap((filePath) => [
+      resolveVersionPath(filePath, true),
+      resolveVersionPath(filePath)
+    ]);
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
     for (const entry of await git.getGitStatusAsync(true)) {
       const filePath: string = entry.path;
-      const absolute: string = normalizeVersionPath(`${gitRoot}/${filePath}`);
+      const absolute: string = resolveVersionPath(
+        `${gitRoot}/${filePath}`,
+        !('isInSubmodule' in entry && entry.isInSubmodule)
+      );
       assertNotSubmoduleInput(entry, absolute, normalizedManaged);
       if ('stagedChangeType' in entry && entry.stagedChangeType !== undefined) {
         throw new Error(
@@ -118,16 +137,17 @@ export class PublishGit {
         );
       }
       if (
-        normalizedManaged.has(absolute) ||
+        normalizedManaged.some((managedPath) => Path.isEqual(managedPath, absolute)) ||
         configFolders.some(
           (folder) =>
-            absolute.startsWith(folder) &&
+            Path.isUnder(absolute, folder) &&
             !projectFolders.some(
-              (projectFolder) => projectFolder.startsWith(folder) && absolute.startsWith(projectFolder)
+              (projectFolder) =>
+                Path.isUnderOrEqual(projectFolder, folder) && Path.isUnder(absolute, projectFolder)
             )
         ) ||
-        patchFolders.some((folder) => absolute.startsWith(folder)) ||
-        absolute.startsWith(`${normalizeVersionPath(configuration.changesFolder)}/`)
+        patchFolders.some((folder) => Path.isUnder(absolute, folder)) ||
+        Path.isUnder(absolute, resolveVersionPath(configuration.changesFolder))
       ) {
         throw new Error(
           `Cannot automatically commit version changes with pre-existing edits to "${filePath}". ` +
@@ -144,18 +164,24 @@ export class PublishGit {
     changelogCommitFiles?: ReadonlySet<string>
   ): Promise<IGeneratedVersionChanges> {
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
-    const normalizedFiles: Set<string> = new Set([...updatedFiles].map(normalizeVersionPath));
-    const normalizedChangelogs: Set<string> = new Set(
-      [...(changelogCommitFiles ?? [])].map(normalizeVersionPath)
+    const normalizedFiles: string[] = [...updatedFiles].map((filePath) => resolveVersionPath(filePath, true));
+    const normalizedChangelogs: string[] = [...(changelogCommitFiles ?? [])].map((filePath) =>
+      resolveVersionPath(filePath, true)
     );
     const packageChanges: string[] = [];
     const changelogChanges: string[] = [];
     for (const entry of await git.getGitStatusAsync(true)) {
       const filePath: string = entry.path;
-      const absolute: string = normalizeVersionPath(`${gitRoot}/${filePath}`);
+      const absolute: string = resolveVersionPath(
+        `${gitRoot}/${filePath}`,
+        !('isInSubmodule' in entry && entry.isInSubmodule)
+      );
       assertNotSubmoduleInput(entry, absolute, normalizedFiles);
-      if (normalizedFiles.has(absolute)) {
-        (normalizedChangelogs.has(absolute) ? changelogChanges : packageChanges).push(filePath);
+      if (normalizedFiles.some((ownedPath) => Path.isEqual(ownedPath, absolute))) {
+        (normalizedChangelogs.some((changelogPath) => Path.isEqual(changelogPath, absolute))
+          ? changelogChanges
+          : packageChanges
+        ).push(filePath);
       }
     }
     return { gitRoot, packageChanges, changelogChanges };
