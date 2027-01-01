@@ -1306,6 +1306,7 @@ importers:
         ),
         subspaces: [subspace],
         currentVariantJsonFilePath: `${TEST_FOLDER}/common/temp/current-variants.json`,
+        getCurrentlyInstalledVariantAsync: async () => installedVariant,
         variants: new Set(legacyMarker ? [] : ['canary']),
         shrinkwrapFilePhrase: 'shrinkwrap file (pnpm-lock.yaml)'
       } as unknown as RushConfiguration;

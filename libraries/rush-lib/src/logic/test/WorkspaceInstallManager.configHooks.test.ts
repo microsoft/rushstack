@@ -1073,6 +1073,18 @@ exports.readPackage = pkg => {
       expect(install).not.toHaveBeenCalled();
     });
 
+    it('does not guess catalog references for a filtered update when the hook is not installed', async () => {
+      const { config, subspace } = await prepareConfigHookAsync('10.27.0');
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+      await expect(
+        createInstallManager(config, subspace, undefined, {
+          pnpmFilterArgumentValues: ['b'],
+          selectedProjects: new Set([config.getProjectByName('b')!])
+        }).doInstallAsync()
+      ).rejects.toThrow('Rush cannot check catalog references for a filtered update');
+      expect(install).not.toHaveBeenCalled();
+    });
+
     it('reports a broken local import inside the installed hook before running PNPM', async () => {
       const { config, configDependencyFolder } = await prepareConfigHookAsync('10.27.0', '1.0.0');
       await FileSystem.writeFileAsync(`${configDependencyFolder}/index.js`, "require('./broken-helper');");

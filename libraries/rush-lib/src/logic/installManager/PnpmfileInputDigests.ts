@@ -14,6 +14,7 @@ import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageMan
 import { RushConstants } from '../RushConstants';
 import {
   getPnpmInstallSettingsAsync,
+  getPnpmLinkExclusionAsync,
   type IPnpmInstallSettings,
   usesNpmrcAutoInstallPeers
 } from '../pnpm/PnpmLinkExclusion';
@@ -84,6 +85,8 @@ export async function getPnpmfileInputDigestsAsync(
   addSetting('the effective "autoInstallPeers" setting', autoInstallPeers);
   addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
   addSetting('the effective "globalPnpmfile" setting', globalPnpmfile);
+  const exclusion: unknown = await getPnpmLinkExclusionAsync(rushConfiguration, subspace, npmrcText ?? '');
+  addSetting('the effective "excludeLinksFromLockfile" setting', exclusion);
   // A local include can provide plugins and the packages that pnpmfiles load.
   addSetting('the effective "configDependencies" setting', configDependencies);
   addSetting('whether Rush can read the "configDependencies" setting', configDependenciesKnown);
@@ -93,8 +96,9 @@ export async function getPnpmfileInputDigestsAsync(
     // A nonempty package.json override map wins over workspace overrides. Use entries in both files
     // because stringifySetting sorts object keys, but overlapping selectors can depend on order.
     const filename: string = `${workingDirectory}/${FileConstants.PackageJson}`;
-    const { pnpm, resolutions } = await InstallHelpers.readCommonPackageJsonAsync(filename);
-    const overrides: [string, string][] = Object.entries({ ...resolutions, ...pnpm?.overrides });
+    const overrides: [string, string][] = Object.entries(
+      InstallHelpers.getPackageJsonOverrides(await InstallHelpers.readCommonPackageJsonAsync(filename))
+    );
     if (overrides.length) {
       addSetting(`"overrides" in ${filename} (including "resolutions")`, overrides);
       readWorkspaceOverrides = false;
@@ -121,7 +125,9 @@ export async function getPnpmfileInputDigestsAsync(
     } else if (
       /pnpmfile/i.test(key) ||
       key === 'include' ||
+      key === 'excludeLinksFromLockfile' ||
       key === 'configDependencies' ||
+      ((key === 'catalog' || key === 'catalogs') && semver.gte(version, '9.5.0')) ||
       (key === 'autoInstallPeers' &&
         semver.gte(version, '10.6.0') &&
         usesNpmrcAutoInstallPeers(rushConfiguration, subspace))
@@ -153,18 +159,16 @@ export async function getPnpmfileInputDigestsAsync(
         ...(pnpmMajor >= 11 ? [ESM_PNPMFILE_FILENAME] : [])
       ].map((filename) => `${workingDirectory}/${filename}`)
     ];
-    for (const filename of filenames) {
-      if (filename) {
-        let contents: Buffer | undefined;
-        try {
-          contents = await FileSystem.readFileToBufferAsync(filename);
-        } catch (error) {
-          if (!FileSystem.isNotExistError(error)) {
-            throw error;
-          }
+    for (const filename of filenames.filter((name): name is string => !!name)) {
+      let contents: Buffer | undefined;
+      try {
+        contents = await FileSystem.readFileToBufferAsync(filename);
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
         }
-        files.set(filename, contents ? getDigest(contents) : 'missing');
       }
+      files.set(filename, contents ? getDigest(contents) : 'missing');
     }
   }
   return { settings, files };

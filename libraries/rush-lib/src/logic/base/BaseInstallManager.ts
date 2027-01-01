@@ -36,6 +36,7 @@ import { Git } from '../Git';
 import {
   type LastInstallFlag,
   getCommonTempFlag,
+  clearSubspaceInstallFlagsAfterVariantRemovalAsync,
   type ILastInstallFlagJson
 } from '../../api/LastInstallFlag';
 import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
@@ -870,6 +871,8 @@ export abstract class BaseInstallManager {
   }
 
   async #publishInstallStateAsync(subspace: Subspace, hasShrinkwrap: boolean): Promise<void> {
+    // Only a validated installation may invalidate the other subspaces before resetting the variant.
+    await clearSubspaceInstallFlagsAfterVariantRemovalAsync(this.rushConfiguration);
     if (!hasShrinkwrap && this.rushConfiguration.isPnpm) {
       // Only remove it once validation has passed.
       this.#deleteInstalledPnpmLockfile(subspace);

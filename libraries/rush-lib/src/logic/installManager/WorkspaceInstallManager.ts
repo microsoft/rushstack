@@ -105,6 +105,7 @@ import {
 interface ITransformedProjectsCheck {
   warnings: string[];
   recommendFullUpdate: boolean;
+  editors: Map<RushConfigurationProject, PackageJsonEditor>;
   /** The dependency names of each project's transformed manifest, by project folder */
   dependencyNames: Map<string, Set<string>>;
 }
@@ -741,6 +742,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       const result: ITransformedProjectsCheck = {
         warnings: [],
         recommendFullUpdate: false,
+        editors: new Map(),
         dependencyNames: new Map()
       };
       const workspaceFolder: string = subspace.getSubspaceTempFolderPath();
@@ -774,6 +776,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       for (const rushProject of subspace.getProjects()) {
         // Validate the same post-hook dependencies even for "update --full" or a missing importer.
         const editor: PackageJsonEditor = await transformProject(rushProject);
+        result.editors.set(rushProject, editor);
         const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
         result.dependencyNames.set(
           rushProject.projectFolder,
@@ -1052,6 +1055,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         this.options,
         subspace,
         shrinkwrapFile,
+        projects?.editors,
         catalogs,
         catalogsChanged,
         !!injectedHash && injectedInputsChanged
@@ -1434,6 +1438,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const { subspace } = options;
     // Example: "C:\MyRepo\common\temp\npm-local\node_modules\.bin\npm"
     const packageManagerFilename: string = this.rushConfiguration.packageManagerToolFilename;
+    const workingDirectory: string = subspace.getSubspaceTempFolderPath();
 
     const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
       InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration);
@@ -1441,7 +1446,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       packageManagerEnv.FORCE_COLOR = '1';
     }
 
-    const commonNodeModulesFolder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`;
+    const commonNodeModulesFolder: string = `${workingDirectory}/${RushConstants.nodeModulesFolderName}`;
 
     const runPnpmAsync = async (
       installArgs: string[],
@@ -1456,10 +1461,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       // eslint-disable-next-line no-console
       console.log(
         '\n' +
-          Colorize.bold(
-            `Running "${this.rushConfiguration.packageManager} install" in` +
-              ` ${subspace.getSubspaceTempFolderPath()}`
-          ) +
+          Colorize.bold(`Running "${this.rushConfiguration.packageManager} install" in ${workingDirectory}`) +
           '\n'
       );
 
@@ -1523,7 +1525,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           {
             command: packageManagerFilename,
             args: installArgs,
-            workingDirectory: subspace.getSubspaceTempFolderPath(),
+            workingDirectory,
             environment: packageManagerEnv,
             ...executionOptions,
             suppressOutput: false,

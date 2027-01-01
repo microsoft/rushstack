@@ -1064,12 +1064,26 @@ describe(InstallHelpers.name, () => {
     it.each([
       ['10.26.0', 'probe@1.2.3', 'probe'],
       ['10.27.0', '@scope/probe', '@scope/probe@1.2.3 || 2.0.0'],
-      ['10.34.9', 'probe@file:../../probe.tgz', 'probe']
+      ['10.34.9', 'probe@file:../../probe.tgz', 'probe'],
+      ['10.34.10', 'probe@file:pkg(test).tgz(patch_hash=abc)(react@18.2.0)', 'probe@file:pkg(test).tgz'],
+      ['10.34.10', 'probe@file:pkg(test)(@scope/peer@1.0.0(react@18.2.0))', 'probe@file:pkg(test)']
     ])('rejects overlapping globalAllowBuilds on PNPM %s: %s and %s', (version, approved, denied) => {
       expect(() =>
         resolveWithBuildSettings(version, { globalAllowBuilds: { [denied]: false, [approved]: true } })
       ).toThrow(`"${approved}" conflicts with "${denied}"`);
     });
+
+    it.each(['pkg(test).tgz', 'pkg(test)', 'pkg(team@work)(test)'])(
+      'preserves disjoint PNPM 10 paths containing literal parentheses: %s',
+      (file) => {
+        const globalAllowBuilds = {
+          [`probe@file:../../${file}`]: false,
+          [`probe@file:../../${file.replace('test', 'other')}`]: true
+        };
+        const { resolved } = resolveWithBuildSettings('10.34.10', { globalAllowBuilds });
+        expect(resolved.workspaceFile.allowBuilds).toEqual(globalAllowBuilds);
+      }
+    );
 
     it.each(['pkg', 'pKg'])('treats "%s" as a named registry only before PNPM 12.5', (alias) => {
       const approval = `probe@${alias}:1.2.3`;
@@ -1458,7 +1472,7 @@ describe(InstallHelpers.name, () => {
           new Terminal(new StringBufferTerminalProvider())
         )?.configuredOverrides;
       if (expected === undefined) {
-        expect(resolve).toThrow('cannot resolve "catalog:tools" in globalOverrides for "ms@2"');
+        expect(resolve).toThrow('cannot resolve "catalog:tools" for the override "ms@2"');
       } else {
         expect(resolve()).toEqual({ 'ms@2': expected });
       }
@@ -1474,13 +1488,15 @@ describe(InstallHelpers.name, () => {
       ['12.30.0', { 'm*': 'catalog:', 'p>ms': '2.1.1' }, { ms: '2.1.2', 'p>ms': '2.1.1' }],
       ['12.30.0', { 'p@1>m*@^2 ': 'catalog:' }, { 'p@1>ms@^2': '2.1.2' }],
       ...['m*@', ' @types/*@', 'p>m*@', 'm*@:prod', 'm*@^2:dev'].map(
-        (key) =>
-          ['12.30.0', { [key]: 'catalog:' }, `cannot parse the globalOverrides selector "${key}"`] as const
+        (key) => ['12.30.0', { [key]: 'catalog:' }, `cannot parse the override selector "${key}"`] as const
       ),
-      ['12.30.0', { 'x*': 'catalog:' }, 'no catalog entry matches "x*"'],
+      ['12.30.0', { 'x*': 'catalog:' }, 'cannot resolve "catalog:" for the override "x*": no catalog entry'],
       ['12.30.0', { 'm*': 'catalog:', ms: '2.1.1' }, 'selectors "ms" and "ms" overlap'],
       ['12.30.0', { '*s': '2.1.1', 'm*': 'catalog:' }, 'selectors "ms" and "*s" overlap'],
-      ['12.29.0', { 'm*': 'catalog:' }, 'cannot resolve "catalog:" in globalOverrides for "m*"']
+      ['12.29.0', { 'm*': 'catalog:' }, 'cannot resolve "catalog:" for the override "m*"'],
+      // PNPM applies the first of these selectors, but records only the last one in the lockfile.
+      ['12.30.1', { 'ms ': 'catalog:', ms: '2.1.1' }, 'selectors "ms " and "ms" are both recorded as "ms"'],
+      ['11.27.0', { ' ms ': '2.1.2', ms: '2.1.1' }, { ' ms ': '2.1.2', ms: '2.1.1' }]
     ] as const)('expands PNPM %s wildcard catalog overrides %o', (version, overrides, expected) => {
       const rushConfiguration = RushConfiguration.loadFromConfigurationFile(
         `${__dirname}/repoWithSubspacesCommonCatalogs/rush.json`
