@@ -93,8 +93,9 @@ export interface ILastInstallFlagJson {
    */
   pnpmLockfileHash?: string;
   /**
-   * Fingerprint of the workspace's global pnpmfile or the autoinstaller's default pnpmfile.
-   * A workspace install preserves the previous fingerprint until an update can save the new graph.
+   * Fingerprint of the user's global pnpmfile for a workspace ("none" without one), or the autoinstaller's
+   * default pnpmfile. A workspace install preserves the previous fingerprint until an update resolves every
+   * project. Flags from older Rush versions omit it.
    */
   pnpmfileHash?: string;
 }

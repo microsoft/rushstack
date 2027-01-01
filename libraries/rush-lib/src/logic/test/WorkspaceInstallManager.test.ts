@@ -12,6 +12,7 @@ import { getCommonTempFlag } from '../../api/LastInstallFlag';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
+import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import { RushInstallManager } from '../installManager/RushInstallManager';
 import {
   WorkspaceInstallManager,
@@ -156,41 +157,50 @@ describe(WorkspaceInstallManager.name, () => {
       createFixtureRepoAsync(tempFolderPath, options);
 
     it.each([
-      ['dependencies', 'link:../b'],
-      ['devDependencies', 'link:../vendor/b'],
-      ['optionalDependencies', 'link:../vendor/b'],
-      ['peerDependencies', 'link:../b']
-    ])('rejects %s links before packing non-workspace projects', async (field, link) => {
-      const projects = ['a', 'b'].map((packageName) => ({ packageName, projectFolder: packageName }));
-      const rushJson = `${tempFolderPath}/rush.json`;
-      await JsonFile.saveAsync({ rushVersion: '5.0.0', pnpmVersion: '10.27.0', projects }, rushJson);
-      await JsonFile.saveAsync(
-        { useWorkspaces: false },
-        `${tempFolderPath}/common/config/rush/pnpm-config.json`,
-        {
-          ensureFolderExists: true
-        }
-      );
-      for (const { packageName: name } of projects) {
+      ['pnpmVersion', 'dependencies', 'link:../b'],
+      ['pnpmVersion', 'devDependencies', 'link:../vendor/b'],
+      ['pnpmVersion', 'optionalDependencies', 'link:../vendor/b'],
+      ['pnpmVersion', 'peerDependencies', 'link:../b'],
+      // Yarn resolves an absolute link the same way from the temporary package.
+      ['yarnVersion', 'dependencies', `link:${tempFolderPath}/b`]
+    ])(
+      'with %s, checks %s links before packing non-workspace projects',
+      async (packageManager, field, link) => {
+        const projects = ['a', 'b'].map((packageName) => ({ packageName, projectFolder: packageName }));
+        const rushJson = `${tempFolderPath}/rush.json`;
+        const version: string = packageManager === 'pnpmVersion' ? '10.27.0' : '1.9.4';
+        await JsonFile.saveAsync({ rushVersion: '5.0.0', [packageManager]: version, projects }, rushJson);
         await JsonFile.saveAsync(
-          { name, version: '1.0.0', ...(name === 'a' && { [field]: { alias: link } }) },
-          `${tempFolderPath}/${name}/package.json`,
-          { ensureFolderExists: true }
+          { useWorkspaces: false },
+          `${tempFolderPath}/common/config/rush/pnpm-config.json`,
+          {
+            ensureFolderExists: true
+          }
         );
+        for (const { packageName: name } of projects) {
+          await JsonFile.saveAsync(
+            { name, version: '1.0.0', ...(name === 'a' && { [field]: { alias: link } }) },
+            `${tempFolderPath}/${name}/package.json`,
+            { ensureFolderExists: true }
+          );
+        }
+        const config = RushConfiguration.loadFromConfigurationFile(rushJson);
+        const globalFolder = new RushGlobalFolder();
+        const manager = new RushInstallManager(
+          config,
+          globalFolder,
+          new PurgeManager(config, globalFolder),
+          getInstallOptions(config)
+        );
+        const result = manager.prepareCommonTempAsync(config.defaultSubspace, undefined);
+        if (config.isPnpm) {
+          await expect(result).rejects.toThrow(/link:.*PNPM workspaces/);
+        } else {
+          await expect(result).resolves.toBeDefined();
+        }
+        expect(FileSystem.exists(`${config.commonTempFolder}/projects/a.tgz`)).toBe(!config.isPnpm);
       }
-      const config = RushConfiguration.loadFromConfigurationFile(rushJson);
-      const globalFolder = new RushGlobalFolder();
-      const manager = new RushInstallManager(
-        config,
-        globalFolder,
-        new PurgeManager(config, globalFolder),
-        getInstallOptions(config)
-      );
-      await expect(manager.prepareCommonTempAsync(config.defaultSubspace, undefined)).rejects.toThrow(
-        /link:.*PNPM workspaces/
-      );
-      expect(FileSystem.exists(`${config.commonTempFolder}/projects/a.tgz`)).toBe(false);
-    });
+    );
 
     function getShrinkwrapText(reactSpecifier: string): string {
       const catalogs: string =
@@ -779,8 +789,9 @@ importers:
         expect(install).toHaveBeenCalledTimes(expectedCalls);
       };
       process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      // Without an earlier install, the committed lockfile might not reflect the active global pnpmfile.
       await updateAsync(1);
-      expect(install.mock.calls[0][0].args).toContain('--prefer-frozen-lockfile');
+      expect(install.mock.calls[0][0].args).toContain('--no-prefer-frozen-lockfile');
       await updateAsync(1);
       await FileSystem.writeFileAsync(hook, source('1.0.2'));
       await createInstallManager(config, subspace, undefined, {
@@ -804,6 +815,93 @@ importers:
       delete process.env.PNPM_CONFIG_GLOBAL_PNPMFILE;
       await updateAsync(7);
       await updateAsync(7);
+    });
+
+    async function preparePnpmfileLifecycleAsync(pnpmVersion: string): Promise<{
+      config: RushConfiguration;
+      hook: string;
+      install: jest.SpyInstance;
+      runAsync: (options?: Partial<IInstallManagerOptions>) => Promise<void>;
+      recordedAsync: () => Promise<string | undefined>;
+    }> {
+      const config = await prepareRepoWithoutCatalogsAsync(pnpmVersion);
+      jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+        usePnpmFrozenLockfileForRushInstall: true,
+        usePnpmPreferFrozenLockfileForRushUpdate: true
+      });
+      const subspace = config.defaultSubspace;
+      await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), getShrinkwrapText('18.3.1'));
+      const hook = `${tempFolderPath}/global.cjs`;
+      await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      jest.spyOn(Utilities, 'isFileTimestampCurrentAsync').mockResolvedValue(true);
+      return {
+        config,
+        hook,
+        install: jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined),
+        runAsync: (options: Partial<IInstallManagerOptions> = {}): Promise<void> =>
+          createInstallManager(config, subspace, undefined, options).doInstallAsync(),
+        recordedAsync: async (): Promise<string | undefined> =>
+          (await getCommonTempFlag(config, subspace).tryLoadStateAsync())?.pnpmfileHash
+      };
+    }
+
+    it.each([
+      ['11.29.1', false],
+      ['12.24.0', true]
+    ])(
+      'with PNPM %s, keeps a global pnpmfile pending until an update resolves every project: %s',
+      async (pnpmVersion, filteredUpdateResolvesAll) => {
+        const { config, hook, install, runAsync, recordedAsync } =
+          await preparePnpmfileLifecycleAsync(pnpmVersion);
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+        const checkAsync = (): Promise<void> => runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
+
+        // Nothing was installed here yet, so there is no recorded hook to compare.
+        await checkAsync();
+        await runAsync({ allowShrinkwrapUpdates: false });
+        expect(install.mock.calls[0][0].args).toContain('--frozen-lockfile');
+        // The frozen install didn't resolve the dependencies with the hook.
+        expect(await recordedAsync()).toBe('none');
+        await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
+        const projectA = config.getProjectByName('a')!;
+        await runAsync({ pnpmFilterArgumentValues: ['a'], selectedProjects: new Set([projectA]) });
+        expect(install.mock.calls[1][0].args).toContain('--no-prefer-frozen-lockfile');
+        expect((await recordedAsync()) === 'none').toBe(!filteredUpdateResolvesAll);
+        if (!filteredUpdateResolvesAll) {
+          await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
+          await runAsync();
+          expect(install.mock.calls[2][0].args).toContain('--no-prefer-frozen-lockfile');
+        }
+        expect(await recordedAsync()).not.toBe('none');
+        await checkAsync();
+        await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => ({ ...p }) };');
+        await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
+      }
+    );
+
+    it('adopts the global pnpmfile if an older Rush version wrote the last-install flag', async () => {
+      const { config, hook, install, runAsync, recordedAsync } =
+        await preparePnpmfileLifecycleAsync('11.29.1');
+      await runAsync({ allowShrinkwrapUpdates: false });
+      const flag = getCommonTempFlag(config, config.defaultSubspace);
+      const olderState = (await flag.tryLoadStateAsync())!;
+      delete olderState.pnpmfileHash;
+      await JsonFile.saveAsync(olderState, flag.path);
+      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      await runAsync({ allowShrinkwrapUpdates: false });
+      await runAsync({ allowShrinkwrapUpdates: false, checkOnly: true });
+      expect(install).toHaveBeenCalledTimes(1);
+      const adopted: string | undefined = await recordedAsync();
+      expect(adopted).toEqual(expect.any(String));
+      expect(adopted).not.toBe('none');
+      // A later change is still pending until an update resolves it.
+      await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => ({ ...p }) };');
+      await runAsync({ allowShrinkwrapUpdates: false });
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(await recordedAsync()).toBe(adopted);
+      await runAsync();
+      expect(install.mock.calls[2][0].args).toContain('--no-prefer-frozen-lockfile');
     });
 
     it.each([{ checkOnly: false }, { checkOnly: true }])(

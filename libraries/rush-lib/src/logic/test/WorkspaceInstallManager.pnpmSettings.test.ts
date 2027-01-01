@@ -885,24 +885,25 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
-    it.each([undefined, 'true'])(
-      'rejects a wildcard config dependency include even with pnpm_config_ignore_pnpmfile=%s',
-      async (environment) => {
-        const config = await prepareFixtureRepoAsync({
-          pnpmVersion: '12.15.0',
-          workspaceSettings: {
-            configDependencies: { '@org/pnpm-config': '1.0.0+sha512-YQ==' },
-            include: { '@org/pnpm-config': '*' }
-          }
-        });
-        if (environment !== undefined) {
-          process.env.pnpm_config_ignore_pnpmfile = environment;
+    it.each([
+      ['*', undefined, 'must be delegated a list of settings, not "*"'],
+      ['*', 'true', 'must be delegated a list of settings, not "*"'],
+      // PNPM 12.15 and newer report ERR_PNPM_INVALID_WORKSPACE_INCLUDE.
+      ['globalPnpmfile', undefined, '"globalPnpmfile" cannot be delegated to the config dependency'],
+      ['pnpmfile', 'true', '"pnpmfile" cannot be delegated to the config dependency']
+    ])('rejects config dependency include %s, ignore_pnpmfile=%s', async (settings, environment, message) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.15.0',
+        workspaceSettings: {
+          configDependencies: { '@org/pnpm-config': '1.0.0+sha512-YQ==' },
+          include: { '@org/pnpm-config': settings === '*' ? settings : [settings] }
         }
-        await expect(getPnpmInstallSettingsAsync(config, config.defaultSubspace, '')).rejects.toThrow(
-          'The config dependency "@org/pnpm-config" must be delegated a list of settings, not "*"'
-        );
+      });
+      if (environment !== undefined) {
+        process.env.pnpm_config_ignore_pnpmfile = environment;
       }
-    );
+      await expect(getPnpmInstallSettingsAsync(config, config.defaultSubspace, '')).rejects.toThrow(message);
+    });
 
     it.each(['${HOOK_FOLDER}/hook.cjs', '~/hook.cjs', '~hooks.cjs'])(
       'keeps the included PNPM 12 globalPnpmfile path %s literal under the workspace',

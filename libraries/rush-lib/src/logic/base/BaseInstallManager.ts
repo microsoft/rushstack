@@ -434,18 +434,33 @@ export abstract class BaseInstallManager {
     console.log('');
   }
 
-  /** Compare with the last successful install, not a shared lockfile or repo-state that other users commit. */
+  /**
+   * Compare with the last successful install, not a shared lockfile or repo-state that other users commit.
+   * Returns true if the dependencies might not have been resolved with the current global pnpmfile.
+   * @param hash - Fingerprint of the user's global pnpmfile, or undefined if there is none
+   */
   protected async trackPnpmfileAsync(hash: string | undefined): Promise<boolean> {
-    if (this.options.checkOnly) {
-      return false;
-    }
+    const { allowShrinkwrapUpdates, checkOnly, pnpmFilterArgumentValues } = this.options;
+    const current: string = hash ?? 'none';
     const previous: Partial<ILastInstallFlagJson> | undefined = await getCommonTempFlag(
       this.rushConfiguration,
       this.options.subspace
     ).tryLoadStateAsync();
-    // A frozen install can reuse the old transitive graph. Only an update can commit the hook change.
-    this.#pnpmfileHash = previous && !this.options.allowShrinkwrapUpdates ? previous.pnpmfileHash : hash;
-    this.#pnpmfileChanged = !!previous && previous.pnpmfileHash !== hash;
+    // Without an earlier install, the lockfile might not reflect the global pnpmfile. Older Rush versions
+    // didn't record it, so assume that it is unchanged.
+    const baseline: string = previous ? (previous.pnpmfileHash ?? current) : 'none';
+    if (checkOnly) {
+      // Nothing was installed here yet, so there is no recorded global pnpmfile to compare.
+      return !!previous && baseline !== current;
+    }
+    // A frozen install can reuse the old transitive graph, and before PNPM 12, a filtered update resolves
+    // only the selected projects. Keep the previous fingerprint until an update resolves every project.
+    const resolvesAll: boolean =
+      allowShrinkwrapUpdates &&
+      (!pnpmFilterArgumentValues.length ||
+        semver.gte(this.rushConfiguration.packageManagerToolVersion, '12.0.0'));
+    this.#pnpmfileHash = resolvesAll ? current : baseline;
+    this.#pnpmfileChanged = baseline !== current;
     return this.#pnpmfileChanged;
   }
 

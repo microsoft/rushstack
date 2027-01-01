@@ -645,6 +645,11 @@ async function readIncludedSettingAsync(
     const all: boolean = keys === '*';
     const names: unknown[] = Array.isArray(keys) ? keys : [];
     checkIncludedSettings(source, names);
+    const hook: unknown = names.find((key) => key === 'pnpmfile' || key === 'globalPnpmfile');
+    if (hook && !/^\.\.?\//.test(source)) {
+      // PNPM reports ERR_PNPM_INVALID_WORKSPACE_INCLUDE, since a config dependency can't select hooks.
+      throw new Error(`"${hook}" cannot be delegated to the config dependency "${source}".`);
+    }
     const owns: boolean = all || names.includes(name);
     const pnpmfiles: boolean =
       name === settingName && (all || names.some((key) => typeof key === 'string' && isPnpmfileSetting(key)));

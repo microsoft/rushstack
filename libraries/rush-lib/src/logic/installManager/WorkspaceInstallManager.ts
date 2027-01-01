@@ -684,12 +684,14 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText
     );
     const { globalPnpmfile, ignorePnpmfile } = installSettings;
+    // Rush's subspace shim comes from the committed configuration, not from the user.
     const hash: string | undefined =
-      globalPnpmfile && !ignorePnpmfile
+      globalPnpmfile && !ignorePnpmfile && isUserPnpmfile(globalPnpmfile, tempFolder)
         ? getDigest(JSON.stringify([globalPnpmfile, pnpmfileInputDigests.files.get(globalPnpmfile)]))
         : undefined;
     // A global readPackage hook can change only transitive edges. Save those changes on update too.
-    if ((await this.trackPnpmfileAsync(hash)) && allowShrinkwrapUpdates) {
+    if ((await this.trackPnpmfileAsync(hash)) && (allowShrinkwrapUpdates || this.options.checkOnly)) {
+      shrinkwrapWarnings.push('The dependencies were not resolved with the current global pnpmfile.');
       shrinkwrapIsUpToDate = false;
     }
     const checkValidatedPnpmfilesAsync = async (): Promise<IPnpmInstallSettings> => {
