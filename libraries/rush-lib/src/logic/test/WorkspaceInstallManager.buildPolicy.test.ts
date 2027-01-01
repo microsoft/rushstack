@@ -121,19 +121,41 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
-    it.each(['11.0.6', '12.8.0', '12.29.0'])(
-      'rejects an ambient blanket override only when it can bypass an explicit PNPM %s policy',
-      async (pnpmVersion) => {
+    it.each([
+      ['11.0.6', { probe: false }, true],
+      ['11.29.1', { probe: true }, false],
+      ['12.8.0', { probe: false }, true],
+      ['12.17.0', { probe: false }, false],
+      ['12.17.0', { 'probe@1.0.0': false }, true],
+      ['12.29.0', { 'probe@1.0.0': false }, false]
+    ])(
+      'rejects an ambient blanket override on PNPM %s only when it can bypass a decision in %j',
+      async (pnpmVersion, allowBuilds, rejected) => {
         const config = await prepareFixtureRepoAsync({ pnpmVersion });
         process.env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS = 'true';
         await prepareWithBuildPolicyAsync(config);
-        await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
-        await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(
-          'PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS'
-        );
-        expect(configQuery).toHaveBeenCalledTimes(1);
+        await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync(allowBuilds);
+        const prepared = prepareWithBuildPolicyAsync(config);
+        if (rejected) {
+          await expect(prepared).rejects.toThrow('PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS');
+          expect(configQuery).toHaveBeenCalledTimes(1);
+        } else {
+          await prepared;
+        }
       }
     );
+
+    it('rejects an ambient blanket override of an explicit opt-out even on PNPM 12.29', async () => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '12.29.0',
+        workspaceSettings: { dangerouslyAllowAllBuilds: false }
+      });
+      process.env.PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS = 'true';
+      await expect(prepareWithBuildPolicyAsync(config)).rejects.toThrow(
+        /DANGEROUSLY_ALLOW_ALL_BUILDS.*false/
+      );
+      expect(configQuery).not.toHaveBeenCalled();
+    });
 
     it.each([
       ['10.27.0', 'workspace'],
