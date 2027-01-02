@@ -610,10 +610,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
     it.each([
       ['10.27.0', 'probe@1.2.3', 'probe', false],
       ['10.27.0', 'probe@1.2.3 || 1.2.4', 'probe', true],
-      ['10.25.0', 'probe', 'probe', true],
-      ['10.34.9', 'probe', 'probe', false],
-      ['11.29.0', 'probe', 'probe', false],
-      ['12.24.0', 'probe', 'probe', false]
+      ['10.25.0', 'probe', 'probe', true]
     ] as const)(
       'fails if PNPM %s cannot deny an existing approval (%s vs %s, legacy: %s)',
       async (pnpmVersion, approved, denied, legacy) => {
@@ -1175,15 +1172,31 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(context.terminalProvider.getWarningOutput()).not.toContain('Rush refreshed');
     });
 
-    it.each(['10.25.0', '10.27.0', '12.29.0'])(
-      'reports unsaved siblings of a conflicting denial on PNPM %s',
+    it('reports unsaved siblings of a conflicting denial on PNPM 10.25.0', async () => {
+      const pnpmConfig = { useWorkspaces: true, globalOnlyBuiltDependencies: ['probe'] };
+      const context = await setupAsync({ pnpmVersion: '10.25.0', pnpmConfig });
+      const result = await runPnpmAsync(context, 0, () =>
+        writePackageJsonPnpmAsync({
+          onlyBuiltDependencies: ['other'],
+          ignoredBuiltDependencies: ['probe', 'third']
+        })
+      );
+      expect(result.exitCode).toBe(1);
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+      expect(await loadSavedConfigAsync()).toEqual(pnpmConfig);
+      const error = errorText(context);
+      expect(error).toMatch(/probe.*other.*third/);
+      expect(error).toContain('globalOnlyBuiltDependencies');
+      expect(error.match(/"other"/g)).toHaveLength(1);
+    });
+
+    it.each(['10.34.9', '11.29.0', '12.29.0'])(
+      'records an explicit denial of an approval in "globalAllowBuilds" with PNPM %s',
       async (pnpmVersion) => {
-        const legacy = pnpmVersion === '10.25.0';
-        const pnpmConfig = {
-          useWorkspaces: true,
-          ...(legacy ? { globalOnlyBuiltDependencies: ['probe'] } : { globalAllowBuilds: { probe: true } })
-        };
-        const context = await setupAsync({ pnpmVersion, pnpmConfig });
+        const context = await setupAsync({
+          pnpmVersion,
+          pnpmConfig: { useWorkspaces: true, globalAllowBuilds: { probe: true } }
+        });
         const result = await runPnpmAsync(context, 0, async () => {
           if (pnpmVersion.startsWith('10.')) {
             await writePackageJsonPnpmAsync({
@@ -1192,25 +1205,15 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
             });
           } else {
             JsonFile.save(
-              {
-                packages: [],
-                allowBuilds: { other: true, probe: false, third: false },
-                projectScopedOptionalPeers: true
-              },
+              { packages: [], allowBuilds: { other: true, probe: false, third: false } },
               WORKSPACE_YAML_FILENAME
             );
           }
         });
-        expect(result.exitCode).toBe(1);
-        expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
-        expect(await loadSavedConfigAsync()).toEqual(pnpmConfig);
-        const error = errorText(context);
-        expect(error).toMatch(/probe.*other.*third/);
-        expect(error).toContain(legacy ? 'globalOnlyBuiltDependencies' : 'globalAllowBuilds');
-        expect(error.match(/"other"/g)).toHaveLength(1);
-        if (!pnpmVersion.startsWith('10.')) {
-          expect(error.match(/projectScopedOptionalPeers/g)).toHaveLength(1);
-        }
+        expect(result).toEqual({ exitCode: 0 });
+        const expected = { probe: false, other: true, third: false };
+        expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual(expected);
+        expect(context.allowBuildsSeenByUpdate).toEqual([expected]);
       }
     );
 
