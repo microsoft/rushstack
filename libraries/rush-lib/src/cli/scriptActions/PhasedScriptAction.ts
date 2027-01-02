@@ -51,7 +51,7 @@ import {
   setPhasedCommandEnvironment,
   setPhasedCommandTurnEnvironment
 } from '../../logic/operations/PhasedCommandLock';
-import { EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
+import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { BuildCacheConfiguration } from '../../api/BuildCacheConfiguration';
 import { SelectionParameterSet } from '../parsing/SelectionParameterSet';
@@ -93,6 +93,7 @@ import { FlagFile } from '../../api/FlagFile';
 import {
   getSubspaceInstallFlag,
   getUnfinishedInstallFlag,
+  type ILastInstallFlagJson,
   type LastInstallFlag,
   PNPM_RERUN_INSTALL_FLAG_PROPERTIES
 } from '../../api/LastInstallFlag';
@@ -763,18 +764,18 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       generateFullGraph
         ? new Set(this.rushConfiguration.projects)
         : Selection.expandAllDependencies(selection);
-    if (this.#alwaysInstall || this.#installParameter?.value) {
+    const install: boolean = !!(this.#alwaysInstall || this.#installParameter?.value);
+    // Even if no subspace needs an install, the final selection compares the requested variant's lockfiles.
+    const variant: string | undefined = install
+      ? await getVariantAsync(this.#variantParameter, this.rushConfiguration, true)
+      : undefined;
+    if (install) {
       await measureAsyncFn(`${PERF_PREFIX}:install`, async () => {
         const { doBasicInstallAsync } = await import(
           /* webpackChunkName: 'doBasicInstallAsync' */
           '../../logic/installManager/doBasicInstallAsync'
         );
 
-        const variant: string | undefined = await getVariantAsync(
-          this.#variantParameter,
-          this.rushConfiguration,
-          true
-        );
         let subspaces: ReadonlySet<Subspace>;
         if (subspacesFeatureEnabled) {
           if (
@@ -948,7 +949,11 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         () =>
           onEngine
             ? Promise.resolve(new Set(this.rushConfiguration.projects))
-            : this.#selectionParameters.getSelectedProjectsAsync(terminal, generateFullGraph)
+            : this.#selectionParameters.getSelectedProjectsAsync(
+                terminal,
+                generateFullGraph,
+                install ? { includeExternalDependencies: true, enableFiltering: true, variant } : undefined
+              )
       );
 
       const customParametersByName: Map<string, CommandLineParameter> = new Map();
@@ -1576,8 +1581,26 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
                 statePropertiesToIgnore: [...PNPM_RERUN_INSTALL_FLAG_PROPERTIES, 'npmrcHash', 'node']
               }))
             ) {
+              let reason: string = `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".`;
+              const installed: Partial<ILastInstallFlagJson> | undefined =
+                linked && finished ? await flag.tryLoadStateAsync() : undefined;
+              const globalVirtualStore: boolean =
+                this.rushConfiguration.isPnpm &&
+                this.rushConfiguration.pnpmOptions.useWorkspaces &&
+                EnvironmentConfiguration.enablePnpmGlobalVirtualStore;
+              if (
+                installed?.packageManager === 'pnpm' &&
+                (installed.pnpmGlobalVirtualStore === true) !== globalVirtualStore
+              ) {
+                // For example, CI may set the variable only for its install step.
+                reason =
+                  `Subspace "${subspace.subspaceName}" was installed ${globalVirtualStore ? 'without' : 'with'} ` +
+                  `PNPM's global virtual store, but ${EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE} ` +
+                  `${globalVirtualStore ? 'enables' : 'does not enable'} it for this build. Set it the same way ` +
+                  'for builds, including the environment of a Rush daemon, as for "rush install".';
+              }
               throw new Error(
-                `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".\n` +
+                `${reason}\n` +
                   `Run "rush install --subspace ${subspace.subspaceName}${variantArgument}" before building.`
               );
             }

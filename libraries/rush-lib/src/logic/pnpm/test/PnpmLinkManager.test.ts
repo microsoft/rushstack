@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
 import { EnvironmentConfiguration } from '../../../api/EnvironmentConfiguration';
-import { getCommonTempFlag } from '../../../api/LastInstallFlag';
+import { getCommonTempFlag, getUnfinishedInstallFlag } from '../../../api/LastInstallFlag';
 import { RushConfiguration } from '../../../api/RushConfiguration';
 import { RushCommandLineParser } from '../../../cli/RushCommandLineParser';
 import { LinkAction } from '../../../cli/actions/LinkAction';
@@ -117,6 +117,27 @@ describe(PnpmLinkManager.name, () => {
       expect(FileSystem.getRealPath(link)).toBe(FileSystem.getRealPath(path.join(root, 'lib')));
     }
   );
+
+  it('refuses linking until Rush finishes an interrupted installation', async () => {
+    const manifest = { rushDependencies: { lib: '1.0.0' } };
+    await stageAppAsync(manifest, manifest);
+    const parser = new RushCommandLineParser({ cwd: root });
+    const config = parser.rushConfiguration;
+    const action = new TestLinkAction(parser);
+    const linkFlag = path.join(temp, 'last-link.flag');
+    const link = path.join(root, 'app/node_modules/lib');
+    // Rush stopped after publishing the install flag, before the afterInstall hooks finished.
+    await getCommonTempFlag(config, config.defaultSubspace).createAsync();
+    const unfinished = getUnfinishedInstallFlag(config.defaultSubspace);
+    await unfinished.createAsync();
+    await expect(action.runAsync()).rejects.toThrow('Run "rush install" first');
+    expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
+    expect(await FileSystem.existsAsync(link)).toBe(false);
+
+    await unfinished.clearAsync();
+    await action.runAsync();
+    expect(await FileSystem.existsAsync(linkFlag)).toBe(true);
+  });
 
   it('links the dependencies that PNPM installed instead of a newer staged manifest', async () => {
     // A resolution-only run can stage a dependency without installing it.

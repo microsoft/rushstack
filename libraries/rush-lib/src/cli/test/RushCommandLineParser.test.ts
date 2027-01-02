@@ -634,6 +634,12 @@ describe('RushCommandLineParser', () => {
         },
         { name: 'a filtered install covering the selection', state: { selectedProjectNames: ['a'] } },
         {
+          // For example, CI that sets the variable only for its install step.
+          name: 'a global virtual store that the build does not enable',
+          state: { pnpmGlobalVirtualStore: true },
+          error: 'RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE'
+        },
+        {
           name: 'an installation whose afterInstall hook did not finish',
           unfinished: true,
           error: 'Run "rush install --subspace tools"'
@@ -705,6 +711,34 @@ describe('RushCommandLineParser', () => {
           expect(spawnMock).toHaveBeenCalledTimes(1);
           cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/a`);
           expect(comparedVariants[0]).toBe('canary');
+        } finally {
+          installs.mockRestore();
+          changes.mockRestore();
+        }
+      });
+
+      it('selects nothing when the requested variant has no changes, even if no install runs', async () => {
+        const rushJson = JsonFile.load(`${repoPath}/rush.json`);
+        rushJson.variants = [{ variantName: 'canary', description: 'Canary' }];
+        JsonFile.save(rushJson, `${repoPath}/rush.json`);
+        configurePhasedBuild(false, false, false);
+        JsonFile.save({}, `${repoPath}/common/temp/tools/last-link.flag`, { ensureFolderExists: true });
+        await saveInstallFlagAsync('tools');
+        const { RushCommandLineParser } = await import('../RushCommandLineParser');
+        const parser = new RushCommandLineParser({ cwd: repoPath });
+        const spawnMock = setSpawnMock();
+        const changes = jest
+          .spyOn(ProjectChangeAnalyzer.prototype, 'getChangedProjectsAsync')
+          .mockImplementation(async ({ variant }) => {
+            // Only the lockfile of the installed default variant changed.
+            variant ??= await parser.rushConfiguration.getCurrentlyInstalledVariantAsync();
+            return new Set(variant === 'canary' ? [] : [parser.rushConfiguration.getProjectByName('a')!]);
+          });
+        const installs = jest.spyOn(InstallManagerFactory, 'getInstallManagerAsync');
+        try {
+          await parser.executeAsync(['build', '--install', '--variant', 'canary', '--only', 'git:main']);
+          expect(installs).not.toHaveBeenCalled();
+          expect(spawnMock).not.toHaveBeenCalled();
         } finally {
           installs.mockRestore();
           changes.mockRestore();

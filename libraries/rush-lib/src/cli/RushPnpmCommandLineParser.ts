@@ -996,7 +996,8 @@ export class RushPnpmCommandLineParser {
       const name: string = isPnpm11OrNewer
         ? 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN'
         : 'pnpm_config_verify_deps_before_run';
-      const verifyDepsBeforeRun: 'warn' | undefined = await getVerifyDepsBeforeRunOverrideAsync(
+      // Always set, because a "--config.verify-deps-before-run" argument would override the file
+      const verifyDepsBeforeRun: string = await getVerifyDepsBeforeRunOverrideAsync(
         buildWorkspace,
         {
           version,
@@ -1006,10 +1007,8 @@ export class RushPnpmCommandLineParser {
         },
         pnpmEnvironmentMap.get(name) ?? pnpmEnvironmentMap.get(name.toLowerCase())
       );
-      if (verifyDepsBeforeRun) {
-        pnpmEnvironmentMap.unset(name.toLowerCase());
-        pnpmEnvironmentMap.set(name, verifyDepsBeforeRun);
-      }
+      pnpmEnvironmentMap.unset(name.toLowerCase());
+      pnpmEnvironmentMap.set(name, verifyDepsBeforeRun);
     }
 
     // Tools launched by PNPM (e.g. `rush-pnpm exec npm`) still read the original npm names.
@@ -1667,7 +1666,6 @@ export class RushPnpmCommandLineParser {
         currentOnly,
         globalNeverBuiltDependencies ?? [],
         ignored,
-        this.#terminal,
         version
       );
       if (approvals.length > 0 && globalNeverBuiltDependencies && !globalOnlyBuiltDependencies) {
@@ -1710,7 +1708,6 @@ export class RushPnpmCommandLineParser {
       decisions,
       currentAllowBuilds,
       ignored,
-      this.#terminal,
       version
     );
     const hasDecisions: boolean = newDecisions.approved.length > 0 || newDecisions.denied.length > 0;

@@ -60,7 +60,13 @@ export async function checkPnpmCommandAsync(
     case 'i':
     case 'install-test':
     /* synonym */
-    case 'it': {
+    case 'it':
+    // PNPM 11 and newer remove node_modules and install again
+    case 'clean-install':
+    /* synonyms */
+    case 'install-clean':
+    case 'ic':
+    case 'ci': {
       terminal.writeErrorLine(
         PrintUtilities.wrapWords(
           `Error: The "pnpm ${commandName}" command is incompatible with Rush's environment.` +

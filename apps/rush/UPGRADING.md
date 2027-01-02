@@ -54,9 +54,15 @@ the new field.
    builds. Rush holds the repository lock while PNPM records decisions and until the following
    `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
    `rush-pnpm` commands that change the installation, such as `remove`, `prune` and `rebuild`, take
-   the lock as well, and fail while another Rush command holds it.
-   Other commands, such as `run` and `exec`, don't take the lock, so Rush sets PNPM's `verifyDepsBeforeRun`,
-   which defaults to `install` starting with PNPM 11, to `warn` for them. Explicit `false`, `warn` and `error` are kept.
+   the lock as well, and fail while another Rush command holds it. `ci`, `clean-install`, `install-clean`
+   and `ic`, which install again starting with PNPM 11, are rejected like `install`.
+   For commands that run scripts, such as `run` and `exec`, Rush sets PNPM's `verifyDepsBeforeRun`,
+   which defaults to `install` starting with PNPM 11, to `warn` so that only Rush changes the installation.
+   Explicit `false`, `warn` and `error`
+   are kept, and Rush passes them in the environment so that a `--config.verify-deps-before-run` argument
+   cannot install.
+   If PNPM records an approval that a denial in `pnpm-config.json` covers, Rush saves none of the decisions
+   and asks you to run `rush update` to restore the generated files.
    The update reloads the saved settings, catalogs and project manifests, including those of
    injected dependencies from other subspaces. The next daemon build discards previous incremental
    results if PNPM could have rebuilt a pending package, even if the policy is unchanged.
@@ -274,11 +280,14 @@ invalidates both flags, even for `--check-only`. Run `rush install --purge` in t
 
 In each selected subspace, builds check the link flag and require an install flag for the current
 checkout, installed variant, package manager, store and workspace settings, as `rush install` does.
-Like `rush install`, they ask for `rush install --purge` when the store path has changed. Builds don't
+Like `rush install`, they ask for `rush install --purge` when the store path has changed. Because builds compare
+the store path and the global virtual store, set `RUSH_PNPM_STORE_PATH` and `RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE`
+the same way for builds as for `rush install`. This includes CI steps after the install and the environment
+in which a Rush daemon starts. Builds don't
 compare the Node.js version, `.npmrc` or pnpmfile. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
 install the subspaces of selected projects and their phase dependencies. A `git:` selector compares the
-lockfiles of the variant being installed. Even when `--only` skips
+lockfiles of the requested variant, even when no subspace needs an install. Even when `--only` skips
 building a phase dependency, its `shrinkwrap-deps.json` contributes to the build cache key.
 To load project configurations, Rush also installs the subspaces of dependencies with `config/rig.json`
 or `config/rush-project.json`, even outside the phase graph. This includes local configuration providers
@@ -308,7 +317,7 @@ writes and `afterInstall` plugins succeed and Rush marks the installation curren
 If pnpm-sync preparation, an `afterInstall` plugin or the final link check fails, even when the installation was
 already up to date, Rush clears both success flags so that the next `rush install` runs PNPM even if no inputs
 changed. If Rush stops before these steps finish, `rush-install-unfinished.flag` remains in the subspace's
-temporary folder. Builds then reject the installation, and the next `rush install` runs PNPM.
+temporary folder. Builds and `rush link` then reject the installation, and the next `rush install` runs PNPM.
 If PNPM fails or Rush rejects the result, the next installation removes
 undeclared links to Rush projects only if they appeared during the failed installation and have not been
 replaced since. If Rush was interrupted before it could record those links or the record is corrupt, it

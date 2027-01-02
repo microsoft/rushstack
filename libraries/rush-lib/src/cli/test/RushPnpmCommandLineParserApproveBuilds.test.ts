@@ -387,18 +387,24 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(allowBuildsSeenByUpdate).toEqual([expected]);
     });
 
-    it('does not turn a denial into an approval', async () => {
-      const { parserOptions, terminalProvider } = await setupAsync({
+    it('rejects an approval that overlaps a denial instead of dropping it', async () => {
+      const context = await setupAsync({
         pnpmVersion: '10.27.0',
         pnpmConfig: { useWorkspaces: true, globalAllowBuilds: { fsevents: false } },
         packageJsonPnpm: { onlyBuiltDependencies: ['fsevents', 'esbuild'] }
       });
 
-      await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+      await expect(
+        RushPnpmCommandLineParser._postExecuteForTestingAsync(context.parserOptions)
+      ).rejects.toThrow(
+        /"fsevents": true.*denies it\.\s+No build decisions were saved\.\s+Run "rush update"/s
+      );
 
-      expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ fsevents: false, esbuild: true });
-      expect(terminalProvider.getWarningOutput()).toContain('"fsevents"');
-      expect(terminalProvider.getWarningOutput()).toContain('denies it');
+      expect(await loadSavedConfigAsync()).toEqual({
+        useWorkspaces: true,
+        globalAllowBuilds: { fsevents: false }
+      });
+      expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
     });
 
     it('does not move the packages ignored by pnpmWorkspaceSettings into globalAllowBuilds', async () => {
@@ -659,7 +665,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
     });
 
     it.each(IGNORED_PACKAGE_KEYS)(
-      'does not approve %s when pnpmWorkspaceSettings ignores the package with PNPM 10.26 and newer',
+      'rejects approving %s when pnpmWorkspaceSettings ignores the package with PNPM 10.26 and newer',
       async (recordedKey: string) => {
         const context: IApproveBuildsTestContext = await setupAsync({
           pnpmVersion: '10.27.0',
@@ -679,17 +685,18 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
             // For example, if the package was named on the command line
             await writePackageJsonPnpmAsync({ onlyBuiltDependencies: ['esbuild', recordedKey] });
           })
-        ).toEqual({ exitCode: 0 });
+        ).toEqual({ exitCode: 1 });
 
         expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toEqual(configBefore);
         expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
-        expect(context.terminalProvider.getWarningOutput()).toContain(`"${recordedKey}"`);
-        expect(context.terminalProvider.getWarningOutput()).toContain('ignoredBuiltDependencies');
+        expect(errorText(context)).toContain(`"${recordedKey}"`);
+        expect(errorText(context)).toContain('ignoredBuiltDependencies');
+        expect(errorText(context)).toContain('Run "rush update"');
       }
     );
 
     it.each(IGNORED_PACKAGE_KEYS)(
-      'does not approve %s when pnpmWorkspaceSettings ignores the package with the legacy lists',
+      'rejects approving %s when pnpmWorkspaceSettings ignores the package with the legacy lists',
       async (recordedKey: string) => {
         const context: IApproveBuildsTestContext = await setupAsync({
           pnpmVersion: '10.27.0',
@@ -707,10 +714,11 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
           await writePackageJsonPnpmAsync({ onlyBuiltDependencies: ['esbuild', recordedKey] });
         });
 
-        expect(process.exitCode).toBe(0);
+        expect(process.exitCode).toBe(1);
         expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toEqual(configBefore);
         expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
-        expect(context.terminalProvider.getWarningOutput()).toContain(`"${recordedKey}"`);
+        expect(errorText(context)).toContain(`"${recordedKey}"`);
+        expect(errorText(context)).toContain('No build decisions were saved');
       }
     );
 
@@ -799,7 +807,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       ['12.24.0', IGNORED_PACKAGE, IGNORED_PACKAGE_KEYS[1]],
       ['12.24.0', `${IGNORED_PACKAGE}@1.0.0`, IGNORED_PACKAGE]
     ])(
-      'keeps the denial of %s "%s" when PNPM approves the overlapping "%s"',
+      'rejects the approval of %s "%s" that overlaps the denial "%s" without saving anything',
       async (pnpmVersion: string, deniedKey: string, approvedKey: string) => {
         const allowBuilds: Record<string, boolean> = { [deniedKey]: false, esbuild: true };
         const context: IApproveBuildsTestContext = await setupAsync({
@@ -809,15 +817,15 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         });
 
         expect(await runAsync(context, 0, { [approvedKey]: true, 'other-dep': true })).toEqual({
-          exitCode: 0
+          exitCode: 1
         });
 
-        const expected: Record<string, boolean> = { ...allowBuilds, 'other-dep': true };
-        expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual(expected);
-        expect(context.allowBuildsSeenByUpdate).toEqual([expected]);
-        expect(context.terminalProvider.getWarningOutput({ normalizeSpecialCharacters: false })).toContain(
+        expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual(allowBuilds);
+        expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
+        expect(errorText(context)).toContain(
           `PNPM recorded "${approvedKey}": true, but "${deniedKey}": false in "globalAllowBuilds"`
         );
+        expect(errorText(context)).toContain('No build decisions were saved. Run "rush update"');
       }
     );
 

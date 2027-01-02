@@ -735,34 +735,47 @@ function isIgnoredByWorkspaceSettings(
   );
 }
 
+// PNPM already recorded these approvals in the generated files, so dropping them would leave those files
+// approving what pnpm-config.json denies. Reject them before saving anything.
+function throwIfBuildConflicts(conflicts: readonly string[]): void {
+  if (conflicts.length) {
+    throw new Error(
+      `${conflicts.join('  ')}  No build decisions were saved.  Run "rush update" to restore the ` +
+        `generated files, and change the denial in ${RushConstants.pnpmConfigFilename} first if the package ` +
+        'should build.'
+    );
+  }
+}
+
 /**
- * Splits what PNPM 10 recorded with the legacy lists into what Rush can add to pnpm-config.json, and warns
- * about decisions that conflict with the settings there, which win.
+ * Splits what PNPM 10 recorded with the legacy lists into what Rush can add to pnpm-config.json, and rejects
+ * decisions that conflict with the settings there.
  */
 export function getLegacyBuildDecisions(
   decisions: IBuildDecisions,
   currentOnly: readonly string[],
   currentNever: readonly string[],
   ignoredByWorkspaceSettings: readonly string[],
-  terminal: ITerminal,
   pnpmVersion: string
 ): { approvals: string[]; denials: string[] } {
+  const conflicts: string[] = [];
   const approvals: string[] = [];
   for (const packageName of decisions.approved) {
     if (currentNever.includes(packageName)) {
-      terminal.writeWarningLine(
-        `PNPM recorded "${packageName}": true, but "globalNeverBuiltDependencies" in ${RushConstants.pnpmConfigFilename} ` +
-          `denies it.  Rush kept the denial.`
+      conflicts.push(
+        `PNPM recorded "${packageName}": true, but "globalNeverBuiltDependencies" in ` +
+          `${RushConstants.pnpmConfigFilename} denies it.`
       );
     } else if (isIgnoredByWorkspaceSettings(packageName, ignoredByWorkspaceSettings, pnpmVersion)) {
-      terminal.writeWarningLine(
+      conflicts.push(
         `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
-          `in ${RushConstants.pnpmConfigFilename} denies it.  Rush kept the denial.`
+          `in ${RushConstants.pnpmConfigFilename} denies it.`
       );
     } else if (!currentOnly.includes(packageName)) {
       approvals.push(packageName);
     }
   }
+  throwIfBuildConflicts(conflicts);
   const denials: string[] = decisions.denied.filter((packageName) => !currentNever.includes(packageName));
   InstallHelpers.checkPnpm10BuildConflicts(
     [...currentOnly, ...approvals],
@@ -775,15 +788,15 @@ export function getLegacyBuildDecisions(
 /**
  * Adds what PNPM recorded in allowBuilds to the current decisions. The entries in pnpm-config.json win over
  * PNPM's approvals, and approving never removes one, so a mismatch cannot make the policy less restrictive.
- * Only an explicit denial replaces an approval.
+ * Only an explicit denial replaces an approval, and an approval that a denial covers is rejected.
  */
 export function mergeAllowBuildsDecisions(
   decisions: IBuildDecisions,
   currentAllowBuilds: Record<string, boolean> | undefined,
   ignoredByWorkspaceSettings: readonly string[],
-  terminal: ITerminal,
   pnpmVersion: string
 ): { approvedAllowBuilds: Record<string, boolean>; newDecisions: IBuildDecisions } {
+  const conflicts: string[] = [];
   const approvedAllowBuilds: Record<string, boolean> = {};
   for (const [packageName, allowed] of Object.entries(currentAllowBuilds ?? {})) {
     approvedAllowBuilds[packageName] = allowed;
@@ -804,17 +817,17 @@ export function mergeAllowBuildsDecisions(
       if (!Object.hasOwn(approvedAllowBuilds, packageName)) {
         const denial: string | undefined = allowed ? getOverlappingDenial(packageName) : undefined;
         if (denial !== undefined) {
-          terminal.writeWarningLine(
+          conflicts.push(
             `PNPM recorded "${packageName}": true, but "${denial}": false in "globalAllowBuilds" in ` +
-              `${RushConstants.pnpmConfigFilename} denies it.  Rush kept the denial.`
+              `${RushConstants.pnpmConfigFilename} denies it.`
           );
         } else if (
           allowed &&
           isIgnoredByWorkspaceSettings(packageName, ignoredByWorkspaceSettings, pnpmVersion)
         ) {
-          terminal.writeWarningLine(
+          conflicts.push(
             `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
-              `in ${RushConstants.pnpmConfigFilename} denies it.  Rush kept the denial.`
+              `in ${RushConstants.pnpmConfigFilename} denies it.`
           );
         } else {
           approvedAllowBuilds[packageName] = allowed;
@@ -826,14 +839,15 @@ export function mergeAllowBuildsDecisions(
           approvedAllowBuilds[packageName] = false;
           newDecisions.denied.push(packageName);
         } else {
-          terminal.writeWarningLine(
-            `PNPM recorded "${packageName}": true, but "globalAllowBuilds" in ${RushConstants.pnpmConfigFilename} ` +
-              'denies it.  Rush kept the denial.'
+          conflicts.push(
+            `PNPM recorded "${packageName}": true, but "globalAllowBuilds" in ` +
+              `${RushConstants.pnpmConfigFilename} denies it.`
           );
         }
       }
     }
   }
+  throwIfBuildConflicts(conflicts);
   if (parseInt(pnpmVersion, 10) === 10) {
     InstallHelpers.checkPnpm10BuildConflicts(
       Object.keys(approvedAllowBuilds).filter((selector) => approvedAllowBuilds[selector]),

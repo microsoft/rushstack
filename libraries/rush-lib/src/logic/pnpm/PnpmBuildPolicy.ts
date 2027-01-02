@@ -631,14 +631,15 @@ export async function isWorkspaceIgnoringScriptsAsync(
 
 /**
  * PNPM can install stale dependencies before it runs a script, including "run" and "exec", and does so by default
- * starting with PNPM 11. Returns "warn" if PNPM could install, so that only Rush changes the installation.
- * Explicit "false", "warn" and "error" are kept.
+ * starting with PNPM 11. Returns the value to pass in the environment, which also overrides a
+ * "--config.verify-deps-before-run" argument: "warn" if PNPM could install, so that only Rush changes the
+ * installation, otherwise the explicit "false", "warn" or "error".
  */
 export async function getVerifyDepsBeforeRunOverrideAsync(
   workspace: Settings,
   files: IPnpmConfigFileOptions,
   fromEnvironment: string | undefined
-): Promise<'warn' | undefined> {
+): Promise<'false' | 'warn' | 'error'> {
   const { env, version } = files;
   const value: unknown =
     fromEnvironment ??
@@ -649,7 +650,7 @@ export async function getVerifyDepsBeforeRunOverrideAsync(
         (await readPnpmConfigFilesAsync(files))['verify-deps-before-run'])
       : getYamlSetting(await readPnpmConfigFilesAsync(files), version, env, 'verifyDepsBeforeRun')) ??
     (semver.major(version) < 11 ? false : 'install');
-  return [false, 'false', 'warn', 'error'].includes(value as string) ? undefined : 'warn';
+  return value === false || value === 'false' ? 'false' : value === 'error' ? 'error' : 'warn';
 }
 // Preview the file that BaseInstallManager will generate, without changing the installed .npmrc.
 function getInstallNpmrc(rushConfiguration: RushConfiguration, subspace: Subspace): string {
