@@ -180,6 +180,14 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     it.each([
       ['10.27.0', '--rush-skip-checks approve-builds'],
       ['11.29.1', 'approve-builds --rush-skip-checks'],
+      ['11.29.1', '--rush-skip-checks with 12.30.1 approve probe'],
+      ['11.29.1', 'with --rush-skip-checks 12.30.1 permissions approve probe'],
+      ['11.29.1', '--rush-skip-checks with 12.30.1 -rFapp permissions approve probe'],
+      ['12.8.0', '--rush-skip-checks with 12.30.1 approve probe'],
+      ['12.8.0', '--rush-skip-checks with 12.30.1 permissions approve probe'],
+      ['11.29.1', '--rush-skip-checks with latest approve probe'],
+      ['12.30.1', '--rush-skip-checks with 11 --color auto approve-builds probe'],
+      ['12.30.1', '--rush-skip-checks with 11 -r true approve-builds probe'],
       ['12.30.1', '--rush-skip-checks with current -rFapp approve-builds probe --yes'],
       ['12.30.1', 'm --rush-skip-checks --filter app approve-builds'],
       ['12.30.1', 'approve --rush-skip-checks probe'],
@@ -197,7 +205,15 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     it.each([
       ['9.15.9', '--rush-skip-checks approve-builds'],
       ['10.27.0', 'run --rush-skip-checks approve-builds'],
+      ['10.27.0', '--rush-skip-checks with 12.30.1 approve probe'],
       ['11.29.1', '--rush-skip-checks why approve-builds'],
+      ['11.29.1', '--rush-skip-checks with current approve probe'],
+      ['11.29.1', '--rush-skip-checks with 12.30.1 approve --help'],
+      ['11.29.1', '--rush-skip-checks with 12.30.1 run approve-builds'],
+      ['11.29.1', '--rush-skip-checks with 12.30.1 -rFapp exec node app.js approve'],
+      ['12.8.0', '--rush-skip-checks with 12.30.1 exec node app.js permissions approve'],
+      ['12.30.1', '--rush-skip-checks with 12.8.0 approve probe'],
+      ['12.30.1', '--rush-skip-checks with latest run task approve'],
       ['12.30.1', '--rush-skip-checks approve-builds --help'],
       ['12.30.1', '--rush-skip-checks exec node app.js approve-builds']
     ])('preserves skipped PNPM %s non-approval arguments in "%s"', async (version, command) => {

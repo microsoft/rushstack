@@ -205,15 +205,16 @@ function isPnpmFlag(arg: string): boolean {
   return PNPM_FLAGS.has(arg.replace(/^--no-/, '--').replace(/=(?:true|false)$/, ''));
 }
 
-function takesSeparateFlagValue(arg: string, next: string | undefined, version: string): boolean {
-  // JS PNPM consumes optional boolean and color values. On Rust PNPM these can be script names.
-  const major: number = parseInt(version, 10);
-  if (major >= 12 || arg.includes('=')) return false;
+function takesSeparateFlagValue(arg: string, next: string | undefined, version: string | undefined): boolean {
+  // JS PNPM consumes optional boolean and color values. Do not assume these are script names
+  // unless the selected version is known to use the Rust parser.
+  const major: number | undefined = version ? parseInt(version, 10) : undefined;
+  if ((major !== undefined && major >= 12) || arg.includes('=')) return false;
   // Both silent shorthands expand to --reporter=silent, not a boolean option.
   if (next === 'true' || next === 'false') return arg !== '-s' && arg !== '--silent';
   return (
     (arg === '--color' || arg === '--no-color') &&
-    (next === 'always' || (major === 11 && (next === 'auto' || next === 'never')))
+    (next === 'always' || ((major === undefined || major === 11) && (next === 'auto' || next === 'never')))
   );
 }
 
@@ -267,12 +268,14 @@ function isScript(command: string, version: string): boolean {
 /** Resolve nested dispatch prefixes without changing the arguments passed to PNPM. */
 function getPnpmCommandIndex(
   args: readonly string[],
-  pnpmVersion: string,
-  dispatchedVersions: Set<string>
+  configuredVersion: string,
+  dispatchedVersions: string[]
 ): number {
+  let selectedVersion: string | undefined = configuredVersion;
   let expectVersion: boolean = false;
   let separated: boolean = false;
   for (let i: number = 0; i < args.length; i++) {
+    const pnpmVersion: string = selectedVersion ?? configuredVersion;
     const arg: string = args[i];
     const next: string | undefined = args[i + 1];
     if (DISPATCH_COMMANDS.has(arg)) {
@@ -283,25 +286,21 @@ function getPnpmCommandIndex(
     } else if (!arg.startsWith('-')) {
       if (expectVersion) {
         expectVersion = false;
-        if (arg !== 'current') dispatchedVersions.add(arg);
-      } else {
-        const otherVersion: string | undefined = Array.from(dispatchedVersions).find(
-          (version) => version !== pnpmVersion
-        );
-        if (otherVersion && !QUERY_COMMANDS.has(arg)) {
-          throw new Error(
-            `Rush checks "${arg}" only for PNPM ${pnpmVersion}; remove "with ${otherVersion}".`
-          );
+        if (arg !== 'current') {
+          dispatchedVersions.push(arg);
+          // "with" forwards the remaining arguments to the selected version's parser.
+          selectedVersion = semver.valid(arg) ?? undefined;
         }
+      } else {
         return i;
       }
     } else if (!separated && takesPrefixValue(arg, pnpmVersion) && next && !next.startsWith('-')) {
       i++;
     } else if (!separated && isPnpmFlag(arg)) {
-      if (takesSeparateFlagValue(arg, next, pnpmVersion)) i++;
+      if (takesSeparateFlagValue(arg, next, selectedVersion)) i++;
     } else if (!separated && isInformationalFlag(arg, pnpmVersion, true)) {
       // JS PNPM reads `m --help false install` as help=false, not as a `false` command.
-      if (parseInt(pnpmVersion, 10) < 12 && (next === 'true' || next === 'false')) i++;
+      if ((!selectedVersion || parseInt(pnpmVersion, 10) < 12) && (next === 'true' || next === 'false')) i++;
     } else if (
       separated ||
       !(
@@ -329,28 +328,31 @@ function getPnpmCommandIndex(
   return 0;
 }
 
-export function isPnpmPermissionApproval(args: readonly string[], index: number, version: string): boolean {
+export function isPnpmPermissionApproval(
+  args: readonly string[],
+  index: number,
+  version: string | undefined
+): boolean {
   return (
     (args[index] === 'approve' ||
       (args[index] === 'permissions' &&
         args.includes('approve', index + 1) &&
         !['list', 'ls', 'help'].includes(args[index + 1]))) &&
-    semver.gte(version, '12.11.0')
+    (!version || semver.gte(version, '12.11.0'))
   );
 }
 
 /** Resolve just the verb: skipping checks must not rewrite arguments such as `why approve-builds`. */
 export function isPnpmApprovalRequest(args: readonly string[], version: string): boolean {
-  if (
-    !(args.includes('approve-builds') && semver.gte(version, '10.1.0')) &&
-    !(args.includes('approve') && semver.gte(version, '12.11.0'))
-  ) {
-    return false;
-  }
-  const index: number = getPnpmCommandIndex(args, version, new Set());
+  if (!args.includes('approve-builds') && !args.includes('approve')) return false;
+  const dispatchedVersions: string[] = [];
+  const index: number = getPnpmCommandIndex(args, version, dispatchedVersions);
+  // A range or tag may select a version that writes approvals, even when the launcher cannot.
+  const selected: string | undefined = semver.valid(dispatchedVersions.at(-1) ?? version) ?? undefined;
   return (
-    !isPnpmInformationalRequest(args, index, version) &&
-    (args[index] === 'approve-builds' || isPnpmPermissionApproval(args, index, version))
+    (!selected || !isPnpmInformationalRequest(args, index, selected)) &&
+    ((args[index] === 'approve-builds' && (!selected || semver.gte(selected, '10.1.0'))) ||
+      isPnpmPermissionApproval(args, index, selected))
   );
 }
 
@@ -459,8 +461,14 @@ export function parsePnpmCommand(
   args: string[],
   version: string
 ): { commandIndex: number; commandName: string | undefined; query: IPnpmQuery | undefined } {
-  const dispatchedVersions: Set<string> = new Set();
+  const dispatchedVersions: string[] = [];
   const commandIndex: number = getPnpmCommandIndex(args, version, dispatchedVersions);
+  const otherVersion: string | undefined = dispatchedVersions.find((selector) => selector !== version);
+  if (commandIndex && otherVersion && !QUERY_COMMANDS.has(args[commandIndex])) {
+    throw new Error(
+      `Rush checks "${args[commandIndex]}" only for PNPM ${version}; remove "with ${otherVersion}".`
+    );
+  }
   const commandName: string | undefined = isPnpmInformationalRequest(args, commandIndex, version)
     ? undefined
     : args[commandIndex];
@@ -492,10 +500,10 @@ export function getPnpmQuery(
   args: readonly string[],
   version: string,
   commandIndex: number = 0,
-  dispatchedVersions?: ReadonlySet<string>
+  dispatchedVersions?: readonly string[]
 ): IPnpmQuery | undefined {
   if (command && !QUERY_COMMANDS.has(command)) return undefined;
-  if (dispatchedVersions?.size) {
+  if (dispatchedVersions?.length) {
     // Options passed to the inner command do not isolate the launcher, even with the same exact version.
     for (const selector of dispatchedVersions) {
       if (!semver.valid(selector)) {
