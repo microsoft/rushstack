@@ -77,6 +77,15 @@ interface IBuildFileOwner {
 }
 
 const checkedBuildFiles: WeakMap<PnpmOptionsConfiguration, IBuildFileOwner> = new WeakMap();
+const buildFilePublishChecks: WeakMap<PnpmOptionsConfiguration, () => void> = new WeakMap();
+
+/**
+ * Register a check that the next save runs synchronously after staging, immediately before replacing the file.
+ * Another subspace can start inheriting the file while the replacement is staged.
+ */
+export function setBuildFilePublishCheck(options: PnpmOptionsConfiguration, check: () => void): void {
+  buildFilePublishChecks.set(options, check);
+}
 
 /**
  * Retain the exact file being checked for shared ownership until the approval is saved.
@@ -1626,8 +1635,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       ) {
         throw new Error(`Cannot save ${filename} because it changed while Rush was preparing the update.`);
       }
+      buildFilePublishChecks.get(this)?.();
       await fs.promises.rename(temporary, target);
       checkedBuildFiles.delete(this);
+      buildFilePublishChecks.delete(this);
     } catch (error) {
       try {
         await deleteStagedBuildFileAsync(temporary);
