@@ -9,6 +9,8 @@ import { Async } from '../Async';
 import {
   AlreadyExistsBehavior,
   FileSystem,
+  type FileSystemCopyFilesAsyncFilter,
+  type FileSystemCopyFilesFilter,
   type IFileSystemCopyFileOptions,
   type IFileSystemCopyFilesOptions,
   type IFileSystemMoveOptions
@@ -255,6 +257,60 @@ describe(FileSystem.name, () => {
       }
     );
 
+    test.each([false, true])(
+      'rejects a missing source before an excluding filter (dereferenceSymlinks=%s)',
+      async (dereferenceSymlinks) => {
+        const sourcePath: string = path.join(tempDir, 'missing');
+        const destinationFolder: string = path.join(tempDir, 'new-folder');
+        const destinationPath: string = path.join(destinationFolder, 'destination');
+        const filter: FileSystemCopyFilesFilter = jest.fn(() => false);
+
+        await expect(
+          runAsync({ sourcePath, destinationPath, dereferenceSymlinks, filter })
+        ).rejects.toMatchObject({ code: 'ENOENT', path: sourcePath });
+        expect(filter).not.toHaveBeenCalled();
+        expect(FileSystem.exists(destinationFolder)).toBe(false);
+      }
+    );
+
+    test('skips an existing root without creating the destination', async () => {
+      const sourcePath: string = path.join(tempDir, 'source');
+      const destinationFolder: string = path.join(tempDir, 'new-folder');
+      const destinationPath: string = path.join(destinationFolder, 'destination');
+      FileSystem.ensureFolder(sourcePath);
+      const filter: FileSystemCopyFilesFilter = jest.fn(() => false);
+
+      await expect(runAsync({ sourcePath, destinationPath, filter })).resolves.toBeUndefined();
+      expect(filter).toHaveBeenCalledTimes(1);
+      expect(filter).toHaveBeenCalledWith(sourcePath, destinationPath);
+      expect(FileSystem.exists(destinationFolder)).toBe(false);
+    });
+
+    test.each([false, true])(
+      'validates a dangling source junction before filtering (dereferenceSymlinks=%s)',
+      async (dereferenceSymlinks) => {
+        const sourcePath: string = path.join(tempDir, 'source');
+        const destinationFolder: string = path.join(tempDir, 'new-folder');
+        const destinationPath: string = path.join(destinationFolder, 'destination');
+        const targetPath: string = path.join(tempDir, 'target');
+        FileSystem.ensureFolder(targetPath);
+        FileSystem.createSymbolicLinkJunction({ linkTargetPath: targetPath, newLinkPath: sourcePath });
+        FileSystem.deleteFolder(targetPath);
+        const filter: FileSystemCopyFilesFilter = jest.fn(() => false);
+
+        const result: Promise<void> = runAsync({ sourcePath, destinationPath, dereferenceSymlinks, filter });
+        if (dereferenceSymlinks) {
+          await expect(result).rejects.toMatchObject({ code: 'ENOENT', path: sourcePath });
+          expect(filter).not.toHaveBeenCalled();
+        } else {
+          await expect(result).resolves.toBeUndefined();
+          expect(filter).toHaveBeenCalledTimes(1);
+          expect(filter).toHaveBeenCalledWith(sourcePath, destinationPath);
+        }
+        expect(FileSystem.exists(destinationFolder)).toBe(false);
+      }
+    );
+
     test('recursively copies filtered files and preserves timestamps', async () => {
       const sourcePath: string = `${tempDir}/source`;
       const destinationPath: string = `${tempDir}/destination`;
@@ -305,6 +361,26 @@ describe(FileSystem.name, () => {
 
       expect(FileSystem.exists(`${destinationPath}/include.txt`)).toBe(true);
       expect(FileSystem.exists(`${destinationPath}/exclude.txt`)).toBe(false);
+    } finally {
+      FileSystem.deleteFolder(tempDir);
+    }
+  });
+
+  test('copyFilesAsync checks a missing source before an asynchronous filter', async () => {
+    const tempDir: string = `${testTempFolder}/copyFilesAsyncMissingSource`;
+    const sourcePath: string = path.join(tempDir, 'missing');
+    const destinationFolder: string = path.join(tempDir, 'new-folder');
+    const destinationPath: string = path.join(destinationFolder, 'destination');
+    const filter: FileSystemCopyFilesAsyncFilter = jest.fn(async () => false);
+    FileSystem.ensureFolder(tempDir);
+
+    try {
+      await expect(FileSystem.copyFilesAsync({ sourcePath, destinationPath, filter })).rejects.toMatchObject({
+        code: 'ENOENT',
+        path: sourcePath
+      });
+      expect(filter).not.toHaveBeenCalled();
+      expect(FileSystem.exists(destinationFolder)).toBe(false);
     } finally {
       FileSystem.deleteFolder(tempDir);
     }
