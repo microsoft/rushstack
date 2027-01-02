@@ -993,6 +993,27 @@ export abstract class ConfigurationFileBase<TConfigurationFile, TExtraOptions ex
     }
   }
 
+  /**
+   * Removes the `$<propertyName>.inheritanceType` annotations from an object that isn't merged with a parent object.
+   */
+  #removeInheritanceTypeAnnotations(value: unknown): void {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return;
+    }
+
+    const obj: Record<string, unknown> = value as Record<string, unknown>;
+    for (const [propertyName, propertyValue] of Object.entries(obj)) {
+      const annotatedPropertyName: string | undefined = propertyName.match(
+        CONFIGURATION_FILE_MERGE_BEHAVIOR_FIELD_REGEX
+      )?.[1];
+      if (annotatedPropertyName !== undefined && Object.hasOwn(obj, annotatedPropertyName)) {
+        delete obj[propertyName];
+      } else {
+        this.#removeInheritanceTypeAnnotations(propertyValue);
+      }
+    }
+  }
+
   #mergeConfigurationFiles(
     parentConfiguration: Partial<TConfigurationFile>,
     configurationJson: Partial<IConfigurationJson & TConfigurationFile>,
@@ -1114,6 +1135,7 @@ export abstract class ConfigurationFileBase<TConfigurationFile, TExtraOptions ex
           parentObject: currentObject,
           propertyName: propertyName
         });
+        this.#removeInheritanceTypeAnnotations(propertyValue);
         newValue = propertyValue;
       };
       const useParentPropertyValue: () => void = () => {
