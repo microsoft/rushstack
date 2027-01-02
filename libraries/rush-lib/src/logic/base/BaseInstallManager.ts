@@ -123,8 +123,8 @@ export abstract class BaseInstallManager {
   readonly #commonTempLinkFlag: FlagFile;
   #npmSetupValidated: boolean = false;
   #syncNpmrcAlreadyCalled: boolean = false;
-  /** The settings to restore on rollback. Contents are undefined if the file didn't exist. */
-  #previousPnpmfileSettings: { contents: Buffer | undefined } | undefined;
+  /** The pnpmfile settings to restore on rollback, by path. Contents are undefined if a file didn't exist. */
+  #previousPnpmfileSettings: Map<string, Buffer | undefined> | undefined;
 
   protected readonly _terminal: ITerminal;
 
@@ -178,7 +178,7 @@ export abstract class BaseInstallManager {
     } finally {
       // An install that stops before invalidating the old installation must not leave the
       // requested variant's preferred versions and pnpmfile for rush-pnpm.
-      await this.#rollBackAsync(completed, () => this.#restorePnpmfileSettingsAsync(this.options.subspace));
+      await this.#rollBackAsync(completed, () => this.#restorePnpmfileSettingsAsync());
     }
   }
 
@@ -797,19 +797,24 @@ export abstract class BaseInstallManager {
       // An early exit or rollback must not leave the requested variant's preferred versions and
       // pnpmfile for rush-pnpm.
       this.#previousPnpmfileSettings = undefined;
-      const pnpmfileSettingsPath: string = this.#getPnpmfileSettingsPath(subspace);
-      let contents: Buffer | undefined;
-      try {
-        contents = await readFile(pnpmfileSettingsPath);
-      } catch (error) {
-        if (!FileSystem.isNotExistError(error)) {
-          throw error;
+      const previousPnpmfileSettings: Map<string, Buffer | undefined> = new Map();
+      for (const settingsPath of this.#getPnpmfileSettingsPaths(subspace)) {
+        let contents: Buffer | undefined;
+        try {
+          contents = await readFile(settingsPath);
+        } catch (error) {
+          if (!FileSystem.isNotExistError(error)) {
+            throw error;
+          }
         }
+        // Even without the file, the flags may describe an installation, for example after a partial cache restore.
+        previousPnpmfileSettings.set(settingsPath, contents);
       }
-      // Even without the file, the flags may describe an installation, for example after a partial cache restore.
-      this.#previousPnpmfileSettings = { contents };
-      // A previous cache restore may have linked the settings to its cache. Detach before either shim writes.
-      await FileSystem.deleteFileAsync(pnpmfileSettingsPath);
+      this.#previousPnpmfileSettings = previousPnpmfileSettings;
+      // A previous cache restore may have linked the settings to its cache. Detach before the shims write.
+      for (const settingsPath of previousPnpmfileSettings.keys()) {
+        await FileSystem.deleteFileAsync(settingsPath);
+      }
 
       await PnpmfileConfiguration.writeCommonTempPnpmfileShimAsync(
         this.rushConfiguration,
@@ -1614,21 +1619,26 @@ ${gitLfsHookHandling}
     }
   }
 
-  #getPnpmfileSettingsPath(subspace: Subspace): string {
-    return path.join(subspace.getSubspaceTempFolderPath(), 'pnpmfileSettings.json');
+  #getPnpmfileSettingsPaths(subspace: Subspace): string[] {
+    const folder: string = subspace.getSubspaceTempFolderPath();
+    // The subspace global pnpmfile shim keeps its own settings, including the variant's pnpmfile.
+    return this.rushConfiguration.subspacesFeatureEnabled
+      ? [path.join(folder, 'pnpmfileSettings.json'), path.join(folder, 'globalPnpmfileSettings.json')]
+      : [path.join(folder, 'pnpmfileSettings.json')];
   }
 
-  async #restorePnpmfileSettingsAsync(subspace: Subspace): Promise<void> {
-    const previousPnpmfileSettings: { contents: Buffer | undefined } | undefined =
+  async #restorePnpmfileSettingsAsync(): Promise<void> {
+    const previousPnpmfileSettings: Map<string, Buffer | undefined> | undefined =
       this.#previousPnpmfileSettings;
     if (previousPnpmfileSettings) {
       this.#previousPnpmfileSettings = undefined;
-      const pnpmfileSettingsPath: string = this.#getPnpmfileSettingsPath(subspace);
-      // A "beforeInstall" cache restore can link the file to its cache.
-      // Replace the link instead of writing through it.
-      await FileSystem.deleteFileAsync(pnpmfileSettingsPath);
-      if (previousPnpmfileSettings.contents) {
-        await FileSystem.writeFileAsync(pnpmfileSettingsPath, previousPnpmfileSettings.contents);
+      for (const [settingsPath, contents] of previousPnpmfileSettings) {
+        // A "beforeInstall" cache restore can link the file to its cache.
+        // Replace the link instead of writing through it.
+        await FileSystem.deleteFileAsync(settingsPath);
+        if (contents) {
+          await FileSystem.writeFileAsync(settingsPath, contents);
+        }
       }
     }
   }
@@ -1768,7 +1778,7 @@ ${gitLfsHookHandling}
         this.#previousPnpmfileSettings = undefined;
       } else {
         await this.#rollBackAsync(completed, async () => {
-          await this.#restorePnpmfileSettingsAsync(subspace);
+          await this.#restorePnpmfileSettingsAsync();
           // Restore in reverse order so neither flag is published until both files are back.
           for (const [file, backup] of Array.from(backups).reverse()) {
             if (!backup) {
