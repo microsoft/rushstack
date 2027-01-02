@@ -1,0 +1,19 @@
+{
+  "$schema": "./nestedInheritanceTypeConfigFile.schema.json",
+  "extends": "./nestedInheritanceTypeConfigFileA.json",
+  "$onlyInChild.inheritanceType": "merge",
+  "onlyInChild": {
+    "$list.inheritanceType": "append",
+    "list": ["B"],
+    "$nested.inheritanceType": "merge",
+    "nested": {
+      "$list.inheritanceType": "append",
+      "list": ["B"]
+    }
+  },
+  "$replaced.inheritanceType": "replace",
+  "replaced": {
+    "$list.inheritanceType": "append",
+    "list": ["B"]
+  }
+}

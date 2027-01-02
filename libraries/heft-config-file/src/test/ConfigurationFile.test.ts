@@ -1310,6 +1310,35 @@ describe('ConfigurationFile', () => {
       expect(configFileLoader.getObjectSourceFilePath(loadedConfigFile.y!)).toEqual(secondConfigFilePath);
     });
 
+    it('Removes nested inheritance type annotations if there is nothing to merge with', () => {
+      const folderName: string = 'nestedInheritanceTypeConfigFile';
+      const configFileLoader: ProjectConfigurationFile<object> = new ProjectConfigurationFile<object>({
+        projectRelativeFilePath: `${folderName}/nestedInheritanceTypeConfigFileB.json`,
+        jsonSchemaPath: `${__dirname}/${folderName}/nestedInheritanceTypeConfigFile.schema.json`
+      });
+
+      const loadedConfigFile: object = configFileLoader.loadConfigurationFileForProject(terminal, __dirname);
+      const expectedConfigFile: object = {
+        // "$replaced.inheritanceType": "replace"
+        replaced: {
+          // "$list.inheritanceType": "append"
+          list: ['B']
+        },
+        // "$onlyInChild.inheritanceType": "merge"
+        onlyInChild: {
+          // "$list.inheritanceType": "append"
+          list: ['B'],
+          // "$nested.inheritanceType": "merge"
+          nested: {
+            // "$list.inheritanceType": "append"
+            list: ['B']
+          }
+        }
+      };
+
+      expect(JSON.stringify(loadedConfigFile)).toEqual(JSON.stringify(expectedConfigFile));
+    });
+
     it('Correctly loads a complex config file with inheritance type annotations async', async () => {
       const projectRelativeFilePath: string = 'inheritanceTypeConfigFile/inheritanceTypeConfigFileB.json';
       const rootConfigFilePath: string = nodeJsPath.resolve(

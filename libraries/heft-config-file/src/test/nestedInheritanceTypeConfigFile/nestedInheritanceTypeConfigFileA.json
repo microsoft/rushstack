@@ -1,0 +1,6 @@
+{
+  "$schema": "./nestedInheritanceTypeConfigFile.schema.json",
+  "replaced": {
+    "list": ["A"]
+  }
+}

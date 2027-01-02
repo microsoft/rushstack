@@ -84,6 +84,8 @@ exports[`ConfigurationFile a complex file with inheritance type annotations Corr
 
 exports[`ConfigurationFile a complex file with inheritance type annotations Correctly loads a complex config file with inheritance type annotations async 1`] = `Array []`;
 
+exports[`ConfigurationFile a complex file with inheritance type annotations Removes nested inheritance type annotations if there is nothing to merge with 1`] = `Array []`;
+
 exports[`ConfigurationFile a complex file with inheritance type annotations throws an error when a keyed object uses the 'append' inheritance type 1`] = `"Issue in processing configuration file property \\"c\\". Property is not an array, but the inheritance type is set as \\"append\\""`;
 
 exports[`ConfigurationFile a complex file with inheritance type annotations throws an error when a keyed object uses the 'append' inheritance type 2`] = `Array []`;

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/heft-config-file",
+      "comment": "Fix an issue where a nested `$<propertyName>.inheritanceType` annotation stayed in the loaded configuration file, or failed its schema validation, if the parent configuration file did not have the property that contains it.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/heft-config-file",
+  "email": "84283700+Chetansahney@users.noreply.github.com"
+}
