@@ -607,7 +607,13 @@ describe('RushCommandLineParser', () => {
         }
       );
 
-      it.each<{ name: string; state?: Partial<ILastInstallFlagJson>; moved?: boolean; error?: string }>([
+      it.each<{
+        name: string;
+        state?: Partial<ILastInstallFlagJson>;
+        moved?: boolean;
+        unfinished?: boolean;
+        error?: string;
+      }>([
         { name: 'another checkout', moved: true, error: 'Run "rush install --subspace tools"' },
         {
           name: 'a checkout moved with its store',
@@ -624,9 +630,17 @@ describe('RushCommandLineParser', () => {
           name: 'other Node.js, .npmrc and pnpmfile inputs',
           state: { node: '0', npmrcHash: 'a', pnpmfileHash: 'a' }
         },
-        { name: 'a filtered install covering the selection', state: { selectedProjectNames: ['a'] } }
-      ])('checks that the install flag is for $name', async ({ state, moved, error }) => {
+        { name: 'a filtered install covering the selection', state: { selectedProjectNames: ['a'] } },
+        {
+          name: 'an installation whose afterInstall hook did not finish',
+          unfinished: true,
+          error: 'Run "rush install --subspace tools"'
+        }
+      ])('checks that the install flag is for $name', async ({ state, moved, unfinished, error }) => {
         JsonFile.save({}, `${repoPath}/common/temp/tools/last-link.flag`, { ensureFolderExists: true });
+        if (unfinished) {
+          JsonFile.save({}, `${repoPath}/common/temp/tools/rush-install-unfinished.flag`);
+        }
         await saveInstallFlagAsync('tools', { ...state, ...(moved && { rushJsonFolder: 'old-checkout' }) });
         const { RushCommandLineParser } = await import('../RushCommandLineParser');
         const parser = new RushCommandLineParser({ cwd: repoPath });

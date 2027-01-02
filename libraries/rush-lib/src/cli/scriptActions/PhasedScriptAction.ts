@@ -6,7 +6,7 @@ import * as path from 'node:path';
 
 import type { AsyncSeriesHook } from 'tapable';
 
-import { AlreadyReportedError, EnvironmentMap, Sort } from '@rushstack/node-core-library';
+import { AlreadyReportedError, EnvironmentMap, FileSystem, Sort } from '@rushstack/node-core-library';
 import {
   type ITerminal,
   Terminal,
@@ -86,6 +86,7 @@ import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhas
 import { FlagFile } from '../../api/FlagFile';
 import {
   getSubspaceInstallFlag,
+  getUnfinishedInstallFlag,
   type LastInstallFlag,
   PNPM_RERUN_INSTALL_FLAG_PROPERTIES
 } from '../../api/LastInstallFlag';
@@ -1506,6 +1507,8 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             RushConstants.lastLinkFlagFilename,
             {}
           ).isValidAsync();
+          // Rush may have stopped before the hooks and link recovery of the last installation finished.
+          const finished: boolean = !(await FileSystem.existsAsync(getUnfinishedInstallFlag(subspace).path));
           if (projects) {
             const flag: LastInstallFlag = getSubspaceInstallFlag(this.rushConfiguration, subspace, variant);
             flag.mergeFromObject({
@@ -1520,6 +1523,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             // changed .npmrc or pnpmfile is applied by the next install, and a daemon can serve another Node.js.
             if (
               !linked ||
+              !finished ||
               !(await flag.checkValidAndReportStoreIssuesAsync({
                 rushVerb: 'install',
                 statePropertiesToIgnore: [...PNPM_RERUN_INSTALL_FLAG_PROPERTIES, 'npmrcHash', 'node']
@@ -1532,8 +1536,8 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
                   `Run "rush install --subspace ${subspace.subspaceName}${variantArgument}" before building.`
               );
             }
-          } else if (!linked) {
-            if (this.rushConfiguration.pnpmOptions.useWorkspaces) {
+          } else if (!linked || !finished) {
+            if (this.rushConfiguration.pnpmOptions.useWorkspaces || !finished) {
               throw new Error('Link flag invalid.\nDid you run "rush install" or "rush update"?');
             }
             throw new Error('Link flag invalid.\nDid you run "rush link"?');

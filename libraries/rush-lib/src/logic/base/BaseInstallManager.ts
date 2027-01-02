@@ -32,6 +32,7 @@ import {
   PNPM_RERUN_INSTALL_FLAG_PROPERTIES,
   getCommonTempFlag,
   getSubspaceInstallFlag,
+  getUnfinishedInstallFlag,
   isPnpmLockfileDeterministic,
   clearSubspaceInstallFlagsAfterVariantRemovalAsync,
   type ILastInstallFlagJson
@@ -275,10 +276,13 @@ export abstract class BaseInstallManager {
 
     let shouldCreateInstallFlag: boolean = true;
     let finalizeInstallAsync: FinalizeInstallAsync | void = undefined;
+    const unfinishedInstall: FlagFile = getUnfinishedInstallFlag(subspace);
     if (
       resolutionOnly ||
       cleanInstall ||
       this.#pnpmfileChanged ||
+      // Rush stopped before the hooks and link recovery of the last installation finished.
+      (await FileSystem.existsAsync(unfinishedInstall.path)) ||
       hotlinkManager.hasAnyHotlinksInSubspace(subspace.subspaceName) ||
       !variantIsUpToDate ||
       !shrinkwrapIsUpToDate ||
@@ -404,6 +408,8 @@ export abstract class BaseInstallManager {
     }
 
     try {
+      // A process that stops after publishing the flags may not have finished the hooks or link recovery.
+      await unfinishedInstall.createAsync();
       // On an up-to-date install the old flags are still present, so a preparation failure must clear them too.
       await PnpmSyncUtilities.prepareAsync(this.rushConfiguration, subspace, this._terminal);
       await this.postInstallAsync(subspace);
@@ -422,6 +428,7 @@ export abstract class BaseInstallManager {
       if (shouldCreateInstallFlag && finalizeInstallAsync) {
         await finalizeInstallAsync();
       }
+      await unfinishedInstall.clearAsync();
     } catch (error) {
       // Plugins see the new flags, but a failed install must not skip PNPM or link recovery on retry.
       await this.#invalidateFlagsAfterFailureAsync(commonTempInstallFlag);

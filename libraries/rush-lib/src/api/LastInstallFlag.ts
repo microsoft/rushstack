@@ -325,6 +325,16 @@ export function getSubspaceInstallFlag(
   return flag;
 }
 
+/**
+ * Exists from before Rush publishes an installation's flags until its "afterInstall" hooks and link
+ * recovery finish. If Rush stops before then, builds reject the flags and the next install runs PNPM.
+ *
+ * @internal
+ */
+export function getUnfinishedInstallFlag(subspace: Subspace): FlagFile {
+  return new FlagFile(subspace.getSubspaceTempFolderPath(), 'rush-install-unfinished', {});
+}
+
 const configurationsWithClearedFlags: WeakSet<RushConfiguration> = new WeakSet();
 
 /**
