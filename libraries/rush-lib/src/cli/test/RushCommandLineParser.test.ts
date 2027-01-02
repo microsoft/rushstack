@@ -808,7 +808,9 @@ describe('RushCommandLineParser', () => {
         const parser = new RushCommandLineParser({ cwd: repoPath });
         const spawnMock = setSpawnMock();
         const snapshotSpy = mockSnapshotProvider();
-        const output = jest.spyOn(parser.rushSession.terminalProvider, 'write');
+        const output = jest
+          .spyOn(parser.rushSession.terminalProvider, 'write')
+          .mockImplementation(() => undefined);
         const [idle, markIdle] = Async.getSignal();
         let graph!: IOperationGraph;
         parser.rushSession.hooks.runAnyPhasedCommand.tap('WatchTest', (command) => {
