@@ -142,6 +142,10 @@ configuration folder's `.pnpmfile.cjs` instead. If projects depend on another su
 or an alias that Rush rewrites, keep Rush's generated global pnpmfile enabled. Remove `ignorePnpmfile`
 and any `globalPnpmfile` override, including `PNPM_CONFIG_GLOBAL_PNPMFILE`, for those installs.
 
+With subspaces enabled, PNPM now applies `preferredVersions` after the workspace `readPackage` hook,
+including when the hook is asynchronous. Run `rush update` and commit any changed lockfiles if dependencies
+previously kept a wider range.
+
 Changing the active global pnpmfile's path or contents causes Rush to run PNPM again.
 On a fresh clone or after `rush purge`, the first `rush install` records
 the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
@@ -155,12 +159,14 @@ Rush checks `excludeLinksFromLockfile` with a `readPackage`-only global hook. If
 depends on `updateConfig` or a hook that PNPM hasn't installed yet, Rush leaves that check to PNPM.
 
 On PNPM 11 and newer, Rush compares `configDependencies` with the configuration lockfile document.
+PNPM 11 expands environment variables in workspace setting names before this comparison; PNPM 12 does not.
 On PNPM 12.15 and newer, `include` can select `configDependencies` from a local YAML file instead of
 the workspace root. Resolve the file path relative to the generated `pnpm-workspace.yaml`.
 PNPM removes undeclared entries starting with 11.28.7 in the 11.x line and 12.15.0 in the 12.x line.
 If PNPM retains an old integrity pin or tarball URL, check the configured version, integrity and URL and
 run `rush update --full` from a clean install. PNPM can omit a tarball URL that matches the package's registry.
-If PNPM replaces the global pnpmfile while updating a config dependency, Rush records the installed version.
+If PNPM replaces a shared global pnpmfile while updating a config dependency, Rush records the installed
+version and loads it afresh when checking the next subspace.
 Rush checks the global pnpmfile before PNPM installs config dependencies, so a wrapper that imports a
 not-yet-installed config dependency fails on a fresh checkout. Install the dependency before enabling
 the wrapper. Rush tracks the global pnpmfile itself, not the modules it imports or the environment

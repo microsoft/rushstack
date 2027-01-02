@@ -46,10 +46,10 @@ import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
   getPnpmRegistryTarballMatcher,
+  getPnpmWorkspaceSettings,
   type IPnpmInstallSettings,
   type IPnpmRegistryContext,
-  type PnpmLinkExclusion,
-  resolveLocalPnpmConfig
+  type PnpmLinkExclusion
 } from './PnpmLinkExclusion';
 import {
   getPnpmHomeFolder,
@@ -331,7 +331,10 @@ export function normalizePnpmVersionSpecifier(versionSpecifier: IPnpmVersionSpec
   }
 }
 
-export type TransformPnpmProject = (project: RushConfigurationProject) => Promise<PackageJsonEditor>;
+export type TransformPnpmProject = (
+  project: RushConfigurationProject,
+  manifest?: IPackageJson
+) => Promise<PackageJsonEditor>;
 
 /** Transforms a manifest like PNPM's readPackage hooks. The result is synchronous when the hooks are. */
 export type TransformPnpmManifest = (packageJson: IPackageJson) => IPackageJson | Promise<IPackageJson>;
@@ -399,11 +402,8 @@ export async function createPnpmProjectTransformerAsync(
     return async (project) => project.packageJsonEditor;
   }
 
-  return async (project) =>
-    PackageJsonEditor.fromObject(
-      await transform(project.packageJsonEditor.saveToObject()),
-      project.packageJsonEditor.filePath
-    );
+  return async (project, manifest = project.packageJsonEditor.saveToObject()) =>
+    PackageJsonEditor.fromObject(await transform(manifest), project.packageJsonEditor.filePath);
 }
 
 /**
@@ -795,11 +795,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
     if (
       this.hasOutdatedConfigDependencies(
-        resolveLocalPnpmConfig(
-          pnpmOptions.pnpmWorkspaceSettings,
-          pnpmVersion,
-          subspace.getSubspaceTempFolderPath()
-        ).configDependencies,
+        getPnpmWorkspaceSettings(rushConfiguration, subspace).configDependencies,
         pnpmVersion,
         { rushConfiguration, subspace }
       )
