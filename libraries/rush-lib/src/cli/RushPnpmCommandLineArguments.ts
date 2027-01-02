@@ -3,6 +3,7 @@
 
 import * as semver from 'semver';
 
+const PERMISSIONS_MIN_VERSION: string = '12.11.0';
 const DISPATCH_COMMANDS: ReadonlySet<string> = new Set(['recursive', 'multi', 'm', 'pm', 'with']);
 const PROGRAM_COMMANDS: ReadonlySet<string> = new Set(['run', 'run-script', 'exec']);
 // These flags can precede the verb in `m --no-bail run ...` as well as the script name.
@@ -260,7 +261,7 @@ export function isPnpmLeadingHelpRequest(args: readonly string[], version: strin
 
 // Before PNPM introduced a verb it could be a project script, even with a trailing --help.
 function isScript(command: string, version: string): boolean {
-  if (command === 'approve' || command === 'permissions') return semver.lt(version, '12.11.0');
+  if (command === 'approve' || command === 'permissions') return semver.lt(version, PERMISSIONS_MIN_VERSION);
   if (command === 'pm' || command === 'with') return parseInt(version, 10) < 11;
   return !DISPATCH_COMMANDS.has(command) && !MUTATING_COMMANDS.has(command) && !QUERY_COMMANDS.has(command);
 }
@@ -349,7 +350,7 @@ export function isPnpmPermissionApproval(args: readonly string[], index: number,
       (args[index] === 'permissions' &&
         args.includes('approve', index + 1) &&
         !['list', 'ls', 'help'].includes(args[index + 1]))) &&
-    maySupportApproval(selector, '12.11.0')
+    maySupportApproval(selector, PERMISSIONS_MIN_VERSION)
   );
 }
 
@@ -358,19 +359,21 @@ export function isPnpmApprovalRequest(args: readonly string[], version: string):
   const canDispatch: boolean = parseInt(version, 10) >= 11 && args.includes('with');
   if (
     !(args.includes('approve-builds') && semver.gte(version, '10.1.0')) &&
-    !(args.includes('approve') && (canDispatch || semver.gte(version, '12.11.0')))
+    !(args.includes('approve') && (canDispatch || semver.gte(version, PERMISSIONS_MIN_VERSION)))
   ) {
     return false;
   }
   const dispatchedVersions: string[] = [];
   const index: number = getPnpmCommandIndex(args, version, dispatchedVersions);
   const selector: string = dispatchedVersions.at(-1) ?? version;
+  if (isPnpmPermissionApproval(args, index, selector)) {
+    // Only versions with native permissions can write approvals. Earlier versions in the same
+    // range forward --help to a script, which is also safe to pass through unchanged.
+    return !isPnpmInformationalRequest(args, index, PERMISSIONS_MIN_VERSION);
+  }
+  if (args[index] !== 'approve-builds' || !maySupportApproval(selector, '10.1.0')) return false;
   const selected: string | undefined = getPnpmParserVersion(selector);
-  return (
-    (!selected || !isPnpmInformationalRequest(args, index, selected)) &&
-    ((args[index] === 'approve-builds' && maySupportApproval(selector, '10.1.0')) ||
-      isPnpmPermissionApproval(args, index, selector))
-  );
+  return !selected || !isPnpmInformationalRequest(args, index, selected);
 }
 
 export function isPnpmInformationalRequest(
