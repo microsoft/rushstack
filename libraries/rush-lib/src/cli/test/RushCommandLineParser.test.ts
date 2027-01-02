@@ -632,6 +632,12 @@ describe('RushCommandLineParser', () => {
         },
         { name: 'a filtered install covering the selection', state: { selectedProjectNames: ['a'] } },
         {
+          // For example, CI that sets the variable only for its install step.
+          name: 'a global virtual store that the build does not enable',
+          state: { pnpmGlobalVirtualStore: true },
+          error: 'RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE'
+        },
+        {
           name: 'an installation whose afterInstall hook did not finish',
           unfinished: true,
           error: 'Run "rush install --subspace tools"'

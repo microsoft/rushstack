@@ -45,7 +45,7 @@ import type { IOperationGraphOptions, IOperationGraphTelemetry } from '../../log
 import { OperationGraph } from '../../logic/operations/OperationGraph';
 import type { IPhasedCommandTelemetryFields } from '../../logic/operations/PhasedCommandTelemetry';
 import { RushConstants } from '../../logic/RushConstants';
-import { EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
+import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { BuildCacheConfiguration } from '../../api/BuildCacheConfiguration';
 import { SelectionParameterSet } from '../parsing/SelectionParameterSet';
@@ -87,6 +87,7 @@ import { FlagFile } from '../../api/FlagFile';
 import {
   getSubspaceInstallFlag,
   getUnfinishedInstallFlag,
+  type ILastInstallFlagJson,
   type LastInstallFlag,
   PNPM_RERUN_INSTALL_FLAG_PROPERTIES
 } from '../../api/LastInstallFlag';
@@ -1531,8 +1532,26 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             ) {
               const variantArgument: string =
                 variant && this.rushConfiguration.variants.has(variant) ? ` --variant ${variant}` : '';
+              let reason: string = `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".`;
+              const installed: Partial<ILastInstallFlagJson> | undefined =
+                linked && finished ? await flag.tryLoadStateAsync() : undefined;
+              const globalVirtualStore: boolean =
+                this.rushConfiguration.isPnpm &&
+                this.rushConfiguration.pnpmOptions.useWorkspaces &&
+                EnvironmentConfiguration.enablePnpmGlobalVirtualStore;
+              if (
+                installed?.packageManager === 'pnpm' &&
+                (installed.pnpmGlobalVirtualStore === true) !== globalVirtualStore
+              ) {
+                // For example, CI may set the variable only for its install step.
+                reason =
+                  `Subspace "${subspace.subspaceName}" was installed ${globalVirtualStore ? 'without' : 'with'} ` +
+                  `PNPM's global virtual store, but ${EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE} ` +
+                  `${globalVirtualStore ? 'enables' : 'does not enable'} it for this build. Set it the same way ` +
+                  'for builds, including the environment of a Rush daemon, as for "rush install".';
+              }
               throw new Error(
-                `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".\n` +
+                `${reason}\n` +
                   `Run "rush install --subspace ${subspace.subspaceName}${variantArgument}" before building.`
               );
             }
