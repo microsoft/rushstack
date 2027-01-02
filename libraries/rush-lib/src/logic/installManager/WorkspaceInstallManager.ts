@@ -78,6 +78,10 @@ import {
   type IPnpmInstallSettings,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
+import {
+  getPnpmWorkspaceInstallEnvironmentAsync,
+  readGeneratedWorkspaceAsync
+} from '../pnpm/PnpmBuildPolicy';
 import { hasReorderedOverrides, PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { getProjectDependencySpecifier, tryGetProjectDependency } from '../pnpm/ProjectDependencySpecifier';
 import type { Subspace } from '../../api/Subspace';
@@ -964,7 +968,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         editors,
         catalogs,
         catalogsChanged,
-        !!injectedHash && injectedInputsChanged
+        !!injectedHash && injectedInputsChanged,
+        overrides,
+        installSettings.autoInstallPeers
       );
     }
     const validateLockfileSettings: boolean =
@@ -996,13 +1002,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     return { shrinkwrapIsUpToDate, shrinkwrapWarnings, recommendFullUpdate, validateAfterHookAsync };
   }
 
-  #getPackageManagerEnvironment(subspace: Subspace): NodeJS.ProcessEnv {
-    return InstallHelpers.getPackageManagerEnvironment(this.rushConfiguration, {
-      ...this.options,
-      npmrcFolder: subspace.getSubspaceTempFolderPath()
-    });
-  }
-
   /**
    * Rush projects are outside the PNPM workspace root, so before PNPM 12, a filtered PNPM install only
    * resolves the selected projects. It doesn't update the other projects that use a changed catalog entry
@@ -1016,7 +1015,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     editors: ReadonlyMap<RushConfigurationProject, PackageJsonEditor>,
     catalogs: PnpmCatalogs | undefined,
     catalogsChanged: boolean,
-    injectedInputsChanged: boolean
+    injectedInputsChanged: boolean,
+    overrides: PnpmOverrides,
+    autoInstallPeers: boolean | undefined
   ): void {
     const { pnpmFilterArgumentValues, selectedProjects, variant } = this.options;
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
@@ -1033,10 +1034,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const advice: string =
       `Run "rush update --subspace ${subspace.subspaceName}${variantParameter}", or run ` +
       `"rush update${variantParameter}" without selecting projects.`;
-    // Like pushConfigurationArgs(), which passes the "autoInstallPeers" setting of pnpm-config.json. If only
-    // .npmrc enables "auto-install-peers", PNPM decides, and ignoring the peer dependencies of the selected
-    // projects can only refuse an update unnecessarily.
-    const autoInstallPeers: boolean = this.rushConfiguration.pnpmOptions.autoInstallPeers === true;
+    // Like getPnpmInstallSettingsAsync(), which reads "auto-install-peers" from .npmrc before PNPM 11 unless
+    // pnpm-config.json sets it. If Rush cannot determine the setting, only count the peer dependencies of the
+    // unselected projects: either way, a mistake can only refuse an update unnecessarily.
+    const selectedPeers: boolean = autoInstallPeers === true;
+    const unselectedPeers: boolean = autoInstallPeers !== false;
     const selectedEntries: Set<string> = new Set();
     const unselectedReferences: (ICatalogEntryReference & {
       project: RushConfigurationProject;
@@ -1044,27 +1046,39 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     })[] = [];
     for (const project of subspace.getProjects()) {
       const isSelected: boolean = selectedProjects.has(project);
-      const { dependencyList, devDependencyList } = editors.get(project)!;
+      const editor: PackageJsonEditor = editors.get(project)!;
+      // PNPM replaces or removes a catalog reference that an override matches. Still counting the references
+      // of the unselected projects can only refuse an update unnecessarily.
+      const resolveOverride: ResolvePnpmOverride | undefined = isSelected
+        ? overrides.forProject(editor, catalogs)
+        : undefined;
+      const { dependencyList, devDependencyList } = editor;
       // Like PNPM, a regular or optional dependency replaces a dev dependency on the same package. With
       // "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the project
       // also has another kind of dependency on that package.
-      const specifiers: Map<string, string> = new Map();
-      for (const { name, version, dependencyType } of [...devDependencyList, ...dependencyList]) {
-        if (dependencyType !== DependencyType.Peer) {
-          specifiers.set(name, version);
+      const dependencies: Map<string, PackageJsonDependency> = new Map();
+      for (const dependency of [...devDependencyList, ...dependencyList]) {
+        if (dependency.dependencyType !== DependencyType.Peer) {
+          dependencies.set(dependency.name, dependency);
         }
       }
-      for (const { name, version, dependencyType } of dependencyList) {
-        if (autoInstallPeers && dependencyType === DependencyType.Peer && !specifiers.has(name)) {
-          specifiers.set(name, version);
+      for (const dependency of dependencyList) {
+        if (
+          (isSelected ? selectedPeers : unselectedPeers) &&
+          dependency.dependencyType === DependencyType.Peer &&
+          !dependencies.has(dependency.name)
+        ) {
+          dependencies.set(dependency.name, dependency);
         }
       }
-      for (const [name, version] of specifiers) {
-        const catalogName: string | undefined = tryParsePnpmCatalogName(version);
+      for (const [name, dependency] of dependencies) {
+        const catalogName: string | undefined = tryParsePnpmCatalogName(dependency.version);
         if (catalogName === undefined) {
           continue;
         } else if (isSelected) {
-          selectedEntries.add(`${catalogName}\0${name}`);
+          if (resolveOverride?.(dependency) === undefined) {
+            selectedEntries.add(`${catalogName}\0${name}`);
+          }
         } else {
           unselectedReferences.push({ project, catalogName, name, isInLockfile: false });
         }
@@ -1158,17 +1172,24 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     loadsPnpmfiles: boolean
   ): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
-    const environment: NodeJS.ProcessEnv = this.#getPackageManagerEnvironment(subspace);
-    const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
-    const pnpmMajor: number = semver.major(pnpmVersion);
     const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
       workingDirectory,
       this.rushConfiguration
     );
+    const environment: NodeJS.ProcessEnv = await getPnpmWorkspaceInstallEnvironmentAsync(
+      this.rushConfiguration,
+      subspace,
+      this.options,
+      await readGeneratedWorkspaceAsync(workingDirectory)
+    );
+    const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
+    const pnpmMajor: number = semver.major(pnpmVersion);
     if (
       pnpmMajor === 10 &&
       semver.gte(pnpmVersion, '10.8.0') &&
-      (await hasPackageJsonConfigDependenciesAsync(`${workingDirectory}/${FileConstants.PackageJson}`))
+      (await InstallHelpers.hasPackageJsonConfigDependenciesAsync(
+        `${workingDirectory}/${FileConstants.PackageJson}`
+      ))
     ) {
       throw new Error(
         `PNPM ${pnpmVersion} installs the "configDependencies" in the "pnpm" field of package.json when Rush ` +
@@ -1300,19 +1321,25 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // Example: "C:\MyRepo\common\temp\npm-local\node_modules\.bin\npm"
     const packageManagerFilename: string = this.rushConfiguration.packageManagerToolFilename;
+    const workingDirectory: string = subspace.getSubspaceTempFolderPath();
 
     const packageManagerEnv: NodeJS.ProcessEnv =
-      this.#validatedEnvironment ?? this.#getPackageManagerEnvironment(subspace);
+      this.#validatedEnvironment ??
+      (await getPnpmWorkspaceInstallEnvironmentAsync(
+        this.rushConfiguration,
+        subspace,
+        this.options,
+        this.options.beforeInstallAsync ? await readGeneratedWorkspaceAsync(workingDirectory) : undefined
+      ));
     const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
       InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration);
     if (ConsoleTerminalProvider.supportsColor) {
       packageManagerEnv.FORCE_COLOR = '1';
     }
 
-    const commonNodeModulesFolder: string = `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`;
+    const commonNodeModulesFolder: string = `${workingDirectory}/${RushConstants.nodeModulesFolderName}`;
 
     if (this.#directLinks && semver.major(this.rushConfiguration.packageManagerToolVersion) === 12) {
-      const workingDirectory: string = subspace.getSubspaceTempFolderPath();
       await checkExternalVirtualStoreLayoutAsync(workingDirectory, (key) =>
         Utilities.executeCommandAndCaptureOutputAsync({
           command: packageManagerFilename,
@@ -1353,10 +1380,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       // eslint-disable-next-line no-console
       console.log(
         '\n' +
-          Colorize.bold(
-            `Running "${this.rushConfiguration.packageManager} install" in` +
-              ` ${subspace.getSubspaceTempFolderPath()}`
-          ) +
+          Colorize.bold(`Running "${this.rushConfiguration.packageManager} install" in ${workingDirectory}`) +
           '\n'
       );
 
@@ -1420,7 +1444,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           {
             command: packageManagerFilename,
             args: installArgs,
-            workingDirectory: subspace.getSubspaceTempFolderPath(),
+            workingDirectory,
             environment: packageManagerEnv,
             ...executionOptions,
             suppressOutput: false,
@@ -1529,7 +1553,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // Ensure that node_modules folders exist after install, since the timestamps on these folders are used
     // to determine if the install can be skipped
     const projectNodeModulesFolders: string[] = [
-      `${subspace.getSubspaceTempFolderPath()}/${RushConstants.nodeModulesFolderName}`,
+      commonNodeModulesFolder,
       ...this.rushConfiguration.projects.map((project) => {
         return `${project.projectFolder}/${RushConstants.nodeModulesFolderName}`;
       })
@@ -1765,15 +1789,6 @@ async function createObjectChecksumAsync(obj: Record<string, unknown>): Promise<
   const { default: hash } = await import('object-hash');
   const packageExtensionsChecksum: string = hash(obj, withSortingOptions);
   return `${defaultOptions.algorithm}-${packageExtensionsChecksum}`;
-}
-
-async function hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string): Promise<boolean> {
-  const { pnpm } = await InstallHelpers.readCommonPackageJsonAsync(packageJsonFilename);
-  const configDependencies: unknown = pnpm?.configDependencies;
-  return (
-    !!configDependencies &&
-    (typeof configDependencies !== 'object' || Object.keys(configDependencies).length > 0)
-  );
 }
 
 function getWarningLines(provider: StringBufferTerminalProvider): string[] {

@@ -41,8 +41,9 @@ interface IPnpmWorkspaceYaml {
   /**
    * Controls which packages are allowed to run build scripts. A value of `true` means the
    * package is allowed to run build scripts; `false` means it is explicitly denied.
-   * Packages with build scripts not listed here will cause pnpm to fail with ERR_PNPM_IGNORED_BUILDS.
-   * (SUPPORTED ONLY IN PNPM 11.0.0 AND NEWER)
+   * Packages with build scripts not listed here will cause pnpm to fail with ERR_PNPM_IGNORED_BUILDS
+   * when "strictDepBuilds" is enabled (the default in PNPM 11 and newer).
+   * (SUPPORTED ONLY IN PNPM 10.26.0 AND NEWER)
    */
   allowBuilds: Record<string, boolean> | undefined;
   /**

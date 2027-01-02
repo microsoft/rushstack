@@ -441,10 +441,8 @@ export abstract class ConfigurationFileBase<TConfigurationFile, TExtraOptions ex
   }
 
   readonly #configCache: Map<string, IConfigurationFileCacheEntry<TConfigurationFile>> = new Map();
-  readonly #configPromiseCache: Map<
-    string,
-    Promise<IConfigurationFileCacheEntry<TConfigurationFile>>
-  > = new Map();
+  readonly #configPromiseCache: Map<string, Promise<IConfigurationFileCacheEntry<TConfigurationFile>>> =
+    new Map();
 
   public constructor(options: IConfigurationFileOptions<TConfigurationFile, TExtraOptions>) {
     const {
@@ -491,7 +489,7 @@ export abstract class ConfigurationFileBase<TConfigurationFile, TExtraOptions ex
     const { parentObject, propertyName } = options;
     const { [CONFIGURATION_FILE_FIELD_ANNOTATION]: annotation }: IAnnotatedObject<TParentProperty> =
       parentObject;
-    if (annotation?.originalValues.hasOwnProperty(propertyName)) {
+    if (annotation && Object.hasOwn(annotation.originalValues, propertyName)) {
       return annotation.originalValues[propertyName] as TValue;
     }
   }
@@ -1029,7 +1027,7 @@ export abstract class ConfigurationFileBase<TConfigurationFile, TExtraOptions ex
   ): Partial<TField> {
     const resultAnnotation: IConfigurationFileFieldAnnotation<Partial<TField>> = {
       configurationFilePath: resolvedConfigurationFilePath,
-      originalValues: {} as Partial<TField>
+      originalValues: Object.create(null)
     };
     const result: Partial<TField> = {
       [CONFIGURATION_FILE_FIELD_ANNOTATION]: resultAnnotation
@@ -1105,8 +1103,12 @@ export abstract class ConfigurationFileBase<TConfigurationFile, TExtraOptions ex
 
     // Cycle through properties and merge them
     for (const propertyName of mergedPropertyNames) {
-      const propertyValue: TField[keyof TField] | undefined = currentObject[propertyName];
-      const parentPropertyValue: TField[keyof TField] | undefined = parentObject[propertyName];
+      const propertyValue: TField[keyof TField] | undefined = Object.hasOwn(currentObject, propertyName)
+        ? currentObject[propertyName]
+        : undefined;
+      const parentPropertyValue: TField[keyof TField] | undefined = Object.hasOwn(parentObject, propertyName)
+        ? parentObject[propertyName]
+        : undefined;
 
       let newValue: TField[keyof TField] | undefined;
       const usePropertyValue: () => void = () => {
@@ -1140,7 +1142,10 @@ export abstract class ConfigurationFileBase<TConfigurationFile, TExtraOptions ex
         // If the property is an inheritance type annotation, use it, otherwise fallback to the configured
         // top-level property inheritance, if one is specified.
         let propertyInheritance: IPropertyInheritance<InheritanceType> | undefined =
-          inheritanceTypeMap.get(propertyName) ?? configuredPropertyInheritance?.[propertyName];
+          inheritanceTypeMap.get(propertyName) ??
+          (configuredPropertyInheritance && Object.hasOwn(configuredPropertyInheritance, propertyName)
+            ? configuredPropertyInheritance[propertyName]
+            : undefined);
         if (!propertyInheritance) {
           const bothAreArrays: boolean = Array.isArray(propertyValue) && Array.isArray(parentPropertyValue);
           if (bothAreArrays) {
@@ -1256,7 +1261,17 @@ export abstract class ConfigurationFileBase<TConfigurationFile, TExtraOptions ex
 
       if (newValue !== undefined) {
         // Don't attach the key for undefined values so that they don't enumerate.
-        result[propertyName] = newValue;
+        if (propertyName === '__proto__') {
+          // Preserve the data property without calling Object.prototype's setter.
+          Object.defineProperty(result, propertyName, {
+            value: newValue,
+            enumerable: true,
+            configurable: true,
+            writable: true
+          });
+        } else {
+          result[propertyName] = newValue;
+        }
       }
     }
 

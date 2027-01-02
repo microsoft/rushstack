@@ -3,6 +3,7 @@
 
 import * as path from 'node:path';
 
+import { TestUtilities } from '@rushstack/heft-config-file';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
@@ -94,7 +95,8 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
   async function executeAsync(
     pnpmVersion: string,
     environmentVariables?: Record<string, { value: string; override: boolean }>,
-    commandName: string = 'store'
+    commandName: string = 'store',
+    autoInstallPeers?: boolean
   ): Promise<IExecuteCommandOptions> {
     const executeCommandAsync: jest.Mock = jest.fn().mockResolvedValue({ exitCode: 0, signal: null });
     jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(executeCommandAsync);
@@ -111,7 +113,8 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     });
     Object.defineProperties(rushConfiguration.pnpmOptions, {
       pnpmStorePath: { value: storePath, configurable: true },
-      environmentVariables: { value: environmentVariables, configurable: true }
+      environmentVariables: { value: environmentVariables, configurable: true },
+      autoInstallPeers: { value: autoInstallPeers, configurable: true }
     });
     const subspace: Subspace = rushConfiguration.defaultSubspace;
     jest.spyOn(subspace, 'getSubspaceTempFolderPath').mockReturnValue(SUBSPACE_TEMP_FOLDER);
@@ -143,7 +146,25 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
     expect(environment?.[`${prefix}CACHE_DIR`]).toBe(storePath);
     expect(environment?.[`${prefix}STATE_DIR`]).toBe(storePath);
     expect(environment?.NPM_CONFIG_WORKSPACE_DIR).toBe(SUBSPACE_TEMP_FOLDER);
+    expect(environment?.PNPM_CONFIG_WORKSPACE_DIR).toBe(
+      prefix === 'PNPM_CONFIG_' ? SUBSPACE_TEMP_FOLDER : undefined
+    );
     expect(workingDirectory).toBe('/repo/packages/app');
+  });
+
+  it.each([
+    ['10.34.10', 'NPM_CONFIG_WORKSPACE_DIR'],
+    ['11.29.1', 'PNPM_CONFIG_WORKSPACE_DIR'],
+    ['12.30.1', 'pnpm_config_workspace_dir']
+  ])('pins the selected workspace for PNPM %s ls despite %s', async (version, key) => {
+    process.env[key.toLowerCase()] = '/inherited/workspace';
+    const { environment } = await executeAsync(
+      version,
+      { [key]: { value: '/configured/workspace', override: true } },
+      'ls'
+    );
+    expect(environment?.[key.toUpperCase()]).toBe(SUBSPACE_TEMP_FOLDER);
+    expect(environment?.pnpm_config_workspace_dir).toBeUndefined();
   });
 
   it.each([
@@ -163,6 +184,74 @@ describe(`${RushPnpmCommandLineParser.name} package manager environment`, () => 
       expect(environment?.[`${prefix}STATE_DIR`]).toBe('/custom/state');
     }
   );
+
+  it.each([
+    ['8.14.0', undefined],
+    ['10.27.0', undefined],
+    ['11.29.0', 'false'],
+    ['12.24.0', 'false']
+  ])(
+    'matches the "rush install" auto-install-peers default for PNPM %s',
+    async (pnpmVersion: string, expected: string | undefined) => {
+      // "rush install" passes --config.auto-install-peers=false by default, and PNPM 11 and newer reject a lockfile
+      // that was written with another value (ERR_PNPM_LOCKFILE_CONFIG_MISMATCH)
+      const { environment } = await executeAsync(pnpmVersion);
+      expect(environment?.PNPM_CONFIG_AUTO_INSTALL_PEERS).toBe(expected);
+    }
+  );
+
+  it('passes the configured autoInstallPeers value to PNPM 12', async () => {
+    const { environment } = await executeAsync('12.24.0', undefined, 'store', true);
+    expect(environment?.PNPM_CONFIG_AUTO_INSTALL_PEERS).toBe('true');
+  });
+
+  it.each(['11.0.0', '11.0.5', '11.0.6'])(
+    'uses the PNPM %s spelling for the frozen approval install without losing npm aliases',
+    async (version) => {
+      process.env.npm_config_auto_install_peers = 'true';
+      process.env.npm_config_store_dir = '/ignored';
+      process.env.npm_config_ignore_scripts = 'false';
+      const { environment } = await executeAsync(version, {
+        PNPM_CONFIG_AUTO_INSTALL_PEERS: { value: 'true', override: true },
+        PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'true', override: true }
+      });
+      const spelling = (key: string): string => (version === '11.0.6' ? key : key.toLowerCase());
+      expect(environment?.[spelling('PNPM_CONFIG_AUTO_INSTALL_PEERS')]).toBe('false');
+      expect(environment?.[spelling('PNPM_CONFIG_IGNORE_SCRIPTS')]).toBe('true');
+      expect(environment?.npm_config_ignore_scripts).toBe('true');
+      for (const setting of ['STORE_DIR', 'CACHE_DIR', 'STATE_DIR']) {
+        expect(environment?.[spelling(`PNPM_CONFIG_${setting}`)]).toBe(storePath);
+      }
+      expect(environment?.npm_config_auto_install_peers).toBe('false');
+      expect(environment?.npm_config_store_dir).toBe(storePath);
+    }
+  );
+
+  it.each(['11.29.0', '12.24.0'])(
+    'keeps the "rush install" auto-install-peers value over configured and inherited environment variables for PNPM %s',
+    async (pnpmVersion: string) => {
+      // "rush install" passes --config.auto-install-peers=false, which takes precedence over the environment
+      process.env.PNPM_CONFIG_AUTO_INSTALL_PEERS = 'true';
+      const { environment } = await executeAsync(pnpmVersion, {
+        PNPM_CONFIG_AUTO_INSTALL_PEERS: { value: 'true', override: true },
+        ['npm_config_auto_install_peers']: { value: 'true', override: true }
+      });
+
+      expect(environment?.PNPM_CONFIG_AUTO_INSTALL_PEERS).toBe('false');
+      // Tools that PNPM launches read the npm name
+      expect(environment?.npm_config_auto_install_peers).toBe('false');
+    }
+  );
+
+  it('keeps the configured autoInstallPeers value over a configured environment variable', async () => {
+    const { environment } = await executeAsync(
+      '12.24.0',
+      { PNPM_CONFIG_AUTO_INSTALL_PEERS: { value: 'false', override: true } },
+      'store',
+      true
+    );
+    expect(environment?.PNPM_CONFIG_AUTO_INSTALL_PEERS).toBe('true');
+  });
 
   it.each(['11.24.0', '12.24.0'])('migrates configured legacy overrides for PNPM %s', async (version) => {
     const { environment, useShell } = await executeAsync(version, {
@@ -270,30 +359,86 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
   });
 
-  it('writes updated catalog versions from pnpm-workspace.yaml back to pnpm-config.json', async () => {
-    // Simulate "pnpm up" having bumped a catalog entry in the generated workspace file
-    const workspaceYamlFilename: string = `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`;
-    const bumpedWorkspaceYaml: string = [
-      'packages:',
-      "  - '../../apps/*'",
-      'catalogs:',
-      '  default:',
-      '    react: ^18.2.0',
-      '    react-dom: ^18.2.0',
-      ''
-    ].join('\n');
-    await FileSystem.writeFileAsync(workspaceYamlFilename, bumpedWorkspaceYaml);
+  it.each(['up', 'update', 'upgrade'])(
+    'writes catalog versions changed by %s back to pnpm-config.json',
+    async (command) => {
+      // Simulate "pnpm up" having bumped a catalog entry in the generated workspace file
+      const workspaceYamlFilename: string = `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`;
+      const bumpedWorkspaceYaml: string = [
+        'packages:',
+        "  - '../../apps/*'",
+        'catalogs:',
+        '  default:',
+        '    react: ^18.2.0',
+        '    react-dom: ^18.2.0',
+        ''
+      ].join('\n');
+      await FileSystem.writeFileAsync(workspaceYamlFilename, bumpedWorkspaceYaml);
 
-    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'up');
+      const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, command);
+      await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+
+      const updatedConfig: { globalCatalogs?: Record<string, Record<string, string>> } =
+        await JsonFile.loadAsync(pnpmConfigFilename);
+      expect(updatedConfig.globalCatalogs).toEqual({
+        default: {
+          react: '^18.2.0',
+          'react-dom': '^18.2.0'
+        }
+      });
+    }
+  );
+
+  it('keeps inherited catalogs and build policy live after an upgrade', async () => {
+    const parentPath = `${TEST_TEMP_FOLDER}/common/config/base.json`;
+    const childPath = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+    const parent = {
+      useWorkspaces: true,
+      globalAllowBuilds: { probe: true },
+      globalCatalogs: { default: { react: '^18.0.0', lodash: '^4.0.0' }, tools: { typescript: '~5.3.0' } }
+    };
+    await JsonFile.saveAsync(parent, parentPath);
+    await FileSystem.writeFileAsync(
+      childPath,
+      '{\n  // Use the shared policy\n  "extends": "../base.json",\n  "minimumReleaseAgeMinutes": 5\n}\n'
+    );
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'upgrade');
+    const catalogs = { ...parent.globalCatalogs, default: { react: '^19.0.0', lodash: '^4.0.0' } };
+    await JsonFile.saveAsync({ catalogs }, `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`);
+    const update = jest.fn(async () => {
+      expect(parserOptions.subspace.getPnpmOptions()?.globalCatalogs).toEqual(catalogs);
+    });
+    parserOptions.doRushUpdateAsync = update;
     await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
 
-    const updatedConfig: { globalCatalogs?: Record<string, Record<string, string>> } =
-      await JsonFile.loadAsync(pnpmConfigFilename);
-    expect(updatedConfig.globalCatalogs).toEqual({
-      default: {
-        react: '^18.2.0',
-        'react-dom': '^18.2.0'
-      }
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(JsonFile.load(parentPath)).toEqual(parent);
+    expect(FileSystem.readFile(childPath)).toContain('// Use the shared policy');
+    expect(JsonFile.load(childPath)).toEqual({
+      extends: '../base.json',
+      minimumReleaseAgeMinutes: 5,
+      '$globalCatalogs.inheritanceType': 'merge',
+      globalCatalogs: { '$default.inheritanceType': 'merge', default: { react: '^19.0.0' } }
+    });
+    parent.globalAllowBuilds.probe = false;
+    parent.globalCatalogs.default.lodash = '^4.1.0';
+    parent.globalCatalogs.tools.typescript = '~5.8.0';
+    await JsonFile.saveAsync(parent, parentPath);
+    const { pnpmOptions } = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
+    expect(pnpmOptions.globalAllowBuilds?.probe).toBe(false);
+    expect(pnpmOptions.globalCatalogs?.tools.typescript).toBe('~5.8.0');
+    expect(pnpmOptions.globalCatalogs?.default.lodash).toBe('^4.1.0');
+    expect(pnpmOptions.globalCatalogs?.default.react).toBe('^19.0.0');
+
+    const before = FileSystem.readFile(childPath);
+    await expect(
+      pnpmOptions.updateGlobalCatalogsAsync({ ...pnpmOptions.globalCatalogs, default: { react: '^19.0.0' } })
+    ).rejects.toThrow(/Change inherited entries/);
+    expect(FileSystem.readFile(childPath)).toBe(before);
+    await JsonFile.saveAsync({ useWorkspaces: true }, parentPath);
+    const reloaded = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
+    expect(TestUtilities.stripAnnotations(reloaded.pnpmOptions.globalCatalogs)).toEqual({
+      default: { react: '^19.0.0' }
     });
   });
 
@@ -426,6 +571,10 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync with subspaces`, () => 
 });
 
 describe(`${RushPnpmCommandLineParser.name} patch-commit patchedDependencies sync`, () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('reads patchedDependencies from pnpm-workspace.yaml for pnpm >= 11', async () => {
     const updateGlobalPatchedDependencies: jest.Mock = jest.fn();
     const doRushUpdateAsync: jest.Mock = jest.fn();

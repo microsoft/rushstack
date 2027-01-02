@@ -13,7 +13,7 @@ import type { IConfigurationEnvironment } from '../base/BasePackageManagerOption
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
-import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
+import type { IPnpmOptionsJson, PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { PurgeManager } from '../PurgeManager';
 import { RushConstants } from '../RushConstants';
@@ -45,26 +45,11 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
  * Call this after replacing `process.env` for the test.
  */
 export function isolatePnpmSettings(tempFolderPath: string): void {
-  delete process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-  delete process.env.pnpm_config_exclude_links_from_lockfile;
-  delete process.env.NPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE;
-  delete process.env.npm_config_exclude_links_from_lockfile;
-  delete process.env.npm_config_userconfig;
-  delete process.env.NPM_CONFIG_USERCONFIG;
-  delete process.env.PNPM_CONFIG_HOME;
-  delete process.env.PNPM_CONFIG_GLOBAL_PNPMFILE;
-  delete process.env.PNPM_CONFIG_PNPMFILE;
-  delete process.env.npm_config_global_pnpmfile;
-  delete process.env.npm_config_pnpmfile;
-  for (const name of ['ignore_pnpmfile', 'auto_install_peers']) {
-    for (const prefix of ['npm_config_', 'NPM_CONFIG_', 'pnpm_config_', 'PNPM_CONFIG_']) {
-      delete process.env[prefix + name];
-      delete process.env[prefix + name.toUpperCase()];
+  for (const key of Object.keys(process.env)) {
+    if (/^p?npm_config_/i.test(key)) {
+      delete process.env[key];
     }
   }
-  delete process.env.npm_config_globalconfig;
-  delete process.env.npm_config_prefix;
-  delete process.env.npm_config_workspace_prefix;
   delete process.env.MISSING_SCOPE;
   delete process.env.MISSING_ROOT;
   delete process.env.NOT_SET;
@@ -85,6 +70,7 @@ export interface IFixtureRepoOptions {
   workspaceSettings?: Record<string, unknown>;
   environmentVariables?: IConfigurationEnvironment;
   globalOverrides?: Record<string, string>;
+  buildSettings?: Pick<IPnpmOptionsJson, 'globalNeverBuiltDependencies' | 'unsupportedPackageJsonSettings'>;
 }
 
 /**
@@ -126,10 +112,11 @@ export async function createFixtureRepoAsync(
   }
   await JsonFile.saveAsync(commonPnpmConfigJson, commonPnpmConfigPath, { updateExistingFile: true });
 
-  const { workspaceSettings, excludeLinksFromLockfile, globalOverrides } = options;
-  if (workspaceSettings || excludeLinksFromLockfile !== undefined || globalOverrides) {
+  const { workspaceSettings, excludeLinksFromLockfile, globalOverrides, buildSettings } = options;
+  if (workspaceSettings || excludeLinksFromLockfile !== undefined || globalOverrides || buildSettings) {
     const subspacePnpmConfigPath: string = `${repoPath}/common/config/subspaces/default/pnpm-config.json`;
     const subspacePnpmConfig: Record<string, unknown> = await JsonFile.loadAsync(subspacePnpmConfigPath);
+    Object.assign(subspacePnpmConfig, buildSettings);
     if (workspaceSettings || excludeLinksFromLockfile !== undefined) {
       subspacePnpmConfig.pnpmWorkspaceSettings = workspaceSettings ?? { excludeLinksFromLockfile };
     }
