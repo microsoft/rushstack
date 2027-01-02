@@ -1467,12 +1467,13 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
     const EXTENDS_BASE: string = '../../../base-pnpm-config.json';
 
     it('records an approval without changing the other file or the other settings of the file', async () => {
+      const inherited = { 'unrelated-script': false, constructor: false };
       await JsonFile.saveAsync(
         {
           useWorkspaces: true,
           strictPeerDependencies: true,
           pnpmWorkspaceSettings: { strictDepBuilds: false },
-          globalAllowBuilds: { 'unrelated-script': false }
+          globalAllowBuilds: inherited
         },
         BASE_PNPM_CONFIG_FILENAME
       );
@@ -1480,7 +1481,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       const context: IApproveBuildsTestContext = await setupAsync({
         pnpmVersion: '12.24.0',
         pnpmConfig: { extends: EXTENDS_BASE, minimumReleaseAgeMinutes: 0 },
-        workspaceAllowBuilds: { 'unrelated-script': false }
+        workspaceAllowBuilds: inherited
       });
 
       expect(await runAsync(context, 0)).toEqual({ exitCode: 0 });
@@ -1492,9 +1493,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         globalAllowBuilds: { [TARBALL_SELECTOR]: true }
       });
       expect(await FileSystem.readFileAsync(BASE_PNPM_CONFIG_FILENAME)).toEqual(baseContent);
-      expect(context.allowBuildsSeenByUpdate).toEqual([
-        { 'unrelated-script': false, [TARBALL_SELECTOR]: true }
-      ]);
+      expect(context.allowBuildsSeenByUpdate).toEqual([{ ...inherited, [TARBALL_SELECTOR]: true }]);
     });
 
     it('does not bring back an inherited approval that the file hides when it records an approval', async () => {
