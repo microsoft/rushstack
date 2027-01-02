@@ -191,6 +191,28 @@ describe(getPnpmCommandIndex.name, () => {
     }
   );
 
+  // PNPM 12 packs a directory operand, which older versions ignore, so the guard for the configured version can't
+  // tell what another version would pack.
+  it.each([
+    ['11.29.1', '12.30.1'],
+    ['12.30.1', '11.29.1']
+  ])('refuses "pack" with another PNPM version than the configured %s', (configured, other) => {
+    for (const command of [
+      `with ${other} pack <temp>`,
+      `with ${other} recursive pack`,
+      `recursive with ${other} pack -C <temp>`
+    ]) {
+      const args: string[] = command.split(' ').map((arg) => (arg === '<temp>' ? folder : arg));
+      expect(() => getPnpmCommandIndex(args, configured)).toThrow(
+        `Rush checks "pack" only for PNPM ${configured}; remove "with ${other}".`
+      );
+    }
+    // The configured version is the one that the guard checks, and other versions can still run queries.
+    for (const command of [`with ${configured} pack`, 'with current pack', `with ${other} list`]) {
+      expect(getPnpmCommandIndex(command.split(' '), configured)).toBe(2);
+    }
+  });
+
   describe('pack guard flags on JS PNPM', () => {
     const guard = (command: string, version: string): string[] => {
       const args: string[] = command.split(' ');

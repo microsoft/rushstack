@@ -441,7 +441,9 @@ export function getPnpmCommandIndex(args: readonly string[], pnpmVersion: string
         expectVersion = false;
         if (arg !== 'current' && arg !== pnpmVersion) otherVersion ??= arg;
       } else {
-        if (otherVersion && !QUERY_COMMANDS.has(arg)) {
+        // The guard of "pack" checks the arguments as the configured version reads them, and another version
+        // reads them differently, for example a directory operand.
+        if (otherVersion && (!QUERY_COMMANDS.has(arg) || arg === PACK_COMMAND)) {
           throw new Error(
             `Rush checks "${arg}" only for PNPM ${pnpmVersion}; remove "with ${otherVersion}".`
           );
