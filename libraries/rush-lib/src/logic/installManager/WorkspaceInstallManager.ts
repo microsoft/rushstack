@@ -77,7 +77,10 @@ import {
   type IPnpmInstallSettings,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
-import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
+import {
+  getPnpmWorkspaceInstallEnvironmentAsync,
+  readGeneratedWorkspaceAsync
+} from '../pnpm/PnpmBuildPolicy';
 import type { IPnpmfileEvaluation } from '../pnpm/loadPnpmfileAsync';
 import { hasReorderedOverrides, PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { getProjectDependencySpecifier, tryGetProjectDependency } from '../pnpm/ProjectDependencySpecifier';
@@ -1159,7 +1162,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       this.rushConfiguration,
       subspace,
       this.options,
-      workspaceSettings
+      await readGeneratedWorkspaceAsync(workingDirectory)
     );
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
     const pnpmMajor: number = semver.major(pnpmVersion);
@@ -1308,9 +1311,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         this.rushConfiguration,
         subspace,
         this.options,
-        this.options.beforeInstallAsync
-          ? await readWorkspaceSettingsAsync(workingDirectory, this.rushConfiguration)
-          : undefined
+        this.options.beforeInstallAsync ? await readGeneratedWorkspaceAsync(workingDirectory) : undefined
       ));
     const executionOptions: ReturnType<typeof InstallHelpers.getPackageManagerExecutionOptions> =
       InstallHelpers.getPackageManagerExecutionOptions(this.rushConfiguration);

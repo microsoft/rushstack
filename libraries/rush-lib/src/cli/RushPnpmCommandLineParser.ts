@@ -744,10 +744,19 @@ export class RushPnpmCommandLineParser {
     const workspaceFolder: string = this.#subspace.getSubspaceTempFolderPath();
     const version: string = rushConfiguration.packageManagerToolVersion;
     const isPnpm11OrNewer: boolean = parseInt(version, 10) >= 11;
+    // PNPM's own options, or undefined for a query that does not install dependencies
+    const commandArgs: readonly string[] | undefined = this.#commandName
+      ? getPnpmBuildArgs(this.#commandName, this.#pnpmArgs, this.#commandIndex, version)
+      : undefined;
     const buildArgs: readonly string[] | undefined =
-      this.#commandName && this.#commandName !== 'approve-builds'
-        ? getPnpmBuildArgs(this.#commandName, this.#pnpmArgs, this.#commandIndex, version)
-        : undefined;
+      this.#commandName !== 'approve-builds' ? commandArgs : undefined;
+    // PNPM 12.16 and newer load the file after Rush has checked the environment. "approve-builds" refuses it below.
+    if (buildArgs?.some((arg) => arg === '--env-file' || arg.startsWith('--env-file='))) {
+      throw new Error(
+        'The "--env-file" option can set PNPM_CONFIG_* variables that override the workspace build policy. ' +
+          'Remove it, and set the variables in the environment or in "environmentVariables" in pnpm-config.json.'
+      );
+    }
     // The generated workspace that PNPM reads if the command can install or rebuild dependencies
     const buildWorkspace: Record<string, unknown> | undefined = buildArgs
       ? (await this.#readBuildPolicySnapshotAsync(workspaceFolder)).workspace

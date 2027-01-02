@@ -114,7 +114,7 @@ export async function getPnpmLinkExclusionAsync(
     }
   }
 
-  const local: unknown = getYamlSetting(workspace, version, env, settingName, true);
+  const local: unknown = getYamlSetting(workspace, version, env, settingName, true, true);
   if (local !== undefined) {
     value = local;
   }
@@ -155,7 +155,8 @@ export async function getPnpmLinkExclusionAsync(
         workingDirectory,
         env,
         workingDirectory,
-        globalPnpmfileMayUpdateConfig !== undefined
+        globalPnpmfileMayUpdateConfig !== undefined,
+        true
       )
     ) {
       return undefined;
@@ -222,7 +223,7 @@ export async function getPnpmInstallSettingsAsync(
     env,
     'ignorePnpmfile'
   );
-  const ignorePnpmfile: boolean = isPnpmfileIgnored(version, env, workspace, npmrc, included);
+  const ignorePnpmfile: boolean = isPnpmfileIgnored(version, env, workspace, npmrc, included, true);
 
   if (!ignorePnpmfile && !legacyNpmrc) {
     // A custom project pnpmfile replaces the shim that Rush uses for dependency validation.
@@ -237,7 +238,7 @@ export async function getPnpmInstallSettingsAsync(
       ? env.PNPM_CONFIG_PNPMFILE
       : undefined;
     const selection: unknown =
-      fromEnvironment || project.value || getYamlSetting(workspace, version, env, 'pnpmfile', true);
+      fromEnvironment || project.value || getYamlSetting(workspace, version, env, 'pnpmfile', true, true);
     if (selection || project.unknown) {
       const file: unknown = Array.isArray(selection) && selection.length === 1 ? selection[0] : selection;
       const shim: string = path.join(getRealFolder(workingDirectory), RushConstants.pnpmfileV6Filename);
@@ -258,13 +259,23 @@ export async function getPnpmInstallSettingsAsync(
   if (usesNpmrcAutoInstallPeers(rushConfiguration, subspace)) {
     npmrcAutoInstallPeers = npmrc['auto-install-peers'];
     // Rush reserves "autoInstallPeers", but PNPM 10.7 also expands variables in setting names.
-    const workspaceValue: unknown = getYamlSetting(workspace, version, env, 'autoInstallPeers', true);
+    const workspaceValue: unknown = getYamlSetting(workspace, version, env, 'autoInstallPeers', true, true);
     const configured: unknown = workspaceValue !== undefined ? workspaceValue : npmrcAutoInstallPeers;
     if (
       (typeof configured === 'boolean' || typeof configured === 'string') &&
       !(
         semver.gte(version, '10.8.0') &&
-        hasConfigHooks(rushConfiguration, workspace, npmrc, {}, workingDirectory, env)
+        hasConfigHooks(
+          rushConfiguration,
+          workspace,
+          npmrc,
+          {},
+          workingDirectory,
+          env,
+          workingDirectory,
+          false,
+          true
+        )
       )
     ) {
       // npm-conf parses boolean literals before interpolation, so even an interpolated "false" is truthy.
@@ -548,9 +559,10 @@ export function isPnpmfileIgnored(
   env: NodeJS.ProcessEnv,
   workspace: Settings,
   external: Settings,
-  included?: IIncludedSetting
+  included?: IIncludedSetting,
+  keysExpanded: boolean = false
 ): boolean {
-  const local: unknown = getYamlSetting(workspace, version, env, 'ignorePnpmfile', true);
+  const local: unknown = getYamlSetting(workspace, version, env, 'ignorePnpmfile', true, keysExpanded);
   // InstallHelpers normalizes pnpm_config_* and npm_config_* to PNPM_CONFIG_* even on POSIX.
   const override: boolean | undefined = getPnpmBooleanOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE);
   if (included?.unknown && override === undefined) {
@@ -764,7 +776,8 @@ export function hasConfigHooks(
   cwd: string,
   env: NodeJS.ProcessEnv,
   commandCwd: string = cwd,
-  globalInspected: boolean = false
+  globalInspected: boolean = false,
+  keysExpanded: boolean = false
 ): boolean {
   const version: string = rushConfiguration.packageManagerToolVersion;
   // Rust PNPM resolves relative environment and global pnpmfile paths from the command directory.
@@ -779,12 +792,12 @@ export function hasConfigHooks(
   const configDependencies: unknown =
     semver.major(version) >= 12
       ? workspace.configDependencies
-      : getYamlSetting(workspace, version, env, 'configDependencies', true);
+      : getYamlSetting(workspace, version, env, 'configDependencies', true, keysExpanded);
   return (
     // The legacy .npmrc view already includes the npm_config_* environment overrides.
     hasUserPnpmfile(npmrc, cwd) ||
     hasUserPnpmfile(globalSettings, externalBase) ||
-    hasUserPnpmfile(workspace, cwd, semver.satisfies(version, '>=10.7.0 <12')) ||
+    hasUserPnpmfile(workspace, cwd, !keysExpanded && semver.satisfies(version, '>=10.7.0 <12')) ||
     Object.keys(env).some(
       (name) =>
         /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) &&
@@ -885,7 +898,7 @@ function isMapping(value: unknown): value is Settings {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-async function readYamlAsync(filename: string): Promise<Settings> {
+export async function readYamlAsync(filename: string): Promise<Settings> {
   return parseYamlSettings(await FileSystem.readFileAsync(filename), filename);
 }
 
@@ -979,11 +992,13 @@ export function getYamlSetting(
   version: string,
   env: NodeJS.ProcessEnv,
   name: PnpmYamlSettingName,
-  sortKeys: boolean = false
+  sortKeys: boolean = false,
+  // getPnpmWorkspaceSettings() already expanded the keys. Expanding "\${X}" again would read "${X}".
+  keysExpanded: boolean = false
 ): unknown {
   const rust: boolean = semver.major(version) >= 12;
   let value: unknown = settings[name];
-  if (!rust && semver.gte(version, '10.7.0')) {
+  if (!keysExpanded && !rust && semver.gte(version, '10.7.0')) {
     const keys: string[] = Object.keys(settings);
     for (const key of sortKeys ? keys.sort() : keys) {
       if (expandSetting(key, env) === name) {

@@ -18,6 +18,8 @@ const PNPM_FLAGS: ReadonlySet<string> = new Set([
   '-r',
   '--report-summary',
   '--sequential',
+  '--shell-mode',
+  '-c',
   '--silent',
   '-s',
   '--sort',

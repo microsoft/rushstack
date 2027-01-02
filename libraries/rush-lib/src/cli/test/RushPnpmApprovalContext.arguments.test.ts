@@ -329,6 +329,11 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['12.24.0', 'm --bail=false --no-if-present run task --ci'],
       ['12.24.0', 'run --if-present false -C other'],
       ['11.29.1', 'm --sort exec git -C other status'],
+      ['11.29.1', 'recursive --shell-mode exec git -C other status'],
+      ['10.27.0', 'm -c exec git -C other status'],
+      ['12.30.1', 'recursive -c exec git -C other status'],
+      ['12.30.1', 'exec node --env-file=app.env app.js'],
+      ['12.30.1', 'run task -- --env-file=app.env'],
       ['10.27.0', 'm --no-sort --report-summary run task -C other'],
       ['10.27.0', 'm --workspace-concurrency=2 exec git -C other status'],
       ['12.8.0', 'run task --dangerously-allow-all-builds'],
@@ -368,6 +373,19 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       process.argv.splice(4, 1, ...command.split(' '), ...args);
       await (await initializeAsync()).executeAsync();
       expect(errors()).toContain('--config.allow-builds');
+      expect(process.exitCode).toBe(1);
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['12.24.0', 'rebuild --env-file=grant.env'],
+      ['12.30.1', 'update --env-file grant.env'],
+      ['12.30.1', 'exec --env-file=grant.env node']
+    ])('blocks the PNPM %s option "--env-file" in "%s"', async (version, command) => {
+      const { initializeAsync, runPnpm, errors } = setup(version);
+      process.argv.splice(4, 1, ...command.split(' '));
+      await (await initializeAsync()).executeAsync();
+      expect(errors()).toContain('The "--env-file" option can set PNPM_CONFIG_* variables');
       expect(process.exitCode).toBe(1);
       expect(runPnpm).not.toHaveBeenCalled();
     });

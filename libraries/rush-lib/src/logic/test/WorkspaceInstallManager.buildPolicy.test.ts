@@ -487,6 +487,34 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
+    // PNPM reads the escaped key "\${UNSET_KEY}" as the literal "${UNSET_KEY}", so Rush must expand it only once.
+    it.each([
+      ['10.27.0', 'update'],
+      ['11.29.0', 'update'],
+      ['11.29.0', 'install']
+    ] as const)('expands the escaped PNPM %s workspace keys once for %s', async (pnpmVersion, command) => {
+      delete process.env.UNSET_KEY;
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion,
+        workspaceSettings: { '\\${UNSET_KEY}': 1 }
+      });
+      await config.defaultSubspace.getPnpmOptions()!.updateGlobalAllowBuildsAsync({ probe: false });
+      if (command === 'update') {
+        await prepareWithBuildPolicyAsync(config);
+        expect(configQuery).toHaveBeenCalled();
+        return;
+      }
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest
+        .spyOn(Utilities, 'executeCommandWithRetryAsync')
+        .mockRejectedValue(new Error('PNPM ran'));
+      const manager = createInstallManager(config, config.defaultSubspace, undefined, {
+        beforeInstallAsync: async () => {}
+      });
+      await expect(manager.doInstallAsync()).rejects.toThrow('PNPM ran');
+      expect(install).toHaveBeenCalledTimes(1);
+    });
+
     async function validateAfterBuildHookAsync(
       config: RushConfiguration,
       beforeInstallAsync: () => Promise<void>

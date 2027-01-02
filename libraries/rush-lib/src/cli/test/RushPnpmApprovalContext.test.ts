@@ -276,6 +276,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       '--global',
       '-C',
       '--env-file',
+      '--env-file=grant.env',
       '--config.ignore-scripts=false',
       '--config.allow-builds={}',
       '--config.pnpmfile=./hook.cjs',
