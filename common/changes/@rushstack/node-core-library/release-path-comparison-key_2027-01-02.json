@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "comment": "Add `Path.getComparisonKey()` for indexing paths in maps and sets with platform-aware equality.",
+      "type": "minor",
+      "packageName": "@rushstack/node-core-library"
+    }
+  ],
+  "packageName": "@rushstack/node-core-library"
+}

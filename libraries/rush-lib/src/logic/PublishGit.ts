@@ -7,6 +7,7 @@ import type { ChildProcess } from 'node:child_process';
 import { getRepoRoot } from '@rushstack/package-deps-hash';
 import { getCleanGitEnvironment } from '@rushstack/package-deps-hash/lib/getRepoState';
 import { Executable, FileConstants, FileSystem, Path } from '@rushstack/node-core-library';
+import { LookupByPath, type IPrefixMatch } from '@rushstack/lookup-by-path';
 
 import { PublishUtilities } from './PublishUtilities';
 import { Utilities } from '../utilities/Utilities';
@@ -46,15 +47,25 @@ function resolveVersionPath(filePath: string, preserveLeaf: boolean = false): st
   }
 }
 
+function createVersionPathLookup(paths: Iterable<string>): LookupByPath<true> {
+  const lookup: LookupByPath<true> = new LookupByPath(undefined, path.sep);
+  for (const filePath of paths) {
+    lookup.setItem(Path.getComparisonKey(filePath), true);
+  }
+
+  return lookup;
+}
+
 function assertNotSubmoduleInput(
   entry: IGitStatusEntry,
-  absolute: string,
-  ownedFiles: readonly string[]
+  comparisonKey: string,
+  ownedFiles: LookupByPath<true>
 ): void {
   if (
     'isInSubmodule' in entry &&
     entry.isInSubmodule &&
-    ownedFiles.some((filePath) => Path.isUnderOrEqual(filePath, absolute))
+    ownedFiles.size > 0 &&
+    ownedFiles.getNodeAtPrefix(comparisonKey)
   ) {
     throw new Error(
       `Cannot automatically commit version changes inside Git submodule "${entry.path}". ` +
@@ -106,22 +117,24 @@ export class PublishGit {
       managed.add(subspace.getCommonVersionsFilePath(variant));
       managed.add(subspace.getPnpmfilePath(variant));
     }
-    const configFolders: string[] = [
+    const configFolders: LookupByPath<true> = createVersionPathLookup([
       resolveVersionPath(configuration.commonRushConfigFolder),
       ...[...configuration.subspaces].map((subspace) =>
         resolveVersionPath(subspace.getSubspaceConfigFolderPath())
       )
-    ];
-    const patchFolders: string[] = [...configuration.subspaces].map((subspace) =>
-      resolveVersionPath(subspace.getSubspacePnpmPatchesFolderPath())
-    );
-    const projectFolders: string[] = configuration.projects.map(({ projectFolder }) =>
-      resolveVersionPath(projectFolder)
-    );
-    const normalizedManaged: string[] = [...managed].flatMap((filePath) => [
-      resolveVersionPath(filePath, true),
-      resolveVersionPath(filePath)
     ]);
+    const patchFolders: LookupByPath<true> = createVersionPathLookup(
+      [...configuration.subspaces].map((subspace) =>
+        resolveVersionPath(subspace.getSubspacePnpmPatchesFolderPath())
+      )
+    );
+    const projectFolders: LookupByPath<true> = createVersionPathLookup(
+      configuration.projects.map(({ projectFolder }) => resolveVersionPath(projectFolder))
+    );
+    const normalizedManaged: LookupByPath<true> = createVersionPathLookup(
+      [...managed].flatMap((filePath) => [resolveVersionPath(filePath, true), resolveVersionPath(filePath)])
+    );
+    const changesFolder: string = resolveVersionPath(configuration.changesFolder);
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
     const physicalRoot: string = resolveVersionPath(gitRoot);
     for (const filePath of managed) {
@@ -146,17 +159,18 @@ export class PublishGit {
       }
       let folder: string = path.resolve(input);
       while (!Path.isEqual(folder, path.dirname(folder))) {
-        directoryEntries.add(resolveVersionPath(folder, true));
+        directoryEntries.add(Path.getComparisonKey(resolveVersionPath(folder, true)));
         folder = path.dirname(folder);
       }
     }
-    const guardedInputs: string[] = [
-      ...normalizedManaged,
-      ...directoryInputs.map((folder) => resolveVersionPath(folder))
-    ];
+    const guardedInputs: LookupByPath<true> = new LookupByPath(normalizedManaged, path.sep);
+    for (const folder of directoryInputs) {
+      guardedInputs.setItem(Path.getComparisonKey(resolveVersionPath(folder)), true);
+    }
+
     for (const gitlink of await git.getGitlinkPathsAsync()) {
       const absolute: string = resolveVersionPath(`${gitRoot}/${gitlink}`);
-      if (guardedInputs.some((input) => Path.isUnderOrEqual(input, absolute))) {
+      if (guardedInputs.getNodeAtPrefix(Path.getComparisonKey(absolute))) {
         throw new Error(
           `Cannot automatically commit version changes inside Git submodule "${gitlink}". ` +
             'Commit release changes from the submodule repository instead.'
@@ -169,26 +183,30 @@ export class PublishGit {
         `${gitRoot}/${filePath}`,
         !('isInSubmodule' in entry && entry.isInSubmodule)
       );
-      assertNotSubmoduleInput(entry, absolute, normalizedManaged);
+      const comparisonKey: string = Path.getComparisonKey(absolute);
+      assertNotSubmoduleInput(entry, comparisonKey, normalizedManaged);
       if ('stagedChangeType' in entry && entry.stagedChangeType !== undefined) {
         throw new Error(
           `Cannot automatically commit version changes with pre-existing staged edits to "${filePath}". ` +
             'Commit or unstage those changes before using --target-branch.'
         );
       }
+      const configMatch: IPrefixMatch<true> | undefined = configFolders.findLongestPrefixMatch(comparisonKey);
+      const projectMatch: IPrefixMatch<true> | undefined =
+        projectFolders.findLongestPrefixMatch(comparisonKey);
+      // A project exempts source files only when it is inside the innermost matching config folder.
+      const isConfigInput: boolean =
+        configMatch !== undefined &&
+        configMatch.index < comparisonKey.length &&
+        (projectMatch === undefined ||
+          projectMatch.index < configMatch.index ||
+          projectMatch.index === comparisonKey.length);
       if (
-        normalizedManaged.some((managedPath) => Path.isEqual(managedPath, absolute)) ||
-        [...directoryEntries].some((directory) => Path.isEqual(directory, absolute)) ||
-        configFolders.some(
-          (folder) =>
-            Path.isUnder(absolute, folder) &&
-            !projectFolders.some(
-              (projectFolder) =>
-                Path.isUnderOrEqual(projectFolder, folder) && Path.isUnder(absolute, projectFolder)
-            )
-        ) ||
-        patchFolders.some((folder) => Path.isUnderOrEqual(absolute, folder)) ||
-        Path.isUnderOrEqual(absolute, resolveVersionPath(configuration.changesFolder))
+        normalizedManaged.has(comparisonKey) ||
+        directoryEntries.has(comparisonKey) ||
+        isConfigInput ||
+        patchFolders.findChildPath(comparisonKey) ||
+        Path.isUnderOrEqual(absolute, changesFolder)
       ) {
         throw new Error(
           `Cannot automatically commit version changes with pre-existing edits to "${filePath}". ` +
@@ -205,14 +223,18 @@ export class PublishGit {
     changelogCommitFiles?: ReadonlySet<string>
   ): Promise<IGeneratedVersionChanges> {
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
-    const normalizedFiles: string[] = [...updatedFiles].flatMap((filePath) => [
-      resolveVersionPath(filePath, true),
-      resolveVersionPath(filePath)
-    ]);
-    const normalizedChangelogs: string[] = [...(changelogCommitFiles ?? [])].flatMap((filePath) => [
-      resolveVersionPath(filePath, true),
-      resolveVersionPath(filePath)
-    ]);
+    const normalizedFiles: LookupByPath<true> = createVersionPathLookup(
+      [...updatedFiles].flatMap((filePath) => [
+        resolveVersionPath(filePath, true),
+        resolveVersionPath(filePath)
+      ])
+    );
+    const normalizedChangelogs: LookupByPath<true> = createVersionPathLookup(
+      [...(changelogCommitFiles ?? [])].flatMap((filePath) => [
+        resolveVersionPath(filePath, true),
+        resolveVersionPath(filePath)
+      ])
+    );
     const packageChanges: string[] = [];
     const changelogChanges: string[] = [];
     for (const entry of await git.getGitStatusAsync(true)) {
@@ -221,12 +243,10 @@ export class PublishGit {
         `${gitRoot}/${filePath}`,
         !('isInSubmodule' in entry && entry.isInSubmodule)
       );
-      assertNotSubmoduleInput(entry, absolute, normalizedFiles);
-      if (normalizedFiles.some((ownedPath) => Path.isEqual(ownedPath, absolute))) {
-        (normalizedChangelogs.some((changelogPath) => Path.isEqual(changelogPath, absolute))
-          ? changelogChanges
-          : packageChanges
-        ).push(filePath);
+      const comparisonKey: string = Path.getComparisonKey(absolute);
+      assertNotSubmoduleInput(entry, comparisonKey, normalizedFiles);
+      if (normalizedFiles.has(comparisonKey)) {
+        (normalizedChangelogs.has(comparisonKey) ? changelogChanges : packageChanges).push(filePath);
       }
     }
     return { gitRoot, packageChanges, changelogChanges };

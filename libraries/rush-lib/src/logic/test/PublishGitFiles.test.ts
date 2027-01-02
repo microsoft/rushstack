@@ -6,13 +6,14 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { Executable, type IExecutableSpawnOptions } from '@rushstack/node-core-library';
+import { Executable, Path, type IExecutableSpawnOptions } from '@rushstack/node-core-library';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import { ChangelogGenerator } from '../ChangelogGenerator';
 import { Git } from '../Git';
 import { PublishGit, type IGeneratedVersionChanges } from '../PublishGit';
 import { Utilities, type IExecuteCommandOptions } from '../../utilities/Utilities';
+import type { IUntrackedGitStatusEntry } from '../GitStatusParser';
 
 describe('Generated version files', () => {
   let root: string;
@@ -116,6 +117,49 @@ describe('Generated version files', () => {
     await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
       'pre-existing edits'
     );
+  });
+
+  it('indexes large release sets without scanning owned paths for every status entry', async () => {
+    const projects = Array.from({ length: 64 }, (unused, index) => ({
+      ...configuration.projects[0],
+      projectFolder: `${configuration.rushJsonFolder}/packages/project-${index}`
+    }));
+    const largeConfiguration: RushConfiguration = { ...configuration, projects } as RushConfiguration;
+    const manifests: string[] = projects.map(({ projectFolder }) => `${projectFolder}/package.json`);
+    const changelogs: string[] = projects.map(({ projectFolder }) => `${projectFolder}/CHANGELOG.md`);
+    const sources: string[] = projects.map(({ projectFolder }) => `${projectFolder}/src/index.ts`);
+    const relative = (filePath: string): string => path.relative(root, filePath).split(path.sep).join('/');
+    const status = (files: string[]): IUntrackedGitStatusEntry[] =>
+      files.map((filePath) => ({ kind: 'untracked', path: relative(filePath) }));
+    const equalitySpy = jest.spyOn(Path, 'isEqual');
+    const statusSpy = jest
+      .spyOn(git, 'getGitStatusAsync')
+      .mockResolvedValue(status([...manifests, ...changelogs, ...sources]));
+    try {
+      const changes: IGeneratedVersionChanges = await PublishGit.getGeneratedChangesAsync(
+        git,
+        largeConfiguration,
+        new Set([...manifests, ...changelogs]),
+        new Set(changelogs)
+      );
+
+      expect(changes.packageChanges).toEqual(manifests.map(relative));
+      expect(changes.changelogChanges).toEqual(changelogs.map(relative));
+      expect(equalitySpy.mock.calls.length).toBeLessThan(manifests.length * 4);
+
+      let comparisonsBeforeStatus: number = 0;
+      statusSpy.mockImplementation(async () => {
+        comparisonsBeforeStatus = equalitySpy.mock.calls.length;
+        return status(sources);
+      });
+      await expect(
+        PublishGit.assertCleanVersionInputsAsync(git, largeConfiguration)
+      ).resolves.toBeUndefined();
+      expect(equalitySpy.mock.calls.length - comparisonsBeforeStatus).toBeLessThan(sources.length * 4);
+    } finally {
+      statusSpy.mockRestore();
+      equalitySpy.mockRestore();
+    }
   });
 
   it('refuses pre-existing staged source edits rather than including them in a version commit', async () => {
@@ -314,6 +358,48 @@ describe('Generated version files', () => {
     await expect(
       PublishGit.assertCleanVersionInputsAsync(new Git(nestedConfiguration), nestedConfiguration)
     ).rejects.toThrow('pre-existing edits');
+  });
+
+  it('uses the innermost config folder when exempting nested project source', async () => {
+    const projectFolder: string = `${configuration.commonRushConfigFolder}/tool`;
+    const configFolder: string = `${projectFolder}/config`;
+    const innerProjectFolder: string = `${configFolder}/inner`;
+    const nestedConfiguration: RushConfiguration = {
+      ...configuration,
+      projects: [...configuration.projects, { projectFolder }, { projectFolder: innerProjectFolder }],
+      subspaces: [
+        {
+          getSubspaceConfigFolderPath: () => configFolder,
+          getSubspacePnpmPatchesFolderPath: () => `${configFolder}/pnpm-patches`,
+          getCommittedShrinkwrapFilePath: () => `${configFolder}/pnpm-lock.yaml`,
+          getRepoStateFilePath: () => `${configFolder}/repo-state.json`,
+          getPnpmConfigFilePath: () => `${configFolder}/pnpm-config.json`,
+          getCommonVersionsFilePath: () => `${configFolder}/common-versions.json`,
+          getPnpmfilePath: () => `${configFolder}/.pnpmfile.cjs`
+        }
+      ]
+    } as unknown as RushConfiguration;
+    const status = (filePath: string): IUntrackedGitStatusEntry => ({
+      kind: 'untracked',
+      path: path.relative(root, filePath).split(path.sep).join('/')
+    });
+    const statusSpy = jest
+      .spyOn(git, 'getGitStatusAsync')
+      .mockResolvedValue([
+        status(`${projectFolder}/src/index.ts`),
+        status(`${innerProjectFolder}/src/index.ts`)
+      ]);
+    try {
+      await expect(
+        PublishGit.assertCleanVersionInputsAsync(git, nestedConfiguration)
+      ).resolves.toBeUndefined();
+      statusSpy.mockResolvedValue([status(`${configFolder}/extra.json`)]);
+      await expect(PublishGit.assertCleanVersionInputsAsync(git, nestedConfiguration)).rejects.toThrow(
+        'pre-existing edits'
+      );
+    } finally {
+      statusSpy.mockRestore();
+    }
   });
 
   it.each(['rush', 'project'])(

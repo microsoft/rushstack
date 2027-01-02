@@ -887,6 +887,7 @@ export class Path {
     static convertToSlashes(inputPath: string): string;
     static formatConcisely(options: IPathFormatConciselyOptions): string;
     static formatFileLocation(options: IPathFormatFileLocationOptions): string;
+    static getComparisonKey(inputPath: string): string;
     static isDownwardRelative(inputPath: string): boolean;
     static isEqual(path1: string, path2: string): boolean;
     static isUnder(childPath: string, parentFolderPath: string): boolean;

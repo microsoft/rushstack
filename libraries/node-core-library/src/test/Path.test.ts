@@ -6,6 +6,39 @@ import * as path from 'node:path';
 import { Path } from '../Path';
 
 describe(Path.name, () => {
+  describe(Path.getComparisonKey.name, () => {
+    test.each([
+      ['a/b/../c', './a/c/'],
+      ['.', process.cwd()],
+      [path.parse(process.cwd()).root, `${path.parse(process.cwd()).root}./`],
+      ['a/b', 'a/bc'],
+      ['a/b', 'a/b/c'],
+      ['a/B', 'a/b'],
+      ['a\\b', 'a/b']
+    ])('matches Path.isEqual for %s and %s', (left, right) => {
+      expect(Path.getComparisonKey(left) === Path.getComparisonKey(right)).toBe(Path.isEqual(left, right));
+    });
+
+    if (os.platform() === 'win32') {
+      test.each([
+        ['C:\\A\\b.txt', 'c:/a/B.txt'],
+        ['C:\\', 'c:/'],
+        ['\\\\Server\\Share\\', '//server/share/'],
+        ['\\\\Server\\Share\\A', '//server/share/a/'],
+        ['C:\\a', 'D:\\a']
+      ])('matches Windows equality for %s and %s', (left, right) => {
+        expect(Path.getComparisonKey(left) === Path.getComparisonKey(right)).toBe(Path.isEqual(left, right));
+      });
+    } else {
+      test('preserves case and literal backslashes on POSIX', () => {
+        const keys: Set<string> = new Set(
+          ['a/B', 'a/b', 'a\\b', 'a/b\\'].map((filePath) => Path.getComparisonKey(filePath))
+        );
+        expect(keys.size).toBe(4);
+      });
+    }
+  });
+
   describe(Path.isUnder.name, () => {
     if (os.platform() === 'win32') {
       test('Windows paths', () => {
