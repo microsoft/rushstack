@@ -69,6 +69,8 @@ export interface IWorkspaceEngineComponents extends AsyncDisposable {
   [Symbol.asyncDispose](): Promise<void>;
   /** Optional native execution gate, acquired once for a coalesced iteration before reconciliation. */
   readonly acquireExecutionLeaseAsync?: () => Promise<AsyncDisposable>;
+  /** Rechecks the selected operations' installation under the native execution lease. */
+  readonly validateInstallStateAsync?: (operations: Iterable<Operation>) => Promise<void>;
   readonly getInputsSnapshotAsync: GetInputsSnapshotAsyncFn;
   readonly inputsSnapshot: IInputsSnapshot;
   readonly operationGraph: IOperationGraph;
@@ -598,6 +600,7 @@ export class WorkspaceEngineComponentFactory {
       acquireExecutionLeaseAsync: components.acquireExecutionLeaseAsync
         ? () => components.acquireExecutionLeaseAsync!()
         : undefined,
+      validateInstallStateAsync: components.validateInstallStateAsync,
       engineShape: this.shape,
       get inputsSnapshot(): IInputsSnapshot {
         return lifecycle.inputsSnapshot;

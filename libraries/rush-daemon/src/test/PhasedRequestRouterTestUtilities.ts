@@ -205,6 +205,7 @@ export class TestRoutingWorkspaceSession implements IWorkspaceSession {
   public warmSetStatus: IWorkspaceWarmSetStatus | undefined;
   public onReconcileAsync: (() => Promise<void>) | undefined;
   public acquireExecutionLeaseAsync: (() => Promise<AsyncDisposable | undefined>) | undefined;
+  public validateInstallStateAsync: IWorkspaceSession['validateInstallStateAsync'];
 
   public constructor(operationGraph: IOperationGraph) {
     this.operationGraph = operationGraph;

@@ -614,6 +614,20 @@ class PhasedRequestBatchCoordinator {
       }
       this.#acceptingCurrentBatch = false;
 
+      // Selection precedes the lease. A subspace invalidated while waiting affects only its own requests.
+      if (this.#workspaceSession.validateInstallStateAsync) {
+        for (const entry of [...batch]) {
+          if (!this.#isEntryLive(entry)) continue;
+          try {
+            await this.#workspaceSession.validateInstallStateAsync(entry.selection.activeOperations);
+          } catch (error) {
+            // The last rejection, like any single-request failure, follows lease release.
+            if (!this.#hasOtherBatchParticipant(entry)) throw error;
+            batch.splice(batch.indexOf(entry), 1);
+            await this.#rejectEntryAsync(entry, error);
+          }
+        }
+      }
       const participants: IBatchEntry[] = batch.filter((entry: IBatchEntry) => this.#isEntryLive(entry));
       if (participants.length === 0) {
         const beforeResultAsync: (() => Promise<void>) | undefined = executionLease

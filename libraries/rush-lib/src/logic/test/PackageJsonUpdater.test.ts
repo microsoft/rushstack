@@ -428,6 +428,29 @@ describe(PackageJsonUpdater.name, () => {
       loadRepo('repoWithSubspacesCommonCatalogs');
     });
 
+    it('publishes the requested variant only in the final subspace when removing a dependency', async () => {
+      await packageJsonUpdater.doRushUpdateAsync({
+        actionName: 'remove',
+        projects: [getProject('a'), getProject('e')],
+        packagesToUpdate: [{ packageName: 'react' }],
+        skipUpdate: false,
+        debugInstall: false,
+        variant: 'canary'
+      });
+
+      const installs = jest.mocked(InstallManagerFactory.getInstallManagerAsync).mock.calls;
+      expect(
+        installs.map(([, , , { subspace, variant, skipVariantUpdate }]) => [
+          subspace.subspaceName,
+          variant,
+          skipVariantUpdate
+        ])
+      ).toEqual([
+        ['default', 'canary', true],
+        ['own-config-subspace', 'canary', false]
+      ]);
+    });
+
     it('reports the other subspaces that use the updated catalogs', async () => {
       setPreferredVersion('react', '^18.3.0');
 

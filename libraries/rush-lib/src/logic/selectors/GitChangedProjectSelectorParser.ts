@@ -18,8 +18,15 @@ export interface IGitSelectorParserOptions {
    * and exclude matched files from change detection.
    */
   enableFiltering: boolean;
+  /** The variant whose lockfiles to compare, instead of the installed variant. */
+  variant?: string;
   /** Optional request-owned project configuration reader. */
   getIncrementalBuildIgnoredGlobsAsync?: IGetChangedProjectsOptions['getIncrementalBuildIgnoredGlobsAsync'];
+  /**
+   * Collects the projects that the selector matches, even if a parameter such as `--to-except` excludes them.
+   * With `enableFiltering`, the selector loads the configurations of these projects.
+   */
+  matchedProjects?: Set<RushConfigurationProject>;
 }
 
 export class GitChangedProjectSelectorParser implements ISelectorParser<RushConfigurationProject> {
@@ -36,14 +43,20 @@ export class GitChangedProjectSelectorParser implements ISelectorParser<RushConf
     terminal
   }: IEvaluateSelectorOptions): Promise<Iterable<RushConfigurationProject>> {
     const projectChangeAnalyzer: ProjectChangeAnalyzer = new ProjectChangeAnalyzer(this.#rushConfiguration);
+    const { matchedProjects, ...analyzerOptions } = this.#options;
 
     const options: IGetChangedProjectsOptions = {
       terminal,
       targetBranchName: unscopedSelector,
-      ...this.#options
+      ...analyzerOptions
     };
 
-    return await projectChangeAnalyzer.getChangedProjectsAsync(options);
+    const projects: Set<RushConfigurationProject> =
+      await projectChangeAnalyzer.getChangedProjectsAsync(options);
+    for (const project of projects) {
+      matchedProjects?.add(project);
+    }
+    return projects;
   }
 
   public getCompletions(): Iterable<string> {

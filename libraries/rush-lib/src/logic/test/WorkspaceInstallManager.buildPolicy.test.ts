@@ -4,58 +4,30 @@
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import yaml from 'js-yaml';
 
-import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
-import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
 import {
-  type IFixtureRepoOptions,
+  cleanupWorkspaceTestAsync,
   createFixtureRepoAsync,
   createInstallManager,
-  isolatePnpmSettings
+  getConfigListArgs,
+  setupWorkspaceTestAsync
 } from './WorkspaceInstallManagerTestUtilities';
 
 describe(WorkspaceInstallManager.name, () => {
   describe('prepareCommonTempAsync with PNPM build policies', () => {
     const tempFolderPath: string = `${__dirname}/temp/${WorkspaceInstallManager.name}BuildPolicy`;
-
+    const prepareFixtureRepoAsync = createFixtureRepoAsync.bind(undefined, tempFolderPath);
     let configQuery: jest.SpyInstance;
-    // PNPM 9 to 11 would otherwise load the pnpmfiles, and PNPM 10 and 11 would install config dependencies,
-    // while Rush reads the settings.
-    const getConfigListArgs = (pnpmVersion: string, ...args: string[]): string[] => [
-      'config',
-      'list',
-      '--json',
-      ...args,
-      '--config.ignore-pnpmfile=true',
-      ...(/^1[01]\./.test(pnpmVersion) ? ['--config.config-dependencies='] : [])
-    ];
-
     beforeEach(async () => {
-      jest.replaceProperty(process, 'env', { ...process.env });
-      isolatePnpmSettings(tempFolderPath);
-      delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
-      delete process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
-      EnvironmentConfiguration.reset();
-      EnvironmentConfiguration.validate({ doNotNormalizePaths: true });
-      await FileSystem.ensureEmptyFolderAsync(tempFolderPath);
-      PnpmShrinkwrapFile.clearCache();
-      configQuery = jest
-        .spyOn(Utilities, 'executeCommandAndCaptureOutputAsync')
-        .mockResolvedValue({ stdout: '{}', stderr: '', exitCode: 0, signal: null });
+      configQuery = await setupWorkspaceTestAsync(tempFolderPath);
     });
-
     afterEach(async () => {
-      jest.restoreAllMocks();
-      EnvironmentConfiguration.reset();
-      await FileSystem.deleteFolderAsync(tempFolderPath);
+      await cleanupWorkspaceTestAsync(tempFolderPath);
     });
-
-    const prepareFixtureRepoAsync = (options: IFixtureRepoOptions): Promise<RushConfiguration> =>
-      createFixtureRepoAsync(tempFolderPath, options);
 
     async function prepareWithBuildPolicyAsync(config: RushConfiguration, npmrc?: string): Promise<void> {
       const subspace = config.defaultSubspace;
@@ -531,15 +503,9 @@ describe(WorkspaceInstallManager.name, () => {
         `global-pnpmfile=${folder}/${RushConstants.pnpmfileGlobalFilename}\n` +
         (FileSystem.exists(npmrcFile) ? FileSystem.readFile(npmrcFile) : '');
       FileSystem.writeFile(npmrcFile, npmrcText);
-      const { validateAfterHookAsync } = (await manager.prepareCommonTempForTestAsync(
-        subspace,
-        undefined,
-        npmrcText
-      )) as {
-        validateAfterHookAsync?: () => Promise<void>;
-      };
+      await manager.prepareCommonTempForTestAsync(subspace, undefined, npmrcText);
       await beforeInstallAsync();
-      await validateAfterHookAsync!();
+      await manager.validation!.validateSettingsAsync!(undefined);
     }
 
     it.each([

@@ -120,10 +120,26 @@ export class PnpmLinkManager extends BaseLinkManager {
       unscopedTempProjectName
     );
 
-    const commonPackage: BasePackage = BasePackage.createVirtualTempPackage(
+    // Link the dependencies that PNPM installed. A diagnostic run can rewrite the staged manifest
+    // while keeping the previous installation. Local links don't depend on PNPM, so they follow
+    // the staged manifest and take precedence over a dependency that PNPM installed.
+    const stagedPackage: BasePackage = BasePackage.createVirtualTempPackage(
       packageJsonFilename,
       installFolderName
     );
+    const installedPackageJsonFilename: string = path.join(installFolderName, FileConstants.PackageJson);
+    const commonPackage: BasePackage = (await FileSystem.existsAsync(installedPackageJsonFilename))
+      ? BasePackage.createVirtualTempPackage(installedPackageJsonFilename, installFolderName)
+      : stagedPackage;
+    const localDependencyNames: Set<string> = new Set(
+      Object.keys(stagedPackage.packageJson!.rushDependencies || {})
+    );
+    // A staged switch to a registry package can't replace the local link until PNPM installs it.
+    for (const dependencyName of Object.keys(commonPackage.packageJson!.rushDependencies ?? {})) {
+      if (Object.hasOwn(stagedPackage.packageJson!.dependencies ?? {}, dependencyName)) {
+        localDependencyNames.add(dependencyName);
+      }
+    }
 
     const localPackage: BasePackage = BasePackage.createLinkedPackage(
       project.packageName,
@@ -134,7 +150,7 @@ export class PnpmLinkManager extends BaseLinkManager {
     // now that we have the temp package.json, we can go ahead and link up all the direct dependencies
 
     // first, start with the rush dependencies, we just need to link to the project folder
-    for (const dependencyName of Object.keys(commonPackage.packageJson!.rushDependencies || {})) {
+    for (const dependencyName of localDependencyNames) {
       const matchedRushPackage: RushConfigurationProject | undefined =
         this._rushConfiguration.getProjectByName(dependencyName);
 
@@ -155,8 +171,9 @@ export class PnpmLinkManager extends BaseLinkManager {
         newLocalPackage.symlinkTargetFolderPath = matchedRushPackage.projectFolder;
         localPackage.children.push(newLocalPackage);
       } else {
-        throw new InternalError(
-          `Cannot find dependency "${dependencyName}" for "${project.packageName}" in the Rush configuration`
+        throw new Error(
+          `The local dependency "${dependencyName}" of "${project.packageName}" is no longer a Rush project. ` +
+            'Run "rush update" before linking.'
         );
       }
     }
@@ -242,6 +259,9 @@ export class PnpmLinkManager extends BaseLinkManager {
     }
 
     for (const dependencyName of Object.keys(commonPackage.packageJson!.dependencies || {})) {
+      if (localDependencyNames.has(dependencyName)) {
+        continue;
+      }
       const newLocalPackage: BasePackage = this.#createLocalPackageForDependency(
         project,
         parentShrinkwrapEntry,

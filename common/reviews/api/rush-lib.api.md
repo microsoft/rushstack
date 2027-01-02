@@ -1039,6 +1039,7 @@ export interface IPhasedCommandEngine extends AsyncDisposable {
     readonly pluginNames: ReadonlyArray<string>;
     // (undocumented)
     readonly rushSession: RushSession;
+    readonly validateInstallStateAsync?: (operations: Iterable<Operation>) => Promise<void>;
 }
 
 // @alpha
