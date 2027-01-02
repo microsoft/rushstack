@@ -84,7 +84,11 @@ import { LegacySkipInvalidationPlugin, LegacySkipPlugin } from '../../logic/oper
 import { ValidateOperationsPlugin } from '../../logic/operations/ValidateOperationsPlugin';
 import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhaseOperationPlugin';
 import { FlagFile } from '../../api/FlagFile';
-import { type ILastInstallFlagJson, LastInstallFlag } from '../../api/LastInstallFlag';
+import {
+  getSubspaceInstallFlag,
+  type LastInstallFlag,
+  PNPM_RERUN_INSTALL_FLAG_PROPERTIES
+} from '../../api/LastInstallFlag';
 import { getVariantAsync, VARIANT_PARAMETER } from '../../api/Variants';
 import { Selection } from '../../logic/Selection';
 import { NodeDiagnosticDirPlugin } from '../../logic/operations/NodeDiagnosticDirPlugin';
@@ -1501,22 +1505,23 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             {}
           ).isValidAsync();
           if (projects) {
-            const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
-              folder
-            ).tryLoadStateAsync();
-            const installed: Set<string> | undefined =
-              flag?.selectedProjectNames === undefined
-                ? undefined
-                : new Set(Array.isArray(flag.selectedProjectNames) ? flag.selectedProjectNames : []);
-            // A partial switch can leave a linked subspace on the previous variant. Only an explicit
-            // null identifies a default install, not a missing or legacy flag.
+            const flag: LastInstallFlag = getSubspaceInstallFlag(this.rushConfiguration, subspace, variant);
+            flag.mergeFromObject({
+              selectedProjectNames: subspace
+                .getProjects()
+                .filter((project) => projects.has(project))
+                .map(({ packageName }) => packageName)
+                .sort()
+            });
+            // Like "rush install", require an installation of the selected projects for this checkout, variant,
+            // package manager and store. Only an explicit null variant identifies a default installation. A
+            // changed .npmrc or pnpmfile is applied by the next install, and a daemon can serve another Node.js.
             if (
               !linked ||
-              flag?.variant !== (variant ?? null) ||
-              (installed &&
-                subspace
-                  .getProjects()
-                  .some((project) => projects.has(project) && !installed.has(project.packageName)))
+              !(await flag.checkValidAndReportStoreIssuesAsync({
+                rushVerb: 'install',
+                statePropertiesToIgnore: [...PNPM_RERUN_INSTALL_FLAG_PROPERTIES, 'npmrcHash', 'node']
+              }))
             ) {
               const variantArgument: string =
                 variant && this.rushConfiguration.variants.has(variant) ? ` --variant ${variant}` : '';

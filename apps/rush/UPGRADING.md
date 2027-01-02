@@ -269,8 +269,10 @@ removing links or running a `beforeInstall` plugin. Run `rush install` before ru
 building again in these cases. If Rush cannot restore the previous settings or lockfiles, it also
 invalidates both flags, even for `--check-only`. Run `rush install --purge` in that case.
 
-In each selected subspace, builds check the link flag and require an install flag matching the
-repository's installed variant. You can build only installed projects, including
+In each selected subspace, builds check the link flag and require an install flag for the current
+checkout, installed variant, package manager, store and workspace settings, as `rush install` does.
+Like `rush install`, they ask for `rush install --purge` when the store path has changed. Builds don't
+compare the Node.js version, `.npmrc` or pnpmfile. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
 install the subspaces of selected projects and their phase dependencies. Even when `--only` skips
 building a phase dependency, its `shrinkwrap-deps.json` contributes to the build cache key.
