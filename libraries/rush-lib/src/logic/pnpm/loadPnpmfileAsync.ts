@@ -5,7 +5,9 @@ import { pathToFileURL } from 'node:url';
 
 import * as semver from 'semver';
 
-import type { IPnpmfile } from './IPnpmfile';
+import type { IPackageJson } from '@rushstack/node-core-library';
+
+import type { IPnpmfile, IPnpmfileContext, IPnpmfileHooks } from './IPnpmfile';
 
 const PNPMFILE_EXPORT_NAMES: readonly string[] = ['hooks', 'finders', 'resolvers', 'fetchers'];
 const ESM_REQUIRE_ERROR_CODES: ReadonlySet<string | undefined> = new Set([
@@ -58,4 +60,30 @@ function getPnpmfileExports(namespace: unknown): IPnpmfile | undefined {
   return (PNPMFILE_EXPORT_NAMES.some(hasOwn) || !hasOwn('default') ? exports : exports.default) as
     | IPnpmfile
     | undefined;
+}
+
+export interface IPnpmfileEvaluation {
+  mayUpdateConfig: boolean;
+  manifests: IPackageJson[];
+}
+
+/** Called in the isolated pnpmfile process. An empty batch just checks for an updateConfig hook. */
+export async function evaluatePnpmfileAsync(
+  filename: string,
+  pnpmVersion: string,
+  manifests: IPackageJson[]
+): Promise<IPnpmfileEvaluation> {
+  const hooks: IPnpmfileHooks | undefined = (await loadPnpmfileAsync(filename, pnpmVersion))?.hooks;
+  const mayUpdateConfig: boolean = !!hooks && 'updateConfig' in hooks && hooks.updateConfig !== undefined;
+  const readPackage: IPnpmfileHooks['readPackage'] = hooks?.readPackage;
+  if (readPackage) {
+    const context: IPnpmfileContext = {
+      // eslint-disable-next-line no-console
+      log: (message) => console.log(message)
+    };
+    for (const [index, manifest] of manifests.entries()) {
+      manifests[index] = (await readPackage(manifest, context)) ?? manifest;
+    }
+  }
+  return { mayUpdateConfig, manifests };
 }

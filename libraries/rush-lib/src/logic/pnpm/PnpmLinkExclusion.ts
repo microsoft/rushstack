@@ -1,13 +1,21 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import { spawn, type ChildProcess } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
 import * as semver from 'semver';
 
-import { Executable, FileSystem, Import, PackageName, Path } from '@rushstack/node-core-library';
+import {
+  Executable,
+  FileSystem,
+  Import,
+  type IPackageJson,
+  PackageName,
+  Path
+} from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
@@ -18,6 +26,7 @@ import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
 import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
+import type { IPnpmfileEvaluation } from './loadPnpmfileAsync';
 
 // JS PNPM compares the scalar strictly, but filters links by its truthiness.
 // eslint-disable-next-line @rushstack/no-new-null
@@ -69,20 +78,20 @@ interface IIncludedSetting {
  * setting, for example because an updateConfig hook or a config dependency may change it.
  * PNPM itself then verifies the recorded setting during installation.
  * Standalone importer checks have no prepared .npmrc and can fall back to the recorded setting.
- * @param options - Inspect the selected user global pnpmfile, or capture the input before configuration hooks.
+ * @param options - Use the inspected user global pnpmfile, or capture the input before configuration hooks.
  */
 export async function getPnpmLinkExclusionAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   npmrcText?: string,
   terminal?: ITerminal,
-  options: { beforeHooks?: boolean; globalPnpmfile?: string } = {}
+  options: { beforeHooks?: boolean; globalPnpmfileMayUpdateConfig?: boolean } = {}
 ): Promise<PnpmLinkExclusion | undefined> {
   const version: string = rushConfiguration.packageManagerToolVersion;
   const major: number = semver.major(version);
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
-  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+  const workspace: Settings = getPnpmWorkspaceSettings(rushConfiguration, subspace, env);
   let value: unknown;
   let npmrc: Settings = {};
   let globalSettings: Settings = {};
@@ -105,7 +114,6 @@ export async function getPnpmLinkExclusionAsync(
     }
   }
 
-  // Rush sorts top-level workspace keys before PNPM expands them. The last spelling wins.
   const local: unknown = getYamlSetting(workspace, version, env, settingName, true);
   if (local !== undefined) {
     value = local;
@@ -135,12 +143,10 @@ export async function getPnpmLinkExclusionAsync(
     return undefined;
   }
   if (!options.beforeHooks && semver.gte(version, '10.8.0')) {
-    const { globalPnpmfile } = options;
+    const { globalPnpmfileMayUpdateConfig } = options;
     // The prepared install has already ruled out included project hooks replacing Rush's shim.
     if (
-      (globalPnpmfile
-        ? await mayDefineUpdateConfigHookAsync(globalPnpmfile, version, workingDirectory, env)
-        : included.hooks) ||
+      (globalPnpmfileMayUpdateConfig ?? included.hooks) ||
       hasConfigHooks(
         rushConfiguration,
         workspace,
@@ -149,7 +155,7 @@ export async function getPnpmLinkExclusionAsync(
         workingDirectory,
         env,
         workingDirectory,
-        !!globalPnpmfile
+        globalPnpmfileMayUpdateConfig !== undefined
       )
     ) {
       return undefined;
@@ -195,7 +201,7 @@ export async function getPnpmInstallSettingsAsync(
   const legacyNpmrc: boolean = semver.major(version) < 11;
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
-  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+  const workspace: Settings = getPnpmWorkspaceSettings(rushConfiguration, subspace, env);
   let npmrc: Settings = {};
   if (npmrcText !== undefined && legacyNpmrc) {
     npmrc = await readPnpmConfigFilesAsync({
@@ -365,15 +371,23 @@ function getPnpmEnvironment(
   );
 }
 
-function getWorkspaceSettings(rushConfiguration: RushConfiguration, subspace: Subspace): Settings {
+/** Read the configured settings in the order in which Rush writes them to pnpm-workspace.yaml. */
+export function getPnpmWorkspaceSettings(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  env?: NodeJS.ProcessEnv
+): Settings {
   const version: string = rushConfiguration.packageManagerToolVersion;
-  return semver.gte(version, '10.6.0')
-    ? resolveLocalPnpmConfig(
-        getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings,
-        version,
-        subspace.getSubspaceTempFolderPath()
-      )
-    : {};
+  if (semver.lt(version, '10.6.0')) {
+    return {};
+  }
+  const { pnpmWorkspaceSettings = {} } = getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions;
+  const folder: string = subspace.getSubspaceTempFolderPath();
+  const workspace: Settings = expandPnpmWorkspaceKeys(pnpmWorkspaceSettings, rushConfiguration, folder, {
+    sortKeys: true,
+    env
+  });
+  return resolveLocalPnpmConfig(workspace, version, folder);
 }
 
 function getConfigPaths(
@@ -446,7 +460,7 @@ export function getPnpmRegistryTarballMatcher(
     const globalSettings: Settings = FileSystem.exists(globalFile)
       ? parseYamlSettings(FileSystem.readFile(globalFile), globalFile)
       : {};
-    const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+    const workspace: Settings = getPnpmWorkspaceSettings(rushConfiguration, subspace, env);
     const userFile: string =
       env.PNPM_CONFIG_NPMRC_AUTH_FILE ||
       env.PNPM_CONFIG_USERCONFIG ||
@@ -651,42 +665,91 @@ export function isPnpmPlugin(name: string): boolean {
   );
 }
 
-// Use the same loader as readPackage. Only a successful load without an active updateConfig can exit 0.
-const UPDATE_CONFIG_HOOK_PROBE: string = [
+// Send manifests over IPC: hooks can write to stdout and stderr.
+const EVALUATE_PNPMFILE: string = [
   'const [loader, file, version] = process.argv.slice(1);',
-  'process.exitCode = 1;',
-  'require(loader).loadPnpmfileAsync(file, version).then(',
-  '  (m) => process.exit(m?.hooks?.updateConfig === undefined ? 0 : 2),',
-  '  () => process.exit(1)',
-  ');'
+  "process.once('message', manifests => {",
+  '  require(loader).evaluatePnpmfileAsync(file, version, manifests).then(',
+  '    result => process.send(result, () => process.exit(0)),',
+  '    error => process.send(error?.stack ?? String(error), () => process.exit(1))',
+  '  );',
+  '});'
 ].join(' ');
 
 /**
- * Loads the current version of a pnpmfile in a new process with the environment that PNPM will use.
+ * An earlier subspace's install can replace a shared pnpmfile or retarget its symlink. Use one fresh
+ * Node module cache for all the projects in this preparation, including for ES modules.
  */
+export function evaluateGlobalPnpmfileAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  filename: string
+): Promise<IPnpmfileEvaluation> {
+  const folder: string = subspace.getSubspaceTempFolderPath();
+  return runPnpmfileAsync(
+    filename,
+    rushConfiguration.packageManagerToolVersion,
+    folder,
+    getPnpmEnvironment(rushConfiguration, folder, ''),
+    subspace.getProjects().map((project) => project.packageJsonEditor.saveToObject())
+  );
+}
+
+async function runPnpmfileAsync(
+  filename: string,
+  pnpmVersion: string,
+  workingDirectory: string,
+  environment: NodeJS.ProcessEnv,
+  manifests?: IPackageJson[]
+): Promise<IPnpmfileEvaluation> {
+  // PNPM 10.13 made explicitly configured pnpmfiles mandatory. A missing import is still an error.
+  if (!(await FileSystem.existsAsync(filename))) {
+    return { mayUpdateConfig: semver.gte(pnpmVersion, '10.13.0'), manifests: manifests ?? [] };
+  }
+  const loader: string = `${rushLibFolderRootPath}/lib-commonjs/logic/pnpm/loadPnpmfileAsync.js`;
+  const output: 'ignore' | 'inherit' = manifests ? 'inherit' : 'ignore';
+  const child: ChildProcess = spawn(
+    process.execPath,
+    ['-e', EVALUATE_PNPMFILE, loader, filename, pnpmVersion],
+    {
+      cwd: workingDirectory,
+      env: environment,
+      stdio: ['ignore', output, output, 'ipc'],
+      windowsHide: true
+    }
+  );
+  let result: IPnpmfileEvaluation | string | undefined;
+  child.once('message', (message: IPnpmfileEvaluation | string) => {
+    result = message;
+  });
+  child.once('spawn', () => child.send(manifests ?? []));
+  const { exitCode, signal } = await Executable.waitForExitAsync(child);
+  if (
+    exitCode === 0 &&
+    result &&
+    typeof result !== 'string' &&
+    typeof result.mayUpdateConfig === 'boolean' &&
+    Array.isArray(result.manifests) &&
+    result.manifests.length === (manifests?.length ?? 0)
+  ) {
+    return result;
+  }
+  if (!manifests) {
+    // A failed probe cannot rule out an updateConfig hook.
+    return { mayUpdateConfig: true, manifests: [] };
+  }
+  const reason: string =
+    typeof result === 'string' ? result : `No result (exit code: ${exitCode}, signal: ${signal}).`;
+  throw new Error(`Error evaluating "${filename}": ${reason}`);
+}
+
 export async function mayDefineUpdateConfigHookAsync(
   filename: string,
   pnpmVersion: string,
   workingDirectory: string,
   environment: NodeJS.ProcessEnv
 ): Promise<boolean> {
-  // PNPM 10.13 made explicitly configured pnpmfiles mandatory. A missing import is still an error.
-  if (semver.lt(pnpmVersion, '10.13.0') && !(await FileSystem.existsAsync(filename))) {
-    return false;
-  }
-  const loader: string = `${rushLibFolderRootPath}/lib-commonjs/logic/pnpm/loadPnpmfileAsync.js`;
-  try {
-    const { exitCode } = await Executable.waitForExitAsync(
-      Executable.spawn(process.execPath, ['-e', UPDATE_CONFIG_HOOK_PROBE, loader, filename, pnpmVersion], {
-        currentWorkingDirectory: workingDirectory,
-        environment,
-        stdio: 'ignore'
-      })
-    );
-    return exitCode !== 0;
-  } catch {
-    return true;
-  }
+  return (await runPnpmfileAsync(filename, pnpmVersion, workingDirectory, environment)).mayUpdateConfig;
 }
 
 /**
@@ -889,20 +952,26 @@ export async function readLocalPnpmIncludeAsync(
   return undefined;
 }
 
-/** The generated YAML is already ordered. If two keys expand to the same name, the last one wins. */
+/** Sort configured keys like PnpmWorkspaceFile, but keep the actual order of an edited YAML file. */
 export function expandPnpmWorkspaceKeys(
   settings: Settings,
   rushConfiguration: RushConfiguration,
-  workingDirectory: string
+  workingDirectory: string,
+  options?: { sortKeys: boolean; env?: NodeJS.ProcessEnv }
 ): Settings {
+  const keys: string[] = Object.keys(settings);
   if (
-    !semver.satisfies(rushConfiguration.packageManagerToolVersion, '>=10.7.0 <12') ||
-    !Object.keys(settings).some((key) => key.includes('${'))
+    !keys.some((key) => key.includes('${')) ||
+    !semver.satisfies(rushConfiguration.packageManagerToolVersion, '>=10.7.0 <12')
   ) {
     return settings;
   }
-  const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, '');
-  return Object.fromEntries(Object.entries(settings).map(([key, value]) => [expandSetting(key, env), value]));
+  if (options?.sortKeys) {
+    keys.sort();
+  }
+  const env: NodeJS.ProcessEnv = options?.env ?? getPnpmEnvironment(rushConfiguration, workingDirectory, '');
+  // If two keys expand to the same name, the last one wins.
+  return Object.fromEntries(keys.map((key) => [expandSetting(key, env), settings[key]]));
 }
 
 export function getYamlSetting(

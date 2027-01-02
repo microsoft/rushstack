@@ -2,8 +2,8 @@
 // See LICENSE in the project root for license information.
 
 // The "rush install" or "rush update" commands will copy this template to
-// "common/temp-split/global-pnpmfile.js" so that it can implement Rush-specific features.
-// It reads its input data from "common/temp/pnpmfileSettings.json". The pnpmfile is
+// the subspace's "global-pnpmfile.cjs" so that it can implement Rush-specific features.
+// It reads its input data from the adjacent "globalPnpmfileSettings.json". The pnpmfile is
 // required directly by this shim and is called after Rush's transformations are applied.
 
 import path from 'node:path';
@@ -61,7 +61,7 @@ function init(context: IPnpmfileContext | any): IPnpmfileContext {
   if (!settings) {
     // Initialize the settings from file
     if (!context.splitWorkspacePnpmfileShimSettings) {
-      context.splitWorkspacePnpmfileShimSettings = __non_webpack_require__('./pnpmfileSettings.json');
+      context.splitWorkspacePnpmfileShimSettings = __non_webpack_require__('./globalPnpmfileSettings.json');
     }
     settings = context.splitWorkspacePnpmfileShimSettings!;
   } else if (!context.splitWorkspacePnpmfileShimSettings) {

@@ -63,20 +63,22 @@ import {
   readWorkspaceSettingsAsync
 } from '../pnpm/PnpmfileInputs';
 import {
+  evaluateGlobalPnpmfileAsync,
   getPnpmfileShimName,
   getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
+  getPnpmWorkspaceSettings,
   getRealFolder,
   isPnpmfileSetting,
   isPnpmPlugin,
   isUserPnpmfile,
   mayDefineUpdateConfigHookAsync,
-  resolveLocalPnpmConfig,
   resolvePnpmfilePath,
   type IPnpmInstallSettings,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
+import type { IPnpmfileEvaluation } from '../pnpm/loadPnpmfileAsync';
 import { hasReorderedOverrides, PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { getProjectDependencySpecifier, tryGetProjectDependency } from '../pnpm/ProjectDependencySpecifier';
 import type { Subspace } from '../../api/Subspace';
@@ -379,8 +381,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     if (
       shrinkwrapFile?.hasOutdatedConfigDependencies(
-        resolveLocalPnpmConfig(workspaceFile.additionalSettings, pnpmVersion, commonTempFolder)
-          .configDependencies,
+        getPnpmWorkspaceSettings(this.rushConfiguration, subspace).configDependencies,
         pnpmVersion,
         { rushConfiguration: this.rushConfiguration, subspace, npmrcText }
       )
@@ -690,12 +691,15 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const subspaceShimDisabled: boolean =
       this.rushConfiguration.subspacesFeatureEnabled &&
       (ignorePnpmfile || shimName !== RushConstants.pnpmfileGlobalFilename);
+    const globalEvaluation: IPnpmfileEvaluation | undefined = userPnpmfile
+      ? await evaluateGlobalPnpmfileAsync(this.rushConfiguration, subspace, userPnpmfile)
+      : undefined;
     const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
       this.rushConfiguration,
       subspace,
       npmrcText ?? '',
       this._terminal,
-      { globalPnpmfile: userPnpmfile }
+      { globalPnpmfileMayUpdateConfig: globalEvaluation?.mayUpdateConfig }
     );
     if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
       shrinkwrapWarnings.push('The excludeLinksFromLockfile setting does not match the current shrinkwrap.');
@@ -776,14 +780,18 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       this.rushConfiguration,
       subspace,
       variant,
-      installSettings
+      // User global hooks have already run in isolation. Only Rush's generated shims remain.
+      { ignorePnpmfile, globalPnpmfile: shimName ? globalPnpmfile : undefined }
     );
     let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
     // PNPM resolves the manifests after the pnpmfile hooks change them. The filtered-update check uses them too.
     const editors: Map<RushConfigurationProject, PackageJsonEditor> = new Map();
-    for (const rushProject of subspace.getProjects()) {
+    for (const [index, rushProject] of subspace.getProjects().entries()) {
       // Validate the same post-hook dependencies even for "update --full" or a missing importer.
-      const editor: PackageJsonEditor = await transformProject(rushProject);
+      const editor: PackageJsonEditor = await transformProject(
+        rushProject,
+        globalEvaluation?.manifests[index]
+      );
       editors.set(rushProject, editor);
       const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
       const validateLink = (
