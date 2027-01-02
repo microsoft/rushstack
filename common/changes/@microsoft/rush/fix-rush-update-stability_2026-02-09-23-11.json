@@ -1,0 +1,30 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Handle versioned selectors in `globalOverrides` during pnpm shrinkwrap comparison, including auto-installed peers and wildcard catalog overrides (pnpm 12.30 and later). For pnpm 9 and 10, check links and lockfiles against the merged `resolutions` and `pnpm.overrides` in the generated package.json. Reject override selectors that differ only by surrounding whitespace but set different values, because the pnpm lockfile records only one of them. Require `rush update --full` after reordering competing overrides so pnpm resolves transitive dependencies again.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Allow `link:` dependencies on folders that are not Rush projects when using pnpm workspaces. Rush does not track the linked files as build inputs; if a build depends on them, list them in the `dependsOnAdditionalFiles` setting of `rush-project.json`.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Read pnpm lockfiles that include a configuration dependency document. Check `configDependencies` versions, integrity pins and explicit tarball URLs before installing or saving an update, including workspace keys expanded from environment variables on pnpm 11 and declarations from a local YAML `include` on pnpm 12.15 and later. A change to that document changes every project's dependency fingerprint, so Rush rebuilds projects instead of reusing their cached outputs. The `omitImportersFromPreventManualShrinkwrapChanges` experiment omits only the workspace document's importers from the shrinkwrap hash.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Apply `preferredVersions` after the pnpmfile `readPackage` hook, including async hooks and installations with subspaces. Rush reloads the user global pnpmfile for each subspace so that a previous install can replace it. When checking whether the lockfile is up to date, Rush now awaits async hooks, loads ES modules and their default exports the way that pnpm version does, and skips pnpmfiles that pnpm's `ignore-pnpmfile` setting disables. `rush update` allows a global pnpmfile without an `updateConfig` hook on pnpm 10.8 and later. `rush deploy` reads a subspace's pnpm settings and loads its hooks only when extracting a package from its pnpm install folder. It applies the global pnpmfile before the workspace pnpmfile, including asynchronous `readPackage` hooks. It skips ignored pnpmfiles, reads the user and global pnpm settings even if the subspace has no `.npmrc` file, and does not load hooks with `omitPnpmWorkaroundLinks` enabled.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Resolve a relative pnpm `globalPnpmfile` path from the workspace folder's real path, or from the folder of the file that `include` reads it from, as pnpm does. Run pnpm again if the active global pnpmfile's path or contents change. On a fresh checkout with a global pnpmfile, resolve each variant's dependencies on its first `rush update`, even after a frozen install. Reject settings that replace or disable Rush's global pnpmfile when it must rewrite cross-subspace dependencies. `rush install` and `rush update` stop before switching variants or replacing temporary lockfiles if a `beforeInstall` plugin changes overrides, catalogs, `configDependencies`, `autoInstallPeers`, `excludeLinksFromLockfile`, pnpmfiles or the settings that select them after Rush checks dependencies. With pnpm 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary workspace folder, which pnpm would load instead of Rush's pnpmfile, and rejects custom project pnpmfiles that replace Rush's shim. With pnpm 12.15 and newer, Rush rejects an `include` of the `catalog`, `catalogs` or `overrides` settings, which Rush provides, and an `ignorePnpmfile` setting that a config dependency provides.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush"
+}

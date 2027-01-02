@@ -27,6 +27,7 @@ import * as npmrcUtilities from '../../utilities/npmrcUtilities';
 import { HotlinkManager } from '../../utilities/HotlinkManager';
 import { Utilities } from '../../utilities/Utilities';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
+import { getInstallOptions } from './WorkspaceInstallManagerTestUtilities';
 
 class FakeBaseInstallManager extends BaseInstallManager {
   public constructor(
@@ -373,33 +374,38 @@ describe('PNPM configuration arguments', () => {
   ): { args: string[]; warnings: string } {
     jest.spyOn(npmrcUtilities, 'isVariableSetInNpmrcFile').mockReturnValue(npmrcSettings);
     const terminalProvider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
-    const manager: FakeBaseInstallManager = Object.create(FakeBaseInstallManager.prototype);
-    Object.assign(manager, {
-      rushConfiguration: {
-        packageManager: 'pnpm',
-        isPnpm: true,
-        packageManagerToolVersion: pnpmVersion,
-        pnpmOptions: {
-          pnpmStore: 'global',
-          pnpmStorePath: '/repo/common/temp/pnpm-store',
-          useWorkspaces,
-          ...pnpmOptions
-        },
-        experimentsConfiguration: {
-          configuration: { usePnpmFrozenLockfileForRushInstall: frozenLockfileForInstall }
-        }
-      },
-      _terminal: new Terminal(terminalProvider)
-    });
-    const args: string[] = [];
-    manager.pushConfigurationArgs(
-      args,
-      { pnpmFilterArgumentValues: [], allowShrinkwrapUpdates } as unknown as IInstallManagerOptions,
-      {
-        getSubspaceConfigFolderPath: () => '/repo/common/config/rush',
-        getPackageJsonInjectedDependenciesHash: () => (hasInjectedDependencies ? 'hash' : undefined)
-      } as unknown as Subspace
+    const config = RushConfiguration.loadFromConfigurationFile(
+      path.resolve(__dirname, 'ignoreCompatibilityDb/rush3.json')
     );
+    jest.replaceProperty(config, 'packageManagerToolVersion', pnpmVersion);
+    jest.replaceProperty(
+      config,
+      'pnpmOptions',
+      PnpmOptionsConfiguration.loadFromJsonObject(
+        { pnpmStore: 'global', strictPeerDependencies: true, useWorkspaces, ...pnpmOptions },
+        config.commonTempFolder
+      )
+    );
+    jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+      usePnpmFrozenLockfileForRushInstall: frozenLockfileForInstall
+    });
+    const options: IInstallManagerOptions = {
+      ...getInstallOptions(config),
+      allowShrinkwrapUpdates,
+      terminal: new Terminal(terminalProvider)
+    };
+    jest
+      .spyOn(options.subspace, 'getPackageJsonInjectedDependenciesHash')
+      .mockReturnValue(hasInjectedDependencies ? 'hash' : undefined);
+    const globalFolder = new RushGlobalFolder();
+    const manager = new FakeBaseInstallManager(
+      config,
+      globalFolder,
+      new PurgeManager(config, globalFolder),
+      options
+    );
+    const args: string[] = [];
+    manager.pushConfigurationArgs(args, options, options.subspace);
     return { args, warnings: terminalProvider.getWarningOutput() };
   }
 
@@ -550,6 +556,19 @@ importers:
 snapshots:
   lib@file:../../lib: {}
 `;
+  const CONFIG_SHRINKWRAP: string = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      is-negative: {specifier: 2.1.0, version: 2.1.0}
+packages:
+  is-negative@2.1.0:
+    resolution: {integrity: sha512-original}
+snapshots:
+  is-negative@2.1.0: {}
+---
+${LINKED_SHRINKWRAP}`;
 
   interface IShrinkwrapScenario {
     pnpmVersion: string;
@@ -767,6 +786,29 @@ importers:
     });
 
     expect(committedShrinkwrap).toEqual(LINKED_SHRINKWRAP);
+    expect(warnings).toContain('Run "rush update"');
+  });
+
+  it.each([
+    {
+      description: 'changes a configuration specifier',
+      tempShrinkwrap: CONFIG_SHRINKWRAP.replace('specifier: 2.1.0', 'specifier: ^2.1.0')
+    },
+    {
+      description: 'changes a configuration package integrity',
+      tempShrinkwrap: CONFIG_SHRINKWRAP.replace('sha512-original', 'sha512-changed')
+    },
+    { description: 'removes the configuration document', tempShrinkwrap: LINKED_SHRINKWRAP }
+  ])('warns if a filtered "rush install" $description', async ({ tempShrinkwrap }) => {
+    const { committedShrinkwrap, warnings } = await saveShrinkwrapAsync({
+      pnpmVersion: '12.24.0',
+      allowShrinkwrapUpdates: false,
+      committedShrinkwrap: CONFIG_SHRINKWRAP,
+      tempShrinkwrap,
+      pnpmFilterArgumentValues: ['project...']
+    });
+
+    expect(committedShrinkwrap).toEqual(CONFIG_SHRINKWRAP);
     expect(warnings).toContain('Run "rush update"');
   });
 
@@ -1061,6 +1103,22 @@ importers:
       installLockfile: LINKED_SHRINKWRAP.replace('  ../../other: {}\n', ''),
       filtered: true,
       markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'filtered install that pruned an importer but kept the configuration dependencies',
+      committedLockfile: CONFIG_SHRINKWRAP,
+      installLockfile: CONFIG_SHRINKWRAP.replace('  ../../other: {}\n', ''),
+      filtered: true,
+      markerExists: true,
+      reruns: true
+    },
+    {
+      description: 'filtered install that changed only a configuration dependency',
+      committedLockfile: CONFIG_SHRINKWRAP,
+      installLockfile: CONFIG_SHRINKWRAP.replaceAll('2.1.0', '2.0.2'),
+      filtered: true,
+      markerExists: false,
       reruns: true
     },
     {

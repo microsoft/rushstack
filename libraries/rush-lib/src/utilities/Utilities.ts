@@ -219,6 +219,8 @@ export interface ICommandAndArgs {
 
 export class Utilities {
   public static syncNpmrc: typeof syncNpmrc = syncNpmrc;
+  public static readonly createEnvironmentForRushCommand: typeof _createEnvironmentForRushCommand =
+    _createEnvironmentForRushCommand;
 
   /**
    * Node.js equivalent of performance.now().

@@ -208,9 +208,15 @@ export class RushInstallManager extends BaseInstallManager {
       // Collect pairs of (packageName, packageVersion) to be added as dependencies of the @rush-temp package.json
       const tempDependencies: Map<string, string> = new Map<string, string>();
 
-      // These can be regular, optional, or peer dependencies (but NOT dev dependencies).
-      // (A given packageName will never appear more than once in this list.)
-      for (const dependency of packageJson.dependencyList) {
+      // Process dev dependencies last so that they override regular and peer dependencies of the same name.
+      for (const dependency of [...packageJson.dependencyList, ...packageJson.devDependencyList]) {
+        // A relative link in the temporary package would resolve from the tarball, not the project.
+        if (this.rushConfiguration.isPnpm && dependency.version.startsWith('link:')) {
+          throw new Error(
+            `The "link:" dependency "${dependency.name}" of project "${rushProject.packageName}" ` +
+              'requires PNPM workspaces. Use "workspace:" for Rush projects when workspaces are enabled.'
+          );
+        }
         if (this.options.fullUpgrade && this.#revertWorkspaceNotation(dependency)) {
           shrinkwrapIsUpToDate = false;
         }
@@ -226,16 +232,6 @@ export class RushInstallManager extends BaseInstallManager {
         }
       }
 
-      for (const dependency of packageJson.devDependencyList) {
-        if (this.options.fullUpgrade && this.#revertWorkspaceNotation(dependency)) {
-          shrinkwrapIsUpToDate = false;
-        }
-
-        // If there are devDependencies, we need to merge them with the regular dependencies.  If the same
-        // library appears in both places, then the dev dependency wins (because presumably it's saying what you
-        // want right now for development, not the range that you support for consumers).
-        tempDependencies.set(dependency.name, dependency.version);
-      }
       Sort.sortMapKeys(tempDependencies);
 
       for (const [packageName, packageVersion] of tempDependencies.entries()) {

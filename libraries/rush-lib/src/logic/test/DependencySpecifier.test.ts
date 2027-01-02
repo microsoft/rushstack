@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { DependencySpecifier } from '../DependencySpecifier';
+import { DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
 
 describe(DependencySpecifier.name, () => {
   afterEach(() => {
@@ -83,6 +83,12 @@ DependencySpecifier {
   "versionSpecifier": "file:../foo/bar/",
 }
 `);
+  });
+
+  it('preserves a PNPM directory link for workspace comparisons', () => {
+    const specifier = new DependencySpecifier('dep', 'link:../vendor/dep');
+    expect(specifier.specifierType).toBe(DependencySpecifierType.Directory);
+    expect(specifier.versionSpecifier).toBe('link:../vendor/dep');
   });
 
   it('parses a remote version', () => {
