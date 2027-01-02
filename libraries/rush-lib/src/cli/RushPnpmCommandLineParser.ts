@@ -27,6 +27,7 @@ import { RushConfiguration } from '../api/RushConfiguration';
 import type { RushConfigurationProject } from '../api/RushConfigurationProject';
 import { NodeJsCompatibility } from '../logic/NodeJsCompatibility';
 import { RushConstants } from '../logic/RushConstants';
+import { getCommonTempFlag } from '../api/LastInstallFlag';
 import { RushGlobalFolder } from '../api/RushGlobalFolder';
 import { PurgeManager } from '../logic/PurgeManager';
 import { acquireRepositoryLockAsync } from '../logic/RepositoryLockWait';
@@ -1685,6 +1686,11 @@ export class RushPnpmCommandLineParser {
         );
       }
     }
+    // A subspace can keep another variant than current-variants.json after a partial install. Older flags
+    // omit the variant, and null identifies the default.
+    const installedVariant: string | null | undefined = (
+      await getCommonTempFlag(rushConfiguration, subspace).tryLoadStateAsync()
+    )?.variant;
     const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
     const purgeManager: PurgeManager = new PurgeManager(rushConfiguration, rushGlobalFolder);
     const installManagerOptions: IInstallManagerOptions = {
@@ -1700,7 +1706,9 @@ export class RushPnpmCommandLineParser {
       // For `rush-pnpm`, only use the env var, or keep the installed variant whose lockfile PNPM just edited
       variant:
         process.env[EnvironmentVariableNames.RUSH_VARIANT] ??
-        (await rushConfiguration.getCurrentlyInstalledVariantAsync()),
+        (installedVariant === undefined
+          ? await rushConfiguration.getCurrentlyInstalledVariantAsync()
+          : (installedVariant ?? undefined)),
       maxInstallAttempts: RushConstants.defaultMaxInstallAttempts,
       pnpmFilterArgumentValues: [],
       selectedProjects: new Set(rushConfiguration.projects),

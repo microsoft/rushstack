@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
+import { LastInstallFlag } from '../../api/LastInstallFlag';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
 import { hooks } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
@@ -387,24 +388,40 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     );
 
     it.each([
-      [undefined, 'canary'],
-      ['other', 'other']
-    ])('updates with RUSH_VARIANT=%s the variant %s after an install of "canary"', async (env, variant) => {
-      const variants = [
-        { variantName: 'canary', description: 'Canary' },
-        { variantName: 'other', description: 'Other' }
-      ];
-      JsonFile.save({ ...JsonFile.load(rushFile), variants }, rushFile);
-      const { initializeAsync, update, errors } = setup('12.24.0');
-      jest
-        .spyOn(RushConfiguration.prototype, 'getCurrentlyInstalledVariantAsync')
-        .mockResolvedValue('canary');
-      if (env) process.env.RUSH_VARIANT = env;
-      await (await initializeAsync()).executeAsync();
-      expect(errors()).toBe('');
-      expect(update).toHaveBeenCalledTimes(1);
-      expect(update.mock.calls[0][3].variant).toBe(variant);
-    });
+      // An older subspace flag omits the variant.
+      [undefined, undefined, 'canary'],
+      ['other', 'default', 'other'],
+      // After `rush install --subspace other-subspace --variant canary`, this subspace keeps its own variant.
+      [undefined, 'default', undefined],
+      [undefined, 'other', 'other']
+    ])(
+      'updates with RUSH_VARIANT=%s and subspace flag variant %s the variant %s after an install of "canary"',
+      async (env, flagVariant, variant) => {
+        const variants = [
+          { variantName: 'canary', description: 'Canary' },
+          { variantName: 'other', description: 'Other' }
+        ];
+        JsonFile.save({ ...JsonFile.load(rushFile), variants }, rushFile);
+        const { initializeAsync, update, errors } = setup('12.24.0');
+        jest
+          .spyOn(RushConfiguration.prototype, 'getCurrentlyInstalledVariantAsync')
+          .mockResolvedValue('canary');
+        const loadState = LastInstallFlag.prototype.tryLoadStateAsync;
+        jest.spyOn(LastInstallFlag.prototype, 'tryLoadStateAsync').mockImplementation(async function (
+          this: LastInstallFlag
+        ) {
+          const state = await loadState.call(this);
+          return flagVariant === undefined
+            ? state
+            : { ...state, variant: flagVariant === 'default' ? null : flagVariant };
+        });
+        if (env) process.env.RUSH_VARIANT = env;
+        await (await initializeAsync()).executeAsync();
+        expect(errors()).toBe('');
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(update.mock.calls[0][3].variant).toBe(variant);
+      }
+    );
     it.each(['process', 'configuration', 'before launch', 'during approval'])(
       'rejects PNPM 12 allowBuilds environment overrides from %s before the next command',
       async (source) => {
