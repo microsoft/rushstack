@@ -791,7 +791,10 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['12.30.1', '-h --filter app install', true],
       ['12.30.1', '-hv task', true],
       // JS PNPM can turn a flag off again (`--help false`), Rust PNPM 12 cannot. Before PNPM 12, Rush only
-      // trusts a help flag that plain words follow, and checks the command otherwise.
+      // trusts a help flag that plain words or known safe flags follow, and checks the command otherwise.
+      ['10.27.0', '--help install --frozen-lockfile -r', true],
+      ['11.29.1', '-h add --save-dev dep', true],
+      ['11.29.1', '--help add -D -E dep', true],
       ['11.29.1', 'm --report-summary -h exec node -v', false],
       ['11.29.1', 'm --no-bail --help exec node -v', false],
       ['11.29.1', 'm --help false rebuild', false],
@@ -834,7 +837,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['10.27.0', '-h -- --no-help install'],
       ['10.27.0', '--help --reporter=--no-help approve-builds probe'],
       ['11.29.1', '--help --reporter=--no-help approve-builds probe'],
-      ['11.29.1', '-h add --save-dev dep']
+      ['11.29.1', '-h add --save-dev --no-help dep'],
+      ['11.29.1', '-h add --save-dev false dep']
     ] as const)('still requires a verb before PNPM %s "%s"', async (version, command) => {
       const { initializeAsync, runPnpm, errors } = setup(version);
       process.argv.splice(4, 1, ...command.split(' '));

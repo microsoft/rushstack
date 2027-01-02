@@ -329,6 +329,7 @@ installation as successful or saves the lockfile.
 
 PNPM 11 and later record configuration dependencies in a separate document at the start of the lockfile.
 Rush compares this document with `configDependencies` before installing and before saving an updated lockfile.
+PNPM 11 expands environment variables in workspace setting names before this comparison; PNPM 12 does not.
 On PNPM 12.15 and newer, `include` can select `configDependencies` from a local YAML file instead of
 the workspace root. Resolve the file path relative to the generated `pnpm-workspace.yaml`.
 If the document is missing, or after adding, changing or removing a configuration dependency, run
@@ -385,6 +386,10 @@ configuration folder's `.pnpmfile.cjs` instead. If projects depend on another su
 or an alias that Rush rewrites, keep Rush's generated global pnpmfile enabled. Remove `ignorePnpmfile`
 and any `globalPnpmfile` override, including `PNPM_CONFIG_GLOBAL_PNPMFILE`, for those installs.
 
+With subspaces enabled, PNPM now applies `preferredVersions` after the workspace `readPackage` hook,
+including when the hook is asynchronous. Run `rush update` and commit any changed lockfiles if dependencies
+previously kept a wider range.
+
 Changing the active global pnpmfile's path or contents causes Rush to run PNPM again.
 On a fresh clone or after `rush purge`, the first `rush install` records
 the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
@@ -396,7 +401,8 @@ and `rush update --variant <name>` for each named variant. A frozen install can 
 lockfile but doesn't replace that update. Before PNPM 12, a filtered update doesn't resolve every project either.
 Rush checks `excludeLinksFromLockfile` with a `readPackage`-only global hook. If the effective setting
 depends on a hook that PNPM hasn't installed yet, Rush leaves that setting check to PNPM.
-If PNPM replaces the global pnpmfile while updating a config dependency, Rush records the installed version.
+If PNPM replaces a shared global pnpmfile while updating a config dependency, Rush records the installed
+version and loads it afresh when checking the next subspace.
 Rush tracks the global pnpmfile itself, not the modules it imports or the environment
 variables its hooks read. If changing one of those inputs affects dependency resolution, change the
 contents of the global pnpmfile too, then run `rush update` for each affected variant.

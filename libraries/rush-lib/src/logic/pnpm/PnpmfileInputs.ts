@@ -199,6 +199,7 @@ export async function getPnpmfileInputDigestsAsync(
         pnpmfileFilename,
         RushConstants.pnpmfileGlobalFilename,
         'pnpmfileSettings.json',
+        ...(rushConfiguration.subspacesFeatureEnabled ? ['globalPnpmfileSettings.json'] : []),
         ...(pnpmMajor >= 11 ? [ESM_PNPMFILE_FILENAME] : [])
       ].map((filename) => `${workingDirectory}/${filename}`)
     ];
