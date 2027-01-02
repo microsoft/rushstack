@@ -41,6 +41,29 @@ const RETAINED_RESULT_STATUSES: ReadonlySet<OperationStatus> = new Set([
  * from the set of selected projects and phases.
  */
 export class PhasedOperationPlugin implements IPhasedCommandPlugin {
+  /** Follow the same phase edges as the graph before installed rigs are available to configure operations. */
+  public static getProjectsWithPhaseDependencies(
+    projects: Iterable<RushConfigurationProject>,
+    phases: ReadonlySet<IPhase>
+  ): ReadonlySet<RushConfigurationProject> {
+    const result: Set<RushConfigurationProject> = new Set();
+    const visited: Set<string> = new Set();
+    function visit(phase: IPhase, project: RushConfigurationProject): void {
+      const key: string = getOperationKey(phase, project);
+      if (!visited.has(key)) {
+        visited.add(key);
+        result.add(project);
+        forEachDependency(phase, project, visit);
+      }
+    }
+    for (const project of projects) {
+      for (const phase of phases) {
+        visit(phase, project);
+      }
+    }
+    return result;
+  }
+
   public apply(hooks: PhasedCommandHooks): void {
     hooks.createOperationsAsync.tap(PLUGIN_NAME, createOperations);
     // Configure operations later.
@@ -88,24 +111,20 @@ function createOperations(
   // Binds phaseSelection, projectSelection, operations via closure
   function getOrCreateOperation(phase: IPhase, project: RushConfigurationProject): Operation {
     const key: string = getOperationKey(phase, project);
-    let operation: Operation | undefined = operations.get(key);
+    const existing: Operation | undefined = operations.get(key);
 
-    if (!operation) {
-      const {
-        dependencies: { self, upstream },
-        name,
-        logFilenameIdentifier
-      } = phase;
+    if (!existing) {
+      const { name, logFilenameIdentifier } = phase;
       const operationSettings: IOperationSettings | undefined = projectConfigurations
         .get(project)
         ?.operationSettingsByOperationName.get(name);
 
       const includedInSelection: boolean = phases.has(phase) && projects.has(project);
-      operation = new Operation({
+      const operation: Operation = new Operation({
         project,
         phase,
         settings: operationSettings,
-        logFilenameIdentifier: logFilenameIdentifier,
+        logFilenameIdentifier,
         enabled:
           includePhaseDeps || includedInSelection
             ? operationSettings?.ignoreChangedProjectsOnlyFlag
@@ -116,24 +135,29 @@ function createOperations(
 
       operations.set(key, operation);
       existingOperations.add(operation);
-
-      for (const depPhase of self) {
-        operation.addDependency(getOrCreateOperation(depPhase, project));
-      }
-
-      if (upstream.size) {
-        const { dependencyProjects } = project;
-        if (dependencyProjects.size) {
-          for (const depPhase of upstream) {
-            for (const dependencyProject of dependencyProjects) {
-              operation.addDependency(getOrCreateOperation(depPhase, dependencyProject));
-            }
-          }
-        }
-      }
+      forEachDependency(phase, project, (depPhase, depProject) => {
+        operation.addDependency(getOrCreateOperation(depPhase, depProject));
+      });
+      return operation;
     }
 
-    return operation;
+    return existing;
+  }
+}
+
+function forEachDependency(
+  phase: IPhase,
+  project: RushConfigurationProject,
+  visit: (depPhase: IPhase, depProject: RushConfigurationProject) => void
+): void {
+  const { self, upstream } = phase.dependencies;
+  for (const depPhase of self) {
+    visit(depPhase, project);
+  }
+  for (const depPhase of upstream) {
+    for (const dependency of project.dependencyProjects) {
+      visit(depPhase, dependency);
+    }
   }
 }
 

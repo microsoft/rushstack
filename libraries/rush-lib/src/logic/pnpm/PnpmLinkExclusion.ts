@@ -2,26 +2,17 @@
 // See LICENSE in the project root for license information.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn, type ChildProcess } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
 import * as semver from 'semver';
 
-import {
-  Executable,
-  FileSystem,
-  Import,
-  type IPackageJson,
-  PackageName,
-  Path
-} from '@rushstack/node-core-library';
+import { FileSystem, Import, PackageName, Path } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
-import { rushLibFolderRootPath } from '../../utilities/PathConstants';
 import { Utilities } from '../../utilities/Utilities';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
@@ -45,11 +36,11 @@ type IncludedSettingName =
   | 'ignoreScripts'
   | 'allowBuilds'
   | 'permissions'
-  | 'dangerouslyAllowAllBuilds';
+  | 'dangerouslyAllowAllBuilds'
+  | 'configDependencies';
 export type PnpmYamlSettingName =
   | IncludedSettingName
   | 'autoInstallPeers'
-  | 'configDependencies'
   | 'ignoreDepScripts'
   | 'lockfileDir'
   | 'modulesDir'
@@ -79,20 +70,20 @@ interface IIncludedSetting {
  * setting, for example because an updateConfig hook or a config dependency may change it.
  * PNPM itself then verifies the recorded setting during installation.
  * Standalone importer checks have no prepared .npmrc and can fall back to the recorded setting.
- * @param options - Use the inspected user global pnpmfile, or capture the input before configuration hooks.
+ * @param options - Whether the worker ruled out a global updateConfig hook, or to capture inputs before hooks.
  */
 export async function getPnpmLinkExclusionAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   npmrcText?: string,
   terminal?: ITerminal,
-  options: { beforeHooks?: boolean; globalPnpmfileMayUpdateConfig?: boolean } = {}
+  options: { beforeHooks?: boolean; globalInspected?: boolean } = {}
 ): Promise<PnpmLinkExclusion | undefined> {
   const version: string = rushConfiguration.packageManagerToolVersion;
   const major: number = semver.major(version);
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
-  const workspace: Settings = getPnpmWorkspaceSettings(rushConfiguration, subspace, env);
+  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace, env);
   let value: unknown;
   let npmrc: Settings = {};
   let globalSettings: Settings = {};
@@ -129,6 +120,14 @@ export async function getPnpmLinkExclusionAsync(
   if (included.value !== undefined) {
     value = included.value;
   }
+  // PNPM 12.15 and later also load plugins from configuration dependencies that a local file provides.
+  const { value: includedConfigDependencies } = await readIncludedSettingAsync(
+    workspace,
+    workingDirectory,
+    version,
+    env,
+    'configDependencies'
+  );
   const override: boolean | undefined = getPnpmBooleanOverride(
     version,
     env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE
@@ -144,10 +143,9 @@ export async function getPnpmLinkExclusionAsync(
     return undefined;
   }
   if (!options.beforeHooks && semver.gte(version, '10.8.0')) {
-    const { globalPnpmfileMayUpdateConfig } = options;
     // The prepared install has already ruled out included project hooks replacing Rush's shim.
     if (
-      (globalPnpmfileMayUpdateConfig ?? included.hooks) ||
+      (!options.globalInspected && included.hooks) ||
       hasConfigHooks(
         rushConfiguration,
         workspace,
@@ -156,8 +154,9 @@ export async function getPnpmLinkExclusionAsync(
         workingDirectory,
         env,
         workingDirectory,
-        globalPnpmfileMayUpdateConfig !== undefined,
-        true
+        options.globalInspected,
+        true,
+        includedConfigDependencies
       )
     ) {
       return undefined;
@@ -175,6 +174,9 @@ export interface IPnpmInstallSettings {
   /** The delegated .npmrc input, before workspace settings or updateConfig hooks can override it. */
   npmrcAutoInstallPeers?: unknown;
   ignorePnpmfile: boolean;
+  configDependencies: Settings | undefined;
+  /** False if a PNPM include from a configuration dependency can provide "configDependencies". */
+  configDependenciesKnown: boolean;
   /** The absolute path of the global pnpmfile, whose hooks PNPM runs before the project pnpmfile. */
   globalPnpmfile: string | undefined;
 }
@@ -203,7 +205,7 @@ export async function getPnpmInstallSettingsAsync(
   const legacyNpmrc: boolean = semver.major(version) < 11;
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
-  const workspace: Settings = getPnpmWorkspaceSettings(rushConfiguration, subspace, env);
+  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace, env);
   let npmrc: Settings = {};
   if (npmrcText !== undefined && legacyNpmrc) {
     npmrc = await readPnpmConfigFilesAsync({
@@ -225,6 +227,14 @@ export async function getPnpmInstallSettingsAsync(
     'ignorePnpmfile'
   );
   const ignorePnpmfile: boolean = isPnpmfileIgnored(version, env, workspace, npmrc, included, true);
+  // PNPM 12.15 and later can read the configuration dependencies from a local file.
+  const includedConfigDependencies: IIncludedSetting = await readIncludedSettingAsync(
+    workspace,
+    workingDirectory,
+    version,
+    env,
+    'configDependencies'
+  );
 
   if (!ignorePnpmfile && !legacyNpmrc) {
     // A custom project pnpmfile replaces the shim that Rush uses for dependency validation.
@@ -289,6 +299,14 @@ export async function getPnpmInstallSettingsAsync(
     autoInstallPeers,
     npmrcAutoInstallPeers,
     ignorePnpmfile,
+    configDependencies: getConfigDependencies(
+      workspace,
+      version,
+      env,
+      true,
+      includedConfigDependencies.value
+    ),
+    configDependenciesKnown: !includedConfigDependencies.unknown,
     globalPnpmfile: await getGlobalPnpmfileAsync(
       rushConfiguration,
       workspace,
@@ -390,23 +408,42 @@ export function getPnpmEnvironment(
   );
 }
 
-/** Read the configured settings in the order in which Rush writes them to pnpm-workspace.yaml. */
+/**
+ * Read the configured settings in the order in which Rush writes them to pnpm-workspace.yaml.
+ * PNPM 10.7 to 11 keys are already expanded, so readers pass keysExpanded to getYamlSetting and hasConfigHooks.
+ * readIncludedSettingAsync needs the original keys to distinguish local and delegated ownership.
+ */
+function getWorkspaceSettings(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  env?: NodeJS.ProcessEnv
+): Settings {
+  if (semver.lt(rushConfiguration.packageManagerToolVersion, '10.6.0')) {
+    return {};
+  }
+  const { pnpmWorkspaceSettings = {} } = getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions;
+  return expandPnpmWorkspaceKeys(
+    pnpmWorkspaceSettings,
+    rushConfiguration,
+    subspace.getSubspaceTempFolderPath(),
+    {
+      sortKeys: true,
+      env
+    }
+  );
+}
+
+/** Like {@link getWorkspaceSettings}, with the settings that a local YAML file includes. */
 export function getPnpmWorkspaceSettings(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   env?: NodeJS.ProcessEnv
 ): Settings {
-  const version: string = rushConfiguration.packageManagerToolVersion;
-  if (semver.lt(version, '10.6.0')) {
-    return {};
-  }
-  const { pnpmWorkspaceSettings = {} } = getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions;
-  const folder: string = subspace.getSubspaceTempFolderPath();
-  const workspace: Settings = expandPnpmWorkspaceKeys(pnpmWorkspaceSettings, rushConfiguration, folder, {
-    sortKeys: true,
-    env
-  });
-  return resolveLocalPnpmConfig(workspace, version, folder);
+  return resolveLocalPnpmConfig(
+    getWorkspaceSettings(rushConfiguration, subspace, env),
+    rushConfiguration.packageManagerToolVersion,
+    subspace.getSubspaceTempFolderPath()
+  );
 }
 
 function getConfigPaths(
@@ -685,98 +722,6 @@ export function isPnpmPlugin(name: string): boolean {
   );
 }
 
-// Send manifests over IPC: hooks can write to stdout and stderr.
-const EVALUATE_PNPMFILE: string = [
-  'const [loader, file, version] = process.argv.slice(1);',
-  "process.once('message', manifests => {",
-  '  require(loader).evaluatePnpmfileAsync(file, version, manifests).then(',
-  '    result => process.send(result, () => process.exit(0)),',
-  '    error => process.send(error?.stack ?? String(error), () => process.exit(1))',
-  '  );',
-  '});'
-].join(' ');
-
-export interface IPnpmfileEvaluation {
-  mayUpdateConfig: boolean;
-  manifests: IPackageJson[];
-}
-
-/**
- * An earlier subspace's install can replace a shared pnpmfile or retarget its symlink. Use one fresh
- * Node module cache for all the projects in this preparation, including for ES modules.
- */
-export function evaluateGlobalPnpmfileAsync(
-  rushConfiguration: RushConfiguration,
-  subspace: Subspace,
-  filename: string
-): Promise<IPnpmfileEvaluation> {
-  const folder: string = subspace.getSubspaceTempFolderPath();
-  return runPnpmfileAsync(
-    filename,
-    rushConfiguration.packageManagerToolVersion,
-    folder,
-    getPnpmEnvironment(rushConfiguration, folder, ''),
-    subspace.getProjects().map((project) => project.packageJsonEditor.saveToObject())
-  );
-}
-
-async function runPnpmfileAsync(
-  filename: string,
-  pnpmVersion: string,
-  workingDirectory: string,
-  environment: NodeJS.ProcessEnv,
-  manifests?: IPackageJson[]
-): Promise<IPnpmfileEvaluation> {
-  // PNPM 10.13 made explicitly configured pnpmfiles mandatory. A missing import is still an error.
-  if (!(await FileSystem.existsAsync(filename))) {
-    return { mayUpdateConfig: semver.gte(pnpmVersion, '10.13.0'), manifests: manifests ?? [] };
-  }
-  const loader: string = `${rushLibFolderRootPath}/lib-commonjs/logic/pnpm/loadPnpmfileAsync.js`;
-  const output: 'ignore' | 'inherit' = manifests ? 'inherit' : 'ignore';
-  const child: ChildProcess = spawn(
-    process.execPath,
-    ['-e', EVALUATE_PNPMFILE, loader, filename, pnpmVersion],
-    {
-      cwd: workingDirectory,
-      env: environment,
-      stdio: ['ignore', output, output, 'ipc'],
-      windowsHide: true
-    }
-  );
-  let result: IPnpmfileEvaluation | string | undefined;
-  child.once('message', (message: IPnpmfileEvaluation | string) => {
-    result = message;
-  });
-  child.once('spawn', () => child.send(manifests ?? []));
-  const { exitCode, signal } = await Executable.waitForExitAsync(child);
-  if (
-    exitCode === 0 &&
-    result &&
-    typeof result !== 'string' &&
-    typeof result.mayUpdateConfig === 'boolean' &&
-    Array.isArray(result.manifests) &&
-    result.manifests.length === (manifests?.length ?? 0)
-  ) {
-    return result;
-  }
-  if (!manifests) {
-    // A failed probe cannot rule out an updateConfig hook.
-    return { mayUpdateConfig: true, manifests: [] };
-  }
-  const reason: string =
-    typeof result === 'string' ? result : `No result (exit code: ${exitCode}, signal: ${signal}).`;
-  throw new Error(`Error evaluating "${filename}": ${reason}`);
-}
-
-export async function mayDefineUpdateConfigHookAsync(
-  filename: string,
-  pnpmVersion: string,
-  workingDirectory: string,
-  environment: NodeJS.ProcessEnv
-): Promise<boolean> {
-  return (await runPnpmfileAsync(filename, pnpmVersion, workingDirectory, environment)).mayUpdateConfig;
-}
-
 /**
  * Since PNPM 10.8, updateConfig hooks can change any setting. Rush's generated pnpmfile shims
  * have no updateConfig hook, so only other pnpmfiles and config dependency plugins matter.
@@ -790,7 +735,8 @@ export function hasConfigHooks(
   env: NodeJS.ProcessEnv,
   commandCwd: string = cwd,
   globalInspected: boolean = false,
-  keysExpanded: boolean = false
+  keysExpanded: boolean = false,
+  includedConfigDependencies?: unknown
 ): boolean {
   const version: string = rushConfiguration.packageManagerToolVersion;
   // Rust PNPM resolves relative environment and global pnpmfile paths from the command directory.
@@ -802,10 +748,13 @@ export function hasConfigHooks(
       (key) => isHook(expandKeys ? expandSetting(key, env) : key) && isUserPnpmfile(settings[key], cwd, base)
     );
 
-  const configDependencies: unknown =
-    semver.major(version) >= 12
-      ? workspace.configDependencies
-      : getYamlSetting(workspace, version, env, 'configDependencies', true, keysExpanded);
+  const configDependencies: Settings | undefined = getConfigDependencies(
+    workspace,
+    version,
+    env,
+    keysExpanded,
+    includedConfigDependencies
+  );
   return (
     // The legacy .npmrc view already includes the npm_config_* environment overrides.
     hasUserPnpmfile(npmrc, cwd) ||
@@ -818,9 +767,25 @@ export function hasConfigHooks(
         isUserPnpmfile(env[name], cwd, externalBase)
     ) ||
     (semver.gte(version, '10.13.0') &&
-      isMapping(configDependencies) &&
+      !!configDependencies &&
       Object.keys(configDependencies).some(isPnpmPlugin))
   );
+}
+
+function getConfigDependencies(
+  workspace: Settings,
+  version: string,
+  env: NodeJS.ProcessEnv,
+  keysExpanded: boolean,
+  included?: unknown
+): Settings | undefined {
+  const value: unknown =
+    included !== undefined
+      ? included
+      : semver.major(version) >= 12
+        ? workspace.configDependencies
+        : getYamlSetting(workspace, version, env, 'configDependencies', true, keysExpanded);
+  return isMapping(value) && Object.keys(value).length ? value : undefined;
 }
 
 function getConfigDir(version: string, env: NodeJS.ProcessEnv, home: string): string {
@@ -999,12 +964,16 @@ interface ILocalPnpmInclude {
   settings: Settings;
 }
 
+function isLocalPnpmInclude(source: string): boolean {
+  return /^\.\.?\//.test(source) && /\.ya?ml$/.test(source);
+}
+
 /** Includes from config dependencies are not available until PNPM installs them. */
 export async function readLocalPnpmIncludeAsync(
   cwd: string,
   source: string
 ): Promise<ILocalPnpmInclude | undefined> {
-  if (/^\.\.?\//.test(source) && /\.ya?ml$/.test(source)) {
+  if (isLocalPnpmInclude(source)) {
     const workspaceFolder: string = getRealFolder(cwd);
     const filename: string = path.resolve(workspaceFolder, source);
     return { workspaceFolder, filename, settings: await readYamlAsync(filename) };
@@ -1107,7 +1076,7 @@ function getIncludedSources(
   }
   return Object.entries(workspace.include).map(([source, keys]) => ({
     source,
-    localYaml: /^\.\.?\//.test(source) && /\.ya?ml$/.test(source),
+    localYaml: isLocalPnpmInclude(source),
     all: keys === '*',
     names: Array.isArray(keys) ? keys : []
   }));
@@ -1128,7 +1097,28 @@ export async function readIncludedSettingAsync(
     }
     claimed = true;
   };
-  for (const { source, all, names } of getIncludedSources(workspace, version)) {
+  const sources: ReturnType<typeof getIncludedSources> = getIncludedSources(workspace, version);
+  // PNPM accepts a package source that the root or a local source declares, in any order.
+  let declaredPackages: Set<string> | undefined;
+  const isDeclaredPackageAsync = async (packageName: string): Promise<boolean> => {
+    if (!declaredPackages) {
+      declaredPackages = new Set(
+        isMapping(workspace.configDependencies) ? Object.keys(workspace.configDependencies) : []
+      );
+      for (const { source, all, names } of sources) {
+        if (all || names.includes('configDependencies')) {
+          const settings: Settings | undefined = (await readLocalPnpmIncludeAsync(cwd, source))?.settings;
+          if (settings && isMapping(settings.configDependencies)) {
+            for (const declared of Object.keys(settings.configDependencies)) {
+              declaredPackages.add(declared);
+            }
+          }
+        }
+      }
+    }
+    return declaredPackages.has(packageName);
+  };
+  for (const { source, all, names } of sources) {
     checkIncludedSettings(source, names);
     const hook: unknown = names.find((key) => key === 'pnpmfile' || key === 'globalPnpmfile');
     if (hook && !/^\.\.?\//.test(source)) {
@@ -1163,7 +1153,10 @@ export async function readIncludedSettingAsync(
         const setting: unknown = settings[name];
         const value: unknown =
           name === 'pnpmfile' && Array.isArray(setting) && setting.length === 1 ? setting[0] : setting;
-        if ((name === 'globalPnpmfile' || name === 'pnpmfile') && typeof value === 'string' && value) {
+        if (name === 'configDependencies') {
+          // PNPM reads a mapping as is, not as a scalar setting.
+          result.value = value;
+        } else if ((name === 'globalPnpmfile' || name === 'pnpmfile') && typeof value === 'string' && value) {
           // PNPM treats "$" and "~" literally here and doesn't rebase those paths from the included file.
           const base: string = /^([\\/~$]|[a-z]:)/i.test(value) ? workspaceFolder : path.dirname(filename);
           result.value = path.resolve(base, value);
@@ -1171,11 +1164,7 @@ export async function readIncludedSettingAsync(
           result.value = getYamlSetting(settings, version, env, name);
         }
       }
-    } else if (
-      PackageName.isValidName(source) &&
-      isMapping(workspace.configDependencies) &&
-      Object.hasOwn(workspace.configDependencies, source)
-    ) {
+    } else if (PackageName.isValidName(source) && (await isDeclaredPackageAsync(source))) {
       if (all) {
         throw new Error(`The config dependency "${source}" must be delegated a list of settings, not "*".`);
       }

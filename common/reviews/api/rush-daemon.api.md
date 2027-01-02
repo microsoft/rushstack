@@ -603,6 +603,7 @@ export interface IWorkspaceEngineComponents extends AsyncDisposable {
     readonly operationGraph: IOperationGraph;
     // (undocumented)
     readonly rushSession: RushSession;
+    readonly validateInstallStateAsync?: (operations: Iterable<Operation>) => Promise<void>;
 }
 
 // @beta
@@ -701,6 +702,7 @@ export interface IWorkspaceSession extends AsyncDisposable {
     readonly rushConfiguration: RushConfiguration;
     // (undocumented)
     readonly rushSession: RushSession | undefined;
+    readonly validateInstallStateAsync?: (operations: Iterable<Operation>) => Promise<void>;
     // (undocumented)
     readonly warmSetStatus?: IWorkspaceWarmSetStatus;
 }
@@ -720,6 +722,7 @@ export interface IWorkspaceSessionComponents extends AsyncDisposable {
     readonly reconcileInvalidationsAsync?: () => Promise<IWorkspaceInvalidationReconciliation>;
     // (undocumented)
     readonly rushSession?: RushSession;
+    readonly validateInstallStateAsync?: (operations: Iterable<Operation>) => Promise<void>;
 }
 
 // @beta
@@ -944,6 +947,8 @@ export class WorkspaceSession implements IWorkspaceSession {
     readonly rushConfiguration: RushConfiguration;
     // (undocumented)
     get rushSession(): RushSession | undefined;
+    // (undocumented)
+    get validateInstallStateAsync(): IWorkspaceSessionComponents['validateInstallStateAsync'];
     // (undocumented)
     get warmSetStatus(): IWorkspaceWarmSetStatus | undefined;
 }

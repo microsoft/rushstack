@@ -17,7 +17,7 @@ import { getPnpmInstallSettingsAsync } from '../../logic/pnpm/PnpmLinkExclusion'
 import {
   createPnpmManifestTransformerAsync,
   type TransformPnpmManifest
-} from '../../logic/pnpm/PnpmShrinkwrapFile';
+} from '../../logic/pnpm/PnpmProjectTransformer';
 import type { ILogger } from '../../pluginFramework/logging/Logger';
 import type {
   DeployScenarioConfiguration,

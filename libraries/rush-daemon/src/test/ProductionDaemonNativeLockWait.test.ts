@@ -1,6 +1,9 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
 import type { IOperationGraph } from '@microsoft/rush-lib';
 import { formatNativeLockHolder } from '@rushstack/rush-client-core';
 import {
@@ -76,6 +79,38 @@ describe('native production daemon engine, while a native Rush action holds the 
       expect(fixture.session.operationGraph).toBe(graph);
       expect(runs(fixture)).toEqual(['a:one:', 'b:one:', 'a:one:']);
     } finally {
+      await releaseAllAsync(commands);
+      await fixture[Symbol.asyncDispose]();
+    }
+  });
+
+  it('hands a queued request to in-process Rush if another subspace loses its rig during the wait', async () => {
+    const fixture = await createFixtureAsync(false, 'rig', { subspaces: true });
+    const commands: IGatedNativeCommand[] = [];
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const argv: string[] = ['build', '--only', 'c'];
+      expect((await runAsync(fixture, 'warm', argv)).terminal).toMatchObject({
+        kind: 'requestResult',
+        payload: { exitCode: 0 }
+      });
+      await fixture.session.quiesceWarmSetAsync();
+      const command = await startGatedNativeRebuildAsync(fixture.repoRoot);
+      commands.push(command);
+      await sendRequestAsync(fixture, 'queued', argv);
+      await readNativeLockHolderAsync(fixture.client, 'queued');
+      // No change to the install fingerprint forces a reload. Only reconciliation sees the missing rig.
+      fs.rmSync(path.join(fixture.repoRoot, 'common/temp/default/last-link.flag'));
+      const rig = path.join(fixture.repoRoot, 'projects/a/node_modules/fixture-rig');
+      fs.renameSync(rig, `${rig}-removed`);
+      await command.gate.releaseAsync();
+      expect((await fixture.client.readTerminalAsync('queued')).terminal).toMatchObject({
+        kind: 'requestRejected',
+        payload: { code: 'unsupported', message: expect.stringContaining('configuration of project "a"') }
+      });
+      expect(runs(fixture)).toEqual(['c:one:', 'a:one:']);
+    } finally {
+      stderr.mockRestore();
       await releaseAllAsync(commands);
       await fixture[Symbol.asyncDispose]();
     }
