@@ -269,10 +269,12 @@ invalidates both flags, even for `--check-only`. Run `rush install --purge` in t
 In each selected subspace, builds check the link flag and require an install flag matching the
 repository's installed variant. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
-install the selected subspaces and those of dependencies with `config/rig.json` or `config/rush-project.json`.
-Rush also installs local configuration providers and their dependencies. It follows `extends` from the
-selected rig profile or a package configuration through linked directories, shared files and other projects.
-Rush needs those configurations to hash inputs even when `--only` skips building the dependencies.
+install the subspaces of selected projects and their phase dependencies. Even when `--only` skips
+building a phase dependency, its `shrinkwrap-deps.json` contributes to the build cache key.
+To load project configurations, Rush also installs the subspaces of dependencies with `config/rig.json`
+or `config/rush-project.json`, even outside the phase graph. This includes local configuration providers
+and their dependencies. Rush follows `extends` from the selected rig profile or a package configuration
+through linked directories, shared files and other projects.
 In watch mode with `includeAllProjectsInWatchGraph`, automatic installation covers every project's
 subspace so Rush can load all rigs, even when no projects are initially selected.
 
@@ -366,7 +368,8 @@ that needs to refresh the lockfile stops if PNPM would load a pnpmfile other tha
 Rush loads a global pnpmfile, for example from `global-pnpmfile` in `.npmrc` or a `PNPM_CONFIG_GLOBAL_PNPMFILE`
 environment variable, in a separate process. Rush checks for `updateConfig` only in the exports that your
 PNPM version loads. If it can't load the pnpmfile only because it imports a configuration dependency that
-PNPM hasn't installed yet, Rush checks it after the installation instead. Rush doesn't load a global
+PNPM hasn't installed yet, Rush checks it after the installation instead. For other load errors, fix the
+reported error before running `rush update` again. Rush doesn't load a global
 pnpmfile when `ignorePnpmfile` is set, so the update stops.
 On PNPM 10.13 and newer, it also stops for PNPM plugins in `configDependencies`. Remove them while
 updating the lockfile. On PNPM 10, specify

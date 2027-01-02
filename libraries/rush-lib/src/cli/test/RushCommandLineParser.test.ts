@@ -296,12 +296,15 @@ describe('RushCommandLineParser', () => {
         { selection: '--only a', alwaysInstall: false, subspaces: ['tools'] },
         { selection: '--only a', alwaysInstall: true, subspaces: ['tools'] },
         { selection: '--to-version-policy sdk', alwaysInstall: false, subspaces: ['tools'] },
-        { selection: '--only b', alwaysInstall: false, subspaces: ['default'] },
+        // Only b runs, but its state hash includes a's shrinkwrap-deps.json even without a rig.
+        { selection: '--only b', alwaysInstall: false, subspaces: ['default', 'tools'], builds: 1 },
+        { selection: '--only b', alwaysInstall: true, subspaces: ['default', 'tools'], builds: 1 },
         {
           selection: '--only b',
           alwaysInstall: false,
           subspaces: ['default', 'tools'],
           dependencyConfig: 'rig',
+          upstream: false,
           builds: 1
         },
         {
@@ -374,7 +377,13 @@ describe('RushCommandLineParser', () => {
           dependencyConfig: 'local main chain',
           builds: 1
         },
-        { selection: '--only b', alwaysInstall: false, subspaces: ['default'], dependencyConfig: 'own' },
+        {
+          selection: '--only b',
+          alwaysInstall: false,
+          subspaces: ['default', 'tools'],
+          dependencyConfig: 'own',
+          builds: 1
+        },
         {
           selection: '--only b --include-phase-deps',
           alwaysInstall: true,
@@ -562,6 +571,9 @@ describe('RushCommandLineParser', () => {
             }
             expect(exitSpy).not.toHaveBeenCalled();
             expect(spawnMock).toHaveBeenCalledTimes(builds);
+            if (selection === '--only b') {
+              cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/b`);
+            }
           } finally {
             snapshotSpy?.mockRestore();
             installs.mockRestore();

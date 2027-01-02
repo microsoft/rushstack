@@ -467,7 +467,11 @@ export async function validateEffectiveLockfileSettingsAsync(
         // The check after the installation loads it before Rush accepts the installation.
         return undefined;
       }
-      return `Rush cannot load its pnpmfile: ${(error as Error).message}`;
+      throw new Error(
+        `Rush cannot load the pnpmfile specified by the "globalPnpmfile" setting: ${(error as Error).message}\n` +
+          'Fix the load error before running "rush update".',
+        { cause: error }
+      );
     }
   };
   const checkGlobalPnpmfileAsync = (filename: string): Promise<string | undefined> => {
