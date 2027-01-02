@@ -83,6 +83,26 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(FileSystem.readFile(owner)).toBe(before);
     });
 
+    it.each(['10.25.0', '12.24.0'])(
+      'rechecks that no other subspace inherits the approvals after staging the save on PNPM %s',
+      async (version) => {
+        const { config, initializeAsync, owner, before, errors, update } = setup(version);
+        const parser = await initializeAsync();
+        const other = config.getSubspace('unrelated-subspace').getPnpmConfigFilePath();
+        const copy = fs.promises.copyFile;
+        jest.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+          await copy(...args);
+          JsonFile.save({ ...JsonFile.load(other), extends: '../consumer-subspace/pnpm-config.json' }, other);
+        });
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toMatch(/shares .*pnpm-config\.json with the "unrelated-subspace" subspace/);
+        expect(update).not.toHaveBeenCalled();
+        expect(FileSystem.readFile(owner)).toBe(before);
+        expect(fs.readdirSync(path.dirname(owner)).filter((file) => file.endsWith('.tmp'))).toEqual([]);
+      }
+    );
+
     it('rejects a PNPM downgrade during initial project enumeration', async () => {
       const { initializeAsync, runPnpm, owner, before, errors, update } = setup();
       const read = FileSystem.readFile;

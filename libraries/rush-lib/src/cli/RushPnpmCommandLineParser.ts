@@ -44,7 +44,8 @@ import {
   getStringArray,
   pinBuildFile,
   type PnpmBuildSetting,
-  type PnpmOptionsConfiguration
+  type PnpmOptionsConfiguration,
+  setBuildFilePublishCheck
 } from '../logic/pnpm/PnpmOptionsConfiguration';
 import {
   getCommonPnpmConfigFilePath,
@@ -1741,6 +1742,14 @@ export class RushPnpmCommandLineParser {
     // Do not leave an asynchronous policy read between checking the owner and starting the save.
     this.#throwIfSharedBuildConfig(settings, current);
     checkBuildSettingsUnchanged(pnpmOptions, 'while PNPM was running');
+    // Staging the save is asynchronous, so check again right before the file is replaced
+    setBuildFilePublishCheck(pnpmOptions, () => {
+      this.#checkApprovalInputs('while PNPM was running');
+      this.#throwIfSharedBuildConfig(
+        settings,
+        RushConfiguration.loadFromConfigurationFile(this.#rushConfiguration.rushJsonFile)
+      );
+    });
   }
 
   async #doRushUpdateAsync(): Promise<void> {
