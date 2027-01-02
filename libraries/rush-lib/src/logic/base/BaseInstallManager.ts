@@ -1794,6 +1794,8 @@ ${gitLfsHookHandling}
               continue;
             }
             if (invalidateFlags && (file === installFlag.path || file === this.#commonTempLinkFlag.path)) {
+              // A hook can restore cached flags that Rush then fails to clear.
+              await FileSystem.deleteFileAsync(file);
               await FileSystem.deleteFileAsync(backup);
               continue;
             }

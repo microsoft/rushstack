@@ -417,6 +417,29 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
+  it('invalidates success flags that beforeInstall restores if Rush cannot clear them', async () => {
+    const { config, subspace, flag } = await prepareVariantSwitchAsync();
+    const linkFlag = `${subspace.getSubspaceTempFolderPath()}/last-link.flag`;
+    await JsonFile.saveAsync({}, linkFlag);
+    const cachedFlags = await Promise.all(
+      [flag.path, linkFlag].map((file) => FileSystem.readFileAsync(file))
+    );
+    const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+    jest.spyOn(LastInstallFlag.prototype, 'clearAsync').mockRejectedValueOnce(new Error('flag locked'));
+    const manager = createInstallManager(config, subspace, 'canary', {
+      allowShrinkwrapUpdates: false,
+      beforeInstallAsync: async () => {
+        // For example, a cache restore can bring back both flags of another installation.
+        await FileSystem.writeFileAsync(flag.path, cachedFlags[0]);
+        await FileSystem.writeFileAsync(linkFlag, cachedFlags[1]);
+      }
+    });
+    await expect(manager.doInstallAsync()).rejects.toThrow('flag locked');
+    expect(install).not.toHaveBeenCalled();
+    expect(await FileSystem.existsAsync(flag.path)).toBe(false);
+    expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
+  });
+
   // PNPM 9 has no build policy or lockfile preflight for these installations.
   it.each(
     ['9.15.9', '12.24.0'].flatMap((pnpmVersion) =>

@@ -100,6 +100,39 @@ describe(PnpmfileConfiguration.name, () => {
     }
   );
 
+  it.each([
+    ['throwing', 'readPackage() { throw new Error("needs updateConfig"); }', 'needs updateConfig'],
+    // A configuration dependency that PNPM has yet to install.
+    ['lazily importing', 'readPackage: (p) => require("missing-config-plugin")(p)', 'missing-config-plugin']
+  ])(
+    'reports updateConfig before running a %s readPackage hook that PNPM 10.8+ runs after it',
+    async (kind, readPackage, error) => {
+      const globalPnpmfilePath: string = `${__dirname}/temp/PnpmfileWorker/${kind}.cjs`;
+      await FileSystem.writeFileAsync(
+        globalPnpmfilePath,
+        `module.exports = { hooks: { updateConfig: (c) => c, ${readPackage} } };`,
+        { ensureFolderExists: true }
+      );
+      const transformAsync = async (pnpmVersion: string): Promise<unknown> => {
+        jest.replaceProperty(rushConfiguration, 'packageManagerToolVersion', pnpmVersion);
+        const pnpmfileConfiguration: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
+          rushConfiguration,
+          rushConfiguration.defaultSubspace,
+          undefined
+        );
+        return pnpmfileConfiguration.transformInWorkerAsync(
+          [{ name: 'app', version: '1.0.0' }],
+          globalPnpmfilePath
+        );
+      };
+      for (const pnpmVersion of ['10.8.0', '12.30.1']) {
+        await expect(transformAsync(pnpmVersion)).resolves.toMatchObject({ updateConfig: true });
+      }
+      // Earlier versions don't run updateConfig, so the hook only transforms packages.
+      await expect(transformAsync('10.7.1')).rejects.toThrow(error);
+    }
+  );
+
   it('terminates the disposable worker even if the pnpmfile intercepts SIGTERM', async () => {
     const filename: string = `${__dirname}/temp/PnpmfileWorker/signal.cjs`;
     await FileSystem.writeFileAsync(filename, "process.on('SIGTERM', () => process.exit(1));", {
