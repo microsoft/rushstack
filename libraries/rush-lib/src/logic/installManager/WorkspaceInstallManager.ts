@@ -710,6 +710,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(
       userPnpmfile,
       pnpmfileInputDigests.files,
+      pnpmfileInputDigests.globalPnpmfileEnvironmentHash,
       shrinkwrapFile?.hash
     );
     if (refreshPnpmfile && (allowShrinkwrapUpdates || this.options.checkOnly)) {

@@ -3,7 +3,7 @@
 
 import yaml from 'js-yaml';
 
-import { FileSystem, Path } from '@rushstack/node-core-library';
+import { AlreadyReportedError, FileSystem, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
@@ -98,6 +98,94 @@ describe(`${WorkspaceInstallManager.name} PNPM settings before installation`, ()
       createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace)
     ).rejects.toThrow('Cannot transform project');
   });
+
+  // Each preparation starts a fresh Node process for the hook. Together they can exceed 5s on Windows CI.
+  it('resolves transitive dependencies again when a declared global pnpmfile input changes', async () => {
+    const config = await prepareFixtureRepoAsync({
+      pnpmVersion: '12.24.0',
+      environmentVariables: { HOOK_VERSION: { value: '1.0.0' }, FIXED: { value: 'fixed', override: true } }
+    });
+    jest.replaceProperty(config.experimentsConfiguration, 'configuration', {
+      usePnpmFrozenLockfileForRushInstall: true,
+      usePnpmPreferFrozenLockfileForRushUpdate: true
+    });
+    const subspace = config.defaultSubspace;
+    await subspace.getRepoState().refreshStateAsync(config, subspace);
+    await FileSystem.writeFileAsync(
+      subspace.getCommittedShrinkwrapFilePath(),
+      yaml.dump({
+        lockfileVersion: '9.0',
+        catalogs: { default: { react: { specifier: '^18.0.0', version: '18.0.0' } } },
+        importers: linkImporters
+      })
+    );
+    const hook = `${tempFolderPath}/global.cjs`;
+    await FileSystem.writeFileAsync(
+      hook,
+      `exports.hooks = { readPackage(p) {
+        if (p.name === 'transitive') p.dependencies.foo = process.env.HOOK_VERSION;
+        return p;
+      } };`
+    );
+    process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+    process.env.HOOK_VERSION = '1.0.1';
+    jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+    jest.spyOn(Utilities, 'isFileTimestampCurrentAsync').mockResolvedValue(true);
+    const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockResolvedValue(undefined);
+    const checkAsync = (): Promise<void> =>
+      createInstallManager(config, subspace, undefined, {
+        allowShrinkwrapUpdates: false,
+        checkOnly: true
+      }).doInstallAsync();
+    await createInstallManager(config).doInstallAsync();
+    process.env.FIXED = 'overridden';
+    process.env.UNRELATED = 'new';
+    await checkAsync();
+    await createInstallManager(config).doInstallAsync();
+    expect(install).toHaveBeenCalledTimes(1);
+
+    process.env.HOOK_VERSION = '1.0.2';
+    await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
+    await createInstallManager(config, subspace, undefined, {
+      allowShrinkwrapUpdates: false
+    }).doInstallAsync();
+    expect(install.mock.lastCall![0].args).toContain('--frozen-lockfile');
+    await expect(checkAsync()).rejects.toThrow(AlreadyReportedError);
+    await createInstallManager(config).doInstallAsync();
+    expect(install.mock.lastCall![0].args).toEqual(
+      expect.arrayContaining(['--no-prefer-frozen-lockfile', '--config.optimistic-repeat-install=false'])
+    );
+    await checkAsync();
+    await createInstallManager(config).doInstallAsync();
+    expect(install).toHaveBeenCalledTimes(3);
+  }, 30_000);
+
+  it.each(['user', 'ignored', 'generated'])(
+    'checks declared environment aliases after beforeInstall for a %s global pnpmfile',
+    async (kind) => {
+      const config = await prepareFixtureRepoAsync({
+        pnpmVersion: '11.29.1',
+        environmentVariables: { NPM_CONFIG_HOOK_INPUT: { value: 'original-value' } }
+      });
+      if (kind !== 'generated') {
+        const hook = `${tempFolderPath}/global.cjs`;
+        await FileSystem.writeFileAsync(hook, 'exports.hooks = { readPackage: (p) => p };');
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+      }
+      if (kind === 'ignored') {
+        process.env.PNPM_CONFIG_IGNORE_PNPMFILE = 'true';
+      }
+      const { message } = await expectBeforeInstallChangeAsync(
+        config,
+        async () => {
+          process.env.PNPM_CONFIG_HOOK_INPUT = 'changed-value';
+        },
+        kind === 'user',
+        kind === 'user' ? ['environmentVariables'] : []
+      );
+      expect(message).not.toMatch(/original-value|changed-value/);
+    }
+  );
 
   it('keeps cross-subspace rewrites and refines preferred versions in the generated shims', async () => {
     const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });

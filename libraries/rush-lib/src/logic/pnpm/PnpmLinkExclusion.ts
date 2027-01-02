@@ -364,7 +364,7 @@ export function resolvePnpmfilePath(value: string, workingDirectory: string, env
   return path.isAbsolute(value) ? path.resolve(value) : path.resolve(getRealFolder(workingDirectory), value);
 }
 
-function getPnpmEnvironment(
+export function getPnpmEnvironment(
   rushConfiguration: RushConfiguration,
   workingDirectory: string,
   npmrcText: string | undefined

@@ -90,10 +90,15 @@ export async function getPnpmfileDigestAsync(filename: string): Promise<string> 
   }
 }
 
-function getGlobalPnpmfileHash(filename: string, digest: string): string {
+function getGlobalPnpmfileHash(
+  filename: string,
+  digest: string,
+  environmentHash: string | undefined
+): string {
   return crypto
     .createHash('sha256')
     .update(JSON.stringify([filename, digest]))
+    .update(environmentHash ?? '')
     .digest('hex');
 }
 
@@ -133,7 +138,9 @@ export abstract class BaseInstallManager {
     ILastInstallFlagJson,
     'pnpmfileHash' | 'pnpmfilePendingVariants' | 'pnpmfileLockfileHashes'
   > = {};
-  #pnpmfileToRefresh: { filename: string | undefined; resolvesAll: boolean } | undefined;
+  #pnpmfileToRefresh:
+    | { filename: string | undefined; environmentHash: string | undefined; resolvesAll: boolean }
+    | undefined;
   #pnpmfileChanged: boolean = false;
   #canRecordPnpmfileLockfile: boolean = false;
   // Mapping of subspaceName -> LastInstallFlag
@@ -469,15 +476,19 @@ export abstract class BaseInstallManager {
    * Returns true if the dependencies might not have been resolved with the current global pnpmfile.
    * @param filename - The active user global pnpmfile, or undefined if there is none
    * @param digests - File digests captured before checking the dependencies
+   * @param environmentHash - Digest of the declared environment used for the global pnpmfile
    * @param lockfileHash - The selected committed lockfile before this installation
    */
   protected async trackPnpmfileAsync(
     filename: string | undefined,
     digests: ReadonlyMap<string, string>,
+    environmentHash: string | undefined,
     lockfileHash: string | undefined
   ): Promise<boolean> {
     const { allowShrinkwrapUpdates, checkOnly, pnpmFilterArgumentValues, variant = '' } = this.options;
-    const current: string = filename ? getGlobalPnpmfileHash(filename, digests.get(filename)!) : 'none';
+    const current: string = filename
+      ? getGlobalPnpmfileHash(filename, digests.get(filename)!, environmentHash)
+      : 'none';
     const previous: Partial<ILastInstallFlagJson> | undefined = await getCommonTempFlag(
       this.rushConfiguration,
       this.options.subspace
@@ -517,7 +528,8 @@ export abstract class BaseInstallManager {
     }
     // A config dependency can supply the hook itself. Adopt its installed contents only when establishing
     // a baseline or resolving all projects, never over a known baseline on a frozen or partial install.
-    this.#pnpmfileToRefresh = resolvesAll || !previous?.pnpmfileHash ? { filename, resolvesAll } : undefined;
+    this.#pnpmfileToRefresh =
+      resolvesAll || !previous?.pnpmfileHash ? { filename, environmentHash, resolvesAll } : undefined;
     // Don't adopt a different lockfile on the timestamp-based skip path.
     this.#pnpmfileChanged =
       baseline !== current || differentLockfile || (allowShrinkwrapUpdates && pending.includes(variant));
@@ -1418,9 +1430,9 @@ ${gitLfsHookHandling}
     // PNPM can replace the active global pnpmfile while bootstrapping config dependencies. Save the
     // graph it resolved with that new hook even if the old hook matched during preparation.
     if (this.#pnpmfileToRefresh) {
-      const { filename, resolvesAll } = this.#pnpmfileToRefresh;
+      const { filename, environmentHash, resolvesAll } = this.#pnpmfileToRefresh;
       const installed: string = filename
-        ? getGlobalPnpmfileHash(filename, await getPnpmfileDigestAsync(filename))
+        ? getGlobalPnpmfileHash(filename, await getPnpmfileDigestAsync(filename), environmentHash)
         : 'none';
       if (installed !== this.#pnpmfileState.pnpmfileHash) {
         this.#pnpmfileState.pnpmfileHash = installed;

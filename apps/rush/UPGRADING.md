@@ -135,7 +135,8 @@ checks the dependencies. This includes `auto-install-peers` when Rush delegates 
 keys expanded from environment variables on PNPM 10.7 through 11.x.
 On those versions, Rush rejects keys in `pnpmWorkspaceSettings` that expand to `globalPnpmfile`.
 Rush reserves this setting for its cross-subspace dependency rewrites.
-The plugin may still change other settings, such as credentials. On PNPM 9 and 10,
+If you use a global pnpmfile, set the environment variables declared in `pnpm-config.json` before
+running Rush. The plugin may still change other settings, such as credentials. On PNPM 9 and 10,
 Rush checks the generated `package.json` overrides, including `resolutions` and `pnpm.overrides` from
 `unsupportedPackageJsonSettings`. On PNPM 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary
 workspace folder, since PNPM would load it instead of Rush's pnpmfile. Do not replace Rush's generated
@@ -149,6 +150,11 @@ including when the hook is asynchronous. Run `rush update` and commit any change
 previously kept a wider range.
 
 Changing the active global pnpmfile's path or contents causes Rush to run PNPM again.
+If your global hook reads an environment variable, declare it in `environmentVariables` in the
+repository's `pnpm-config.json`. Rush tracks the effective values of all variables declared there
+when a user global pnpmfile is active, even if the hook only changes transitive dependencies.
+For example, changing an inherited value triggers a new resolution unless `override: true`
+replaces it with the configured value. Rush stores only a fingerprint in the local install flag.
 On a fresh clone or after `rush purge`, the first `rush install` records
 the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
 Each variant's first `rush update` resolves dependencies with that hook. Rush also adopts the current pnpmfile
@@ -171,8 +177,8 @@ If PNPM replaces a shared global pnpmfile while updating a config dependency, Ru
 version and loads it afresh when checking the next subspace.
 Rush checks the global pnpmfile before PNPM installs config dependencies, so a wrapper that imports a
 not-yet-installed config dependency fails on a fresh checkout. Install the dependency before enabling
-the wrapper. Rush tracks the global pnpmfile itself, not the modules it imports or the environment
-variables its hooks read. If changing one of those inputs affects dependency resolution, change the
+the wrapper. Rush doesn't track modules imported by the global pnpmfile or undeclared environment
+variables. If changing one of those inputs affects dependency resolution, change the
 contents of the global pnpmfile too, then run `rush update` for each affected variant.
 
 Rush checks dependencies with the catalogs and overrides that it provides to PNPM. On PNPM 12.15 and newer,

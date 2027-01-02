@@ -5,19 +5,22 @@ import { createHash } from 'node:crypto';
 
 import * as semver from 'semver';
 
-import { FileConstants, FileSystem, Import, Objects } from '@rushstack/node-core-library';
+import { EnvironmentMap, FileConstants, FileSystem, Import, Objects } from '@rushstack/node-core-library';
 
 import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
+import { normalizePnpmEnvironmentVariables } from '../../utilities/npmrcUtilities';
 import { getPnpmfileDigestAsync } from '../base/BaseInstallManager';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
 import {
   expandPnpmWorkspaceKeys,
+  getPnpmEnvironment,
   getPnpmLinkExclusionAsync,
   type IPnpmInstallSettings,
   isPnpmfileSetting,
+  isUserPnpmfile,
   resolveLocalPnpmConfig,
   usesNpmrcAutoInstallPeers
 } from './PnpmLinkExclusion';
@@ -59,6 +62,8 @@ export interface IPnpmfileInputDigests {
   settings: Map<string, string>;
   /** Digests of the pnpmfiles that PNPM loads, by path */
   files: Map<string, string>;
+  /** Effective declared inputs to the user's global pnpmfile, for the local install flag. */
+  globalPnpmfileEnvironmentHash: string | undefined;
 }
 
 /**
@@ -91,8 +96,10 @@ export async function getPnpmfileInputDigestsAsync(
   const version: string = rushConfiguration.packageManagerToolVersion;
   const pnpmMajor: number = semver.major(version);
   const settings: Map<string, string> = new Map();
-  const addSetting = (name: string, value: unknown): void => {
-    settings.set(name, createHash('sha256').update(stringifySetting(value)).digest('hex'));
+  const addSetting = (name: string, value: unknown): string => {
+    const hash: string = createHash('sha256').update(stringifySetting(value)).digest('hex');
+    settings.set(name, hash);
+    return hash;
   };
   addSetting('the effective "autoInstallPeers" setting', autoInstallPeers);
   addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
@@ -170,7 +177,30 @@ export async function getPnpmfileInputDigestsAsync(
   }
 
   const files: Map<string, string> = new Map();
+  let globalPnpmfileEnvironmentHash: string | undefined;
   if (!ignorePnpmfile) {
+    // A global hook can change only transitive dependencies. Track declared inputs, not the whole shell.
+    const { environmentVariables } = rushConfiguration.pnpmOptions;
+    if (environmentVariables && isUserPnpmfile(globalPnpmfile, workingDirectory)) {
+      const names: string[] = Object.keys(
+        semver.gte(version, '11.0.0')
+          ? normalizePnpmEnvironmentVariables(environmentVariables)
+          : environmentVariables
+      );
+      const environment: EnvironmentMap = new EnvironmentMap(
+        getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText ?? '')
+      );
+      const inputs: Record<string, string> = Object.create(null);
+      for (const name of names) {
+        const value: string | undefined = environment.get(name);
+        if (value !== undefined) {
+          inputs[name] = value;
+        }
+      }
+      if (Object.keys(inputs).length) {
+        globalPnpmfileEnvironmentHash = addSetting('"environmentVariables" for the global pnpmfile', inputs);
+      }
+    }
     const { pnpmfileFilename } = rushConfiguration.packageManagerWrapper as PnpmPackageManager;
     // Rush's shims load their settings and the user's pnpmfile.
     const filenames: (string | undefined)[] = [
@@ -188,7 +218,7 @@ export async function getPnpmfileInputDigestsAsync(
       files.set(filename, await getPnpmfileDigestAsync(filename));
     }
   }
-  return { settings, files };
+  return { settings, files, globalPnpmfileEnvironmentHash };
 }
 
 /**
