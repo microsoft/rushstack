@@ -513,6 +513,17 @@ export async function checkPnpmBuildGrantsAsync(
     }
   }
 
+  // Like PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS above, even if no denial needs the opt-out
+  if (
+    tokens &&
+    semver.gte(version, '10.9.0') &&
+    getYamlSetting(workspace, version, env, 'dangerouslyAllowAllBuilds', true) === false &&
+    hasBlanketBuildOption(major, tokens)
+  ) {
+    throw new Error(
+      'Remove the "dangerously-allow-all-builds" option. It overrides "dangerouslyAllowAllBuilds": false in pnpm-config.json.'
+    );
+  }
   if (semver.lt(version, '10.9.0') || !checkBuildDenials(version, workspace, generated && active)) return;
   if (unknownGrant && (unknownGrant !== 'dangerouslyAllowAllBuilds' || override !== false)) {
     throw new Error(

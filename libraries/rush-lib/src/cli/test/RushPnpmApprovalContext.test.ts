@@ -723,6 +723,30 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     );
 
     it.each([
+      ['10.27.0', 'rebuild', ['--dangerously-allow-all-builds']],
+      ['11.29.1', 'rb', ['--config.dangerously-allow-all-builds=true']],
+      ['12.30.1', 'rebuild', ['--dangerously-allow-all-builds']],
+      ['12.30.1', 'rebuild', []]
+    ] as const)(
+      'checks a PNPM %s "%s" blanket option against an explicit opt-out without denials (%j)',
+      async (version, command, flags) => {
+        const { initializeAsync, owner, runPnpm, errors } = setup(version);
+        const optOut = { pnpmWorkspaceSettings: { dangerouslyAllowAllBuilds: false } };
+        JsonFile.save({ ...JsonFile.load(owner), ...optOut }, owner);
+        process.argv.splice(4, 1, command, ...flags);
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+        await (await initializeAsync()).executeAsync();
+        if (flags.length) {
+          expect(errors()).toContain('It overrides "dangerouslyAllowAllBuilds": false in pnpm-config.json.');
+          expect(runPnpm).not.toHaveBeenCalled();
+        } else {
+          expect(errors()).toBe('');
+          expect(runPnpm).toHaveBeenCalledTimes(1);
+        }
+      }
+    );
+
+    it.each([
       ['10.27.0', 'npmrc'],
       ['10.34.9', 'manifest plugin'],
       ['11.29.0', '.pnpmfile.mjs'],
