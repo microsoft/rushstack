@@ -7,6 +7,8 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import { Rush, RushUserConfiguration, type ITelemetryData } from '@microsoft/rush-lib';
+import { getSubspaceInstallFlag } from '@microsoft/rush-lib/lib/api/LastInstallFlag';
+import { RushConfiguration as InternalRushConfiguration } from '@microsoft/rush-lib/lib/api/RushConfiguration';
 import {
   DaemonFrameType,
   decodeDaemonLogChunk,
@@ -184,7 +186,6 @@ export async function createFixtureAsync(
     for (const name of ['default', 'tools']) {
       write(`common/config/subspaces/${name}/pnpm-lock.yaml`, "lockfileVersion: '9.0'\n");
       write(`common/temp/${name}/last-link.flag`, '{}');
-      write(`common/temp/${name}/last-install.flag`, '{"variant":null}');
     }
   } else if (options.pnpm) {
     write('common/config/rush/pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
@@ -340,6 +341,14 @@ if (input === 'failure') process.exitCode = 7;
         incrementalBuildIgnoredGlobs: ['ignored.txt']
       })
     );
+  }
+  if (options.subspaces) {
+    const configuration: InternalRushConfiguration = InternalRushConfiguration.loadFromConfigurationFile(
+      path.join(repoRoot, 'rush.json')
+    );
+    for (const subspace of configuration.subspaces) {
+      await getSubspaceInstallFlag(configuration, subspace, undefined).createAsync();
+    }
   }
   execFileSync('git', ['init', '--quiet'], { cwd: repoRoot });
   execFileSync('git', ['config', '--local', 'core.autocrlf', 'false'], { cwd: repoRoot });

@@ -310,8 +310,11 @@ export function isPnpmLeadingHelpRequest(args: readonly string[], version: strin
   return isHelpFlag(args[0], version) && isFinalFlag(args, 0, version);
 }
 
-// Before PNPM introduced a verb it could be a project script, even with a trailing --help.
-function isScript(command: string, version: string): boolean {
+/**
+ * Whether PNPM runs the command as a script, including "exec" and "test". Before PNPM introduced a verb it could
+ * be a project script, even with a trailing --help.
+ */
+export function isScript(command: string, version: string): boolean {
   if (command === 'approve' || command === 'permissions') return semver.lt(version, '12.11.0');
   if (command === 'pm' || command === 'with') return parseInt(version, 10) < 11;
   return (

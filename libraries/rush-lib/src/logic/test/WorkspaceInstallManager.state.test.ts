@@ -214,6 +214,74 @@ describe('WorkspaceInstallManager install state', () => {
     expect(install).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['afterInstall', 'afterInstall on a skipped install', 'link finalization'])(
+    'reruns PNPM after Rush stops during %s',
+    async (stage) => {
+      const config = await prepareFixtureRepoAsync({ pnpmVersion: '11.29.0' });
+      const subspace = config.defaultSubspace;
+      const temp = subspace.getSubspaceTempFolderPath();
+      const marker = path.join(temp, 'rush-pnpm-link-check.pending');
+      await subspace.getRepoState().refreshStateAsync(config, subspace);
+      await FileSystem.writeFileAsync(
+        subspace.getCommittedShrinkwrapFilePath(),
+        getShrinkwrapText('catalog:')
+      );
+      jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+      const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        await FileSystem.ensureFolderAsync(`${temp}/node_modules`);
+      });
+      const runAsync = (afterInstallAsync?: () => Promise<void>): Promise<void> =>
+        createInstallManager(config, subspace, undefined, {
+          allowShrinkwrapUpdates: false,
+          afterInstallAsync
+        }).doInstallAsync();
+      if (stage.endsWith('on a skipped install')) await runAsync();
+      // Emulate a process that stops at this point by restoring the subspace's state files afterward.
+      let files: Map<string, Buffer> | undefined;
+      const stopAsync = async (): Promise<void> => {
+        files = new Map();
+        for (const entry of await FileSystem.readFolderItemsAsync(temp)) {
+          if (entry.isFile()) {
+            files.set(entry.name, await FileSystem.readFileToBufferAsync(path.join(temp, entry.name)));
+          }
+        }
+      };
+      const deleteFileAsync = FileSystem.deleteFileAsync.bind(FileSystem);
+      const finalization =
+        stage === 'link finalization'
+          ? jest.spyOn(FileSystem, 'deleteFileAsync').mockImplementation(async (file, options) => {
+              if (file === marker) await stopAsync();
+              await deleteFileAsync(file, options);
+            })
+          : undefined;
+      await runAsync(stage.startsWith('afterInstall') ? stopAsync : undefined);
+      finalization?.mockRestore();
+      for (const entry of await FileSystem.readFolderItemsAsync(temp)) {
+        if (entry.isFile() && !files!.has(entry.name)) {
+          await FileSystem.deleteFileAsync(path.join(temp, entry.name));
+        }
+      }
+      for (const [name, contents] of files!) {
+        const file: string = path.join(temp, name);
+        // Keep the timestamps of unchanged files, which decide whether the install can be skipped.
+        if (
+          !(await FileSystem.existsAsync(file)) ||
+          !contents.equals(await FileSystem.readFileToBufferAsync(file))
+        ) {
+          await FileSystem.writeFileAsync(file, contents);
+        }
+      }
+      expect(await FileSystem.existsAsync(`${temp}/last-install.flag`)).toBe(true);
+      const installs: number = install.mock.calls.length;
+
+      await runAsync();
+      expect(install).toHaveBeenCalledTimes(installs + 1);
+      expect(await FileSystem.existsAsync(marker)).toBe(false);
+      await runAsync();
+      expect(install).toHaveBeenCalledTimes(installs + 1);
+    }
+  );
+
   it.each(['missing lockfile', 'outdated lockfile', 'successful check-only', 'store path mismatch'])(
     'preserves the installed variant, lockfiles and PNPM hook settings on a %s',
     async (scenario) => {

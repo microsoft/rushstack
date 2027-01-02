@@ -38,8 +38,8 @@ export function getStoreFolderIdentity(folder: string): string | undefined {
 
 /**
  * PNPM's global virtual store is shared by every checkout that uses the same content-addressable store,
- * and its folders are keyed by hashes rather than by `virtualStoreDirMaxLength`. PNPM places it under
- * `storeDir`, unless PNPM 12's `virtualStoreDir` moves it; PNPM 12 also records the setting itself.
+ * and its folders are keyed by hashes rather than by `virtualStoreDirMaxLength`. PNPM places it at
+ * `storeDir/links` unless `virtualStoreDir` moves it, as PNPM 10.34, 11.29 and 12.30 all do.
  */
 async function usesGlobalVirtualStoreAsync(
   modulesFolder: string,
@@ -71,17 +71,15 @@ async function usesGlobalVirtualStoreAsync(
     return false;
   }
   // PNPM 10 and early PNPM 11 omit the setting, and a partial restore can omit PNPM 12's state.
-  // Even a private store can be named storeDir/links, so require a matching global install flag.
+  // Either store can have any path, even storeDir/links, so only a matching install flag identifies it.
   if (version) {
     const flagVersion: unknown = installFlag?.packageManagerVersion;
-    if (
-      installFlag?.packageManager !== 'pnpm' ||
-      typeof flagVersion !== 'string' ||
-      installed.packageManager !== `pnpm@${flagVersion}` ||
-      installFlag.pnpmGlobalVirtualStore !== true
-    ) {
-      return false;
-    }
+    return (
+      installFlag?.packageManager === 'pnpm' &&
+      typeof flagVersion === 'string' &&
+      installed.packageManager === `pnpm@${flagVersion}` &&
+      installFlag.pnpmGlobalVirtualStore === true
+    );
   }
   return (
     typeof installed.storeDir === 'string' &&
@@ -111,7 +109,7 @@ export async function readPnpmModulesManifestAsync(
  * node linkers and for the global virtual store, whose links Rush must not interpret.
  *
  * @param installFlag - Rush's last-install flag for this installation, if known. When it matches the
- * installed PNPM version, it disambiguates a virtual store in the default global location.
+ * installed PNPM version, it identifies a global virtual store that the workspace state doesn't record.
  */
 export async function readIsolatedPnpmLayoutAsync(
   workspaceFolder: string,

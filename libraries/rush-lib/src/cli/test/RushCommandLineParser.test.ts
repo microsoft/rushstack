@@ -33,6 +33,8 @@ import { Async, FileSystem, JsonFile, LockFile, Path } from '@rushstack/node-cor
 import type { IDetailedRepoState } from '@rushstack/package-deps-hash';
 import type { IReporterEmitEventInput, IReporterEventSink } from '@rushstack/rush-reporter';
 import type { CommandLineAction } from '@rushstack/ts-command-line';
+import { EnvironmentConfiguration } from '../../api/EnvironmentConfiguration';
+import { getSubspaceInstallFlag, type ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import { PhasedCommandEngine } from '../../api/PhasedCommandEngine';
 import { CobuildConfiguration } from '../../api/CobuildConfiguration';
 import { RushConfiguration } from '../../api/RushConfiguration';
@@ -165,10 +167,12 @@ describe('RushCommandLineParser', () => {
     describe('build after a partial install', () => {
       let repoPath: string;
       let originalExitCode: typeof process.exitCode;
+      let originalPath: string | undefined;
       let lockSpy: jest.SpiedFunction<typeof LockFile.tryAcquire>;
 
       beforeEach(async () => {
         originalExitCode = process.exitCode;
+        originalPath = process.env.PATH;
         lockSpy = jest.spyOn(LockFile, 'tryAcquire');
         repoPath = `${TEST_REPO_FOLDER_PATH}/subspaces-${performance.now()}`;
         await FileSystem.copyFilesAsync({
@@ -196,12 +200,36 @@ describe('RushCommandLineParser', () => {
           FileSystem.ensureFolder(`${repoPath}/common/config/subspaces/${name}`);
         }
         JsonFile.save({}, `${repoPath}/common/temp/default/last-link.flag`, { ensureFolderExists: true });
-        JsonFile.save({ variant: null }, `${repoPath}/common/temp/default/last-install.flag`);
+        await saveInstallFlagAsync('default');
         JsonFile.save({ variant: null }, `${repoPath}/common/temp/current-variants.json`);
       });
 
+      async function saveInstallFlagAsync(
+        subspaceName: string,
+        state: Partial<ILastInstallFlagJson> = {}
+      ): Promise<void> {
+        const validated: boolean = EnvironmentConfiguration.hasBeenValidated;
+        try {
+          const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+            `${repoPath}/rush.json`
+          );
+          const subspace = configuration.getSubspace(subspaceName);
+          const flag = getSubspaceInstallFlag(configuration, subspace, undefined);
+          flag.mergeFromObject(state);
+          await flag.createAsync();
+        } finally {
+          if (!validated) {
+            // A parser created later must load .env files before validating the environment.
+            EnvironmentConfiguration.reset();
+          }
+        }
+      }
+
       afterEach(() => {
         process.exitCode = originalExitCode;
+        // Each Rush action adds its temp bin folder to PATH. Without a reset, the dozens of builds here make
+        // PATH too long for cmd.exe, so later tests on Windows can't run node.
+        process.env.PATH = originalPath;
         for (const result of lockSpy.mock.results) {
           if (result.type === 'return' && result.value && !result.value.isReleased) {
             result.value.release();
@@ -272,10 +300,7 @@ describe('RushCommandLineParser', () => {
           const rushJson: { projects: { subspaceName?: string }[] } = JsonFile.load(`${repoPath}/rush.json`);
           delete rushJson.projects[0].subspaceName;
           JsonFile.save(rushJson, `${repoPath}/rush.json`);
-          JsonFile.save(
-            { variant: null, selectedProjectNames: ['b'] },
-            `${repoPath}/common/temp/default/last-install.flag`
-          );
+          await saveInstallFlagAsync('default', { selectedProjectNames: ['b'] });
         }
         const { RushCommandLineParser } = await import('../RushCommandLineParser');
         const parser = new RushCommandLineParser({ cwd: repoPath });
@@ -517,11 +542,11 @@ describe('RushCommandLineParser', () => {
             .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
             .mockImplementation(async (...args) => {
               const manager = new WorkspaceInstallManager(...args);
-              const { subspace } = args[3];
+              const [configuration, , , { subspace }] = args;
               manager.doInstallAsync = async () => {
                 const folder = subspace.getSubspaceTempFolderPath();
                 JsonFile.save({}, `${folder}/last-link.flag`, { ensureFolderExists: true });
-                JsonFile.save({ variant: null }, `${folder}/last-install.flag`);
+                await getSubspaceInstallFlag(configuration, subspace, undefined).createAsync();
                 if (localProvider && subspace.subspaceName === 'default') {
                   FileSystem.ensureFolder(`${repoPath}/b/node_modules/@scope`);
                   FileSystem.createSymbolicLinkJunction({
@@ -583,6 +608,108 @@ describe('RushCommandLineParser', () => {
           }
         }
       );
+
+      it.each<{
+        name: string;
+        state?: Partial<ILastInstallFlagJson>;
+        moved?: boolean;
+        unfinished?: boolean;
+        error?: string;
+      }>([
+        { name: 'another checkout', moved: true, error: 'Run "rush install --subspace tools"' },
+        {
+          name: 'a checkout moved with its store',
+          moved: true,
+          state: { storePath: 'old-checkout/common/temp/pnpm-store' },
+          error: 'Current PNPM store path does not match the last one used.'
+        },
+        {
+          name: 'another PNPM version',
+          state: { packageManagerVersion: '10.27.0' },
+          error: 'Run "rush install --subspace tools"'
+        },
+        {
+          name: 'other Node.js, .npmrc and pnpmfile inputs',
+          state: { node: '0', npmrcHash: 'a', pnpmfileHash: 'a' }
+        },
+        { name: 'a filtered install covering the selection', state: { selectedProjectNames: ['a'] } },
+        {
+          name: 'an installation whose afterInstall hook did not finish',
+          unfinished: true,
+          error: 'Run "rush install --subspace tools"'
+        }
+      ])('checks that the install flag is for $name', async ({ state, moved, unfinished, error }) => {
+        JsonFile.save({}, `${repoPath}/common/temp/tools/last-link.flag`, { ensureFolderExists: true });
+        if (unfinished) {
+          JsonFile.save({}, `${repoPath}/common/temp/tools/rush-install-unfinished.flag`);
+        }
+        await saveInstallFlagAsync('tools', { ...state, ...(moved && { rushJsonFolder: 'old-checkout' }) });
+        const { RushCommandLineParser } = await import('../RushCommandLineParser');
+        const parser = new RushCommandLineParser({ cwd: repoPath });
+        const spawnMock = setSpawnMock();
+        const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+          await parser.executeAsync(['build', '--only', 'a']);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          if (error) {
+            expect(exitSpy).toHaveBeenCalledWith(1);
+            expect(spawnMock).not.toHaveBeenCalled();
+            expect(errorSpy.mock.calls.flat().join(' ')).toContain(error);
+          } else {
+            expect(exitSpy).not.toHaveBeenCalled();
+            expect(spawnMock).toHaveBeenCalledTimes(1);
+          }
+        } finally {
+          exitSpy.mockRestore();
+          errorSpy.mockRestore();
+        }
+      });
+
+      it('selects changed projects for an automatic install with the requested variant', async () => {
+        const rushJson = JsonFile.load(`${repoPath}/rush.json`);
+        rushJson.variants = [{ variantName: 'canary', description: 'Canary' }];
+        JsonFile.save(rushJson, `${repoPath}/rush.json`);
+        configurePhasedBuild(false, false, false);
+        const { RushCommandLineParser } = await import('../RushCommandLineParser');
+        const parser = new RushCommandLineParser({ cwd: repoPath });
+        const spawnMock = setSpawnMock();
+        const comparedVariants: (string | undefined)[] = [];
+        const changes = jest
+          .spyOn(ProjectChangeAnalyzer.prototype, 'getChangedProjectsAsync')
+          .mockImplementation(async ({ variant }) => {
+            // Only the canary lockfile of the tools subspace changed.
+            variant ??= await parser.rushConfiguration.getCurrentlyInstalledVariantAsync();
+            comparedVariants.push(variant);
+            return new Set(variant === 'canary' ? [parser.rushConfiguration.getProjectByName('a')!] : []);
+          });
+        const installs = jest
+          .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
+          .mockImplementation(async (...args) => {
+            const manager = new WorkspaceInstallManager(...args);
+            const [configuration, , , { subspace, variant, skipVariantUpdate }] = args;
+            manager.doInstallAsync = async () => {
+              const folder = subspace.getSubspaceTempFolderPath();
+              JsonFile.save({}, `${folder}/last-link.flag`, { ensureFolderExists: true });
+              await getSubspaceInstallFlag(configuration, subspace, variant).createAsync();
+              if (!skipVariantUpdate) {
+                JsonFile.save({ variant: variant ?? null }, configuration.currentVariantJsonFilePath);
+                configuration._currentVariantJsonLoadingPromise = undefined;
+              }
+            };
+            return manager;
+          });
+        try {
+          await parser.executeAsync(['build', '--install', '--variant', 'canary', '--only', 'git:main']);
+          expect(installs.mock.calls.map((call) => call[3].subspace.subspaceName)).toEqual(['tools']);
+          expect(spawnMock).toHaveBeenCalledTimes(1);
+          cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/a`);
+          expect(comparedVariants[0]).toBe('canary');
+        } finally {
+          installs.mockRestore();
+          changes.mockRestore();
+        }
+      });
 
       it('does not require a subspace used only by a disabled dependency', async () => {
         const { RushCommandLineParser } = await import('../RushCommandLineParser');
@@ -702,7 +829,7 @@ describe('RushCommandLineParser', () => {
           expect(spawnMock).toHaveBeenCalledTimes(1);
 
           JsonFile.save({}, `${repoPath}/common/temp/tools/last-link.flag`, { ensureFolderExists: true });
-          JsonFile.save({ variant: null }, `${repoPath}/common/temp/tools/last-install.flag`);
+          await saveInstallFlagAsync('tools');
           graph.setEnabledStates(operations, true, 'safe');
           await graph.scheduleIterationAsync({});
           await graph.executeScheduledIterationAsync();
@@ -742,24 +869,26 @@ describe('RushCommandLineParser', () => {
           const validateAsync = (): Promise<void> => validateInstallStateAsync!(selectedA.keys());
           await expect(validateAsync()).rejects.toThrow('rush install --subspace tools');
           JsonFile.save({}, `${repoPath}/common/temp/tools/last-link.flag`, { ensureFolderExists: true });
-          const installFlag: string = `${repoPath}/common/temp/tools/last-install.flag`;
           // Link creation can succeed even when the lockfile changed and Rush withheld the install flag.
           await expect(validateAsync()).rejects.toThrow('rush install --subspace tools');
           // A partial variant switch can leave a successfully installed subspace on another variant.
-          JsonFile.save({ variant: 'canary' }, installFlag);
+          await saveInstallFlagAsync('tools', { variant: 'canary' });
           await expect(validateAsync()).rejects.toThrow('rush install --subspace tools');
-          JsonFile.save({ variant: null }, installFlag);
+          // Like "rush install", the daemon rejects an installation of another checkout.
+          await saveInstallFlagAsync('tools', { rushJsonFolder: `${repoPath}-moved` });
+          await expect(validateAsync()).rejects.toThrow('rush install --subspace tools');
+          await saveInstallFlagAsync('tools');
           await validateAsync();
           JsonFile.save({ variant: 'canary' }, `${repoPath}/common/temp/current-variants.json`);
           // The last named variant was removed from rush.json, but is still recorded on disk.
           await expect(validateAsync()).rejects.toThrow('Run "rush install --subspace tools"');
           jest.replaceProperty(rushConfiguration, 'variants', new Set(['canary']));
           await expect(validateAsync()).rejects.toThrow('rush install --subspace tools --variant canary');
-          JsonFile.save({ variant: 'canary' }, installFlag);
+          await saveInstallFlagAsync('tools', { variant: 'canary' });
           await validateAsync();
-          JsonFile.save({ variant: 'canary', selectedProjectNames: [] }, installFlag);
+          await saveInstallFlagAsync('tools', { variant: 'canary', selectedProjectNames: [] });
           await expect(validateAsync()).rejects.toThrow('rush install --subspace tools --variant canary');
-          JsonFile.save({ variant: 'canary', selectedProjectNames: ['a'] }, installFlag);
+          await saveInstallFlagAsync('tools', { variant: 'canary', selectedProjectNames: ['a'] });
           await validateAsync();
         } finally {
           snapshotSpy.mockRestore();

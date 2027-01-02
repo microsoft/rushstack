@@ -29,7 +29,11 @@ import { EnvironmentConfiguration } from '../../api/EnvironmentConfiguration';
 import { Git } from '../Git';
 import {
   LastInstallFlag,
+  PNPM_RERUN_INSTALL_FLAG_PROPERTIES,
   getCommonTempFlag,
+  getSubspaceInstallFlag,
+  getUnfinishedInstallFlag,
+  isPnpmLockfileDeterministic,
   clearSubspaceInstallFlagsAfterVariantRemovalAsync,
   type ILastInstallFlagJson
 } from '../../api/LastInstallFlag';
@@ -96,15 +100,6 @@ function getGlobalPnpmfileHash(filename: string, digest: string): string {
     .createHash('sha256')
     .update(JSON.stringify([filename, digest]))
     .digest('hex');
-}
-
-/**
- * PNPM 12 writes the same lockfile for the same dependency graph, and it leaves an up-to-date lockfile
- * unchanged unless it resolves dependencies again. When it changes the lockfile, the resolution changed.
- */
-function isPnpmLockfileDeterministic(rushConfiguration: RushConfiguration): boolean {
-  const { isPnpm, pnpmOptions, packageManagerToolVersion } = rushConfiguration;
-  return isPnpm && !!pnpmOptions?.useWorkspaces && semver.gte(packageManagerToolVersion, '12.0.0');
 }
 
 /**
@@ -245,16 +240,12 @@ export abstract class BaseInstallManager {
 
     // This marker file indicates that the last "rush install" completed successfully.
     // A filtered request can reuse an installation that covers all of its projects.
-    const commonTempInstallFlag: LastInstallFlag = getCommonTempFlag(this.rushConfiguration, subspace, {
-      npmrcHash: npmrcHash || '<NO NPMRC>',
-      // Older Rush versions marked installs current even when PNPM resolved different peer variants.
-      ...(isPnpmLockfileDeterministic(this.rushConfiguration) && { pnpmLockfileTrackingVersion: '1' })
-    });
-    if (this.rushConfiguration.subspacesFeatureEnabled) {
-      // Even after the last variant is removed, an unselected subspace may still have a legacy
-      // flag from a named install. Only an explicit null identifies a default installation.
-      commonTempInstallFlag.mergeFromObject({ variant: variant ?? null });
-    }
+    const commonTempInstallFlag: LastInstallFlag = getSubspaceInstallFlag(
+      this.rushConfiguration,
+      subspace,
+      variant,
+      { npmrcHash: npmrcHash || '<NO NPMRC>' }
+    );
     if (isFilteredInstall && selectedProjects) {
       const selectedProjectNames: string[] = [];
       for (const { packageName } of selectedProjects) {
@@ -267,13 +258,7 @@ export abstract class BaseInstallManager {
         selectedProjectNames
       });
     }
-    // Changed hooks or configuration dependencies require PNPM to run, not a clean install.
-    const optionsToIgnore: (keyof ILastInstallFlagJson)[] = [
-      'pnpmConfigDependenciesHash',
-      'pnpmfileHash',
-      'pnpmfilePendingVariants',
-      'pnpmfileLockfileHashes'
-    ];
+    const optionsToIgnore: (keyof ILastInstallFlagJson)[] = [...PNPM_RERUN_INSTALL_FLAG_PROPERTIES];
     if (!this.rushConfiguration.experimentsConfiguration.configuration.cleanInstallAfterNpmrcChanges) {
       optionsToIgnore.push('npmrcHash');
     }
@@ -293,10 +278,13 @@ export abstract class BaseInstallManager {
 
     let shouldCreateInstallFlag: boolean = true;
     let finalizeInstallAsync: FinalizeInstallAsync | void = undefined;
+    const unfinishedInstall: FlagFile = getUnfinishedInstallFlag(subspace);
     if (
       resolutionOnly ||
       cleanInstall ||
       this.#pnpmfileChanged ||
+      // Rush stopped before the hooks and link recovery of the last installation finished.
+      (await FileSystem.existsAsync(unfinishedInstall.path)) ||
       hotlinkManager.hasAnyHotlinksInSubspace(subspace.subspaceName) ||
       !variantIsUpToDate ||
       !shrinkwrapIsUpToDate ||
@@ -422,6 +410,8 @@ export abstract class BaseInstallManager {
     }
 
     try {
+      // A process that stops after publishing the flags may not have finished the hooks or link recovery.
+      await unfinishedInstall.createAsync();
       // On an up-to-date install the old flags are still present, so a preparation failure must clear them too.
       await PnpmSyncUtilities.prepareAsync(this.rushConfiguration, subspace, this._terminal);
       await this.postInstallAsync(subspace);
@@ -440,6 +430,7 @@ export abstract class BaseInstallManager {
       if (shouldCreateInstallFlag && finalizeInstallAsync) {
         await finalizeInstallAsync();
       }
+      await unfinishedInstall.clearAsync();
     } catch (error) {
       // Plugins see the new flags, but a failed install must not skip PNPM or link recovery on retry.
       await this.#invalidateFlagsAfterFailureAsync(commonTempInstallFlag);

@@ -223,6 +223,21 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     it.each([
       ['11.0.5', 'remove dep', { ignoreScripts: true }, 'pnpm_config_ignore_scripts', 'true'],
       ['11.29.1', 'rebuild', { ignoreScripts: true }, 'PNPM_CONFIG_IGNORE_SCRIPTS', 'true'],
+      // PNPM 11 resolves duplicate expanded keys in file order, so the later key suppresses scripts.
+      [
+        '11.29.1',
+        'rebuild',
+        { ignoreScripts: false, '${SCRIPT_FLAG}': true },
+        'PNPM_CONFIG_IGNORE_SCRIPTS',
+        'true'
+      ],
+      [
+        '11.29.1',
+        'rebuild',
+        { '${SCRIPT_FLAG}': true, ignoreScripts: false },
+        'PNPM_CONFIG_IGNORE_SCRIPTS',
+        'false'
+      ],
       ['12.24.0', 'exec node -v', { ignoreScripts: true }, 'PNPM_CONFIG_IGNORE_SCRIPTS', 'true'],
       [
         '12.30.1',
@@ -239,6 +254,71 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         JsonFile.save({ ignoreScripts: true }, `${temp}/suppress.yaml`);
         JsonFile.save({ packages: [], ...settings }, `${temp}/pnpm-workspace.yaml`);
         process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'false';
+        process.env.SCRIPT_FLAG = 'ignoreScripts';
+        process.argv.splice(4, 1, ...command.split(' '));
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+        await (await initializeAsync()).executeAsync();
+        expect(errors()).toBe('');
+        expect(runPnpm.mock.calls[0][0].environment[key]).toBe(expected);
+      }
+    );
+
+    it.each([
+      ['11.29.1', 'exec node -v', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', 'warn'],
+      [
+        '12.30.1',
+        'run build',
+        { verifyDepsBeforeRun: 'install' },
+        undefined,
+        'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
+        'warn'
+      ],
+      [
+        '12.30.1',
+        'test',
+        { verifyDepsBeforeRun: 'prompt' },
+        undefined,
+        'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
+        'warn'
+      ],
+      ['11.0.5', 'exec node -v', {}, undefined, 'pnpm_config_verify_deps_before_run', 'warn'],
+      [
+        '10.27.0',
+        'exec node -v',
+        { verifyDepsBeforeRun: 'install' },
+        undefined,
+        'pnpm_config_verify_deps_before_run',
+        'warn'
+      ],
+      ['10.27.0', 'exec node -v', {}, undefined, 'pnpm_config_verify_deps_before_run', undefined],
+      [
+        '12.30.1',
+        'exec node -v',
+        { verifyDepsBeforeRun: 'error' },
+        undefined,
+        'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
+        undefined
+      ],
+      [
+        '11.29.1',
+        'run build',
+        { verifyDepsBeforeRun: 'install' },
+        'false',
+        'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
+        'false'
+      ],
+      ['12.30.1', 'exec node -v', {}, 'install', 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', 'warn'],
+      // PNPM runs a script for "start" as well, but doesn't run one for the commands that follow.
+      ['11.29.1', 'run build', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', 'warn'],
+      ['11.29.1', 'start', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', 'warn'],
+      ['11.29.1', 'remove dep', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', undefined],
+      ['12.30.1', 'rebuild', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', undefined]
+    ])(
+      'keeps PNPM %s "%s" from installing outside Rush (%j, inherited %s)',
+      async (version, command, settings, inherited, key, expected) => {
+        const { initializeAsync, temp, runPnpm, errors } = setup(version);
+        JsonFile.save({ packages: [], ...settings }, `${temp}/pnpm-workspace.yaml`);
+        if (inherited) process.env.PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN = inherited;
         process.argv.splice(4, 1, ...command.split(' '));
         runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
         await (await initializeAsync()).executeAsync();

@@ -52,6 +52,7 @@ export type PnpmYamlSettingName =
   | 'modulesDir'
   | 'settingsDir'
   | 'sharedWorkspaceLockfile'
+  | 'verifyDepsBeforeRun'
   | 'workspaceDir';
 class UnresolvedVariableError extends Error {}
 
@@ -1157,7 +1158,15 @@ export function getYamlSetting(
   }
   if (
     !rust ||
-    ['globalPnpmfile', 'pnpmfile', 'lockfileDir', 'modulesDir', 'allowBuilds', 'permissions'].includes(name)
+    [
+      'globalPnpmfile',
+      'pnpmfile',
+      'lockfileDir',
+      'modulesDir',
+      'allowBuilds',
+      'permissions',
+      'verifyDepsBeforeRun'
+    ].includes(name)
   ) {
     return value;
   }

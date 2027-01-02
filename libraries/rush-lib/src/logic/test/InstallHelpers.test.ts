@@ -459,6 +459,22 @@ describe(InstallHelpers.name, () => {
     );
 
     it.each([
+      [{ ignoreScripts: false, '${SCRIPT_FLAG}': true }, 'true'],
+      [{ '${SCRIPT_FLAG}': true, ignoreScripts: false }, 'false']
+    ])('reads a generated PNPM 11 workspace %j in file order', async (generated, expected) => {
+      const environment = await getChildEnvironmentAsync(
+        '11.29.1',
+        {
+          environmentVariables: {
+            SCRIPT_FLAG: { value: 'ignoreScripts', override: true },
+            PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'false', override: true }
+          }
+        },
+        generated
+      );
+      expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+    });
+    it.each([
       ['10.27.0', '${SETTING}', 'onlyBuiltDependencies', ['probe']],
       ['11.29.1', 'allowBuilds${SETTING-unused}', '', { probe: true }]
     ] as const)('prevents PNPM %s from overriding a denial via %s', async (version, key, value, grants) => {

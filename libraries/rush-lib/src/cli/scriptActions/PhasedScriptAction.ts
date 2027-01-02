@@ -90,7 +90,12 @@ import { LegacySkipInvalidationPlugin, LegacySkipPlugin } from '../../logic/oper
 import { ValidateOperationsPlugin } from '../../logic/operations/ValidateOperationsPlugin';
 import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhaseOperationPlugin';
 import { FlagFile } from '../../api/FlagFile';
-import { type ILastInstallFlagJson, LastInstallFlag } from '../../api/LastInstallFlag';
+import {
+  getSubspaceInstallFlag,
+  getUnfinishedInstallFlag,
+  type LastInstallFlag,
+  PNPM_RERUN_INSTALL_FLAG_PROPERTIES
+} from '../../api/LastInstallFlag';
 import { getVariantAsync, VARIANT_PARAMETER } from '../../api/Variants';
 import { Selection } from '../../logic/Selection';
 import { NodeDiagnosticDirPlugin } from '../../logic/operations/NodeDiagnosticDirPlugin';
@@ -781,11 +786,13 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             );
           }
           // Like "rush install", don't load rigged ignore globs until after the install. The build
-          // applies them below when it evaluates the final selection.
+          // applies them below when it evaluates the final selection. Compare the lockfiles of the
+          // variant being installed, which the final selection reads after the install.
           const projects: Set<RushConfigurationProject> =
             await this.#selectionParameters.getSelectedProjectsAsync(this.#terminal, generateFullGraph, {
               includeExternalDependencies: true,
-              enableFiltering: false
+              enableFiltering: false,
+              variant
             });
           // Even disabled phase dependencies contribute their shrinkwrap-deps.json to the state hash.
           const installSubspaces: Set<Subspace> = new Set(
@@ -1547,31 +1554,35 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
                 `Wait for it to finish and run "rush install${selection}" before building.`
             );
           }
+          // Rush may have stopped before the hooks and link recovery of the last installation finished.
+          const finished: boolean = !(await FileSystem.existsAsync(getUnfinishedInstallFlag(subspace).path));
           if (projects) {
-            const flag: Partial<ILastInstallFlagJson> | undefined = await new LastInstallFlag(
-              folder
-            ).tryLoadStateAsync();
-            const installed: Set<string> | undefined =
-              flag?.selectedProjectNames === undefined
-                ? undefined
-                : new Set(Array.isArray(flag.selectedProjectNames) ? flag.selectedProjectNames : []);
-            // A partial switch can leave a linked subspace on the previous variant. Only an explicit
-            // null identifies a default install, not a missing or legacy flag.
+            const flag: LastInstallFlag = getSubspaceInstallFlag(this.rushConfiguration, subspace, variant);
+            flag.mergeFromObject({
+              selectedProjectNames: subspace
+                .getProjects()
+                .filter((project) => projects.has(project))
+                .map(({ packageName }) => packageName)
+                .sort()
+            });
+            // Like "rush install", require an installation of the selected projects for this checkout, variant,
+            // package manager and store. Only an explicit null variant identifies a default installation. A
+            // changed .npmrc or pnpmfile is applied by the next install, and a daemon can serve another Node.js.
             if (
               !linked ||
-              flag?.variant !== (variant ?? null) ||
-              (installed &&
-                subspace
-                  .getProjects()
-                  .some((project) => projects.has(project) && !installed.has(project.packageName)))
+              !finished ||
+              !(await flag.checkValidAndReportStoreIssuesAsync({
+                rushVerb: 'install',
+                statePropertiesToIgnore: [...PNPM_RERUN_INSTALL_FLAG_PROPERTIES, 'npmrcHash', 'node']
+              }))
             ) {
               throw new Error(
                 `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".\n` +
                   `Run "rush install --subspace ${subspace.subspaceName}${variantArgument}" before building.`
               );
             }
-          } else if (!linked) {
-            if (this.rushConfiguration.pnpmOptions.useWorkspaces) {
+          } else if (!linked || !finished) {
+            if (this.rushConfiguration.pnpmOptions.useWorkspaces || !finished) {
               throw new Error('Link flag invalid.\nDid you run "rush install" or "rush update"?');
             }
             throw new Error('Link flag invalid.\nDid you run "rush link"?');
