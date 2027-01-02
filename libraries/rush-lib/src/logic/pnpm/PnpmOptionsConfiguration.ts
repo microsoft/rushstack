@@ -1139,6 +1139,9 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     try {
       checkForUnresolvedBackupsOfExtendedFiles(jsonFilePath);
       merged = loadMergedConfig<IPnpmOptionsJson>(jsonFilePath);
+      // A save can publish a replacement while the files are read. If it conflicts with an edit, it keeps the backup,
+      // which the load must not ignore.
+      checkForUnresolvedBackupsOfExtendedFiles(jsonFilePath);
     } catch (error) {
       if (FileSystem.isNotExistError(error)) checkMissingPnpmConfig(jsonFilePath);
       throw error;

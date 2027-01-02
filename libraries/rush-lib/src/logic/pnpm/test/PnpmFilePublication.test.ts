@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import * as path from 'node:path';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
+import { NonProjectConfigurationFile } from '@rushstack/heft-config-file';
 
 import { PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import { checkPnpmFilePublication } from '../PnpmFilePublication';
@@ -145,6 +146,30 @@ describe('PNPM configuration publication', () => {
       JsonFile.save({ extends: levels === 1 ? './a/pnpm-config.json' : './b/pnpm-config.json' }, filename);
       expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(
         /interrupted.*[\\/]a[\\/]\.pnpm-config\.json\.rush-pnpm-backup[\\/]original.*remove/i
+      );
+    }
+  );
+
+  it.each(['pnpm-config.json', 'a/pnpm-config.json'])(
+    'refuses a configuration if a save leaves a backup of %s while the files are read',
+    (saved) => {
+      JsonFile.save({ globalAllowBuilds: { x: true } }, path.resolve(folder, 'a/pnpm-config.json'), {
+        ensureFolderExists: true
+      });
+      JsonFile.save({ extends: './a/pnpm-config.json' }, filename);
+      const backup = path.resolve(folder, path.dirname(saved), '.pnpm-config.json.rush-pnpm-backup/original');
+      const load = NonProjectConfigurationFile.prototype.loadConfigurationFile;
+      jest.spyOn(NonProjectConfigurationFile.prototype, 'loadConfigurationFile').mockImplementation(function (
+        this: NonProjectConfigurationFile<object>,
+        ...args: Parameters<typeof load>
+      ) {
+        const result = load.apply(this, args);
+        // A save that conflicts with an edit publishes its file and keeps the edit in the backup.
+        JsonFile.save({ globalAllowBuilds: { x: false } }, backup, { ensureFolderExists: true });
+        return result;
+      });
+      expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, folder)).toThrow(
+        /interrupted.*rush-pnpm-backup.*original.*remove/i
       );
     }
   );
