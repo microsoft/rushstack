@@ -1043,22 +1043,26 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
-    it('compares importers after the global pnpmfile', async () => {
-      const hook = `${tempFolderPath}/hook-foo.cjs`;
-      await FileSystem.writeFileAsync(
-        hook,
-        "exports.hooks = { readPackage: (p) => p.name === 'b' ? { ...p, dependencies: { foo: '2.0.0' } } : p };"
-      );
-      process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
+    it.each([
+      ['2.0.0', '2.0.0'],
+      ['3.0.0', '3.0.0'],
+      ['~1.0.0', '1.0.1']
+    ])('rechecks the same foo@%s importer after switching global pnpmfiles', async (specifier, version) => {
       const config = await prepareFixtureRepoAsync({ pnpmVersion: '12.24.0' });
       const project = config.getProjectByName('b')!;
-      for (const specifier of ['2.0.0', '~1.0.0']) {
-        const lockfile = await loadLockfileAsync({
-          importers: { '../../../b': { dependencies: { foo: { specifier, version: '2.0.0' } } } }
-        });
+      const lockfile = await loadLockfileAsync({
+        importers: { '../../../b': { dependencies: { foo: { specifier, version } } } }
+      });
+      for (const selected of ['2.0.0', '3.0.0']) {
+        const hook = `${tempFolderPath}/hook-foo-${selected}.cjs`;
+        await FileSystem.writeFileAsync(
+          hook,
+          `exports.hooks = { readPackage: (p) => p.name === 'b' ? { ...p, dependencies: { foo: '${selected}' } } : p };`
+        );
+        process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
         await expect(
           lockfile.isWorkspaceProjectModifiedAsync(project, config.defaultSubspace, undefined)
-        ).resolves.toBe(specifier !== '2.0.0');
+        ).resolves.toBe(specifier !== selected);
       }
     });
 

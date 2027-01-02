@@ -464,7 +464,6 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
   readonly #environmentLockfile: LockfileFileV9 | undefined;
   readonly #environmentIntegrity: string | undefined;
   readonly #integrities: Map<string, Map<string, string>>;
-  #transformProject: TransformPnpmProject | undefined;
   readonly #yaml: IPnpmYamlCodec;
 
   private constructor(
@@ -1334,17 +1333,14 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
         project.rushConfiguration,
         subspace
       );
-      if (settings.ignorePnpmfile) {
-        editor = project.packageJsonEditor;
-      } else {
-        this.#transformProject ??= await createPnpmProjectTransformerAsync(
-          project.rushConfiguration,
-          subspace,
-          variant,
-          settings
-        );
-        editor = await this.#transformProject(project);
-      }
+      // Lockfiles are shared by content, but the selected pnpmfiles can differ between comparisons.
+      const transformProject: TransformPnpmProject = await createPnpmProjectTransformerAsync(
+        project.rushConfiguration,
+        subspace,
+        variant,
+        settings
+      );
+      editor = await transformProject(project);
       autoInstallPeers = this.getEffectiveAutoInstallPeers(settings.autoInstallPeers);
     }
 
