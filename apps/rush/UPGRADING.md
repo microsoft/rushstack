@@ -311,7 +311,7 @@ writes and `afterInstall` plugins succeed and Rush marks the installation curren
 If pnpm-sync preparation, an `afterInstall` plugin or the final link check fails, even when the installation was
 already up to date, Rush clears both success flags so that the next `rush install` runs PNPM even if no inputs
 changed. If Rush stops before these steps finish, `rush-install-unfinished.flag` remains in the subspace's
-temporary folder. Builds then reject the installation, and the next `rush install` runs PNPM.
+temporary folder. Builds and `rush link` then reject the installation, and the next `rush install` runs PNPM.
 If PNPM fails or Rush rejects the result, the next installation removes
 undeclared links to Rush projects only if they appeared during the failed installation and have not been
 replaced since. If Rush was interrupted before it could record those links or the record is corrupt, it
