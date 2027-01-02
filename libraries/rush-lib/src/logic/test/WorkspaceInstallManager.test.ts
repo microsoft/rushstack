@@ -408,13 +408,57 @@ describe(WorkspaceInstallManager.name, () => {
         error: 'run "rush update --full --subspace default", which records that entry again'
       },
       // Without a catalog change, the entry is still current, and a full update might not add it again.
-      { scenario: 'unrecorded unchanged', pnpmVersion: '11.29.0', autoInstallPeers: false, error: undefined }
+      { scenario: 'unrecorded unchanged', pnpmVersion: '11.29.0', autoInstallPeers: false, error: undefined },
+      // Before PNPM 11, .npmrc can enable "auto-install-peers", so PNPM installs b's new peer dependency.
+      {
+        scenario: 'unselected new peer',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: undefined,
+        npmrc: true,
+        error: 'out of date'
+      },
+      {
+        scenario: 'unselected new peer',
+        pnpmVersion: '11.29.0',
+        autoInstallPeers: undefined,
+        npmrc: true,
+        error: undefined
+      },
+      {
+        scenario: 'selected peer',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: undefined,
+        npmrc: true,
+        error: undefined
+      },
+      // An override for b replaces its catalog reference, so only a uses the entry.
+      {
+        scenario: 'selected overridden',
+        pnpmVersion: '10.27.0',
+        autoInstallPeers: false,
+        override: '18.3.1',
+        error: 'remove that entry'
+      },
+      {
+        scenario: 'selected overridden',
+        pnpmVersion: '11.28.5',
+        autoInstallPeers: false,
+        override: '-',
+        error: 'remove that entry'
+      }
     ])(
       'checks the $scenario catalog reference before a filtered "rush update" with PNPM $pnpmVersion and autoInstallPeers=$autoInstallPeers',
-      async ({ scenario, pnpmVersion, autoInstallPeers, error }) => {
-        const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion });
+      async ({ scenario, pnpmVersion, autoInstallPeers, npmrc, override, error }) => {
+        const config: RushConfiguration = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          globalOverrides: override ? { 'b>react': override } : undefined
+        });
         const subspace: Subspace = config.defaultSubspace;
         Object.defineProperty(config.pnpmOptions, 'autoInstallPeers', { value: autoInstallPeers });
+        const npmrcText: string | undefined = npmrc ? 'auto-install-peers=true' : undefined;
+        if (npmrcText) {
+          await FileSystem.writeFileAsync(`${subspace.getSubspaceConfigFolderPath()}/.npmrc`, npmrcText);
+        }
         const b: RushConfigurationProject = config.getProjectByName('b')!;
         let lockfileText: string = getShrinkwrapText('catalog:');
         if (scenario.startsWith('unrecorded')) {
@@ -453,15 +497,24 @@ describe(WorkspaceInstallManager.name, () => {
           b.packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Dev);
           b.packageJsonEditor.addOrUpdateDependency('react', '18.3.1', DependencyType.Regular);
           await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: '^18.0.0' } });
+        } else if (override) {
+          b.packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Regular);
+          await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({ default: { react: '^18.0.0' } });
+          lockfileText = lockfileText.replace(
+            'importers:',
+            `overrides:\n  b>react: '${override}'\nimporters:`
+          );
         } else {
           b.packageJsonEditor.addOrUpdateDependency('react', 'catalog:', DependencyType.Peer);
           await subspace.getPnpmOptions()!.updateGlobalCatalogsAsync({
-            default: { react: scenario === 'unselected peer' ? '^19.0.0' : '^18.0.0' }
+            default: { react: scenario.startsWith('unselected') ? '^19.0.0' : '^18.0.0' }
           });
-          lockfileText = lockfileText.replace(
-            'foo: { specifier: ~1.0.0, version: 1.0.0 }',
-            "foo: { specifier: ~1.0.0, version: 1.0.0 }\n      react: { specifier: 'catalog:', version: 18.3.1 }"
-          );
+          if (scenario !== 'unselected new peer') {
+            lockfileText = lockfileText.replace(
+              'foo: { specifier: ~1.0.0, version: 1.0.0 }',
+              "foo: { specifier: ~1.0.0, version: 1.0.0 }\n      react: { specifier: 'catalog:', version: 18.3.1 }"
+            );
+          }
         }
         const lockfile: PnpmShrinkwrapFile = await PnpmShrinkwrapFile.loadFromStringAsync(lockfileText, {
           subspaceHasNoProjects: false
@@ -481,7 +534,8 @@ describe(WorkspaceInstallManager.name, () => {
 
         const preparation: Promise<unknown> = installManager.prepareCommonTempForTestAsync(
           subspace,
-          lockfile
+          lockfile,
+          npmrcText
         );
         if (error) {
           await expect(preparation).rejects.toThrow(error);

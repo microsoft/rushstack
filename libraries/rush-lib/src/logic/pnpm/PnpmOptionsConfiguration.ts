@@ -46,6 +46,7 @@ import {
   isRecord,
   replaceInheritanceOfHiddenSetting
 } from './PnpmFileSettingMerging';
+import { updateJsonText } from './updateJsonText';
 
 const pnpmConfigSchema: JsonSchema = JsonSchema.fromLoadedObject(schemaJson);
 
@@ -245,51 +246,6 @@ export function getOnlyBuiltDependenciesFile(
   return (
     options.pnpmWorkspaceSettings?.onlyBuiltDependenciesFile ??
     getPnpmManifestSettings(options).onlyBuiltDependenciesFile
-  );
-}
-
-// JsonFile updates a file with jju to keep its comments, but jju ignores the keys of the file that are named like
-// Object.prototype members, such as a package named "constructor", and then writes them again or keeps removed
-// ones. So jju does not get such keys whose values are unchanged, and an object in which such a key changes is
-// replaced as a whole (first by null), which loses only the comments inside that object.
-function getJjuValue(oldValue: unknown, newValue: unknown, placeholder: boolean): unknown {
-  if (Array.isArray(oldValue) && Array.isArray(newValue)) {
-    return newValue.map((entry: unknown, index: number) => getJjuValue(oldValue[index], entry, placeholder));
-  }
-  if (!isRecord(oldValue) || !isRecord(newValue)) {
-    return newValue;
-  }
-  for (const key of new Set([...Object.keys(oldValue), ...Object.keys(newValue)])) {
-    if (
-      key in Object.prototype &&
-      !(
-        Object.prototype.hasOwnProperty.call(oldValue, key) &&
-        Object.prototype.hasOwnProperty.call(newValue, key) &&
-        JSON.stringify(oldValue[key]) === JSON.stringify(newValue[key])
-      )
-    ) {
-      return placeholder ? null : newValue;
-    }
-  }
-  const result: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(newValue)) {
-    if (!(key in Object.prototype)) {
-      result[key] = getJjuValue(oldValue[key], entry, placeholder);
-    }
-  }
-  return result;
-}
-
-function updateJsonText(previousJson: string, content: JsonObject): string {
-  const newJson: JsonObject = JSON.parse(JSON.stringify(content));
-  const withPlaceholders: unknown = getJjuValue(JsonFile.parseString(previousJson), newJson, true);
-  if (!isRecord(withPlaceholders)) {
-    return JsonFile.stringify(newJson);
-  }
-  const intermediateJson: string = JsonFile.updateString(previousJson, withPlaceholders);
-  return JsonFile.updateString(
-    intermediateJson,
-    getJjuValue(JsonFile.parseString(intermediateJson), newJson, false) as JsonObject
   );
 }
 

@@ -1191,22 +1191,16 @@ describe(PnpmOptionsConfiguration.name, () => {
       interface IConstructorCommentCase {
         description: string;
         allowBuilds: Record<string, boolean>;
-        keepsMapComment: boolean;
       }
       it.each<IConstructorCommentCase>([
-        {
-          description: 'an unrelated decision',
-          allowBuilds: { old: true, constructor: true, probe: true },
-          keepsMapComment: true
-        },
+        { description: 'an unrelated decision', allowBuilds: { old: true, constructor: true, probe: true } },
         {
           description: 'a "constructor" decision',
-          allowBuilds: { old: true, constructor: false, probe: true },
-          keepsMapComment: false
+          allowBuilds: { old: true, constructor: false, probe: true }
         }
       ])(
         'keeps the comments and an unrelated "constructor" entry when it saves $description',
-        async ({ allowBuilds, keepsMapComment }: IConstructorCommentCase) => {
+        async ({ allowBuilds }: IConstructorCommentCase) => {
           await JsonFile.saveAsync({ globalAllowBuilds: { old: false } }, PARENT_CONFIG_PATH, {
             ensureFolderExists: true
           });
@@ -1223,7 +1217,7 @@ describe(PnpmOptionsConfiguration.name, () => {
               '  "globalAllowBuilds": {',
               '    // Map comment',
               '    "old": true,',
-              '    "constructor": true',
+              '    "constructor": true // Entry comment',
               '  }',
               '}',
               ''
@@ -1242,7 +1236,8 @@ describe(PnpmOptionsConfiguration.name, () => {
           const savedText: string = await FileSystem.readFileAsync(CHILD_CONFIG_PATH);
           expect(savedText).toContain('// File comment');
           expect(savedText).toContain('// Catalog comment');
-          expect(savedText.includes('// Map comment')).toBe(keepsMapComment);
+          expect(savedText).toContain('// Map comment');
+          expect(savedText).toContain('// Entry comment');
           expect(savedText.match(/"constructor"/g) ?? []).toHaveLength(2);
         }
       );

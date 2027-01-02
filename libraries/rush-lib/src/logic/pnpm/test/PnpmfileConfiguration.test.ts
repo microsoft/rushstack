@@ -121,6 +121,30 @@ describe(PnpmfileConfiguration.name, () => {
     }
   });
 
+  it('reports the signal that terminates the hook process', async () => {
+    const filename: string = `${__dirname}/temp/PnpmfileWorker/killed.cjs`;
+    await FileSystem.writeFileAsync(filename, 'module.exports = {};', { ensureFolderExists: true });
+    // The same module object that PnpmfileConfiguration calls.
+    const childProcessModule: typeof import('node:child_process') = require('node:child_process');
+    const { fork } = childProcessModule;
+    // For example, the operating system can kill the process when it runs out of memory.
+    const spy = jest.spyOn(childProcessModule, 'fork').mockImplementation((...args: unknown[]) => {
+      const child: ChildProcess = (fork as (...forkArgs: unknown[]) => ChildProcess)(...args);
+      child.send = () => child.kill('SIGKILL');
+      return child;
+    });
+    try {
+      await expect(
+        PnpmfileConfiguration.definesUpdateConfigHookAsync(filename, '12.30.1', {
+          cwd: __dirname,
+          env: process.env
+        })
+      ).rejects.toThrow('The PNPM hook process exited without a result (signal SIGKILL).');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   describe('with PNPM catalogs', () => {
     const catalogRushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       `${__dirname}/repoWithCatalogs/rush.json`

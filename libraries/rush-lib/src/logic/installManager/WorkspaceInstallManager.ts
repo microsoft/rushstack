@@ -1018,7 +1018,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           check?.editors,
           catalogs,
           catalogsChanged,
-          !!injectedHash && injectedInputsChanged
+          !!injectedHash && injectedInputsChanged,
+          overrides,
+          installSettings.autoInstallPeers
         );
       }
     };

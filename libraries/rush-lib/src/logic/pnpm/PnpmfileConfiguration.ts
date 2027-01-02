@@ -165,8 +165,12 @@ async function runTransformWorkerAsync(
     const output: PnpmfileTransformOutput = await new Promise((resolve, reject) => {
       child.once('message', resolve);
       child.once('error', reject);
-      child.once('exit', (code) =>
-        reject(new Error(`The PNPM hook process exited without a result (code ${code}).`))
+      child.once('exit', (code, signal) =>
+        reject(
+          new Error(
+            `The PNPM hook process exited without a result (${signal ? `signal ${signal}` : `code ${code}`}).`
+          )
+        )
       );
       child.send(input);
     });
