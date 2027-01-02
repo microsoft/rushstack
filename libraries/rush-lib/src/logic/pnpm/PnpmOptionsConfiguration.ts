@@ -145,6 +145,15 @@ interface IBuildFileOwner {
 }
 
 const checkedBuildFiles: WeakMap<PnpmOptionsConfiguration, IBuildFileOwner> = new WeakMap();
+const buildFilePublishChecks: WeakMap<PnpmOptionsConfiguration, () => void> = new WeakMap();
+
+/**
+ * Register a check that the next save runs synchronously after staging, immediately before replacing the file.
+ * Another subspace can start inheriting the file while the replacement is staged.
+ */
+export function setBuildFilePublishCheck(options: PnpmOptionsConfiguration, check: () => void): void {
+  buildFilePublishChecks.set(options, check);
+}
 
 /**
  * Retain the exact file being checked for shared ownership until the approval is saved.
@@ -1650,16 +1659,22 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       const owner: fs.BigIntStats | undefined = checkedBuildFiles.get(this)?.owner;
       const current: fs.BigIntStats = fs.statSync(target, { bigint: true });
       // The copy may already include an intervening edit. Compare against the input used to build the edit.
+      const changed: string = `Cannot save ${filename} because it changed while Rush was preparing the update.`;
       if (
         (owner &&
           (owner.dev !== current.dev || owner.ino !== current.ino || owner.nlink !== current.nlink)) ||
-        (content.extends && baseline._getBuildSettingsChangedOnDisk().length > 0) ||
-        !trySavePnpmConfigFile(filename, target, previousJson, temporary, true)
+        (content.extends && baseline._getBuildSettingsChangedOnDisk().length > 0)
       ) {
-        throw new Error(`Cannot save ${filename} because it changed while Rush was preparing the update.`);
+        throw new Error(changed);
+      }
+      // Staging is asynchronous, so run the check right before publishing, which does not yield
+      buildFilePublishChecks.get(this)?.();
+      if (!trySavePnpmConfigFile(filename, target, previousJson, temporary, true)) {
+        throw new Error(changed);
       }
       await deleteStagedBuildFileAsync(temporary);
       checkedBuildFiles.delete(this);
+      buildFilePublishChecks.delete(this);
     } catch (error) {
       try {
         await deleteStagedBuildFileAsync(temporary);

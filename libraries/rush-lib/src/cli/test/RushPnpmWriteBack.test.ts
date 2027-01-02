@@ -167,6 +167,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['remove left-pad', false],
       ['uninstall left-pad', false],
       ['prune', false],
+      ['fetch', false],
       ['rebuild', false],
       ['rb probe', false],
       ['list', false],

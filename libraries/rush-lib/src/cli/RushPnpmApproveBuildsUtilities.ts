@@ -29,7 +29,8 @@ import {
   getPnpmBuildPolicySources,
   pinBuildFile,
   type PnpmBuildSetting,
-  type PnpmOptionsConfiguration
+  type PnpmOptionsConfiguration,
+  setBuildFilePublishCheck
 } from '../logic/pnpm/PnpmOptionsConfiguration';
 import { getStringArray } from '../logic/pnpm/PnpmFileSettingMerging';
 import {
@@ -881,4 +882,17 @@ export async function checkCanSaveDecisionsAsync(
   // Do not leave an asynchronous policy read between checking the owner and starting the save.
   throwIfSharedBuildConfig(settings, current, original);
   checkBuildSettingsUnchanged(pnpmOptions, 'while PNPM was running');
+  // Staging the save is asynchronous, so check again right before the file is replaced
+  setBuildFilePublishCheck(pnpmOptions, () => {
+    checkApprovalInputs(
+      original.approvalInputs,
+      original.rushConfiguration.rushJsonFile,
+      'while PNPM was running'
+    );
+    throwIfSharedBuildConfig(
+      settings,
+      RushConfiguration.loadFromConfigurationFile(original.rushConfiguration.rushJsonFile),
+      original
+    );
+  });
 }

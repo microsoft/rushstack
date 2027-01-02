@@ -82,6 +82,26 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(FileSystem.readFile(owner)).toBe(before);
     });
 
+    it.each(['10.25.0', '12.24.0'])(
+      'rechecks that no other subspace inherits the approvals after staging the save on PNPM %s',
+      async (version) => {
+        const { config, initializeAsync, owner, before, errors, update } = setup(version);
+        const parser = await initializeAsync();
+        const other = config.getSubspace('unrelated-subspace').getPnpmConfigFilePath();
+        const copy = fs.promises.copyFile;
+        jest.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+          await copy(...args);
+          JsonFile.save({ ...JsonFile.load(other), extends: '../consumer-subspace/pnpm-config.json' }, other);
+        });
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toMatch(/shares .*pnpm-config\.json with the "unrelated-subspace" subspace/);
+        expect(update).not.toHaveBeenCalled();
+        expect(FileSystem.readFile(owner)).toBe(before);
+        expect(fs.readdirSync(path.dirname(owner)).filter((file) => file.endsWith('.tmp'))).toEqual([]);
+      }
+    );
+
     it('rejects a PNPM downgrade during initial project enumeration', async () => {
       const { initializeAsync, runPnpm, owner, before, errors, update } = setup();
       const read = FileSystem.readFile;
@@ -891,6 +911,34 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         await parser.executeAsync();
         expect(errors()).toBe('');
         expect(runPnpm).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    // PNPM 10.7 through 11 expand the keys of the generated file in its order, and the last duplicate wins.
+    // Sorting would put "${FLAG}" first and let the literal key hide the hook.
+    it.each([
+      ['10.27.0', 'ignorePnpmfile', { ignorePnpmfile: true, '${FLAG}': false }],
+      ['11.29.1', 'ignorePnpmfile', { ignorePnpmfile: true, '${FLAG}': false }],
+      [
+        '11.29.1',
+        'configDependencies',
+        { configDependencies: {}, '${FLAG}': { 'pnpm-plugin-test': '1.0.0+sha512-YQ==' } }
+      ]
+    ])(
+      'finds a hook that a generated PNPM %s workspace enables with a later "${FLAG}" (%s) key',
+      async (version, flag, generated) => {
+        const { initializeAsync, runPnpm, temp, errors, owner } = setup(version);
+        JsonFile.save({ ...JsonFile.load(owner), pnpmWorkspaceSettings: { ignorePnpmfile: true } }, owner);
+        if (flag === 'ignorePnpmfile') {
+          FileSystem.writeFile(`${temp}/.pnpmfile.cjs`, 'throw new Error("not loaded");');
+        }
+        JsonFile.save(generated, `${temp}/pnpm-workspace.yaml`);
+        process.env.FLAG = flag;
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toContain('updateConfig');
+        expect(runPnpm).not.toHaveBeenCalled();
       }
     );
 

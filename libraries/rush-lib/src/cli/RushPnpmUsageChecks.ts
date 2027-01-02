@@ -79,6 +79,8 @@ export async function checkPnpmCommandAsync(
 
     // Show warning
     case 'dedupe':
+    // Rewrites node_modules/.modules.yaml and the virtual store
+    case 'fetch':
     case 'link':
     /* synonym */
     case 'ln':

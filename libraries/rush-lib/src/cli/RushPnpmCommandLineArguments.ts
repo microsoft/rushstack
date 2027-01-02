@@ -199,6 +199,7 @@ const MUTATING_COMMANDS: ReadonlySet<string> = new Set([
   'rb',
   'dedupe',
   'deploy',
+  'fetch',
   'prune',
   'link',
   'ln',
