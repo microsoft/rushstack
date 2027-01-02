@@ -198,6 +198,30 @@ function _reportErrorAndSetExitCode(error: Error, terminal: ITerminal, debugEnab
   process.exit(process.exitCode ?? 1);
 }
 
+/**
+ * The variant whose lockfile the update after a command refreshes: RUSH_VARIANT, or else the variant that the
+ * subspace installed. A subspace can keep another variant than current-variants.json after a partial install.
+ * Older flags omit the variant, and null identifies the default. A failed or interrupted command invalidated the
+ * flag of the installation, but kept its variant.
+ */
+async function getUpdateVariantAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace
+): Promise<string | undefined> {
+  const fromEnvironment: string | undefined = process.env[EnvironmentVariableNames.RUSH_VARIANT];
+  if (fromEnvironment !== undefined) return fromEnvironment;
+  const flagVariant: string | null | undefined = (
+    await getCommonTempFlag(rushConfiguration, subspace).tryLoadStateAsync()
+  )?.variant;
+  const installedVariant: string | null | undefined =
+    flagVariant === undefined
+      ? tryGetRecordedInstalledVariant(subspace.getSubspaceTempFolderPath())
+      : flagVariant;
+  return installedVariant === undefined
+    ? await rushConfiguration.getCurrentlyInstalledVariantAsync()
+    : (installedVariant ?? undefined);
+}
+
 export class RushPnpmCommandLineParser {
   readonly #terminal: ITerminal;
   readonly #rushConfiguration: RushConfiguration;
@@ -737,7 +761,10 @@ export class RushPnpmCommandLineParser {
         if (
           commandName === 'patch-commit' &&
           (await FileSystem.existsAsync(
-            getPnpmPatchRefreshFlag(folder, process.env[EnvironmentVariableNames.RUSH_VARIANT]).path
+            getPnpmPatchRefreshFlag(
+              folder,
+              await getUpdateVariantAsync(this.#rushConfiguration, this.#subspace)
+            ).path
           ))
         ) {
           // Only a retry of a commit whose refresh did not finish needs to know whether PNPM wrote a patch.
@@ -1218,7 +1245,6 @@ export class RushPnpmCommandLineParser {
           previous,
           subspaceTempFolder
         );
-        const variant: string | undefined = process.env[EnvironmentVariableNames.RUSH_VARIANT];
         const changedDirectPatches: Set<string> = await getChangedProtectedPatchKeysAsync(
           subspaceTempFolder,
           this.#rollback?.protectedPatchFiles,
@@ -1230,10 +1256,16 @@ export class RushPnpmCommandLineParser {
           Objects.areDeepEqual(before.patchFiles, patchFiles) &&
           !changedDirectPatches.size
         ) {
-          // Retrying a commit whose lockfile refresh did not finish produces the same patch.
+          // Retrying a commit whose lockfile refresh did not finish produces the same patch. Check the lockfile
+          // of the variant that the follow-up update refreshes.
           if (
             commandName === 'patch-commit' &&
-            (await FileSystem.existsAsync(getPnpmPatchRefreshFlag(subspaceTempFolder, variant).path))
+            (await FileSystem.existsAsync(
+              getPnpmPatchRefreshFlag(
+                subspaceTempFolder,
+                await getUpdateVariantAsync(this.#rushConfiguration, this.#subspace)
+              ).path
+            ))
           ) {
             // PNPM answers help requests and rejects unknown edits without writing the patch.
             if (await this.#restorePatchWriteTimesAsync()) {
@@ -1313,11 +1345,12 @@ export class RushPnpmCommandLineParser {
             affected.set(name, file);
           }
         }
+        // Returns the patches whose saved mappings must be applied first, without checking the edited files.
         const checkConflicts = (
           saved: Record<string, string> | undefined,
           configFile: string | undefined,
           editedFiles: readonly string[] = []
-        ): void => {
+        ): string[] => {
           const conflicts: string[] = [];
           const stale: string[] = [];
           for (const [name, file] of affected) {
@@ -1338,20 +1371,30 @@ export class RushPnpmCommandLineParser {
                 ' Run the command again.'
             );
           }
-          if (stale.length) {
-            throw new Error(
-              `The patches of ${stale.map((name) => `"${name}"`).join(', ')} in ` +
-                `${configFile ?? RushConstants.pnpmConfigFilename} are not the ones that PNPM changed. Run ` +
-                `"${getRushUpdateCommand(this.#rushConfiguration, this.#subspace, variant)}" to apply the ` +
-                'saved patches, then run the command again.'
-            );
-          }
+          if (stale.length) return stale;
           if (editedFiles.length) {
             throw new Error(
               `The patch files ${editedFiles.map((name) => `"${name}"`).join(', ')} changed in ` +
                 `${rushPnpmPatchesFolder} while "rush-pnpm" was running. Run the command again.`
             );
           }
+          return [];
+        };
+        // Only a failure yields here, so the successful check still saves without yielding.
+        const throwStalePatchesAsync = async (
+          stale: readonly string[],
+          configFile: string | undefined
+        ): Promise<never> => {
+          const variant: string | undefined = await getUpdateVariantAsync(
+            this.#rushConfiguration,
+            this.#subspace
+          );
+          throw new Error(
+            `The patches of ${stale.map((name) => `"${name}"`).join(', ')} in ` +
+              `${configFile ?? RushConstants.pnpmConfigFilename} are not the ones that PNPM changed. Run ` +
+              `"${getRushUpdateCommand(this.#rushConfiguration, this.#subspace, variant)}" to apply the ` +
+              'saved patches, then run the command again.'
+          );
         };
         // Publishing replaces committed files, so check for concurrent edits before publishing anything.
         // PNPM deletes the committed file that a removed mapping refers to directly.
@@ -1365,7 +1408,7 @@ export class RushPnpmCommandLineParser {
           if (contents === undefined && deletedByPnpm.has(getPatchFileKey(name))) continue;
           if (contents !== this.#committedPatchFiles?.[name]) editedFiles.push(name);
         }
-        checkConflicts(
+        const stale: string[] = checkConflicts(
           this.#getEffectiveSavedPatches(
             this.#loadLatestPnpmOptions(this.#getRequiredPnpmOptions(), subspaceTempFolder),
             subspaceTempFolder
@@ -1373,6 +1416,7 @@ export class RushPnpmCommandLineParser {
           pnpmOptions.jsonFilename,
           editedFiles
         );
+        if (stale.length) await throwStalePatchesAsync(stale, pnpmOptions.jsonFilename);
         if (this.#rollback && publishing.length) {
           const changedPatchFiles: string[] = publishing.filter(
             (name) => this.#committedPatchFiles?.[name] !== undefined && patchFiles?.[name] !== undefined
@@ -1413,7 +1457,11 @@ export class RushPnpmCommandLineParser {
           latest.globalPatchedDependencies,
           subspaceTempFolder
         );
-        checkConflicts(this.#getEffectiveSavedPatches(latest, subspaceTempFolder), latest.jsonFilename);
+        const latestStale: string[] = checkConflicts(
+          this.#getEffectiveSavedPatches(latest, subspaceTempFolder),
+          latest.jsonFilename
+        );
+        if (latestStale.length) await throwStalePatchesAsync(latestStale, latest.jsonFilename);
         checkPatchOverrides(latest, pnpmMajor, subspaceTempFolder, previous, patchedDependencies);
         const updated: Record<string, string> = { ...latestCurrent };
         for (const [name, file] of changes) {
@@ -1764,16 +1812,8 @@ export class RushPnpmCommandLineParser {
         this.#approvalIgnoreScripts
       );
     }
-    // A subspace can keep another variant than current-variants.json after a partial install. Older flags
-    // omit the variant, and null identifies the default. A failed or interrupted command invalidated the flag of
-    // the installation, but kept its variant.
     const subspace: Subspace = rushConfiguration.getSubspace(this.#subspace.subspaceName);
     const subspaceTempFolder: string = subspace.getSubspaceTempFolderPath();
-    const flagVariant: string | null | undefined = (
-      await getCommonTempFlag(rushConfiguration, subspace).tryLoadStateAsync()
-    )?.variant;
-    const installedVariant: string | null | undefined =
-      flagVariant === undefined ? tryGetRecordedInstalledVariant(subspaceTempFolder) : flagVariant;
     const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
     const purgeManager: PurgeManager = new PurgeManager(rushConfiguration, rushGlobalFolder);
     const installManagerOptions: IInstallManagerOptions = {
@@ -1788,11 +1828,7 @@ export class RushPnpmCommandLineParser {
       offline: false,
       collectLogFile: false,
       // For `rush-pnpm`, only use the env var, or keep the installed variant whose lockfile PNPM just edited
-      variant:
-        process.env[EnvironmentVariableNames.RUSH_VARIANT] ??
-        (installedVariant === undefined
-          ? await rushConfiguration.getCurrentlyInstalledVariantAsync()
-          : (installedVariant ?? undefined)),
+      variant: await getUpdateVariantAsync(rushConfiguration, subspace),
       maxInstallAttempts: RushConstants.defaultMaxInstallAttempts,
       pnpmFilterArgumentValues: [],
       selectedProjects: new Set(rushConfiguration.projects),
