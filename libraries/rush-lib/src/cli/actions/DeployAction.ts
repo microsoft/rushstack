@@ -3,6 +3,7 @@
 
 import * as path from 'node:path';
 
+import { FileSystem } from '@rushstack/node-core-library';
 import type { CommandLineFlagParameter, CommandLineStringParameter } from '@rushstack/ts-command-line';
 import type {
   PackageExtractor,
@@ -12,13 +13,18 @@ import type {
 
 import { BaseRushAction } from './BaseRushAction';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
-import { PnpmfileConfiguration } from '../../logic/pnpm/PnpmfileConfiguration';
+import { getPnpmInstallSettingsAsync } from '../../logic/pnpm/PnpmLinkExclusion';
+import {
+  createPnpmManifestTransformerAsync,
+  type TransformPnpmManifest
+} from '../../logic/pnpm/PnpmShrinkwrapFile';
 import type { ILogger } from '../../pluginFramework/logging/Logger';
 import type {
   DeployScenarioConfiguration,
   IDeployScenarioProjectJson
 } from '../../logic/deploy/DeployScenarioConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
+import type { Subspace } from '../../api/Subspace';
 
 export class DeployAction extends BaseRushAction {
   readonly #logger: ILogger;
@@ -160,28 +166,26 @@ export class DeployAction extends BaseRushAction {
     }
 
     const projects: RushConfigurationProject[] = this.rushConfiguration.projects;
-    if (this.rushConfiguration.isPnpm) {
-      const currentlyInstalledVariant: string | undefined =
-        await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
-      for (const project of projects) {
-        const pnpmfileConfiguration: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
-          this.rushConfiguration,
-          project.subspace,
-          currentlyInstalledVariant
-        );
-        const subspace: IExtractorSubspace = {
-          subspaceName: project.subspace.subspaceName,
-          transformPackageJson: pnpmfileConfiguration.transform.bind(pnpmfileConfiguration)
-        };
-
-        if (subspaces.has(subspace.subspaceName)) {
+    if (this.rushConfiguration.isPnpm && !scenarioConfiguration.json.omitPnpmWorkaroundLinks) {
+      for (const { subspace } of projects) {
+        const { subspaceName } = subspace;
+        if (subspaces.has(subspaceName)) {
           continue;
         }
 
-        if (!scenarioConfiguration.json.omitPnpmWorkaroundLinks) {
-          subspace.pnpmInstallFolder = project.subspace.getSubspaceTempFolderPath();
-        }
-        subspaces.set(subspace.subspaceName, subspace);
+        // The extractor may visit several packages concurrently, or none in an uninstalled subspace.
+        const pnpmInstallFolder: string = subspace.getSubspaceTempFolderPath();
+        let transformPromise: Promise<TransformPnpmManifest | undefined> | undefined;
+        const transformPackageJsonAsync: TransformPnpmManifest = async (packageJson) => {
+          transformPromise ??= this.#loadPnpmTransformAsync(subspace, pnpmInstallFolder);
+          const transform: TransformPnpmManifest | undefined = await transformPromise;
+          return transform?.(packageJson) ?? packageJson;
+        };
+        subspaces.set(subspaceName, {
+          subspaceName,
+          pnpmInstallFolder,
+          transformPackageJson: transformPackageJsonAsync
+        });
       }
     }
 
@@ -224,5 +228,28 @@ export class DeployAction extends BaseRushAction {
       createArchiveOnly,
       subspaces: Array.from(subspaces.values())
     });
+  }
+
+  async #loadPnpmTransformAsync(
+    subspace: Subspace,
+    pnpmInstallFolder: string
+  ): Promise<TransformPnpmManifest | undefined> {
+    // Like installation, treat a missing .npmrc file as empty, since PNPM still reads the user settings.
+    let npmrcText: string = '';
+    try {
+      npmrcText = await FileSystem.readFileAsync(`${pnpmInstallFolder}/.npmrc`);
+    } catch (error) {
+      if (!FileSystem.isNotExistError(error)) {
+        throw error;
+      }
+    }
+
+    const { rushConfiguration } = this;
+    return createPnpmManifestTransformerAsync(
+      rushConfiguration,
+      subspace,
+      await rushConfiguration.getCurrentlyInstalledVariantAsync(),
+      await getPnpmInstallSettingsAsync(rushConfiguration, subspace, npmrcText, this.#logger.terminal)
+    );
   }
 }

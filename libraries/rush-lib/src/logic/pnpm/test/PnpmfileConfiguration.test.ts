@@ -1,10 +1,12 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { type IPackageJson, JsonFile, type JsonObject } from '@rushstack/node-core-library';
+import { FileSystem, type IPackageJson, JsonFile, type JsonObject } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../../../api/RushConfiguration';
+import type { IPnpmfileShimSettings } from '../IPnpmfile';
 import { PnpmfileConfiguration } from '../PnpmfileConfiguration';
+import { createHooks } from '../PnpmfileShim';
 
 describe(PnpmfileConfiguration.name, () => {
   const repoPath: string = `${__dirname}/repo`;
@@ -35,6 +37,32 @@ describe(PnpmfileConfiguration.name, () => {
   it('should override preferredVersions when per-project versions conflict', async () => {
     const shimJson: JsonObject = await JsonFile.loadAsync(shimPath);
     expect(shimJson.allPreferredVersions).toHaveProperty('find-up', '5.0.0');
+  });
+
+  it.each([
+    ['sync', '{ ...pkg }'],
+    ['async', 'Promise.resolve({ ...pkg })'],
+    ['thenable', '{ then(resolve) { resolve({ ...pkg }); } }']
+  ])('refines preferred versions after a %s user hook', async (kind, expression) => {
+    const userPnpmfilePath: string = `${__dirname}/temp/PnpmfileShim/${kind}.cjs`;
+    await FileSystem.writeFileAsync(
+      userPnpmfilePath,
+      `module.exports = { hooks: { readPackage(pkg) { return ${expression}; } } };`,
+      { ensureFolderExists: true }
+    );
+    const pnpmfileShimSettings: IPnpmfileShimSettings = {
+      semverPath: require.resolve('semver'),
+      allPreferredVersions: { ms: '2.1.2' },
+      allowedAlternativeVersions: {},
+      workspaceVersions: {},
+      userPnpmfilePath
+    };
+    const result: IPackageJson | Promise<IPackageJson> = createHooks().readPackage!(
+      { name: 'app', version: '1.0.0', dependencies: { ms: '^2.0.0' } },
+      { log: () => {}, pnpmfileShimSettings }
+    );
+    expect(result instanceof Promise).toBe(kind !== 'sync');
+    expect((await result).dependencies).toEqual({ ms: '2.1.2' });
   });
 
   describe('with PNPM catalogs', () => {
@@ -70,7 +98,7 @@ describe(PnpmfileConfiguration.name, () => {
         undefined
       );
 
-      const transformed: IPackageJson = pnpmfileConfiguration.transform({
+      const transformed: IPackageJson = await pnpmfileConfiguration.transform({
         name: 'some-external-package',
         version: '1.0.0',
         dependencies: {

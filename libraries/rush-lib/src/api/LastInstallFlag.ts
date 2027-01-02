@@ -93,9 +93,15 @@ export interface ILastInstallFlagJson {
    */
   pnpmLockfileHash?: string;
   /**
-   * Fingerprint of the autoinstaller's active default PNPM hook file.
+   * Fingerprint of the user's global pnpmfile for a workspace ("none" without one), or the autoinstaller's
+   * default pnpmfile. A workspace install adopts the first fingerprint and preserves it across changes
+   * until an update resolves every project. Flags from older Rush versions omit it.
    */
   pnpmfileHash?: string;
+  /** Installed lockfiles, keyed by variant (empty for the default). */
+  pnpmfileLockfileHashes?: Record<string, string>;
+  /** Variants that still need to resolve with the current global pnpmfile, even after a frozen install. */
+  pnpmfilePendingVariants?: string[];
 }
 
 interface ILockfileValidityCheckOptions {

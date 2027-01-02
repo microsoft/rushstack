@@ -24,6 +24,7 @@ import type { IConfigurationEnvironment } from '../base/BasePackageManagerOption
 import type { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
+import { getLockfileOverrides, resolvePnpmOverrideEntries } from '../pnpm/PnpmOverrides';
 import { merge } from '../../utilities/objectUtilities';
 import {
   getNpmrcEnvironmentVariables,
@@ -49,7 +50,7 @@ export interface ICommonPackageJsonPnpmSection {
 }
 
 interface ICommonPackageJson extends IPackageJson {
-  pnpm?: ICommonPackageJsonPnpmSection;
+  pnpm?: ICommonPackageJsonPnpmSection & { configDependencies?: unknown };
 }
 
 /**
@@ -58,8 +59,8 @@ interface ICommonPackageJson extends IPackageJson {
  */
 export interface IResolvedPnpmSettings {
   /**
-   * The "pnpm" field to write into `common/temp/package.json`, or `undefined` for pnpm 11+ (which
-   * no longer reads that field — all settings are placed on {@link workspaceFile} instead).
+   * The "pnpm" field to write into `common/temp/package.json`. PNPM 11+ ignores this field,
+   * so Rush places its settings on {@link workspaceFile} instead.
    */
   packageJsonPnpmSection: ICommonPackageJsonPnpmSection | undefined;
 
@@ -77,10 +78,16 @@ export interface IResolvedPnpmSettings {
   workspaceFile: PnpmWorkspaceFile;
 
   /**
-   * The configured pnpm `globalOverrides` (defaulting to `{}`), regardless of the pnpm version.
+   * The effective pnpm overrides with catalog values resolved as in the lockfile.
    * Used to verify that the shrinkwrap file is up to date.
    */
   configuredOverrides: Record<string, string>;
+
+  /**
+   * The same overrides in declaration order. Unlike `configuredOverrides`, selectors that PNPM trims to
+   * the same key remain separate rules.
+   */
+  configuredOverrideEntries: [string, string][];
 
   /**
    * The configured pnpm `globalPackageExtensions`, regardless of the pnpm version. Used to verify
@@ -141,6 +148,27 @@ export class InstallHelpers {
       onlyIfChanged: true,
       ignoreUndefinedValues: true
     });
+  }
+
+  /** Read the generated manifest again, since a beforeInstall plugin can edit it. */
+  public static async readCommonPackageJsonAsync(filename: string): Promise<Partial<ICommonPackageJson>> {
+    try {
+      return await JsonFile.loadAsync(filename);
+    } catch (error) {
+      if (FileSystem.isNotExistError(error)) {
+        return {};
+      }
+      // Do not include excerpts of the PNPM configuration in the error.
+      throw new Error(`Unable to read the PNPM settings from ${filename}.`);
+    }
+  }
+
+  /** Before PNPM 11, package.json resolutions apply first, then pnpm.overrides takes precedence. */
+  public static getPackageJsonOverrides({
+    resolutions,
+    pnpm
+  }: Partial<ICommonPackageJson>): Record<string, string> {
+    return { ...resolutions, ...pnpm?.overrides };
   }
 
   /**
@@ -422,7 +450,7 @@ export class InstallHelpers {
       packageJsonPnpmSection = {
         neverBuiltDependencies,
         onlyBuiltDependencies,
-        overrides: globalOverrides,
+        overrides: { ...globalOverrides },
         packageExtensions: globalPackageExtensions,
         peerDependencyRules: globalPeerDependencyRules,
         allowedDeprecatedVersions: globalAllowedDeprecatedVersions,
@@ -434,13 +462,25 @@ export class InstallHelpers {
       };
     }
 
+    // Merge pnpm overrides before checking links and the lockfile, not just when writing package.json.
+    const manifest: Partial<ICommonPackageJson> = { pnpm: packageJsonPnpmSection };
+    if (unsupportedPackageJsonSettings) {
+      merge(manifest, unsupportedPackageJsonSettings);
+    }
+    const { pnpm, ...additionalPackageJsonProperties } = manifest;
+    const configuredOverrideEntries: [string, string][] = resolvePnpmOverrideEntries(
+      isPnpm11 ? globalOverrides : InstallHelpers.getPackageJsonOverrides(manifest),
+      globalCatalogs,
+      pnpmVersion
+    );
     return {
-      packageJsonPnpmSection,
-      additionalPackageJsonProperties: unsupportedPackageJsonSettings,
+      packageJsonPnpmSection: pnpm,
+      additionalPackageJsonProperties,
       workspaceFile,
       // The configured overrides/packageExtensions are needed to verify the shrinkwrap is up to
       // date, regardless of the pnpm version.
-      configuredOverrides: globalOverrides,
+      configuredOverrides: getLockfileOverrides(configuredOverrideEntries, pnpmVersion),
+      configuredOverrideEntries,
       configuredPackageExtensions: globalPackageExtensions
     };
   }
@@ -593,6 +633,7 @@ export class InstallHelpers {
     options: {
       debug?: boolean;
       npmrcFolder?: string;
+      suppressOutput?: boolean;
     } = {}
   ): NodeJS.ProcessEnv {
     let configurationEnvironment: IConfigurationEnvironment | undefined = undefined;
@@ -863,6 +904,7 @@ function _mergeEnvironmentVariables(
   environmentVariables?: IConfigurationEnvironment,
   options: {
     debug?: boolean;
+    suppressOutput?: boolean;
   } = {}
 ): NodeJS.ProcessEnv {
   const packageManagerEnv: NodeJS.ProcessEnv = { ...baseEnv };
@@ -874,6 +916,8 @@ function _mergeEnvironmentVariables(
   );
 
   if (environmentVariables) {
+    // eslint-disable-next-line no-console
+    const log: ((message: string) => void) | undefined = options.suppressOutput ? undefined : console.log;
     // eslint-disable-next-line guard-for-in
     for (const envVar in environmentVariables) {
       let setEnvironmentVariable: boolean = true;
@@ -883,42 +927,30 @@ function _mergeEnvironmentVariables(
         envVar,
         environmentVariables[envVar].value
       );
-      // eslint-disable-next-line no-console
-      console.log(`\nProcessing definition for environment variable: ${envVar}`);
+      log?.(`\nProcessing definition for environment variable: ${envVar}`);
 
       if (existingName !== undefined) {
         setEnvironmentVariable = false;
-        // eslint-disable-next-line no-console
-        console.log(`Environment variable already defined:`);
-        // eslint-disable-next-line no-console
-        console.log(`  Name: ${envVar}`);
-        // eslint-disable-next-line no-console
-        console.log(
-          `  Existing value: ${formatEnvironmentValue(existingName, packageManagerEnv[existingName])}`
-        );
-        // eslint-disable-next-line no-console
-        console.log(`  Value set in ${RushConstants.rushJsonFilename}: ${configuredValue}`);
+        log?.(`Environment variable already defined:`);
+        log?.(`  Name: ${envVar}`);
+        log?.(`  Existing value: ${formatEnvironmentValue(existingName, packageManagerEnv[existingName])}`);
+        log?.(`  Value set in ${RushConstants.rushJsonFilename}: ${configuredValue}`);
 
         if (environmentVariables[envVar].override) {
           setEnvironmentVariable = true;
-          // eslint-disable-next-line no-console
-          console.log(
+          log?.(
             `Overriding the environment variable with the value set in ${RushConstants.rushJsonFilename}.`
           );
         } else {
-          // eslint-disable-next-line no-console
-          console.log(Colorize.yellow(`WARNING: Not overriding the value of the environment variable.`));
+          log?.(Colorize.yellow(`WARNING: Not overriding the value of the environment variable.`));
         }
       }
 
       if (setEnvironmentVariable) {
         if (options.debug) {
-          // eslint-disable-next-line no-console
-          console.log(`Setting environment variable for package manager.`);
-          // eslint-disable-next-line no-console
-          console.log(`  Name: ${envVar}`);
-          // eslint-disable-next-line no-console
-          console.log(`  Value: ${configuredValue}`);
+          log?.(`Setting environment variable for package manager.`);
+          log?.(`  Name: ${envVar}`);
+          log?.(`  Value: ${configuredValue}`);
         }
         if (existingName !== undefined && existingName !== envVar) {
           delete packageManagerEnv[existingName];

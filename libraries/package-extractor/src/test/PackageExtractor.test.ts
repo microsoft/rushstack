@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
 
-import { Executable, FileSystem, Sort } from '@rushstack/node-core-library';
+import { Executable, FileSystem, Sort, type IPackageJson } from '@rushstack/node-core-library';
 import { Terminal, StringBufferTerminalProvider } from '@rushstack/terminal';
 import {
   PackageExtractor,
@@ -179,6 +179,41 @@ describe(PackageExtractor.name, () => {
           'index.js'
         )
       )
+    ).resolves.toEqual(path.join(targetFolder, project3RelativePath, 'src', 'index.js'));
+  });
+
+  it('should apply an asynchronous transformPackageJson', async () => {
+    const targetFolder: string = path.join(extractorTargetFolder, 'extractor-output-async-transform');
+    // Project 3 is otherwise only a devDependency of project 1.
+    const addProject3Async = async (packageJson: IPackageJson): Promise<IPackageJson> =>
+      packageJson.name === project1PackageName
+        ? { ...packageJson, dependencies: { ...packageJson.dependencies, [project3PackageName]: '*' } }
+        : packageJson;
+
+    await packageExtractor.extractAsync({
+      mainProjectName: project1PackageName,
+      sourceRootFolder: repoRoot,
+      targetRootFolder: targetFolder,
+      overwriteExisting: true,
+      projectConfigurations: getDefaultProjectConfigurations(),
+      terminal,
+      createArchiveOnly: false,
+      includeNpmIgnoreFiles: true,
+      linkCreation: 'default',
+      includeDevDependencies: false,
+      subspaces: [
+        {
+          subspaceName: 'default',
+          pnpmInstallFolder: repoRoot,
+          pnpmNodeModulesHoistingEnabled: false,
+          transformPackageJson: addProject3Async
+        }
+      ]
+    });
+
+    const project1NodeModulesPath: string = path.join(targetFolder, project1RelativePath, 'node_modules');
+    await expect(
+      FileSystem.getRealPathAsync(path.join(project1NodeModulesPath, project3PackageName, 'src', 'index.js'))
     ).resolves.toEqual(path.join(targetFolder, project3RelativePath, 'src', 'index.js'));
   });
 
