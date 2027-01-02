@@ -141,6 +141,14 @@ describe(Text.name, () => {
     });
   });
 
+  describe(Text.reverse.name, () => {
+    it('keeps surrogate pairs together when reversing text', () => {
+      expect(Text.reverse('A🌍B🚀')).toBe('🚀B🌍A');
+      expect(Text.reverse('abc')).toBe('cba');
+      expect(Text.reverse('')).toBe('');
+    });
+  });
+
   describe(Text.splitByNewLines.name, () => {
     it('splits a string by newlines', () => {
       expect(Text.splitByNewLines(undefined)).toEqual(undefined);
