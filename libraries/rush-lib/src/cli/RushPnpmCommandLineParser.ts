@@ -61,6 +61,7 @@ import {
   checkBuildSettingsUnchanged,
   checkPnpmApprovalEnvironmentAsync,
   checkPnpmBuildGrantsAsync,
+  getVerifyDepsBeforeRunOverrideAsync,
   isWorkspaceIgnoringScriptsAsync
 } from '../logic/pnpm/PnpmBuildPolicy';
 import { getPnpmConfigEnvironment, getYamlSetting } from '../logic/pnpm/PnpmLinkExclusion';
@@ -115,6 +116,10 @@ const INSTALLATION_COMMANDS: ReadonlySet<string> = new Set([
   'unlink',
   'dislink'
 ]);
+
+function takesRepositoryLock(commandName: string | undefined): boolean {
+  return !!commandName && (WRITE_BACK_COMMANDS.has(commandName) || INSTALLATION_COMMANDS.has(commandName));
+}
 
 /**
  * Options for RushPnpmCommandLineParser
@@ -369,7 +374,7 @@ export class RushPnpmCommandLineParser {
     process.exitCode = 1;
     try {
       const commandName: string | undefined = this.#commandName;
-      if (!commandName || !(WRITE_BACK_COMMANDS.has(commandName) || INSTALLATION_COMMANDS.has(commandName))) {
+      if (!takesRepositoryLock(commandName)) {
         await this.#executeAndSyncAsync();
         return;
       }
@@ -822,8 +827,7 @@ export class RushPnpmCommandLineParser {
           this.#approveBuildsBaseline.workspace,
           version,
           pnpmEnvironmentMap.toObject(),
-          'ignoreScripts',
-          true
+          'ignoreScripts'
         )
       ) {
         pnpmEnvironmentMap.set('PNPM_CONFIG_IGNORE_SCRIPTS', 'true');
@@ -840,6 +844,27 @@ export class RushPnpmCommandLineParser {
       }
     }
 
+    if (buildWorkspace && !takesRepositoryLock(this.#commandName)) {
+      // Unlike npm_config_*, this overrides pnpm-workspace.yaml. PNPM 10 reads it in lowercase.
+      const name: string = isPnpm11OrNewer
+        ? 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN'
+        : 'pnpm_config_verify_deps_before_run';
+      const verifyDepsBeforeRun: 'warn' | undefined = await getVerifyDepsBeforeRunOverrideAsync(
+        buildWorkspace,
+        {
+          version,
+          env: getPnpmConfigEnvironment(pnpmEnvironmentMap.toObject(), { keepEnvironment: true }),
+          cwd: process.cwd(),
+          workspaceFolder
+        },
+        pnpmEnvironmentMap.get(name) ?? pnpmEnvironmentMap.get(name.toLowerCase())
+      );
+      if (verifyDepsBeforeRun) {
+        pnpmEnvironmentMap.unset(name.toLowerCase());
+        pnpmEnvironmentMap.set(name, verifyDepsBeforeRun);
+      }
+    }
+
     // Tools launched by PNPM (e.g. `rush-pnpm exec npm`) still read the original npm names.
     // Restore them after merging so a legacy alias cannot bypass an override.
     for (const [npmName, pnpmName] of npmConfigAliases) {
@@ -850,7 +875,14 @@ export class RushPnpmCommandLineParser {
     }
     // PNPM 11.0.0-5 enumerates only lowercase names.
     if (isPnpm11OrNewer && (await import('semver')).lt(version, '11.0.6')) {
-      for (const setting of ['AUTO_INSTALL_PEERS', 'STORE_DIR', 'CACHE_DIR', 'STATE_DIR', 'IGNORE_SCRIPTS']) {
+      for (const setting of [
+        'AUTO_INSTALL_PEERS',
+        'STORE_DIR',
+        'CACHE_DIR',
+        'STATE_DIR',
+        'IGNORE_SCRIPTS',
+        'VERIFY_DEPS_BEFORE_RUN'
+      ]) {
         const key: string = `PNPM_CONFIG_${setting}`;
         const value: string | undefined = pnpmEnvironmentMap.get(key);
         if (value !== undefined) {
