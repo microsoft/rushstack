@@ -1248,6 +1248,14 @@ export class FileSystem {
     };
 
     _wrapException(() => {
+      // Validate the source before invoking the filter, even if the root is excluded.
+      if (options.filter) {
+        if (options.dereferenceSymlinks) {
+          fs.statSync(options.sourcePath);
+        } else {
+          fs.lstatSync(options.sourcePath);
+        }
+      }
       fs.cpSync(options.sourcePath, options.destinationPath, {
         recursive: true,
         dereference: !!options.dereferenceSymlinks,
@@ -1270,6 +1278,14 @@ export class FileSystem {
     };
 
     await _wrapExceptionAsync(async () => {
+      // Validate the source before invoking the filter, even if the root is excluded.
+      if (options.filter) {
+        if (options.dereferenceSymlinks) {
+          await fsPromises.stat(options.sourcePath);
+        } else {
+          await fsPromises.lstat(options.sourcePath);
+        }
+      }
       await fsPromises.cp(options.sourcePath, options.destinationPath, {
         recursive: true,
         dereference: !!options.dereferenceSymlinks,

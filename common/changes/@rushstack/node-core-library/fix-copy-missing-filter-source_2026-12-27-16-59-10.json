@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/node-core-library",
+      "comment": "Fix an issue where `FileSystem.copyFiles()` and `FileSystem.copyFilesAsync()` silently succeeded on a missing source when `filter` excluded the root path",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/node-core-library"
+}
