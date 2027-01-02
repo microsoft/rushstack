@@ -386,6 +386,25 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       }
     );
 
+    it.each([
+      [undefined, 'canary'],
+      ['other', 'other']
+    ])('updates with RUSH_VARIANT=%s the variant %s after an install of "canary"', async (env, variant) => {
+      const variants = [
+        { variantName: 'canary', description: 'Canary' },
+        { variantName: 'other', description: 'Other' }
+      ];
+      JsonFile.save({ ...JsonFile.load(rushFile), variants }, rushFile);
+      const { initializeAsync, update, errors } = setup('12.24.0');
+      jest
+        .spyOn(RushConfiguration.prototype, 'getCurrentlyInstalledVariantAsync')
+        .mockResolvedValue('canary');
+      if (env) process.env.RUSH_VARIANT = env;
+      await (await initializeAsync()).executeAsync();
+      expect(errors()).toBe('');
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(update.mock.calls[0][3].variant).toBe(variant);
+    });
     it.each(['process', 'configuration', 'before launch', 'during approval'])(
       'rejects PNPM 12 allowBuilds environment overrides from %s before the next command',
       async (source) => {
@@ -753,8 +772,6 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     it.each([
       ['10.27.0', 'approve-builds probe --yes --help', true],
       ['11.28.6', 'rebuild --workspace-concurrency 2 --help', true],
-      ['11.29.1', 'm --report-summary -h exec node -v', true],
-      ['11.29.1', 'm --no-bail --help exec node -v', true],
       ['11.29.1', 'rebuild -H', true],
       ['11.29.1', 'approve-builds probe -y -?', true],
       ['11.29.1', 'rebuild --usage', true],
@@ -773,11 +790,14 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['12.24.0', '--help add dep', true],
       ['12.30.1', '-h --filter app install', true],
       ['12.30.1', '-hv task', true],
-      // JS PNPM can turn a flag off again (`--help false`), Rust PNPM 12 cannot.
-      ['10.27.0', '-h -- --no-help install', true],
+      // JS PNPM can turn a flag off again (`--help false`), Rust PNPM 12 cannot. Before PNPM 12, Rush only
+      // trusts a help flag that plain words follow, and checks the command otherwise.
+      ['11.29.1', 'm --report-summary -h exec node -v', false],
+      ['11.29.1', 'm --no-bail --help exec node -v', false],
       ['11.29.1', 'm --help false rebuild', false],
       ['11.29.1', 'm -v false rebuild', false],
       ['12.24.0', '-h false install', true],
+      ['12.24.0', '--help --reporter=--no-help approve-builds probe', true],
       ['12.30.1', '--help --no-help install', true]
     ] as const)('checks whether PNPM %s treats "%s" as help', async (version, command, help) => {
       const { initializeAsync, owner, runPnpm, errors } = setup(version);
@@ -809,7 +829,12 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['10.27.0', '-h false install'],
       ['10.27.0', '--help false rebuild'],
       ['11.29.1', '--help --no-help install'],
-      ['11.29.1', '-h --help=false add dep']
+      ['11.29.1', '-h --help=false add dep'],
+      // Rush does not model how an option value such as "--reporter=--no-help" affects help
+      ['10.27.0', '-h -- --no-help install'],
+      ['10.27.0', '--help --reporter=--no-help approve-builds probe'],
+      ['11.29.1', '--help --reporter=--no-help approve-builds probe'],
+      ['11.29.1', '-h add --save-dev dep']
     ] as const)('still requires a verb before PNPM %s "%s"', async (version, command) => {
       const { initializeAsync, runPnpm, errors } = setup(version);
       process.argv.splice(4, 1, ...command.split(' '));

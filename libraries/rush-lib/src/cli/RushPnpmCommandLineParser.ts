@@ -1428,8 +1428,8 @@ export class RushPnpmCommandLineParser {
     // and PNPM approved against those. Saving allowBuilds replaces the lists.
     const currentAllowBuilds: Record<string, boolean> | undefined = getEffectiveAllowBuilds(pnpmOptions);
 
-    // The entries in pnpm-config.json win over what PNPM recorded, and approving never removes one, so a
-    // mismatch cannot make the policy less restrictive.
+    // The entries in pnpm-config.json win over PNPM's approvals, and approving never removes one, so a
+    // mismatch cannot make the policy less restrictive. Only an explicit denial replaces an approval.
     const approvedAllowBuilds: Record<string, boolean> = {};
     for (const [packageName, allowed] of Object.entries(currentAllowBuilds ?? {})) {
       approvedAllowBuilds[packageName] = allowed;
@@ -1465,14 +1465,15 @@ export class RushPnpmCommandLineParser {
           }
         } else if (approvedAllowBuilds[packageName] !== allowed) {
           if (!allowed) {
-            throw new Error(
-              `PNPM denied "${packageName}", but ${configFilename} allows it. Resolve the conflict before updating.`
+            // An explicit denial such as `approve-builds !pkg` only makes the policy more restrictive
+            approvedAllowBuilds[packageName] = false;
+            newDecisions.denied.push(packageName);
+          } else {
+            this.#terminal.writeWarningLine(
+              `PNPM recorded "${packageName}": true, but "globalAllowBuilds" in ${configFilename} ` +
+                'denies it.  Rush kept the denial.'
             );
           }
-          this.#terminal.writeWarningLine(
-            `PNPM recorded "${packageName}": true, but "globalAllowBuilds" in ${configFilename} ` +
-              'denies it.  Rush kept the denial.'
-          );
         }
       }
     }
@@ -1696,7 +1697,10 @@ export class RushPnpmCommandLineParser {
       networkConcurrency: undefined,
       offline: false,
       collectLogFile: false,
-      variant: process.env[EnvironmentVariableNames.RUSH_VARIANT], // For `rush-pnpm`, only use the env var
+      // For `rush-pnpm`, only use the env var, or keep the installed variant whose lockfile PNPM just edited
+      variant:
+        process.env[EnvironmentVariableNames.RUSH_VARIANT] ??
+        (await rushConfiguration.getCurrentlyInstalledVariantAsync()),
       maxInstallAttempts: RushConstants.defaultMaxInstallAttempts,
       pnpmFilterArgumentValues: [],
       selectedProjects: new Set(rushConfiguration.projects),

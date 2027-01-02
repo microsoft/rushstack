@@ -58,9 +58,10 @@ the new field.
    A PNPM 12 argument error alone does not invalidate those results.
    Run `rush update` after changing approvals, denials or `pnpmWorkspaceSettings.ignoreScripts`.
    Naming a package in `approve-builds` cannot override an existing denial, even for a specific
-   version or local tarball. If the prompt or `--all` groups a pending version with a denied version
-   under one package name, edit the per-version entries in `globalAllowBuilds` manually. For stale
-   pending builds, run `rush install --purge`.
+   version or local tarball. An explicit denial such as `approve-builds '!pkg'` replaces an existing
+   approval in `globalAllowBuilds`. If the prompt or `--all` groups a pending version with a
+   denied version under one package name, edit the per-version entries in `globalAllowBuilds` manually.
+   For stale pending builds, run `rush install --purge`.
    Rush checks for stale decisions, including PNPM 10 lists in `package.json` that workspace settings
    override, before PNPM can rebuild a previously approved package without prompting.
    Use literal build setting names in `pnpmWorkspaceSettings`. On PNPM 10.7 through 11, an

@@ -41,9 +41,6 @@ export const PNPM_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
 const ATTACHED_OPTION: RegExp =
   /^--(?:filter|filter-prod|dir|workspace-concurrency|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/;
 export const PNPM_SEPARATOR: RegExp = /^-{2,}$/;
-// Later JS PNPM arguments that can turn a help or version flag off again, e.g. `--no-help` or `-vh false`.
-const HELP_RESET: RegExp = /^(-+(no-)*(help|usage)(=|$)|-[^-=]*[hH?])/i;
-const VERSION_RESET: RegExp = /^(-+(no-)*version(=|$)|-[^-=]*v)/i;
 
 // PNPM handles help itself for these commands. For `exec`, `test` and implicit scripts, `--help`
 // can instead be forwarded to a program after PNPM has already installed its dependencies.
@@ -157,15 +154,13 @@ function isHelpFlag(arg: string, version: string): boolean {
 
 /**
  * JS PNPM reads `-h false` as turning help off, and the last of repeated flags wins. PNPM 9-10 then run
- * the script in `-h false task`. Rust PNPM acts on the first informational flag.
+ * the script in `-h false task`. Rather than model every way a later option can reset the flag, only trust
+ * it when plain words follow. Rust PNPM acts on the first informational flag.
  */
 function isFinalFlag(args: readonly string[], index: number, version: string): boolean {
-  if (parseInt(version, 10) >= 12) return true;
-  const end: number = args.findIndex((arg, i) => i > index && PNPM_SEPARATOR.test(arg));
-  const reset: RegExp = isHelpFlag(args[index], version) ? HELP_RESET : VERSION_RESET;
   return (
-    !/^(true|false)$/.test(args[index + 1] ?? '') &&
-    !args.slice(index + 1, end < 0 ? undefined : end).some((arg) => reset.test(arg))
+    parseInt(version, 10) >= 12 ||
+    args.slice(index + 1).every((arg) => !arg.startsWith('-') && arg !== 'true' && arg !== 'false')
   );
 }
 
