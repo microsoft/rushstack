@@ -4,7 +4,7 @@
 import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, readlinkSync, realpathSync, type Stats } from 'node:fs';
-import { chmod, link, open, rename } from 'node:fs/promises';
+import { chmod, link, open, rename, symlink } from 'node:fs/promises';
 
 import * as semver from 'semver';
 
@@ -157,6 +157,13 @@ const LOCK_RETRY_INTERVAL_MS: number = 100;
 // The tokens of the `rush-pnpm` locks that this process holds, by folder identity.
 const _rushPnpmLockTokens: Map<string, string> = new Map();
 
+export interface IProtectedPatchFileAttributes {
+  // The permissions of a file, which its contents do not show. Not recorded on Windows.
+  mode?: number;
+  // What a link to the patch file leads to, as written in the link. PNPM unlinks a link and keeps its target.
+  linkTarget?: string;
+}
+
 export interface IRushPnpmRollback {
   // Generated files relative to the subspace temp folder. A catalog command records only the workspace file.
   files: Record<string, string>;
@@ -169,6 +176,8 @@ export interface IRushPnpmRollback {
   // Patch files outside the generated folder that mappings referred to, by absolute path. PNPM deletes
   // the file of a patch that it removes, which Rush restores while its configuration still uses it.
   protectedPatchFiles?: Record<string, string>;
+  // How to restore a protected file as it was, by the same paths. Journals from older versions have none.
+  protectedPatchFileAttributes?: Record<string, IProtectedPatchFileAttributes>;
   // Committed patch files that existed before and are being rewritten. A mapping saved concurrently
   // may no longer refer to them, but they are never discarded.
   changedPatchFiles?: string[];
@@ -259,15 +268,22 @@ function _tryReadFile(file: string): string | undefined {
 /**
  * Writes the file only if it does not exist, without ever replacing one that another process creates meanwhile.
  * Returns whether it wrote the file.
+ *
+ * @param permissions - The permission bits of the new file. Nobody else can read the contents while it is staged.
  */
-export async function writeFileIfAbsentAsync(file: string, contents: string): Promise<boolean> {
+export async function writeFileIfAbsentAsync(
+  file: string,
+  contents: string,
+  permissions?: number
+): Promise<boolean> {
   // Staging a copy would fail in a read-only folder, even though an existing file needs no write.
   if (await FileSystem.existsAsync(file)) return false;
   await FileSystem.ensureFolderAsync(path.dirname(file));
   const temporary: string = `${file}.${randomBytes(8).toString('hex')}.tmp`;
-  await (await open(temporary, 'wx')).close();
+  await (await open(temporary, 'wx', permissions === undefined ? undefined : 0o600)).close();
   try {
     await FileSystem.writeFileAsync(temporary, contents);
+    if (permissions !== undefined) await chmod(temporary, permissions);
     try {
       // Unlike a rename, a link fails instead of replacing an existing file.
       await link(temporary, file);
@@ -285,11 +301,23 @@ export async function writeFileIfAbsentAsync(file: string, contents: string): Pr
   }
 }
 
-/** Only publishes a complete record. */
+/**
+ * Only publishes a complete record. It holds the contents of protected patch files, so only its owner can read it,
+ * also while it is staged and if an earlier process left a staged copy that others can read.
+ */
 export async function saveRushPnpmRollbackAsync(folder: string, rollback: IRushPnpmRollback): Promise<void> {
   const file: string = `${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`;
-  await JsonFile.saveAsync(rollback, `${file}.tmp`, { ensureFolderExists: true });
-  await rename(`${file}.tmp`, file);
+  const temporary: string = `${file}.tmp`;
+  await FileSystem.ensureFolderAsync(folder);
+  await FileSystem.deleteFileAsync(temporary);
+  await (await open(temporary, 'wx', 0o600)).close();
+  try {
+    await JsonFile.saveAsync(rollback, temporary);
+    await rename(temporary, file);
+  } catch (error) {
+    await FileSystem.deleteFileAsync(temporary);
+    throw error;
+  }
 }
 
 // The same folder can be reached through different paths, such as a junction or a symbolic link.
@@ -574,6 +602,53 @@ export async function readProtectedPatchFilesAsync(
 }
 
 /**
+ * How to restore the protected patch files as they are now: the permissions of a file that is private, and where a
+ * link to a patch file leads, since PNPM unlinks a link and keeps the file that it leads to.
+ */
+export function readProtectedPatchFileAttributes(
+  protectedFiles: Record<string, string> | undefined
+): Record<string, IProtectedPatchFileAttributes> | undefined {
+  let attributes: Record<string, IProtectedPatchFileAttributes> | undefined;
+  for (const file of Object.keys(protectedFiles ?? {})) {
+    if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      (attributes ??= {})[file] = { linkTarget: readlinkSync(file) };
+    } else {
+      const mode: number | undefined = _tryGetPermissions(file);
+      if (mode !== undefined) (attributes ??= {})[file] = { mode };
+    }
+  }
+  return attributes;
+}
+
+/**
+ * Restores a link where PNPM unlinked it, or otherwise the file. A link that cannot be created, as on Windows
+ * without the privilege to create links, is restored as a file with the same contents.
+ */
+async function _restoreProtectedFileAsync(
+  file: string,
+  contents: string,
+  attributes: IProtectedPatchFileAttributes | undefined
+): Promise<boolean> {
+  if (typeof attributes?.linkTarget === 'string') {
+    // Whatever exists now, even a link that leads nowhere, is kept.
+    if (lstatSync(file, { throwIfNoEntry: false })) return false;
+    try {
+      await FileSystem.ensureFolderAsync(path.dirname(file));
+      await symlink(attributes.linkTarget, file, 'file');
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    }
+  }
+  return await writeFileIfAbsentAsync(
+    file,
+    contents,
+    // eslint-disable-next-line no-bitwise
+    typeof attributes?.mode === 'number' ? attributes.mode & 0o777 : undefined
+  );
+}
+
+/**
  * Restores the protected patch files that PNPM deleted while these mappings, as saved, still refer to them.
  * A generated patch refers to the committed file that Rush copies to the generated folder.
  * A file that still exists may contain newer edits, so it is kept.
@@ -583,6 +658,7 @@ export async function readProtectedPatchFilesAsync(
  * @param restoreUnreferenced - Whether to restore every deleted file, also those that no saved mapping refers to.
  * PNPM can take mappings from an included configuration, which can refer to any of the files, and a command that
  * has not saved its mappings cannot have removed them on purpose.
+ * @param attributes - How to restore the files, which their contents do not show.
  * @returns The files that were restored although no saved mapping refers to them.
  */
 export async function restoreProtectedPatchFilesAsync(
@@ -591,7 +667,8 @@ export async function restoreProtectedPatchFilesAsync(
   protectedFiles: Record<string, string> | undefined,
   patchedDependencies: Record<string, string> | undefined,
   variants?: Iterable<string>,
-  restoreUnreferenced: boolean = false
+  restoreUnreferenced: boolean = false,
+  attributes?: Record<string, IProtectedPatchFileAttributes>
 ): Promise<string[]> {
   if (!protectedFiles) return [];
   const generated: string = path.join(tempFolder, RushConstants.pnpmPatchesFolderName);
@@ -606,10 +683,12 @@ export async function restoreProtectedPatchFilesAsync(
   }
   const restoredUnreferenced: string[] = [];
   for (const [file, contents] of Object.entries(protectedFiles)) {
+    const fileAttributes: IProtectedPatchFileAttributes | undefined =
+      attributes && Object.hasOwn(attributes, file) ? attributes[file] : undefined;
     if (referenced.has(_getPathKey(file))) {
       // A file that exists, including one created meanwhile, may contain newer edits.
-      await writeFileIfAbsentAsync(file, contents);
-    } else if (restoreUnreferenced && (await writeFileIfAbsentAsync(file, contents))) {
+      await _restoreProtectedFileAsync(file, contents, fileAttributes);
+    } else if (restoreUnreferenced && (await _restoreProtectedFileAsync(file, contents, fileAttributes))) {
       restoredUnreferenced.push(file);
     }
   }
@@ -829,7 +908,8 @@ export async function recoverInterruptedPatchFilesAsync(
     interrupted.protectedPatchFiles,
     patchedDependencies,
     variants,
-    includesPatches || !interrupted.patchMappingsSaved
+    includesPatches || !interrupted.patchMappingsSaved,
+    interrupted.protectedPatchFileAttributes
   );
   if (interrupted.patchMappingsSaved) {
     reportIncludedPatchFiles(terminal, restored);

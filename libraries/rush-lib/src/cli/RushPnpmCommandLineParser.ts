@@ -87,10 +87,12 @@ import {
   getPnpmPatchRefreshFlag,
   getReferencedPatchFiles,
   invalidateInstallationAsync,
+  type IProtectedPatchFileAttributes,
   type IRushPnpmRollback,
   keepIncludedPatchFilesAsync,
   markPnpmPatchRefreshPendingAsync,
   readPatchFilesAsync,
+  readProtectedPatchFileAttributes,
   readProtectedPatchFilesAsync,
   readRushPnpmRollbackAsync,
   readWorkspaceCatalogsAsync,
@@ -711,7 +713,12 @@ export class RushPnpmCommandLineParser {
           folder,
           before?.patchedDependencies
         );
-        if (protectedPatchFiles) rollback.protectedPatchFiles = protectedPatchFiles;
+        if (protectedPatchFiles) {
+          rollback.protectedPatchFiles = protectedPatchFiles;
+          const attributes: Record<string, IProtectedPatchFileAttributes> | undefined =
+            readProtectedPatchFileAttributes(protectedPatchFiles);
+          if (attributes) rollback.protectedPatchFileAttributes = attributes;
+        }
         this.#savedPatchedDependencies =
           this.#getEffectiveSavedPatches(
             this.#loadLatestPnpmOptions(this.#getRequiredPnpmOptions(), folder),
@@ -1413,7 +1420,8 @@ export class RushPnpmCommandLineParser {
             this.#rollback?.protectedPatchFiles,
             saved,
             undefined,
-            includesPatches
+            includesPatches,
+            this.#rollback?.protectedPatchFileAttributes
           )
         );
 

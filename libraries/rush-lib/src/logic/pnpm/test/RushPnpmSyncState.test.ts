@@ -22,6 +22,7 @@ import {
   type IRushPnpmRollback,
   isRushPnpmLockHeldByParent,
   publishRegeneratedInputsAsync,
+  readProtectedPatchFileAttributes,
   readProtectedPatchFilesAsync,
   recoverInterruptedPatchFilesAsync,
   recoverPendingBuildsBeforeInstallAsync,
@@ -29,6 +30,7 @@ import {
   restoreProtectedPatchFilesAsync,
   RUSH_PNPM_LOCK_NAME,
   RUSH_PNPM_LOCK_OWNER_FILENAME,
+  saveRushPnpmRollbackAsync,
   setRushPnpmLockOwner,
   wereBuildDecisionsSaved,
   withRushPnpmLockAsync,
@@ -216,6 +218,165 @@ describe(restoreProtectedPatchFilesAsync.name, () => {
     expect(await FileSystem.readFileAsync(target)).toBe('shared');
     expect(await FileSystem.readFileAsync(alias)).toBe('shared');
   });
+
+  // A patch can be private, for example because it describes a fix that is not public yet. Windows has no
+  // permission bits that control who can read a file.
+  (process.platform === 'win32' ? it.skip : it)(
+    'restores a deleted patch file with the permissions that it had',
+    async () => {
+      const temp: string = `${TEMP_FOLDER}/common/temp`;
+      const patch: string = path.resolve(committed, 'private.patch');
+      await FileSystem.writeFileAsync(patch, 'private', { ensureFolderExists: true });
+      fs.chmodSync(patch, 0o600);
+      const mappings: Record<string, string> = { a: '../pnpm-patches/private.patch' };
+      const protectedFiles: Record<string, string> | undefined = await readProtectedPatchFilesAsync(
+        temp,
+        mappings
+      );
+      const attributes = readProtectedPatchFileAttributes(protectedFiles);
+      expect(attributes).toEqual({ [patch]: { mode: 0o600 } });
+
+      await FileSystem.deleteFileAsync(patch);
+      const umask: number = process.umask(0o022);
+      try {
+        await restoreProtectedPatchFilesAsync(
+          temp,
+          committed,
+          protectedFiles,
+          mappings,
+          undefined,
+          false,
+          attributes
+        );
+      } finally {
+        process.umask(umask);
+      }
+      expect(await FileSystem.readFileAsync(patch)).toBe('private');
+      // eslint-disable-next-line no-bitwise
+      expect(fs.statSync(patch).mode & 0o777).toBe(0o600);
+    }
+  );
+
+  describe('a patch file that is a link', () => {
+    const temp: string = `${TEMP_FOLDER}/common/temp`;
+    const target: string = path.resolve(TEMP_FOLDER, 'common/shared/x.patch');
+    const alias: string = path.resolve(committed, 'x.patch');
+    const mappings: Record<string, string> = { a: '../pnpm-patches/x.patch' };
+
+    async function snapshotAndUnlinkAsync(): Promise<{
+      protectedFiles: Record<string, string> | undefined;
+      attributes: ReturnType<typeof readProtectedPatchFileAttributes>;
+    }> {
+      await FileSystem.writeFileAsync(target, 'shared', { ensureFolderExists: true });
+      await FileSystem.ensureFolderAsync(committed);
+      // A relative link leads somewhere else if it is moved to another folder.
+      await symlink(path.relative(committed, target), alias, 'file');
+      const protectedFiles: Record<string, string> | undefined = await readProtectedPatchFilesAsync(
+        temp,
+        mappings
+      );
+      const attributes = readProtectedPatchFileAttributes(protectedFiles);
+      expect(attributes).toEqual({ [alias]: { linkTarget: fs.readlinkSync(alias) } });
+      // PNPM removes only the link, and leaves the file that it leads to.
+      fs.unlinkSync(alias);
+      return { protectedFiles, attributes };
+    }
+
+    it('restores the link that PNPM unlinked, not a copy of the file that it leads to', async () => {
+      const { protectedFiles, attributes } = await snapshotAndUnlinkAsync();
+      await restoreProtectedPatchFilesAsync(
+        temp,
+        committed,
+        protectedFiles,
+        mappings,
+        undefined,
+        false,
+        attributes
+      );
+      expect(FileSystem.getLinkStatistics(alias).isSymbolicLink()).toBe(true);
+      expect(fs.readlinkSync(alias)).toBe(attributes![alias].linkTarget);
+      // It still follows the edits of the file that it leads to.
+      await FileSystem.writeFileAsync(target, 'edited');
+      expect(await FileSystem.readFileAsync(alias)).toBe('edited');
+    });
+
+    it('restores a copy where a link cannot be created', async () => {
+      const { protectedFiles, attributes } = await snapshotAndUnlinkAsync();
+      // As on Windows without the privilege to create links
+      let attempts: number = 0;
+      const symlinkSpy = jest.spyOn(fs.promises, 'symlink').mockImplementation(async () => {
+        attempts++;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      });
+      try {
+        await restoreProtectedPatchFilesAsync(
+          temp,
+          committed,
+          protectedFiles,
+          mappings,
+          undefined,
+          false,
+          attributes
+        );
+      } finally {
+        symlinkSpy.mockRestore();
+      }
+      expect(attempts).toBe(1);
+      expect(FileSystem.getLinkStatistics(alias).isSymbolicLink()).toBe(false);
+      expect(await FileSystem.readFileAsync(alias)).toBe('shared');
+    });
+  });
+});
+
+describe(saveRushPnpmRollbackAsync.name, () => {
+  const journal: string = `${TEMP_FOLDER}/rush-pnpm-rollback.json`;
+
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  // The journal holds the contents of the protected patch files, which can be private. Windows has no permission
+  // bits that control who can read a file.
+  (process.platform === 'win32' ? it.skip : it).each([false, true])(
+    'lets only its owner read the journal, also while it is staged (stale staged copy: %s)',
+    async (stale) => {
+      // eslint-disable-next-line no-bitwise
+      const getPermissions = (file: string): number => fs.statSync(file).mode & 0o777;
+      // A journal of an earlier command, and the staged copy of a process that stopped while it wrote one, which
+      // others can read
+      await FileSystem.writeFileAsync(journal, 'older');
+      fs.chmodSync(journal, 0o644);
+      if (stale) {
+        await FileSystem.writeFileAsync(`${journal}.tmp`, 'stale');
+        fs.chmodSync(`${journal}.tmp`, 0o644);
+      }
+      const writeFileAsync: typeof FileSystem.writeFileAsync = FileSystem.writeFileAsync.bind(FileSystem);
+      const stagedPermissions: number[] = [];
+      jest.spyOn(FileSystem, 'writeFileAsync').mockImplementation(async (staged, contents, options) => {
+        await writeFileAsync(staged, contents, options);
+        stagedPermissions.push(getPermissions(staged));
+      });
+      const record: IRushPnpmRollback = {
+        files: {},
+        protectedPatchFiles: { '/patches/private.patch': 'secret' }
+      };
+      const umask: number = process.umask(0o022);
+      try {
+        await saveRushPnpmRollbackAsync(TEMP_FOLDER, record);
+      } finally {
+        process.umask(umask);
+        jest.restoreAllMocks();
+      }
+      expect(stagedPermissions).toEqual([0o600]);
+      expect(getPermissions(journal)).toBe(0o600);
+      expect(await JsonFile.loadAsync(journal)).toEqual(record);
+      expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual(['rush-pnpm-rollback.json']);
+    }
+  );
 });
 
 describe(writeFileAtomicallyAsync.name, () => {
