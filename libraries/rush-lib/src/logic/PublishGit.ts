@@ -17,8 +17,42 @@ import type { RushConfiguration } from '../api/RushConfiguration';
 import { ChangelogGenerator } from './ChangelogGenerator';
 import type { IGitStatusEntry } from './GitStatusParser';
 import { RushConstants } from './RushConstants';
+import { ChangeFiles } from './ChangeFiles';
 
 const DUMMY_BRANCH_NAME: string = '-branch-name-';
+
+function getVersionLinkTarget(filePath: string): string | undefined {
+  try {
+    if (!FileSystem.getLinkStatistics(filePath).isSymbolicLink()) {
+      return undefined;
+    }
+  } catch (error) {
+    if (!FileSystem.isNotExistError(error as Error)) {
+      throw error;
+    }
+
+    return undefined;
+  }
+
+  const target: string = path.resolve(path.dirname(filePath), FileSystem.readLink(filePath));
+  try {
+    if (FileSystem.getLinkStatistics(target).isSymbolicLink()) {
+      throw new Error(
+        `Cannot automatically commit version changes through chained release link "${filePath}".`
+      );
+    }
+  } catch (error) {
+    if (!FileSystem.isNotExistError(error as Error)) {
+      throw error;
+    }
+
+    throw new Error(
+      `Cannot automatically commit version changes through dangling release link "${filePath}".`
+    );
+  }
+
+  return target;
+}
 
 function resolveVersionPath(filePath: string, preserveLeaf: boolean = false): string {
   let ancestor: string = path.resolve(filePath);
@@ -30,6 +64,7 @@ function resolveVersionPath(filePath: string, preserveLeaf: boolean = false): st
   // Deleted and newly created paths still need their existing symlinked ancestors resolved.
   for (;;) {
     try {
+      getVersionLinkTarget(ancestor);
       return [FileSystem.getRealPath(ancestor), ...suffix].join('/');
     } catch (error) {
       if (!FileSystem.isNotExistError(error as Error)) {
@@ -99,8 +134,10 @@ export class PublishGit {
     const managed: Set<string> = new Set([
       configuration.rushJsonFile,
       configuration.versionPolicyConfigurationFilePath,
+      `${configuration.commonRushConfigFolder}/${RushConstants.subspacesConfigFilename}`,
       `${configuration.commonRushConfigFolder}/.npmrc`,
-      `${configuration.commonRushConfigFolder}/${RushConstants.pnpmConfigFilename}`
+      `${configuration.commonRushConfigFolder}/${RushConstants.pnpmConfigFilename}`,
+      ...(await new ChangeFiles(configuration).getAllChangeFilesAsync())
     ]);
     for (const project of configuration.projects) {
       managed.add(`${project.projectFolder}/${FileConstants.PackageJson}`);
@@ -131,9 +168,11 @@ export class PublishGit {
     const projectFolders: LookupByPath<true> = createVersionPathLookup(
       configuration.projects.map(({ projectFolder }) => resolveVersionPath(projectFolder))
     );
-    const normalizedManaged: LookupByPath<true> = createVersionPathLookup(
-      [...managed].flatMap((filePath) => [resolveVersionPath(filePath, true), resolveVersionPath(filePath)])
-    );
+    const resolvedManaged: string[] = [...managed].flatMap((filePath) => [
+      resolveVersionPath(filePath, true),
+      resolveVersionPath(filePath)
+    ]);
+    const normalizedManaged: LookupByPath<true> = createVersionPathLookup(resolvedManaged);
     const changesFolder: string = resolveVersionPath(configuration.changesFolder);
     const gitRoot: string = getRepoRoot(configuration.rushJsonFolder, git.getGitPathOrThrow());
     const physicalRoot: string = resolveVersionPath(gitRoot);
@@ -142,7 +181,7 @@ export class PublishGit {
         throw new Error(`Cannot automatically commit release input "${filePath}" outside the Git worktree.`);
       }
     }
-    const directoryInputs: string[] = [
+    const directoryInputs: Set<string> = new Set([
       configuration.rushJsonFolder,
       configuration.commonRushConfigFolder,
       configuration.changesFolder,
@@ -151,26 +190,44 @@ export class PublishGit {
         subspace.getSubspaceConfigFolderPath(),
         subspace.getSubspacePnpmPatchesFolderPath()
       ])
-    ];
+    ]);
+    for (const filePath of managed) {
+      directoryInputs.add(path.dirname(filePath));
+      const target: string | undefined = getVersionLinkTarget(filePath);
+      if (target !== undefined) {
+        directoryInputs.add(path.dirname(target));
+      }
+    }
+
     const directoryEntries: Set<string> = new Set();
-    for (const input of [...directoryInputs, ...[...managed].map((filePath) => path.dirname(filePath))]) {
+    for (const input of directoryInputs) {
       if (!Path.isUnderOrEqual(resolveVersionPath(input), physicalRoot)) {
         throw new Error(`Cannot automatically commit release directory "${input}" outside the Git worktree.`);
       }
       let folder: string = path.resolve(input);
       while (!Path.isEqual(folder, path.dirname(folder))) {
         directoryEntries.add(Path.getComparisonKey(resolveVersionPath(folder, true)));
+        const target: string | undefined = getVersionLinkTarget(folder);
+        if (target !== undefined && Path.isUnderOrEqual(resolveVersionPath(folder), physicalRoot)) {
+          directoryInputs.add(target);
+        }
+
         folder = path.dirname(folder);
       }
     }
-    const guardedInputs: LookupByPath<true> = new LookupByPath(normalizedManaged, path.sep);
+    const guardedInputs: LookupByPath<true> = createVersionPathLookup(resolvedManaged);
     for (const folder of directoryInputs) {
       guardedInputs.setItem(Path.getComparisonKey(resolveVersionPath(folder)), true);
     }
 
     for (const gitlink of await git.getGitlinkPathsAsync()) {
       const absolute: string = resolveVersionPath(`${gitRoot}/${gitlink}`);
-      if (guardedInputs.getNodeAtPrefix(Path.getComparisonKey(absolute))) {
+      const comparisonKey: string = Path.getComparisonKey(absolute);
+      if (
+        guardedInputs.getNodeAtPrefix(comparisonKey) ||
+        patchFolders.findChildPath(comparisonKey) ||
+        Path.isUnderOrEqual(absolute, changesFolder)
+      ) {
         throw new Error(
           `Cannot automatically commit version changes inside Git submodule "${gitlink}". ` +
             'Commit release changes from the submodule repository instead.'

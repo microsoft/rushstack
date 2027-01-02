@@ -479,43 +479,169 @@ describe('Generated version files', () => {
     ).rejects.toThrow('Git submodule');
   });
 
-  it.each(['changes', 'patches'])(
-    'rejects a clean submodule exactly at the %s input directory',
-    async (kind) => {
-      const folder: string =
-        kind === 'changes'
-          ? configuration.changesFolder
-          : `${configuration.rushJsonFolder}/common/pnpm-patches`;
-      await fs.mkdir(folder, { recursive: true });
-      await fs.writeFile(`${folder}/input.txt`, 'before\n');
-      runGit('add', '.');
-      runGit('commit', '-m', 'Release input');
-      runGit('rm', '--cached', '-r', '--', folder);
-      runGit('-C', folder, 'init', '--initial-branch', 'main');
-      runGit('-C', folder, 'add', '.');
-      runGit('-C', folder, 'commit', '-m', 'Input module');
-      runGit('add', '--', folder);
-      runGit('commit', '-m', 'Register input module');
-      const moduleConfiguration: RushConfiguration = {
-        ...configuration,
-        subspaces: [
-          {
-            getSubspaceConfigFolderPath: () => configuration.commonRushConfigFolder,
-            getSubspacePnpmPatchesFolderPath: () => `${configuration.rushJsonFolder}/common/pnpm-patches`,
-            getCommittedShrinkwrapFilePath: () => `${configuration.commonRushConfigFolder}/pnpm-lock.yaml`,
-            getRepoStateFilePath: () => `${configuration.commonRushConfigFolder}/repo-state.json`,
-            getPnpmConfigFilePath: () => `${configuration.commonRushConfigFolder}/pnpm-config.json`,
-            getCommonVersionsFilePath: () => `${configuration.commonRushConfigFolder}/common-versions.json`,
-            getPnpmfilePath: () => `${configuration.commonRushConfigFolder}/.pnpmfile.cjs`
-          }
-        ]
-      } as unknown as RushConfiguration;
-      await expect(
-        PublishGit.assertCleanVersionInputsAsync(new Git(moduleConfiguration), moduleConfiguration)
-      ).rejects.toThrow('Git submodule');
-      expect(await fs.readFile(`${folder}/input.txt`, 'utf8')).toBe('before\n');
+  it.each([
+    { kind: 'changes', nested: false },
+    { kind: 'patches', nested: false },
+    { kind: 'changes', nested: true },
+    { kind: 'patches', nested: true }
+  ])('rejects a clean submodule in the $kind input directory (nested=$nested)', async ({ kind, nested }) => {
+    const parentFolder: string =
+      kind === 'changes'
+        ? configuration.changesFolder
+        : `${configuration.rushJsonFolder}/common/pnpm-patches`;
+    const folder: string = nested ? `${parentFolder}/nested` : parentFolder;
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(`${folder}/input.txt`, 'before\n');
+    runGit('add', '.');
+    runGit('commit', '-m', 'Release input');
+    runGit('rm', '--cached', '-r', '--', folder);
+    runGit('-C', folder, 'init', '--initial-branch', 'main');
+    runGit('-C', folder, 'add', '.');
+    runGit('-C', folder, 'commit', '-m', 'Input module');
+    runGit('add', '--', folder);
+    runGit('commit', '-m', 'Register input module');
+    const moduleConfiguration: RushConfiguration = {
+      ...configuration,
+      subspaces: [
+        {
+          getSubspaceConfigFolderPath: () => configuration.commonRushConfigFolder,
+          getSubspacePnpmPatchesFolderPath: () => `${configuration.rushJsonFolder}/common/pnpm-patches`,
+          getCommittedShrinkwrapFilePath: () => `${configuration.commonRushConfigFolder}/pnpm-lock.yaml`,
+          getRepoStateFilePath: () => `${configuration.commonRushConfigFolder}/repo-state.json`,
+          getPnpmConfigFilePath: () => `${configuration.commonRushConfigFolder}/pnpm-config.json`,
+          getCommonVersionsFilePath: () => `${configuration.commonRushConfigFolder}/common-versions.json`,
+          getPnpmfilePath: () => `${configuration.commonRushConfigFolder}/.pnpmfile.cjs`
+        }
+      ]
+    } as unknown as RushConfiguration;
+    await expect(
+      PublishGit.assertCleanVersionInputsAsync(new Git(moduleConfiguration), moduleConfiguration)
+    ).rejects.toThrow('Git submodule');
+    expect(await fs.readFile(`${folder}/input.txt`, 'utf8')).toBe('before\n');
+  });
+
+  it('rejects a clean submodule containing only a linked manifest target before writes', async () => {
+    const folder: string = `${root}/release-targets`;
+    const target: string = `${folder}/manifest.json`;
+    await fs.mkdir(folder);
+    await fs.writeFile(target, '{}\n');
+    runGit('-C', folder, 'init', '--initial-branch', 'main');
+    runGit('-C', folder, 'add', '.');
+    runGit('-C', folder, 'commit', '-m', 'Manifest target');
+    await fs.unlink(packagePath);
+    await fs.symlink(target, packagePath);
+    runGit('add', '.');
+    runGit('commit', '-m', 'Linked release target module');
+    expect(runGit('status', '--porcelain')).toBe('');
+
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'Git submodule'
+    );
+    expect(await fs.readFile(target, 'utf8')).toBe('{}\n');
+  });
+
+  it('rejects a dangling changelog link rather than treating it as a new output', async () => {
+    const { markdownFilePath } = ChangelogGenerator.getChangelogPaths(path.dirname(packagePath));
+    const target: string = `${root}/../${path.basename(root)}-missing.md`;
+    await fs.symlink(target, markdownFilePath);
+    runGit('add', '.');
+    runGit('commit', '-m', 'Dangling changelog link');
+
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'dangling release link'
+    );
+    await expect(fs.access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('rejects chained manifest links, including retargeted intermediate entries', async () => {
+    const intermediate: string = `${root}/manifest-link.json`;
+    const oldTarget: string = `${root}/old.json`;
+    const newTarget: string = `${root}/new.json`;
+    await fs.writeFile(oldTarget, '{}\n');
+    await fs.writeFile(newTarget, '{}\n');
+    await fs.symlink(oldTarget, intermediate);
+    await fs.unlink(packagePath);
+    await fs.symlink(intermediate, packagePath);
+    runGit('add', '.');
+    runGit('commit', '-m', 'Chained manifest link');
+
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'chained release link'
+    );
+    await fs.unlink(intermediate);
+    await fs.symlink(newTarget, intermediate);
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'chained release link'
+    );
+    expect(await fs.readFile(oldTarget, 'utf8')).toBe('{}\n');
+    expect(await fs.readFile(newTarget, 'utf8')).toBe('{}\n');
+  });
+
+  it.each(['change', 'subspaces'])('guards the target of a linked %s input', async (kind) => {
+    const target: string = `${root}/linked-input.json`;
+    const link: string =
+      kind === 'change' ? changePath : `${configuration.commonRushConfigFolder}/subspaces.json`;
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    if (kind === 'change') {
+      await fs.unlink(changePath);
     }
-  );
+
+    await fs.writeFile(target, '{}\n');
+    await fs.symlink(target, link);
+    runGit('add', '.');
+    runGit('commit', '-m', 'Linked release input');
+    await fs.writeFile(target, '{"modified":true}\n');
+
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'pre-existing edits'
+    );
+  });
+
+  it('guards directory links in a release file link target path', async () => {
+    const oldFolder: string = `${root}/old-manifests`;
+    const newFolder: string = `${root}/new-manifests`;
+    const alias: string = `${root}/manifest-directory`;
+    for (const folder of [oldFolder, newFolder]) {
+      await fs.mkdir(folder);
+      await fs.writeFile(`${folder}/manifest.json`, '{}\n');
+    }
+
+    await fs.symlink(oldFolder, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.unlink(packagePath);
+    await fs.symlink(`${alias}/manifest.json`, packagePath);
+    runGit('add', '.');
+    runGit('commit', '-m', 'Manifest target directory link');
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).resolves.toBeUndefined();
+    await fs.unlink(alias);
+    await fs.symlink(newFolder, alias, process.platform === 'win32' ? 'junction' : 'dir');
+
+    await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+      'pre-existing edits'
+    );
+    expect(await fs.readFile(`${newFolder}/manifest.json`, 'utf8')).toBe('{}\n');
+  });
+
+  it('rejects change requests discovered through an external directory link', async () => {
+    const outside: string = await fs.mkdtemp(`${os.tmpdir()}/rush-outside-changes-`);
+    try {
+      const target: string = `${outside}/change.json`;
+      await fs.writeFile(target, '{}\n');
+      await fs.symlink(
+        outside,
+        `${configuration.changesFolder}/linked`,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+      runGit('add', '.');
+      runGit('commit', '-m', 'External change directory link');
+
+      await expect(PublishGit.assertCleanVersionInputsAsync(git, configuration)).rejects.toThrow(
+        'outside the Git worktree'
+      );
+      expect(await fs.readFile(target, 'utf8')).toBe('{}\n');
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
 
   it.each(['project', 'parent'])(
     'rejects a retargeted tracked %s directory link before writes',
