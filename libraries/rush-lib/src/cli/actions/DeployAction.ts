@@ -4,6 +4,7 @@
 import * as path from 'node:path';
 
 import { FileSystem } from '@rushstack/node-core-library';
+import type { ITerminal } from '@rushstack/terminal';
 import type { CommandLineFlagParameter, CommandLineStringParameter } from '@rushstack/ts-command-line';
 import type {
   PackageExtractor,
@@ -14,8 +15,9 @@ import type {
 import { BaseRushAction } from './BaseRushAction';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
 import { getPnpmInstallSettingsAsync } from '../../logic/pnpm/PnpmLinkExclusion';
+import type { IPnpmHookProcessOptions } from '../../logic/pnpm/PnpmfileConfiguration';
 import {
-  createPnpmManifestTransformerAsync,
+  startPnpmManifestTransformerAsync,
   type TransformPnpmManifest
 } from '../../logic/pnpm/PnpmProjectTransformer';
 import type { ILogger } from '../../pluginFramework/logging/Logger';
@@ -166,6 +168,7 @@ export class DeployAction extends BaseRushAction {
     }
 
     const projects: RushConfigurationProject[] = this.rushConfiguration.projects;
+    const stopHooks: AbortController = new AbortController();
     if (this.rushConfiguration.isPnpm && !scenarioConfiguration.json.omitPnpmWorkaroundLinks) {
       for (const { subspace } of projects) {
         const { subspaceName } = subspace;
@@ -177,7 +180,8 @@ export class DeployAction extends BaseRushAction {
         const pnpmInstallFolder: string = subspace.getSubspaceTempFolderPath();
         let transformPromise: Promise<TransformPnpmManifest | undefined> | undefined;
         const transformPackageJsonAsync: TransformPnpmManifest = async (packageJson) => {
-          transformPromise ??= this.#loadPnpmTransformAsync(subspace, pnpmInstallFolder);
+          stopHooks.signal.throwIfAborted();
+          transformPromise ??= this.#startPnpmTransformAsync(subspace, pnpmInstallFolder, stopHooks.signal);
           const transform: TransformPnpmManifest | undefined = await transformPromise;
           return transform?.(packageJson) ?? packageJson;
         };
@@ -211,28 +215,34 @@ export class DeployAction extends BaseRushAction {
       '@rushstack/package-extractor'
     );
     const deployManager: PackageExtractor = new PackageExtractor();
-    await deployManager.extractAsync({
-      terminal: this.#logger.terminal,
-      overwriteExisting: !!this.#overwrite.value,
-      includeDevDependencies: scenarioConfiguration.json.includeDevDependencies,
-      includeNpmIgnoreFiles: scenarioConfiguration.json.includeNpmIgnoreFiles,
-      folderToCopy: scenarioConfiguration.json.folderToCopy,
-      linkCreation: scenarioConfiguration.json.linkCreation,
-      sourceRootFolder: this.rushConfiguration.rushJsonFolder,
-      targetRootFolder,
-      mainProjectName,
-      projectConfigurations,
-      dependencyConfigurations: scenarioConfiguration.json.dependencySettings,
-      createArchiveFilePath,
-      archiveTempFolder: this.rushConfiguration.commonTempFolder,
-      createArchiveOnly,
-      subspaces: Array.from(subspaces.values())
-    });
+    try {
+      await deployManager.extractAsync({
+        terminal: this.#logger.terminal,
+        overwriteExisting: !!this.#overwrite.value,
+        includeDevDependencies: scenarioConfiguration.json.includeDevDependencies,
+        includeNpmIgnoreFiles: scenarioConfiguration.json.includeNpmIgnoreFiles,
+        folderToCopy: scenarioConfiguration.json.folderToCopy,
+        linkCreation: scenarioConfiguration.json.linkCreation,
+        sourceRootFolder: this.rushConfiguration.rushJsonFolder,
+        targetRootFolder,
+        mainProjectName,
+        projectConfigurations,
+        dependencyConfigurations: scenarioConfiguration.json.dependencySettings,
+        createArchiveFilePath,
+        archiveTempFolder: this.rushConfiguration.commonTempFolder,
+        createArchiveOnly,
+        subspaces: Array.from(subspaces.values())
+      });
+    } finally {
+      // Stop the processes that run the PNPM hooks, including any that are still loading them.
+      stopHooks.abort(new Error('The PNPM hooks were stopped after the deployment.'));
+    }
   }
 
-  async #loadPnpmTransformAsync(
+  async #startPnpmTransformAsync(
     subspace: Subspace,
-    pnpmInstallFolder: string
+    pnpmInstallFolder: string,
+    abortSignal: AbortSignal
   ): Promise<TransformPnpmManifest | undefined> {
     // Like installation, treat a missing .npmrc file as empty, since PNPM still reads the user settings.
     let npmrcText: string = '';
@@ -245,11 +255,37 @@ export class DeployAction extends BaseRushAction {
     }
 
     const { rushConfiguration } = this;
-    return createPnpmManifestTransformerAsync(
+    const terminal: ITerminal = this.#logger.terminal;
+    return await startPnpmManifestTransformerAsync(
       rushConfiguration,
       subspace,
       await rushConfiguration.getCurrentlyInstalledVariantAsync(),
-      await getPnpmInstallSettingsAsync(rushConfiguration, subspace, npmrcText, this.#logger.terminal)
+      await getPnpmInstallSettingsAsync(rushConfiguration, subspace, npmrcText, terminal),
+      // Like installation, run a user's hooks from the workspace with its configuration environment.
+      async (): Promise<IPnpmHookProcessOptions> => {
+        const [
+          { getHookEnvironment },
+          { getPnpmWorkspaceInstallEnvironmentAsync, readGeneratedWorkspaceAsync }
+        ] = await Promise.all([
+          import('../../logic/installManager/PnpmConfigurationChecks'),
+          import('../../logic/pnpm/PnpmBuildPolicy')
+        ]);
+        return {
+          cwd: pnpmInstallFolder,
+          env: getHookEnvironment(
+            rushConfiguration,
+            await getPnpmWorkspaceInstallEnvironmentAsync(
+              rushConfiguration,
+              subspace,
+              // The installation already checked the build policy.
+              { suppressOutput: true, terminal, skipBuildPolicyCheck: true },
+              // PNPM read the workspace file that Rush wrote, which a "beforeInstall" plugin can change.
+              await readGeneratedWorkspaceAsync(pnpmInstallFolder)
+            )
+          )
+        };
+      },
+      abortSignal
     );
   }
 }

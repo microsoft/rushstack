@@ -18,6 +18,16 @@ export interface IPnpmfileTransformInput {
   pnpmfileShimSettings: IPnpmfileShimSettings | undefined;
 }
 
+export type PnpmfileTransformSettings = Omit<IPnpmfileTransformInput, 'packages'>;
+
+/** The worker handles requests concurrently, like PNPM, and answers each with its ID. */
+export interface IPnpmfileTransformRequest {
+  id: number;
+  packages: IPackageJson[];
+  /** Sent with the first request. The worker keeps them for the later requests. */
+  settings?: PnpmfileTransformSettings;
+}
+
 export interface IPnpmfileTransformError {
   message: string;
   stack?: string;
@@ -25,7 +35,9 @@ export interface IPnpmfileTransformError {
   requireStack?: unknown;
 }
 
-export type PnpmfileTransformOutput = IPnpmfileTransformResult | { error: IPnpmfileTransformError };
+export type PnpmfileTransformOutput = (IPnpmfileTransformResult | { error: IPnpmfileTransformError }) & {
+  id: number;
+};
 
 async function transformAsync({
   packages,
@@ -54,17 +66,23 @@ async function transformAsync({
   return { packages, updateConfig };
 }
 
+let workerSettings: PnpmfileTransformSettings | undefined;
+
 // Keep listening so that the IPC channel keeps this process alive until the parent receives the result.
-process.on('message', (input: IPnpmfileTransformInput) => {
-  transformAsync(input).then(
-    (result) => process.send!(result satisfies PnpmfileTransformOutput),
+process.on('message', ({ id, packages, settings }: IPnpmfileTransformRequest) => {
+  workerSettings ??= settings;
+  (workerSettings
+    ? transformAsync({ ...workerSettings, packages })
+    : Promise.reject(new Error('The PNPM hook process received no settings.'))
+  ).then(
+    (result) => process.send!({ id, ...result } satisfies PnpmfileTransformOutput),
     (error: unknown) => {
       // A serialized Error drops Node's code and requireStack, which identify a missing module.
       const { message, stack, code, requireStack } =
         error instanceof Error
           ? (error as Error & { code?: unknown; requireStack?: unknown })
           : { message: String(error), stack: undefined, code: undefined, requireStack: undefined };
-      process.send!({ error: { message, stack, code, requireStack } } satisfies PnpmfileTransformOutput);
+      process.send!({ id, error: { message, stack, code, requireStack } } satisfies PnpmfileTransformOutput);
     }
   );
 });

@@ -330,6 +330,8 @@ dependencies, in the subspace's temporary folder with PNPM's environment, includ
 or prune a package that a pnpmfile loads, for example after you remove the last configuration dependency, Rush checks
 the projects again after PNPM runs whenever it loads a pnpmfile, including `rush update --full`. It also does so when a
 `beforeInstall` plugin can change the hooks, using the environment passed to PNPM after the plugin ran.
+`rush deploy` also runs the hooks for the deployed packages this way, in one process for each subspace, with the
+settings that PNPM installed with. Like `rush install`, it rejects an `updateConfig` hook.
 Even without a pnpmfile, Rush keeps a record of new links until lockfile validation, post-install
 writes and `afterInstall` plugins succeed and Rush marks the installation current.
 If pnpm-sync preparation, an `afterInstall` plugin or the final link check fails, even when the installation was

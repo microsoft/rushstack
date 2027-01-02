@@ -585,11 +585,15 @@ export async function mayHaveConfigDependenciesAsync(
   );
 }
 
-/** Use the same build policy for a regular install, the approval preflight and its immediate update. */
+/**
+ * Use the same build policy for a regular install, the approval preflight and its immediate update.
+ * @param options - Set `skipBuildPolicyCheck` to only get the environment that PNPM ran with, without the checks
+ * of the installation, for example to run the pnpmfile hooks after it.
+ */
 export async function getPnpmWorkspaceInstallEnvironmentAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
-  options: { debug?: boolean; suppressOutput?: boolean; terminal: ITerminal },
+  options: { debug?: boolean; suppressOutput?: boolean; terminal: ITerminal; skipBuildPolicyCheck?: boolean },
   generated?: Settings
 ): Promise<NodeJS.ProcessEnv> {
   const workspaceFolder: string = subspace.getSubspaceTempFolderPath();
@@ -603,16 +607,28 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
     env,
     InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
   );
-  await checkPnpmBuildGrantsAsync(
-    pnpmOptions,
-    { version, env: childEnv, cwd: workspaceFolder, workspaceFolder, terminal: options.terminal },
-    generated
-  );
+  const { skipBuildPolicyCheck = false } = options;
+  if (!skipBuildPolicyCheck) {
+    await checkPnpmBuildGrantsAsync(
+      pnpmOptions,
+      { version, env: childEnv, cwd: workspaceFolder, workspaceFolder, terminal: options.terminal },
+      generated
+    );
+  }
   if (semver.major(version) >= 11) {
     // A "beforeInstall" hook can change the file that PNPM reads after Rush loaded the settings.
     const workspace: Settings = generated ?? pnpmOptions.pnpmWorkspaceSettings ?? {};
     // PNPM reads the generated file in its order. Rush sorts configured settings when it writes them.
-    if (await isWorkspaceIgnoringScriptsAsync(workspace, workspaceFolder, version, childEnv, !generated)) {
+    if (
+      await isWorkspaceIgnoringScriptsAsync(
+        workspace,
+        workspaceFolder,
+        version,
+        childEnv,
+        !generated,
+        !skipBuildPolicyCheck
+      )
+    ) {
       env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
     }
     if (semver.lt(version, '11.0.6') && env.PNPM_CONFIG_IGNORE_SCRIPTS !== undefined) {
@@ -633,7 +649,9 @@ export async function isWorkspaceIgnoringScriptsAsync(
   version: string,
   env: NodeJS.ProcessEnv,
   // Only settings that Rush has yet to write are sorted. PNPM reads an existing file in its order.
-  sortKeys: boolean = false
+  sortKeys: boolean = false,
+  // If false, an explicit override that Rush cannot check against a config dependency is only passed on.
+  verifyOverride: boolean = true
 ): Promise<boolean> {
   if (getYamlSetting(workspace, version, env, 'ignoreScripts', sortKeys)) {
     return true;
@@ -650,6 +668,9 @@ export async function isWorkspaceIgnoringScriptsAsync(
     'ignoreScripts'
   );
   if (unknown) {
+    if (!verifyOverride) {
+      return false;
+    }
     throw new Error(
       'Remove PNPM_CONFIG_IGNORE_SCRIPTS=false (or its npm alias). Rush cannot verify "ignoreScripts" ' +
         'from a config dependency in "include" before installation.'

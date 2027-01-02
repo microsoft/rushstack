@@ -21,6 +21,10 @@ export type TransformPnpmProject = (project: RushConfigurationProject) => Promis
 /** Transforms a manifest like PNPM's readPackage hooks. The result is synchronous when the hooks are. */
 export type TransformPnpmManifest = (packageJson: IPackageJson) => IPackageJson | Promise<IPackageJson>;
 
+function getUnsupportedUpdateConfigMessage(globalPnpmfilePath: string | undefined): string {
+  return `The global pnpmfile "${globalPnpmfilePath}" defines an "updateConfig" hook, which Rush does not support.`;
+}
+
 /**
  * Applies the global pnpmfile and then the workspace's pnpmfile, in PNPM's order.
  * @returns undefined if PNPM ignores the pnpmfiles
@@ -65,6 +69,49 @@ export async function createPnpmManifestTransformerAsync(
       ? Promise.resolve(globalResult).then((resolved) => applyWorkspacePnpmfile(resolved ?? packageJson))
       : applyWorkspacePnpmfile((globalResult as IPackageJson | undefined) ?? packageJson);
   };
+}
+
+/**
+ * Like {@link createPnpmManifestTransformerAsync}, but runs a user's pnpmfiles the way PNPM does: in one process
+ * that keeps them loaded, with PNPM's working directory and environment.
+ * @param getHookProcessAsync - Only called if a user's pnpmfile runs.
+ * @param abortSignal - Stops that process, even while it loads the hooks.
+ * @returns undefined if PNPM ignores the pnpmfiles
+ */
+export async function startPnpmManifestTransformerAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  variant: string | undefined,
+  installSettings: Omit<IPnpmInstallSettings, 'autoInstallPeers'>,
+  getHookProcessAsync: () => Promise<IPnpmHookProcessOptions>,
+  abortSignal: AbortSignal
+): Promise<TransformPnpmManifest | undefined> {
+  const { ignorePnpmfile, globalPnpmfile: globalFilename } = installSettings;
+  if (ignorePnpmfile) {
+    return undefined;
+  }
+  // Like PNPM, skip a global pnpmfile that does not exist.
+  const globalPnpmfilePath: string | undefined =
+    globalFilename && (await FileSystem.existsAsync(globalFilename)) ? globalFilename : undefined;
+  if (!globalPnpmfilePath && !(await FileSystem.existsAsync(subspace.getPnpmfilePath(variant)))) {
+    // Rush's own shim needs no environment.
+    return await createPnpmManifestTransformerAsync(rushConfiguration, subspace, variant, installSettings);
+  }
+  const pnpmfile: PnpmfileConfiguration = await PnpmfileConfiguration.initializeAsync(
+    rushConfiguration,
+    subspace,
+    variant
+  );
+  const { worker, updateConfig } = await pnpmfile.startTransformWorkerAsync(
+    globalPnpmfilePath,
+    await getHookProcessAsync(),
+    abortSignal
+  );
+  if (updateConfig && semver.gte(rushConfiguration.packageManagerToolVersion, '10.8.0')) {
+    worker.dispose();
+    throw new Error(getUnsupportedUpdateConfigMessage(globalPnpmfilePath));
+  }
+  return (packageJson) => worker.transformAsync(packageJson);
 }
 
 /**
@@ -119,9 +166,7 @@ export async function createPnpmProjectTransformerAsync(
     if (updateConfig && semver.gte(pnpmVersion, '10.8.0')) {
       // Since PNPM 10.8, this hook runs after Rush checks the settings, so it could change how PNPM writes the
       // lockfile.
-      throw new Error(
-        `The global pnpmfile "${globalPnpmfilePath}" defines an "updateConfig" hook, which Rush does not support.`
-      );
+      throw new Error(getUnsupportedUpdateConfigMessage(globalPnpmfilePath));
     }
     const byProject: Map<RushConfigurationProject, IPackageJson> = new Map(
       projects.map((project, index) => [project, transformed[index]])
