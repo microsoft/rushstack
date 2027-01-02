@@ -24,37 +24,88 @@ import {
   type DaemonRequestWireClient,
   type ITerminalExchange
 } from './DaemonRequestWireTestUtilities';
-import { createFixtureAsync, requestEnvironment, runAsync, runs } from './NativeEngineTestFixture';
+import {
+  createFixtureAsync,
+  requestEnvironment,
+  runAsync,
+  runs,
+  type IFixture
+} from './NativeEngineTestFixture';
 
 // Real graph initialization launches Git and build processes, including from beforeEach.
 jest.setTimeout(30000);
 
+async function prepareResumeAsync(
+  fixture: IFixture,
+  configure?: (graph: IOperationGraph) => void
+): Promise<(id: string, verb: string) => Promise<ITerminalExchange>> {
+  const environment = { ...requestEnvironment(), RUSH_DAEMON_EXPERIMENTAL: '1' };
+  await runAsync(fixture, 'warm', ['build', '--only', 'c'], { environment });
+  const { session, repoRoot } = fixture;
+  await session.quiesceWarmSetAsync();
+  const graph = session.operationGraph!;
+  configure?.(graph);
+  const graphAsync = (id: string, verb: string): Promise<ITerminalExchange> =>
+    runAsync(fixture, id, ['daemon', 'graph', verb], {
+      environment,
+      expectedWorkspaceGeneration: getWorkspaceGenerationToken(session)
+    });
+  expect(responseSnapshot(await graphAsync('pause', 'pause'))).toMatchObject({ pauseNextIteration: true });
+  const scheduler = getWorkspaceRequestScheduler(session);
+  const admission = await scheduler.acquireAsync({ exclusivityClass: RequestExclusivityClass.Exclusive });
+  const lease = await session.acquireExecutionLeaseAsync();
+  try {
+    fs.writeFileSync(path.join(repoRoot, 'projects/c/input.txt'), 'two');
+    await session.reconcileInvalidationsAsync();
+    graph.invalidateOperations();
+    expect(await graph.scheduleIterationAsync({ inputsSnapshot: session.inputsSnapshot })).toBe(true);
+  } finally {
+    await lease?.[Symbol.asyncDispose]();
+    admission.release();
+  }
+  return graphAsync;
+}
+
+it('rechecks records that a plugin enables before resuming a prepared graph iteration', async () => {
+  const fixture = await createFixtureAsync(false, 'direct', { subspaces: true });
+  try {
+    const graphAsync = await prepareResumeAsync(fixture, (graph) =>
+      // Enables a record without changing Operation.enabled, like a plugin can.
+      graph.hooks.configureIteration.tap({ name: 'enableExtraProject', stage: Infinity }, (records) => {
+        for (const [operation, record] of records) {
+          if (operation.associatedProject.packageName === 'a') record.enabled = true;
+        }
+      })
+    );
+    const graph = fixture.session.operationGraph!;
+    const flag = path.join(fixture.repoRoot, 'common/temp/default/last-link.flag');
+    fs.rmSync(flag);
+    expect((await graphAsync('refused', 'resume')).terminal).toMatchObject({
+      kind: 'requestRejected',
+      payload: { message: expect.stringContaining('rush install --subspace default') }
+    });
+    expect(runs(fixture)).toEqual(['c:one:']);
+    expect(graph.hasScheduledIteration).toBe(true);
+    expect(graph.pauseNextIteration).toBe(true);
+
+    fs.writeFileSync(flag, '{}');
+    expect(responseSnapshot(await graphAsync('repaired', 'resume'))).toMatchObject({
+      pauseNextIteration: false,
+      hasScheduledIteration: false
+    });
+    expect(runs(fixture).sort()).toEqual(['a:one:', 'c:one:', 'c:two:']);
+  } finally {
+    await fixture[Symbol.asyncDispose]();
+  }
+});
+
 it('rechecks only enabled subspaces before resuming a prepared graph iteration', async () => {
   const fixture = await createFixtureAsync(false, 'direct', { subspaces: true });
   try {
-    const environment = { ...requestEnvironment(), RUSH_DAEMON_EXPERIMENTAL: '1' };
-    await runAsync(fixture, 'warm', ['build', '--only', 'c'], { environment });
+    const graphAsync = await prepareResumeAsync(fixture);
     const { session, repoRoot } = fixture;
-    await session.quiesceWarmSetAsync();
     const graph = session.operationGraph!;
-    const graphAsync = (id: string, verb: string): Promise<ITerminalExchange> =>
-      runAsync(fixture, id, ['daemon', 'graph', verb], {
-        environment,
-        expectedWorkspaceGeneration: getWorkspaceGenerationToken(session)
-      });
-    expect(responseSnapshot(await graphAsync('pause', 'pause'))).toMatchObject({ pauseNextIteration: true });
     const scheduler = getWorkspaceRequestScheduler(session);
-    const admission = await scheduler.acquireAsync({ exclusivityClass: RequestExclusivityClass.Exclusive });
-    const lease = await session.acquireExecutionLeaseAsync();
-    try {
-      fs.writeFileSync(path.join(repoRoot, 'projects/c/input.txt'), 'two');
-      await session.reconcileInvalidationsAsync();
-      graph.invalidateOperations();
-      expect(await graph.scheduleIterationAsync({ inputsSnapshot: session.inputsSnapshot })).toBe(true);
-    } finally {
-      await lease?.[Symbol.asyncDispose]();
-      admission.release();
-    }
 
     const flag = path.join(repoRoot, 'common/temp/tools/last-link.flag');
     fs.rmSync(flag);

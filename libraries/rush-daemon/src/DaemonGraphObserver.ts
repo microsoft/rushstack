@@ -33,6 +33,7 @@ export class DaemonGraphObserver {
   readonly #statuses: Map<Operation, OperationStatus> = new Map();
   readonly #subscribers: Set<() => void> = new Set();
   #idleSequence: number = 0;
+  #preparedOperations: ReadonlySet<Operation> = new Set();
 
   public constructor(graph: IOperationGraph) {
     graph.hooks.onExecutionStatesUpdated.tap(TAP_NAME, (records) => {
@@ -40,7 +41,12 @@ export class DaemonGraphObserver {
       this.#notify();
     });
     graph.hooks.onIterationScheduled.tap(TAP_NAME, (records) => {
-      for (const [operation, record] of records) this.#statuses.set(operation, record.status);
+      const prepared: Set<Operation> = new Set();
+      for (const [operation, record] of records) {
+        this.#statuses.set(operation, record.status);
+        if (record.enabled) prepared.add(operation);
+      }
+      this.#preparedOperations = prepared;
       this.#notify();
     });
     graph.hooks.onInvalidateOperations.tap(TAP_NAME, (operations) => {
@@ -57,6 +63,11 @@ export class DaemonGraphObserver {
 
   public get idleSequence(): number {
     return this.#idleSequence;
+  }
+
+  /** The operations that the most recently scheduled iteration enabled, including those enabled by plugins. */
+  public get preparedOperations(): ReadonlySet<Operation> {
+    return this.#preparedOperations;
   }
 
   public get subscriberCount(): number {
