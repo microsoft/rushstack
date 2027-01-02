@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "comment": "Keep UTF-16 surrogate pairs intact when reversing strings with `Text.reverse()`.",
+      "type": "patch",
+      "packageName": "@rushstack/node-core-library"
+    }
+  ],
+  "packageName": "@rushstack/node-core-library",
+  "email": "157479372+Eswar809@users.noreply.github.com"
+}
