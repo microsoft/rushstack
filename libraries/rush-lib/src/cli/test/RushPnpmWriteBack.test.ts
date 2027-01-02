@@ -191,6 +191,17 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       }
     );
 
+    it.each(['ci', 'clean-install', 'install-clean', 'ic'])(
+      'rejects "%s", which PNPM 11 and newer run as a new installation',
+      async (command) => {
+        const { initializeAsync, runPnpm, errors } = setup();
+        process.argv.splice(4, 1, command);
+        await expect(initializeAsync()).rejects.toThrow('exit 1');
+        expect(runPnpm).not.toHaveBeenCalled();
+        expect(errors()).toContain(`"pnpm ${command}" command is incompatible`);
+      }
+    );
+
     it('keeps the lock while "up" runs PNPM and applies its catalog update', async () => {
       const { initializeAsync, config, owner, temp, runPnpm, errors } = setup();
       process.argv.splice(4, 1, 'up', 'lodash', '--latest');
@@ -282,14 +293,31 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         'pnpm_config_verify_deps_before_run',
         'warn'
       ],
-      ['10.27.0', 'exec node -v', {}, undefined, 'pnpm_config_verify_deps_before_run', undefined],
+      ['10.27.0', 'exec node -v', {}, undefined, 'pnpm_config_verify_deps_before_run', 'false'],
       [
         '12.30.1',
         'exec node -v',
         { verifyDepsBeforeRun: 'error' },
         undefined,
         'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
-        undefined
+        'error'
+      ],
+      // PNPM 10-12 let this argument override the file, but not the environment
+      [
+        '12.30.1',
+        'run --config.verify-deps-before-run=install build',
+        { verifyDepsBeforeRun: false },
+        undefined,
+        'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
+        'false'
+      ],
+      [
+        '10.27.0',
+        'run --config.verify-deps-before-run=install build',
+        { verifyDepsBeforeRun: 'warn' },
+        undefined,
+        'pnpm_config_verify_deps_before_run',
+        'warn'
       ],
       [
         '11.29.1',
