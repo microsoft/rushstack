@@ -252,6 +252,48 @@ describe(writeFileAtomicallyAsync.name, () => {
     expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual(['a@1.0.0.patch']);
   });
 
+  it('replaces the file that a link leads to, and keeps the link', async () => {
+    const shared: string = `${TEMP_FOLDER}/shared/a@1.0.0.patch`;
+    const file: string = `${TEMP_FOLDER}/patches/a@1.0.0.patch`;
+    await FileSystem.writeFileAsync(shared, 'OLD', { ensureFolderExists: true });
+    await FileSystem.ensureFolderAsync(path.dirname(file));
+    // A relative link leads somewhere else if it is moved to another folder.
+    await symlink(path.relative(path.dirname(file), shared), file, 'file');
+
+    await writeFileAtomicallyAsync(file, 'NEW', (current) => current === 'OLD');
+
+    expect(FileSystem.getLinkStatistics(file).isSymbolicLink()).toBe(true);
+    expect(await FileSystem.readFileAsync(shared)).toBe('NEW');
+    expect(await FileSystem.readFileAsync(file)).toBe('NEW');
+    expect(await FileSystem.readFolderItemNamesAsync(path.dirname(shared))).toEqual(['a@1.0.0.patch']);
+    expect(await FileSystem.readFolderItemNamesAsync(path.dirname(file))).toEqual(['a@1.0.0.patch']);
+  });
+
+  it('replaces nothing when a link is pointed elsewhere while the copy is staged', async () => {
+    const shared: string = `${TEMP_FOLDER}/shared/a@1.0.0.patch`;
+    const other: string = `${TEMP_FOLDER}/shared/other.patch`;
+    const file: string = `${TEMP_FOLDER}/patches/a@1.0.0.patch`;
+    await FileSystem.writeFileAsync(shared, 'OLD', { ensureFolderExists: true });
+    await FileSystem.writeFileAsync(other, 'OLD');
+    await FileSystem.ensureFolderAsync(path.dirname(file));
+    await symlink(shared, file, 'file');
+
+    await expect(
+      writeFileAtomicallyAsync(file, 'NEW', (current) => {
+        fs.unlinkSync(file);
+        fs.symlinkSync(other, file, 'file');
+        return current === 'OLD';
+      })
+    ).rejects.toThrow('changed');
+
+    expect(await FileSystem.readFileAsync(shared)).toBe('OLD');
+    expect(await FileSystem.readFileAsync(other)).toBe('OLD');
+    expect((await FileSystem.readFolderItemNamesAsync(path.dirname(shared))).sort()).toEqual([
+      'a@1.0.0.patch',
+      'other.patch'
+    ]);
+  });
+
   // Windows has no permission bits that control who can read a file.
   (process.platform === 'win32' ? it.skip : it).each([
     { existing: true, check: true },

@@ -182,7 +182,8 @@ export interface IRushPnpmRollback {
 }
 
 /**
- * Publish complete contents, never a partial write.
+ * Publish complete contents, never a partial write. The contents of a link go to the file that it leads to, which
+ * keeps the link.
  *
  * @param shouldReplace - Receives the current contents, if any, after the new contents are staged, which can take
  * long enough for an editor to save the file. The file is replaced only if it returns true, and it can throw to stop.
@@ -193,11 +194,13 @@ export async function writeFileAtomicallyAsync(
   shouldReplace?: (current: string | undefined) => boolean
 ): Promise<void> {
   await FileSystem.ensureFolderAsync(path.dirname(file));
+  // The staged copy is linked into place, so it must be in the file system of the file that it replaces.
+  const target: string = _resolveFileLink(file);
   // Other files in the folder, including patch files that a mapping refers to, can have any name.
-  const temporary: string = `${file}.${randomBytes(8).toString('hex')}.tmp`;
+  const temporary: string = `${target}.${randomBytes(8).toString('hex')}.tmp`;
   // A replacement gets the permissions of its file, but nobody else can read its contents while it is staged, since
   // the file may be private. A new file gets the default permissions.
-  const permissions: number | undefined = _tryGetPermissions(file);
+  const permissions: number | undefined = _tryGetPermissions(target);
   await (await open(temporary, 'wx', permissions === undefined ? undefined : 0o600)).close();
   try {
     await FileSystem.writeFileAsync(temporary, contents);
@@ -207,16 +210,31 @@ export async function writeFileAtomicallyAsync(
       if (shouldReplace(current)) {
         if (current === undefined) {
           await link(temporary, file);
-        } else if (!tryPublishPnpmFile(file, current, temporary)) {
+        } else if (
+          // A link that leads elsewhere now was changed, and its contents are not the ones that were checked.
+          !Path.isEqual(_resolveFileLink(file), target) ||
+          !tryPublishPnpmFile(target, current, temporary)
+        ) {
           _throwPatchFileChanged(path.dirname(file), path.basename(file));
         }
       }
       await FileSystem.deleteFileAsync(temporary);
       return;
     }
-    await rename(temporary, file);
+    await rename(temporary, target);
   } catch (error) {
     await FileSystem.deleteFileAsync(temporary);
+    throw error;
+  }
+}
+
+// A link that leads nowhere has no file to replace.
+function _resolveFileLink(file: string): string {
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return file;
+  try {
+    return realpathSync.native(file);
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) return file;
     throw error;
   }
 }
