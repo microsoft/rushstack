@@ -1184,14 +1184,24 @@ export abstract class ConfigurationFileBase<TConfigurationFile, TExtraOptions ex
             }
 
             newValue = [...parentPropertyValue, ...propertyValue] as TField[keyof TField];
-            (newValue as unknown as IAnnotatedField<unknown[]>)[CONFIGURATION_FILE_FIELD_ANNOTATION] = {
+
+            // The original values are stored by index, so move those of the appended items behind the parent's
+            const originalValues: Record<string, unknown> = {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              ...(parentPropertyValue as any)[CONFIGURATION_FILE_FIELD_ANNOTATION].originalValues
+            };
+            for (const [index, originalValue] of Object.entries(
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              (propertyValue as any)[CONFIGURATION_FILE_FIELD_ANNOTATION].originalValues
+            )) {
+              originalValues[parentPropertyValue.length + Number(index)] = originalValue;
+            }
+
+            (newValue as unknown as IAnnotatedField<Record<string, unknown>>)[
+              CONFIGURATION_FILE_FIELD_ANNOTATION
+            ] = {
               configurationFilePath: undefined,
-              originalValues: {
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                ...(parentPropertyValue as any)[CONFIGURATION_FILE_FIELD_ANNOTATION].originalValues,
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                ...(propertyValue as any)[CONFIGURATION_FILE_FIELD_ANNOTATION].originalValues
-              }
+              originalValues
             };
 
             break;

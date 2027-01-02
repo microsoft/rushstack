@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/heft-config-file",
+      "comment": "Fix an issue where `getPropertyOriginalValue()` returned the value of a different item, or nothing, for the items of an array that was appended to the parent configuration file's array.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/heft-config-file",
+  "email": "84283700+Chetansahney@users.noreply.github.com"
+}

@@ -46,6 +46,8 @@ exports[`ConfigurationFile A simple config file with "extends" Correctly resolve
 
 exports[`ConfigurationFile A simple config file with "extends" Correctly resolves paths relative to the config file async 1`] = `Array []`;
 
+exports[`ConfigurationFile A simple config file with "extends" Returns the original values of the items of an appended array 1`] = `Array []`;
+
 exports[`ConfigurationFile A simple config file with a JSON schema object Correctly loads the config file 1`] = `Array []`;
 
 exports[`ConfigurationFile A simple config file with a JSON schema object Correctly loads the config file async 1`] = `Array []`;
