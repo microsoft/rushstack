@@ -1,8 +1,6 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import * as path from 'node:path';
-
 import * as semver from 'semver';
 
 import { FileSystem, JsonFile, JsonSchema } from '@rushstack/node-core-library';
@@ -23,11 +21,23 @@ const CHANGELOG_JSON: string = 'CHANGELOG.json';
 const CHANGELOG_MD: string = 'CHANGELOG.md';
 const EOL: string = '\n';
 
+export interface IChangelogPaths {
+  jsonFilePath: string;
+  markdownFilePath: string;
+}
+
 export class ChangelogGenerator {
   /**
    * The JSON Schema for Changelog file (changelog.schema.json).
    */
   public static readonly jsonSchema: JsonSchema = JsonSchema.fromLoadedObject(schemaJson);
+
+  public static getChangelogPaths(projectFolder: string): IChangelogPaths {
+    return {
+      jsonFilePath: `${projectFolder}/${CHANGELOG_JSON}`,
+      markdownFilePath: `${projectFolder}/${CHANGELOG_MD}`
+    };
+  }
 
   /**
    * Updates the appropriate changelogs with the given changes.
@@ -38,7 +48,23 @@ export class ChangelogGenerator {
     rushConfiguration: RushConfiguration,
     shouldCommit: boolean
   ): IChangelog[] {
-    const updatedChangeLogs: IChangelog[] = [];
+    return [
+      ...ChangelogGenerator.updateChangelogsByProject(
+        allChanges,
+        allProjects,
+        rushConfiguration,
+        shouldCommit
+      ).values()
+    ];
+  }
+
+  public static updateChangelogsByProject(
+    allChanges: IChangeRequests,
+    allProjects: ReadonlyMap<string, RushConfigurationProject>,
+    rushConfiguration: RushConfiguration,
+    shouldCommit: boolean
+  ): Map<RushConfigurationProject, IChangelog> {
+    const updatedChangeLogs: Map<RushConfigurationProject, IChangelog> = new Map();
 
     allChanges.packageChanges.forEach((change, packageName) => {
       const project: RushConfigurationProject | undefined = allProjects.get(packageName);
@@ -54,7 +80,7 @@ export class ChangelogGenerator {
         );
 
         if (changeLog) {
-          updatedChangeLogs.push(changeLog);
+          updatedChangeLogs.set(project, changeLog);
         }
       }
     });
@@ -69,8 +95,8 @@ export class ChangelogGenerator {
     rushConfiguration: RushConfiguration
   ): void {
     allProjects.forEach((project) => {
-      const markdownPath: string = path.resolve(project.projectFolder, CHANGELOG_MD);
-      const markdownJSONPath: string = path.resolve(project.projectFolder, CHANGELOG_JSON);
+      const { markdownFilePath: markdownPath, jsonFilePath: markdownJSONPath } =
+        ChangelogGenerator.getChangelogPaths(project.projectFolder);
 
       if (FileSystem.exists(markdownPath)) {
         // eslint-disable-next-line no-console
@@ -144,7 +170,7 @@ export class ChangelogGenerator {
       // Add the changelog entry to the start of the list.
       changelog.entries.unshift(changelogEntry);
 
-      const changelogFilename: string = path.join(projectFolder, CHANGELOG_JSON);
+      const { jsonFilePath, markdownFilePath } = ChangelogGenerator.getChangelogPaths(projectFolder);
 
       // eslint-disable-next-line no-console
       console.log(
@@ -154,12 +180,9 @@ export class ChangelogGenerator {
 
       if (shouldCommit) {
         // Write markdown transform.
-        JsonFile.save(changelog, changelogFilename);
+        JsonFile.save(changelog, jsonFilePath);
 
-        FileSystem.writeFile(
-          path.join(projectFolder, CHANGELOG_MD),
-          _translateToMarkdown(changelog, rushConfiguration)
-        );
+        FileSystem.writeFile(markdownFilePath, _translateToMarkdown(changelog, rushConfiguration));
       }
       return changelog;
     }
@@ -172,7 +195,7 @@ export class ChangelogGenerator {
  * Loads the changelog json from disk, or creates a new one if there isn't one.
  */
 function _getChangelog(packageName: string, projectFolder: string): IChangelog {
-  const changelogFilename: string = path.join(projectFolder, CHANGELOG_JSON);
+  const { jsonFilePath: changelogFilename } = ChangelogGenerator.getChangelogPaths(projectFolder);
   let changelog: IChangelog | undefined = undefined;
 
   // Try to read the existing changelog.

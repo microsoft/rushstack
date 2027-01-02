@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import type { IPackageJson } from '@rushstack/node-core-library';
+import { FileConstants, type IPackageJson } from '@rushstack/node-core-library';
 import type { ITerminal } from '@rushstack/terminal';
 
 import type { IChangeInfo } from '../api/ChangeManagement';
@@ -26,6 +26,9 @@ export class ChangeManager {
   #changeFiles!: ChangeFiles;
   #rushConfiguration: RushConfiguration;
   #projectsToExclude: Set<string> | undefined;
+
+  public readonly updatedFiles: Set<string> = new Set();
+  public readonly changelogCommitFiles: Set<string> = new Set();
 
   public constructor(rushConfiguration: RushConfiguration, projectsToExclude?: Set<string> | undefined) {
     this.#rushConfiguration = rushConfiguration;
@@ -101,19 +104,29 @@ export class ChangeManager {
         versionPolicyChange.newVersion,
         shouldCommit
       );
+      if (shouldCommit) {
+        this.updatedFiles.add(this.#rushConfiguration.versionPolicyConfigurationFilePath);
+      }
     });
 
     // Apply all changes to package.json files.
-    const updatedPackages: Map<string, IPackageJson> = PublishUtilities.updatePackages(
-      this.#allChanges,
-      this.#allPackages,
-      this.#rushConfiguration,
-      shouldCommit,
-      this.#prereleaseToken,
-      this.#projectsToExclude
-    );
+    const updatedPackages: Map<RushConfigurationProject, IPackageJson> =
+      PublishUtilities.updatePackagesByProject(
+        this.#allChanges,
+        this.#allPackages,
+        this.#rushConfiguration,
+        shouldCommit,
+        this.#prereleaseToken,
+        this.#projectsToExclude
+      );
 
-    return updatedPackages;
+    if (shouldCommit) {
+      for (const { projectFolder } of updatedPackages.keys()) {
+        this.updatedFiles.add(`${projectFolder}/${FileConstants.PackageJson}`);
+      }
+    }
+
+    return new Map([...updatedPackages.values()].map((packageJson) => [packageJson.name, packageJson]));
   }
 
   public async updateChangelogAsync(terminal: ITerminal, shouldCommit: boolean): Promise<void> {
@@ -121,15 +134,32 @@ export class ChangeManager {
     // Save them for the official release.
     if (!this.#prereleaseToken.hasValue) {
       // Update changelogs.
-      const updatedChangelogs: IChangelog[] = ChangelogGenerator.updateChangelogs(
-        this.#allChanges,
-        this.#allPackages,
-        this.#rushConfiguration,
-        shouldCommit
-      );
+      const updatedChangelogs: Map<RushConfigurationProject, IChangelog> =
+        ChangelogGenerator.updateChangelogsByProject(
+          this.#allChanges,
+          this.#allPackages,
+          this.#rushConfiguration,
+          shouldCommit
+        );
+
+      if (shouldCommit) {
+        for (const { projectFolder } of updatedChangelogs.keys()) {
+          for (const filePath of Object.values(ChangelogGenerator.getChangelogPaths(projectFolder))) {
+            this.#recordChangelogFile(filePath);
+          }
+        }
+      }
 
       // Remove the change request files only if "-a" was provided.
-      await this.#changeFiles.deleteAllAsync(terminal, shouldCommit, updatedChangelogs);
+      await this.#changeFiles.deleteAllAsync(terminal, shouldCommit, [...updatedChangelogs.values()]);
+      for (const filePath of this.#changeFiles.deletedFiles) {
+        this.#recordChangelogFile(filePath);
+      }
     }
+  }
+
+  #recordChangelogFile(filePath: string): void {
+    this.updatedFiles.add(filePath);
+    this.changelogCommitFiles.add(filePath);
   }
 }

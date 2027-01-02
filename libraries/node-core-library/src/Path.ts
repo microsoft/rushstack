@@ -126,6 +126,23 @@ export class Path {
   }
 
   /**
+   * Returns a key for indexing paths in a `Map` or `Set` using the same equality rules as {@link Path.isEqual}.
+   *
+   * @remarks
+   * Relative paths are resolved against the current working directory. Keys use platform-native separators
+   * and are case-insensitive on Windows. No file system access or symlink resolution is performed.
+   * Keys are opaque comparison values, not paths to use for file system access.
+   */
+  public static getComparisonKey(inputPath: string): string {
+    let key: string = path.resolve(inputPath);
+    if (key.endsWith(path.sep)) {
+      key = key.slice(0, -1);
+    }
+
+    return path.sep === '\\' ? key.toLowerCase() : key;
+  }
+
+  /**
    * Formats a path to look nice for reporting purposes.
    * @remarks
    * If `pathToConvert` is under the `baseFolder`, then it will be converted to a relative with the `./` prefix
