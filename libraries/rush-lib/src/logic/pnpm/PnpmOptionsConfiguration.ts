@@ -13,6 +13,7 @@ import {
   JsonFile,
   type JsonObject,
   JsonSchema,
+  Objects,
   Path
 } from '@rushstack/node-core-library';
 import { NonProjectConfigurationFile } from '@rushstack/heft-config-file';
@@ -24,6 +25,27 @@ import {
 } from '../base/BasePackageManagerOptionsConfiguration';
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import schemaJson from '../../schemas/pnpm-config.schema.json';
+import {
+  checkForUnresolvedPnpmConfigBackup,
+  checkMissingPnpmConfig,
+  checkPnpmFilePublication,
+  trySavePnpmConfigFile
+} from './PnpmFilePublication';
+import {
+  type IFileSyncedSetting,
+  type PnpmSyncedSetting,
+  type PnpmSyncedSettingValue,
+  copySyncedSetting,
+  getBuildSettingKey,
+  getFileListSetting,
+  getFileMapSetting,
+  getFileSyncedSetting,
+  getInheritanceType,
+  getInheritanceTypeKey,
+  getStringArray,
+  isRecord,
+  replaceInheritanceOfHiddenSetting
+} from './PnpmFileSettingMerging';
 import { updateJsonText } from './updateJsonText';
 
 const pnpmConfigSchema: JsonSchema = JsonSchema.fromLoadedObject(schemaJson);
@@ -31,6 +53,47 @@ const pnpmConfigSchema: JsonSchema = JsonSchema.fromLoadedObject(schemaJson);
 const BUILD_POLICY_GUIDANCE: string =
   'For PNPM 10.x, use "globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them. ' +
   'For PNPM 10.26 and newer (required for PNPM 11 and newer), use "globalAllowBuilds".';
+
+/** PNPM may remove relative path segments or make paths absolute when rewriting unchanged patches. */
+export function normalizePatchedDependencies(
+  patchedDependencies: Record<string, string> | undefined,
+  commonTempFolder: string
+): Record<string, string> | undefined {
+  if (!patchedDependencies) return undefined;
+  const normalized: Record<string, string> = {};
+  for (const [dependency, patchPath] of Object.entries(patchedDependencies)) {
+    const absolutePath: string = path.resolve(commonTempFolder, patchPath);
+    normalized[dependency] = Path.isUnder(absolutePath, commonTempFolder)
+      ? Path.convertToSlashes(path.relative(commonTempFolder, absolutePath))
+      : patchPath;
+  }
+  return normalized;
+}
+
+/**
+ * PNPM can rewrite an unchanged mapping as an absolute path, also outside the common temp folder.
+ * Keeps the previous path of each mapping that still refers to the same file.
+ */
+export function keepUnchangedPatchPaths(
+  patchedDependencies: Record<string, string> | undefined,
+  previous: Record<string, string> | undefined,
+  commonTempFolder: string
+): Record<string, string> | undefined {
+  if (!patchedDependencies || !previous) return patchedDependencies;
+  const result: Record<string, string> = { ...patchedDependencies };
+  for (const [dependency, patchPath] of Object.entries(patchedDependencies)) {
+    const previousPath: string | undefined = Object.hasOwn(previous, dependency)
+      ? previous[dependency]
+      : undefined;
+    if (
+      previousPath !== undefined &&
+      path.resolve(commonTempFolder, previousPath) === path.resolve(commonTempFolder, patchPath)
+    ) {
+      result[dependency] = previousPath;
+    }
+  }
+  return result;
+}
 
 /**
  * The `pnpm-workspace.yaml` settings that Rush generates or passes to PNPM on the command line,
@@ -40,6 +103,11 @@ const RUSH_MANAGED_PNPM_WORKSPACE_SETTINGS: ReadonlyMap<string, string> = new Ma
   ['packages', 'Rush adds the projects from rush.json.'],
   ['catalog', 'Use "globalCatalogs" instead.'],
   ['catalogs', 'Use "globalCatalogs" instead.'],
+  [
+    'dir',
+    'Rush selects the folder that PNPM runs in, so the setting is not supported for Rush-managed ' +
+      'workspaces. To choose a folder for one command, pass "--dir" to "rush-pnpm".'
+  ],
   ['allowBuilds', BUILD_POLICY_GUIDANCE],
   ['onlyBuiltDependencies', BUILD_POLICY_GUIDANCE],
   ['neverBuiltDependencies', BUILD_POLICY_GUIDANCE],
@@ -132,10 +200,6 @@ interface IBuildSettingsUpdate {
 
 export type PnpmBuildSetting = keyof IBuildSettingsUpdate | 'ignoredBuiltDependencies';
 
-// The value that the file itself must contain. The JSON value `null` hides the setting of a file that is extended.
-// eslint-disable-next-line @rushstack/no-new-null
-type FileSetting<T> = T | null | undefined;
-
 // The build settings that the files which pnpm-config.json extends define, merged with each other. A setting
 // that none of those files defines is undefined.
 interface IInheritedBuildSettings {
@@ -159,10 +223,6 @@ function deleteStagedBuildFileAsync(temporary: string): Promise<void> {
     maxRetries: 3,
     retryDelayMs: 100
   });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export const PNPM_MANIFEST_BUILD_SETTINGS: readonly string[] = [
@@ -207,14 +267,6 @@ function getEffectiveSettings(config: IEffectiveSettings): IEffectiveSettings {
   };
 }
 
-export function getStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
-}
-
-function getInheritanceTypeKey(settingName: string): string {
-  return `$${settingName}.inheritanceType`;
-}
-
 // The same pattern that heft-config-file uses to find the inheritance type of a property
 const INHERITANCE_TYPE_KEY_REGEX: RegExp = /^\$([^\.]+)\.inheritanceType$/;
 
@@ -256,17 +308,34 @@ function withoutInheritanceTypes<T>(value: T): T {
   return (result ?? value) as T;
 }
 
-// The explicit inheritance type of a setting of the file: "append", "merge" or "replace"
-function getInheritanceType(fileJson: JsonObject, settingName: string): string | undefined {
-  const inheritanceType: unknown = fileJson[getInheritanceTypeKey(settingName)];
-  return typeof inheritanceType === 'string' ? inheritanceType.toLowerCase() : undefined;
-}
-
 function resolveParentFilename(filename: string, specifier: string): string {
   return Import.resolveModule({
     modulePath: specifier,
     baseFolderPath: path.dirname(path.resolve(filename))
   });
+}
+
+/**
+ * Throws if any file that the configuration extends has a publication backup that is unresolved, because the
+ * settings of such a file would be applied through the extending file. A file that cannot be read or resolved is
+ * left to the load, which reports it.
+ */
+function checkForUnresolvedBackupsOfExtendedFiles(filename: string): void {
+  const visited: Set<string> = new Set();
+  let current: string = filename;
+  while (!visited.has(current)) {
+    visited.add(current);
+    checkForUnresolvedPnpmConfigBackup(current);
+    try {
+      const specifier: unknown = JsonFile.parseString(FileSystem.readFile(current)).extends;
+      if (typeof specifier !== 'string' || specifier === '') {
+        return;
+      }
+      current = resolveParentFilename(current, specifier);
+    } catch {
+      return;
+    }
+  }
 }
 
 // A missing setting is inherited even if the parent does not define it yet. An explicit null hides it.
@@ -318,26 +387,6 @@ export function* getPnpmBuildPolicySources(
   }
 }
 
-// A file that hides a setting with null and then writes a whole new value must replace the setting of the file
-// that it extends, because "merge" or "append" (the default for a list) would bring back what the file hid, now
-// or when that file changes later.
-function replaceInheritanceOfHiddenSetting(
-  content: JsonObject,
-  fileJson: JsonObject,
-  settingName: string
-): void {
-  const newValue: unknown = content[settingName];
-  if (fileJson[settingName] !== null || newValue === null || newValue === undefined) {
-    return;
-  }
-
-  const inheritanceType: string =
-    getInheritanceType(fileJson, settingName) ?? (Array.isArray(newValue) ? 'append' : 'replace');
-  if (inheritanceType !== 'replace') {
-    content[getInheritanceTypeKey(settingName)] = 'replace';
-  }
-}
-
 // The same JSON for the same value, whichever order the properties of an object have
 function getStableJson(value: unknown): string | undefined {
   return JSON.stringify(value, (key: string, entry: unknown) =>
@@ -345,140 +394,6 @@ function getStableJson(value: unknown): string | undefined {
       ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
       : entry
   );
-}
-
-// Throws if `inheritedEntries` is defined, even if it is empty: an empty list or map still takes part in
-// the "cannot both be specified" validation, and so does a value that is not a list or map.
-function throwIfInherited(
-  settingName: string,
-  filename: string,
-  inheritedEntries: readonly string[] | undefined
-): void {
-  if (inheritedEntries !== undefined) {
-    throw new Error(
-      `Cannot change "${settingName}" in ${filename} because ` +
-        (inheritedEntries.length > 0
-          ? `${inheritedEntries.map((entry) => `"${entry}"`).join(', ')} come from a file that it extends. `
-          : 'a value without packages comes from a file that it extends. ') +
-        'Change the file that defines them instead' +
-        (settingName === 'globalAllowBuilds'
-          ? '.'
-          : ' (move the packages of the legacy "globalOnlyBuiltDependencies" and ' +
-            '"globalNeverBuiltDependencies" settings into "globalAllowBuilds" there).')
-    );
-  }
-}
-
-// Returns what the file itself must contain so that the list, after the file was merged with the files that
-// it extends, becomes `newList`: arrays are appended to the inherited ones unless the file replaces them, and
-// `null` hides them. The entries that only the files that it extends define cannot be removed. A list that the
-// file hides is written as a whole, and replaces the inherited one (see replaceInheritanceOfHiddenSetting), so
-// that it keeps hiding the inherited entries, including the ones that the files that it extends add later.
-function getFileListSetting(
-  settingName: string,
-  filename: string,
-  fileValue: unknown,
-  inheritanceType: string | undefined,
-  inherited: readonly string[] | undefined,
-  newList: readonly string[] | undefined
-): FileSetting<string[]> {
-  const isHidden: boolean = fileValue === null;
-  if (newList === undefined) {
-    // Removing the file's list or leaving it out would make the inherited list visible
-    throwIfInherited(settingName, filename, isHidden ? undefined : inherited);
-    return isHidden ? null : undefined;
-  }
-
-  if (isHidden || (inheritanceType === 'replace' && Array.isArray(fileValue))) {
-    // The inherited list is not part of the merged one, so the file must contain all of the new list
-    return Array.from(new Set(newList));
-  }
-
-  const fileList: string[] = getStringArray(fileValue);
-  const inheritedEntries: readonly string[] = inherited ?? [];
-  const missing: string[] = inheritedEntries.filter((entry) => !newList.includes(entry));
-  throwIfInherited(settingName, filename, missing.length > 0 ? missing : undefined);
-
-  const result: string[] = Array.from(
-    new Set([
-      ...fileList.filter((entry) => newList.includes(entry)),
-      ...newList.filter((entry) => !inheritedEntries.includes(entry) && !fileList.includes(entry))
-    ])
-  );
-  // The file needs no list of its own when the inherited list already is the new one, but an empty list that
-  // nothing else defines must be saved, because it is not the same as no list
-  return result.length === 0 && fileValue === undefined && inherited !== undefined ? undefined : result;
-}
-
-// A map that a file defines replaces the map of the file that it extends, unless the file merges them. A
-// replacing file must contain the whole new map whenever it differs from the merged one. A merging file keeps
-// what it has and only changes the entries whose merged value must change: `null` removes an inherited entry,
-// and an entry that only the file defines is deleted. The setting cannot be removed while a file that it extends
-// defines it, because it would be inherited again, but `null` keeps hiding it.
-function getFileMapSetting(
-  settingName: string,
-  filename: string,
-  fileValue: unknown,
-  inheritanceType: string | undefined,
-  inherited: Record<string, boolean> | undefined,
-  newMap: Record<string, boolean> | undefined
-): FileSetting<Record<string, FileSetting<boolean>>> {
-  const isHidden: boolean = fileValue === null;
-  if (newMap === undefined) {
-    // Removing the file's map or leaving it out would make the inherited map visible
-    throwIfInherited(
-      settingName,
-      filename,
-      isHidden || inherited === undefined ? undefined : Object.keys(inherited)
-    );
-    return isHidden ? null : undefined;
-  }
-
-  const fileMap: Record<string, FileSetting<boolean>> | undefined = isRecord(fileValue)
-    ? (fileValue as Record<string, FileSetting<boolean>>)
-    : undefined;
-  if (!isHidden && (fileMap || inherited) && inheritanceType === 'merge') {
-    const merged: Record<string, boolean> = { ...inherited };
-    for (const [key, value] of Object.entries(fileMap ?? {})) {
-      if (typeof value === 'boolean') {
-        merged[key] = value;
-      } else {
-        delete merged[key];
-      }
-    }
-
-    if (getBuildSettingKey(merged) === getBuildSettingKey(newMap)) {
-      return fileMap;
-    }
-
-    const result: Record<string, FileSetting<boolean>> = { ...fileMap };
-    for (const [key, value] of Object.entries(newMap)) {
-      if (merged[key] !== value) {
-        result[key] = value;
-      }
-    }
-    for (const key of Object.keys(merged)) {
-      if (!Object.prototype.hasOwnProperty.call(newMap, key)) {
-        if (inherited && Object.prototype.hasOwnProperty.call(inherited, key)) {
-          result[key] = null;
-        } else {
-          delete result[key];
-        }
-      }
-    }
-    return result;
-  }
-
-  // The map after the file was merged with the files that it extends, which is undefined if none defines it.
-  // An empty map is not the same as no map, because it replaces an inherited map or the legacy lists.
-  const merged: Record<string, boolean> | undefined =
-    (fileMap as Record<string, boolean> | undefined) ?? (isHidden ? undefined : inherited);
-  if (getBuildSettingKey(merged) === getBuildSettingKey(newMap)) {
-    // Keep what the file has, including an explicit empty map that replaces an inherited one
-    return fileMap;
-  }
-
-  return { ...newMap };
 }
 
 // Heft merges nested properties only when both maps exist. If a parent removes its entire map, the child's
@@ -529,15 +444,17 @@ function loadInheritedBuildSettings(filename: string, fileJson: JsonObject): IIn
   };
 }
 
-// The same value, whichever order the packages of a list or the entries of a map have
-function getBuildSettingKey(value: readonly string[] | Record<string, boolean> | undefined): string {
-  if (value === undefined) {
-    return 'undefined';
+// Deleting the staged copy can fail as well, for example while another process has it open. Report both problems.
+function deleteStagedFileAfterError(temporary: string, error: unknown): never {
+  try {
+    FileSystem.deleteFile(temporary);
+  } catch (cleanupError) {
+    throw new AggregateError(
+      [error, cleanupError],
+      `${(error as Error).message} Rush also could not delete ${temporary}: ${(cleanupError as Error).message}`
+    );
   }
-
-  return JSON.stringify(
-    Array.isArray(value) ? Array.from(new Set(value)).sort() : Object.entries(value).sort()
-  );
+  throw error;
 }
 
 /**
@@ -746,6 +663,9 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   readonly #commonTempFolder: string;
   #globalPatchedDependencies: Record<string, string> | undefined;
   #globalCatalogs: Record<string, Record<string, string>> | undefined;
+  // Copies of the settings that rush-pnpm saves, as they were loaded or last saved. The objects that the getters
+  // return can be changed before they are saved, so they cannot show whether the file changed meanwhile.
+  readonly #loadedSyncedSettings: Record<PnpmSyncedSetting, PnpmSyncedSettingValue>;
   #globalNeverBuiltDependencies: string[] | undefined;
   #globalOnlyBuiltDependencies: string[] | undefined;
   #globalAllowBuilds: Record<string, boolean> | undefined;
@@ -1213,6 +1133,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     this.alwaysFullInstall = json.alwaysFullInstall;
     this.pnpmLockfilePolicies = json.pnpmLockfilePolicies;
     this.#globalCatalogs = json.globalCatalogs;
+    this.#loadedSyncedSettings = {
+      globalPatchedDependencies: copySyncedSetting(json.globalPatchedDependencies),
+      globalCatalogs: copySyncedSetting(json.globalCatalogs)
+    };
   }
 
   /** @internal */
@@ -1220,7 +1144,18 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     jsonFilePath: string,
     commonTempFolder: string
   ): PnpmOptionsConfiguration {
-    const { config: pnpmConfigJson, schema } = loadMergedConfig<IPnpmOptionsJson>(jsonFilePath);
+    let merged: { config: IPnpmOptionsJson; schema: string | undefined };
+    try {
+      checkForUnresolvedBackupsOfExtendedFiles(jsonFilePath);
+      merged = loadMergedConfig<IPnpmOptionsJson>(jsonFilePath);
+      // A save can publish a replacement while the files are read. If it conflicts with an edit, it keeps the backup,
+      // which the load must not ignore.
+      checkForUnresolvedBackupsOfExtendedFiles(jsonFilePath);
+    } catch (error) {
+      if (FileSystem.isNotExistError(error)) checkMissingPnpmConfig(jsonFilePath);
+      throw error;
+    }
+    const { config: pnpmConfigJson, schema } = merged;
     pnpmConfigSchema.validateObject(pnpmConfigJson, jsonFilePath, {
       customErrorHeader: 'Resolved configuration object does not match schema:'
     });
@@ -1252,25 +1187,115 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    * pre-existing entries using absolute paths pointing into the common/temp folder. Normalize any such
    * value back to a path relative to the common/temp folder (e.g. "patches/example\@1.0.0.patch") so the location
    * of the local checkout does not leak into pnpm-config.json.
+   *
+   * Only this setting of the file itself changes. If the file extends another file, it keeps only the entries that
+   * differ from the inherited ones, so that later changes of the other inherited entries still apply. The save fails
+   * without changing the file if the setting no longer has the value that this object loaded, if the file changes
+   * while it is saved, or if the setting would not have the new value after the file is merged with the files that
+   * it extends.
    */
   public updateGlobalPatchedDependencies(patchedDependencies: Record<string, string> | undefined): void {
-    if (patchedDependencies) {
-      const normalized: Record<string, string> = {};
-      for (const [dependency, patchPath] of Object.entries(patchedDependencies)) {
-        normalized[dependency] =
-          path.isAbsolute(patchPath) && Path.isUnder(patchPath, this.#commonTempFolder)
-            ? Path.convertToSlashes(path.relative(this.#commonTempFolder, patchPath))
-            : patchPath;
-      }
-      patchedDependencies = normalized;
-    }
-
+    patchedDependencies = normalizePatchedDependencies(patchedDependencies, this.#commonTempFolder);
+    this.#saveSyncedSetting('globalPatchedDependencies', patchedDependencies);
     this.#globalPatchedDependencies = patchedDependencies;
     this.#json.globalPatchedDependencies = patchedDependencies;
-    JsonFile.save(this.#json, this.#getJsonFilenameOrThrow(), {
-      updateExistingFile: true,
-      ignoreUndefinedValues: true
-    });
+  }
+
+  // Like the build settings, edit a copy so that a failed or interrupted write cannot truncate the configuration.
+  // Start from the file itself, rather than the merged settings that this object loaded, so that the file keeps what
+  // it extends and the other settings, including the ones that another process saved after they were loaded.
+  #saveSyncedSetting(settingName: PnpmSyncedSetting, value: PnpmSyncedSettingValue): void {
+    const filename: string = this.#getJsonFilenameOrThrow();
+    const normalize = (setting: PnpmSyncedSettingValue): PnpmSyncedSettingValue =>
+      settingName === 'globalPatchedDependencies'
+        ? normalizePatchedDependencies(setting as Record<string, string> | undefined, this.#commonTempFolder)
+        : setting;
+    let target: string;
+    let temporary: string;
+    try {
+      target = fs.realpathSync.native(filename);
+      fs.closeSync(fs.openSync(target, 'r+'));
+      temporary = path.join(path.dirname(target), `.pnpm-config-${randomUUID()}.tmp`);
+      fs.copyFileSync(target, temporary, fs.constants.COPYFILE_EXCL);
+    } catch (e) {
+      throw new Error(`Cannot save ${filename} because it cannot be written: ${(e as Error).message}`);
+    }
+    try {
+      const previousJson: string = FileSystem.readFile(temporary);
+      const fileJson: JsonObject = JsonFile.parseString(previousJson);
+      const current: PnpmOptionsConfiguration = loadPnpmConfigContent(
+        filename,
+        fileJson,
+        this.#commonTempFolder
+      );
+      // The new value is based on the loaded one, so it would discard a change that was saved meanwhile.
+      if (
+        !Objects.areDeepEqual(
+          normalize(current[settingName]),
+          normalize(this.#loadedSyncedSettings[settingName])
+        )
+      ) {
+        throw new Error(
+          `Cannot save ${filename} because its "${settingName}" setting changed after it was loaded.` +
+            ' Run the command again.'
+        );
+      }
+
+      const fileSetting: IFileSyncedSetting = getFileSyncedSetting(
+        current[settingName],
+        fileJson,
+        settingName,
+        value,
+        normalize
+      );
+      const content: JsonObject = { ...fileJson, [settingName]: fileSetting.value };
+      if (fileSetting.value === undefined) {
+        // The file cannot have the inheritance type of a setting that it does not have anymore
+        content[getInheritanceTypeKey(settingName)] = undefined;
+      } else if (fileSetting.merges) {
+        content[getInheritanceTypeKey(settingName)] = 'merge';
+      } else {
+        replaceInheritanceOfHiddenSetting(content, fileJson, settingName);
+      }
+
+      let saved: PnpmOptionsConfiguration;
+      try {
+        saved = loadPnpmConfigContent(filename, content, this.#commonTempFolder);
+      } catch (e) {
+        throw new Error(
+          `Cannot save ${filename} because it would not load afterwards: ${(e as Error).message}`
+        );
+      }
+      FileSystem.writeFile(temporary, updateJsonText(previousJson, content));
+      if (fileJson.extends) {
+        const latest: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+          filename,
+          this.#commonTempFolder
+        );
+        if (!Objects.areDeepEqual(normalize(latest[settingName]), normalize(current[settingName]))) {
+          throw new Error(
+            `Cannot save ${filename} because its "${settingName}" setting changed during the save.`
+          );
+        }
+      }
+      if (!Objects.areDeepEqual(normalize(saved[settingName]), normalize(value))) {
+        throw new Error(
+          `Cannot save ${filename} because, after it is merged with the files that it extends, the ` +
+            `"${settingName}" setting would not be what was requested, for example because of an inheritance ` +
+            'type. Change the setting in the files that define it instead.'
+        );
+      }
+
+      if (!trySavePnpmConfigFile(filename, target, previousJson, temporary)) {
+        throw new Error(
+          `Cannot save ${filename} because it changed while it was being saved. Run the command again.`
+        );
+      }
+      FileSystem.deleteFile(temporary);
+    } catch (error) {
+      deleteStagedFileAfterError(temporary, error);
+    }
+    this.#loadedSyncedSettings[settingName] = copySyncedSetting(value);
   }
 
   /**
@@ -1297,18 +1322,22 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
 
   /**
    * Updates globalCatalogs field of the PNPM options in the common/config/rush/pnpm-config.json file.
+   *
+   * @remarks
+   * Only this setting of the file itself changes. If the file extends another file, it keeps only the catalogs that
+   * differ from the inherited ones, so that later changes of the other inherited catalogs still apply. The save fails
+   * without changing the file if the setting no longer has the value that this object loaded, if the file changes
+   * while it is saved, or if the setting would not have the new value after the file is merged with the files that
+   * it extends.
    */
   public async updateGlobalCatalogsAsync(
     catalogs: Record<string, Record<string, string>> | undefined
   ): Promise<void> {
+    this.#saveSyncedSetting('globalCatalogs', catalogs);
     // The "rush update" that follows "rush-pnpm up" runs in this process and must see the new catalogs
     this.#globalCatalogs = catalogs;
     this.#json.globalCatalogs = catalogs;
     invalidateProjectGraphByPnpmOptions.get(this)?.();
-    await JsonFile.saveAsync(this.#json, this.#getJsonFilenameOrThrow(), {
-      updateExistingFile: true,
-      ignoreUndefinedValues: true
-    });
   }
 
   /**
@@ -1380,8 +1409,12 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
    */
   public async _checkCanSaveAsync(): Promise<void> {
     // access(W_OK) does not check Windows ACLs. Exercise the same exclusive creation as the save.
-    const { temporary } = await this.#stageBuildFileAsync();
-    await deleteStagedBuildFileAsync(temporary);
+    const { temporary, target } = await this.#stageBuildFileAsync();
+    try {
+      checkPnpmFilePublication(target, temporary, true);
+    } finally {
+      await deleteStagedBuildFileAsync(temporary);
+    }
   }
 
   async #stageBuildFileAsync(): Promise<{ target: string; temporary: string }> {
@@ -1626,17 +1659,20 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       const owner: fs.BigIntStats | undefined = checkedBuildFiles.get(this)?.owner;
       const current: fs.BigIntStats = fs.statSync(target, { bigint: true });
       // The copy may already include an intervening edit. Compare against the input used to build the edit.
+      const changed: string = `Cannot save ${filename} because it changed while Rush was preparing the update.`;
       if (
         (owner &&
           (owner.dev !== current.dev || owner.ino !== current.ino || owner.nlink !== current.nlink)) ||
-        (content.extends && baseline._getBuildSettingsChangedOnDisk().length > 0) ||
-        !Path.isEqual(fs.realpathSync.native(filename), target) ||
-        FileSystem.readFile(target) !== previousJson
+        (content.extends && baseline._getBuildSettingsChangedOnDisk().length > 0)
       ) {
-        throw new Error(`Cannot save ${filename} because it changed while Rush was preparing the update.`);
+        throw new Error(changed);
       }
+      // Staging is asynchronous, so run the check right before publishing, which does not yield
       buildFilePublishChecks.get(this)?.();
-      await fs.promises.rename(temporary, target);
+      if (!trySavePnpmConfigFile(filename, target, previousJson, temporary, true)) {
+        throw new Error(changed);
+      }
+      await deleteStagedBuildFileAsync(temporary);
       checkedBuildFiles.delete(this);
       buildFilePublishChecks.delete(this);
     } catch (error) {
@@ -1804,5 +1840,34 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     this.#globalNeverBuiltDependencies = this.#json.globalNeverBuiltDependencies;
     this.#globalOnlyBuiltDependencies = this.#json.globalOnlyBuiltDependencies;
     this.#globalAllowBuilds = this.#json.globalAllowBuilds;
+  }
+}
+
+// Loads the settings that the file would have with this content, after it is merged with the files that it extends.
+// Like the verification of the build settings, it uses a new private folder, so that no file next to the file is
+// created, changed or deleted, and resolves "extends" from the folder of the file.
+function loadPnpmConfigContent(
+  filename: string,
+  content: JsonObject,
+  commonTempFolder: string
+): PnpmOptionsConfiguration {
+  const copyContent: JsonObject = { ...content };
+  if (typeof content.extends === 'string' && content.extends !== '') {
+    copyContent.extends = resolveParentFilename(filename, content.extends);
+  }
+
+  const copyFolder: string = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-pnpm-config-'));
+  const copyFilename: string = path.join(copyFolder, path.basename(filename));
+  try {
+    JsonFile.save(copyContent, copyFilename, { ignoreUndefinedValues: true });
+    return PnpmOptionsConfiguration.loadFromJsonFileOrThrow(copyFilename, commonTempFolder);
+  } catch (e) {
+    throw new Error((e as Error).message.split(copyFilename).join(filename));
+  } finally {
+    try {
+      FileSystem.deleteFolder(copyFolder);
+    } catch {
+      // A folder that is left behind in the temporary folder of the operating system does no harm
+    }
   }
 }

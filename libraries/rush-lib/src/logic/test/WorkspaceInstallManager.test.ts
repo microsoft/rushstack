@@ -20,7 +20,7 @@ import {
 } from '../installManager/WorkspaceInstallManager';
 import { PurgeManager } from '../PurgeManager';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
-import { getPnpmLinkExclusionAsync } from '../pnpm/PnpmLinkExclusion';
+import { getPnpmLinkSettingsAsync } from '../pnpm/PnpmLinkExclusion';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -928,7 +928,9 @@ describe(WorkspaceInstallManager.name, () => {
         } else {
           // An uninspected hook leaves the setting unknown. The install checks the hook itself.
           process.env.PNPM_CONFIG_EXCLUDE_LINKS_FROM_LOCKFILE = 'true';
-          await expect(getPnpmLinkExclusionAsync(config, subspace, '')).resolves.toBeUndefined();
+          await expect(getPnpmLinkSettingsAsync(config, subspace, '')).resolves.toMatchObject({
+            linkExclusion: undefined
+          });
           await expect(checkAsync()).rejects.toThrow('defines an "updateConfig" hook');
         }
         expect(install).not.toHaveBeenCalled();

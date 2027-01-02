@@ -43,10 +43,10 @@ import {
 import {
   getPnpm10IgnoredBuilds,
   getPnpmManifestSettings,
-  getStringArray,
   PNPM_MANIFEST_BUILD_SETTINGS,
   PnpmOptionsConfiguration
 } from './PnpmOptionsConfiguration';
+import { getStringArray } from './PnpmFileSettingMerging';
 
 type Settings = Record<string, unknown>;
 
@@ -631,10 +631,10 @@ export async function isWorkspaceIgnoringScriptsAsync(
 }
 
 /**
- * "run", "exec" and scripts don't take the repository lock, but PNPM can install stale dependencies before
- * running them, and does so by default starting with PNPM 11. Returns the value to pass in the environment,
- * which also overrides a "--config.verify-deps-before-run" argument: "warn" if PNPM could install, so that
- * only Rush changes the installation, otherwise the explicit "false", "warn" or "error".
+ * PNPM can install stale dependencies before it runs a script, including "run" and "exec", and does so by default
+ * starting with PNPM 11. Returns the value to pass in the environment, which also overrides a
+ * "--config.verify-deps-before-run" argument: "warn" if PNPM could install, so that only Rush changes the
+ * installation, otherwise the explicit "false", "warn" or "error".
  */
 export async function getVerifyDepsBeforeRunOverrideAsync(
   workspace: Settings,

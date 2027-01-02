@@ -45,6 +45,12 @@ import type { IOperationGraphOptions, IOperationGraphTelemetry } from '../../log
 import { OperationGraph } from '../../logic/operations/OperationGraph';
 import type { IPhasedCommandTelemetryFields } from '../../logic/operations/PhasedCommandTelemetry';
 import { RushConstants } from '../../logic/RushConstants';
+import { RUSH_PNPM_ROLLBACK_FILENAME } from '../../logic/pnpm/RushPnpmSyncState';
+import {
+  beginPhasedExecutionAsync,
+  setPhasedCommandEnvironment,
+  setPhasedCommandTurnEnvironment
+} from '../../logic/operations/PhasedCommandLock';
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { BuildCacheConfiguration } from '../../api/BuildCacheConfiguration';
@@ -810,10 +816,14 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         }
         await doBasicInstallAsync({
           terminal: this.#terminal,
+          // Engine preparation holds the repository lock, as other commands that aren't run alongside others do.
+          isUnlocked: !onEngine && !!this.command.safeForSimultaneousRushProcesses,
           rushConfiguration: this.rushConfiguration,
           rushGlobalFolder: this.rushGlobalFolder,
           isDebug: this.parser.isDebug,
           variant,
+          // Like getVariantAsync(), treat an empty value as no variant.
+          usesInstalledVariant: !this.#variantParameter?.value,
           beforeInstallAsync: this.rushSession.hooks.beforeInstall.isUsed()
             ? (subspace: Subspace) => this.rushSession.hooks.beforeInstall.promise(this, subspace, variant)
             : undefined,
@@ -928,6 +938,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
 
     let transferredEngine: boolean = false;
     let ownedGraph: OperationGraph | undefined;
+    let endPhasedExecution: (() => void) | undefined;
     let stopOnClosedOutput: (() => void) | undefined;
 
     try {
@@ -1202,6 +1213,24 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
 
       const graph: OperationGraph = new OperationGraph(operations, graphOptions);
       ownedGraph = graph;
+      if (this.rushConfiguration.isPnpm) {
+        const folder: string = this.rushConfiguration.commonTempFolder;
+        // An engine lease always holds the repository lock and the proof, even for a command that is safe to run
+        // simultaneously, so its operations need the proof's identity to run "rush-pnpm pack". Without the lock,
+        // the packs of a command's operations take turns at it.
+        const holdsLock: boolean = !!onEngine || !this.command.safeForSimultaneousRushProcesses;
+        if (holdsLock && !onEngine) {
+          endPhasedExecution = await beginPhasedExecutionAsync(graph, folder);
+        }
+        graph.hooks.createEnvironmentForOperation.tap('PhasedScriptAction', (environment) => {
+          if (holdsLock) {
+            setPhasedCommandEnvironment(graph, folder, environment);
+          } else {
+            setPhasedCommandTurnEnvironment(graph, environment);
+          }
+          return environment;
+        });
+      }
       if (subspacesFeatureEnabled) {
         // A plugin can enable more work than a watch or daemon request selected. Check the prepared
         // records, not the mutable graph selection, which may change while the iteration is paused.
@@ -1364,10 +1393,15 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     } finally {
       // A reader that exits after the command's operations have settled cancels nothing; the exit code still says so.
       stopOnClosedOutput?.();
-      if (onEngine && !transferredEngine && ownedGraph) {
-        await disposeEngineGraphAsync(ownedGraph, cobuildConfiguration);
-      } else if (cobuildConfiguration && !transferredEngine) {
-        await cobuildConfiguration.destroyLockProviderAsync();
+      try {
+        endPhasedExecution?.();
+      } finally {
+        // Releasing the lock must not keep the cobuild lock provider from being destroyed.
+        if (onEngine && !transferredEngine && ownedGraph) {
+          await disposeEngineGraphAsync(ownedGraph, cobuildConfiguration);
+        } else if (cobuildConfiguration && !transferredEngine) {
+          await cobuildConfiguration.destroyLockProviderAsync();
+        }
       }
     }
   }
@@ -1504,6 +1538,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
           variant = await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
         }
+        // A variant that was removed from rush.json cannot be passed to "rush install".
+        const variantArgument: string =
+          variant && this.rushConfiguration.variants.has(variant) ? ` --variant ${variant}` : '';
         for (const subspace of subspaces) {
           // TODO: Replace with last-install.flag when "rush link" and "rush unlink" are removed
           const folder: string = subspace.getSubspaceTempFolderPath();
@@ -1512,6 +1549,16 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             RushConstants.lastLinkFlagFilename,
             {}
           ).isValidAsync();
+          // A terminated command may have modified node_modules without reaching its flag cleanup.
+          if (await FileSystem.existsAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`)) {
+            const selection: string = projects
+              ? ` --subspace ${subspace.subspaceName}${variantArgument}`
+              : '';
+            throw new Error(
+              `A "rush-pnpm" command is in progress or was interrupted. ` +
+                `Wait for it to finish and run "rush install${selection}" before building.`
+            );
+          }
           // Rush may have stopped before the hooks and link recovery of the last installation finished.
           const finished: boolean = !(await FileSystem.existsAsync(getUnfinishedInstallFlag(subspace).path));
           if (projects) {
@@ -1534,8 +1581,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
                 statePropertiesToIgnore: [...PNPM_RERUN_INSTALL_FLAG_PROPERTIES, 'npmrcHash', 'node']
               }))
             ) {
-              const variantArgument: string =
-                variant && this.rushConfiguration.variants.has(variant) ? ` --variant ${variant}` : '';
               let reason: string = `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".`;
               const installed: Partial<ILastInstallFlagJson> | undefined =
                 linked && finished ? await flag.tryLoadStateAsync() : undefined;

@@ -1,9 +1,11 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { JsonFile, type IPackageJson } from '@rushstack/node-core-library';
+import { FileSystem, type IPackageJson } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../RushConfiguration';
 import { Subspace } from '../Subspace';
@@ -218,35 +220,40 @@ describe(Subspace.name, () => {
       });
 
       it('refreshes both project graphs and the injected hash when a catalog target changes', async () => {
-        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
-          injectedSubspaceCatalogsRushJson
-        );
-        const consumer = rushConfiguration.getProjectByName('catalog-consumer')!;
-        const provider = rushConfiguration.getProjectByName('catalog-provider')!;
-        const replacement = rushConfiguration.getProjectByName('unrelated')!;
-        const options = consumer.subspace.getPnpmOptions()!;
-        consumer.packageJson.dependencies = { alias: 'catalog:' };
-        consumer.packageJson.dependenciesMeta = { alias: { injected: true } };
-        options.globalCatalogs!.default.alias = 'workspace:catalog-provider@*';
-        expect(provider.consumingProjects.has(consumer)).toBe(true);
-        const before = consumer.subspace.getPackageJsonInjectedDependenciesHash();
-        expect(before).toBeDefined();
-
-        const save = jest.spyOn(JsonFile, 'saveAsync').mockResolvedValue(true);
+        // Saving the catalogs writes the configuration file, so use a copy that other tests do not share
+        const folder: string = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rush-subspace-catalog-'));
         try {
-          await options.updateGlobalCatalogsAsync({ default: { alias: 'workspace:unrelated@*' } });
-        } finally {
-          save.mockRestore();
-        }
+          await FileSystem.copyFilesAsync({
+            sourcePath: path.dirname(injectedSubspaceCatalogsRushJson),
+            destinationPath: folder
+          });
+          const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+            path.join(folder, 'rush.json')
+          );
+          const consumer = rushConfiguration.getProjectByName('catalog-consumer')!;
+          const provider = rushConfiguration.getProjectByName('catalog-provider')!;
+          const replacement = rushConfiguration.getProjectByName('unrelated')!;
+          const options = consumer.subspace.getPnpmOptions()!;
+          consumer.packageJson.dependencies = { alias: 'catalog:' };
+          consumer.packageJson.dependenciesMeta = { alias: { injected: true } };
+          options.globalCatalogs!.default.alias = 'workspace:catalog-provider@*';
+          expect(provider.consumingProjects.has(consumer)).toBe(true);
+          const before = consumer.subspace.getPackageJsonInjectedDependenciesHash();
+          expect(before).toBeDefined();
 
-        expect(provider.consumingProjects.has(consumer)).toBe(false);
-        expect(replacement.consumingProjects.has(consumer)).toBe(true);
-        expect(consumer.dependencyProjects.has(replacement)).toBe(true);
-        const after = consumer.subspace.getPackageJsonInjectedDependenciesHash();
-        expect(after).toBeDefined();
-        expect(after).not.toBe(before);
-        replacement.packageJson.dependencies = { lodash: '^4.0.0' };
-        expect(consumer.subspace.getPackageJsonInjectedDependenciesHash()).not.toBe(after);
+          await options.updateGlobalCatalogsAsync({ default: { alias: 'workspace:unrelated@*' } });
+
+          expect(provider.consumingProjects.has(consumer)).toBe(false);
+          expect(replacement.consumingProjects.has(consumer)).toBe(true);
+          expect(consumer.dependencyProjects.has(replacement)).toBe(true);
+          const after = consumer.subspace.getPackageJsonInjectedDependenciesHash();
+          expect(after).toBeDefined();
+          expect(after).not.toBe(before);
+          replacement.packageJson.dependencies = { lodash: '^4.0.0' };
+          expect(consumer.subspace.getPackageJsonInjectedDependenciesHash()).not.toBe(after);
+        } finally {
+          await FileSystem.deleteFolderAsync(folder);
+        }
       });
 
       it('tracks catalog-backed workspace-named peers without changing the manifest', () => {

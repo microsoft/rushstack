@@ -60,7 +60,7 @@ import type { FinalizeInstallAsync, IInstallManagerOptions } from './BaseInstall
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import type { PnpmResolutionMode } from '../pnpm/PnpmOptionsConfiguration';
 import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfiguration';
-import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
+import { getEffectivePnpmOptions, type IPnpmPatchSettings } from '../pnpm/EffectivePnpmOptions';
 import type { Subspace } from '../../api/Subspace';
 import { ProjectImpactGraphGenerator } from '../ProjectImpactGraphGenerator';
 import { FlagFile } from '../../api/FlagFile';
@@ -129,6 +129,8 @@ export abstract class BaseInstallManager {
   protected readonly options: IInstallManagerOptions;
   protected pnpmInstallSettings: IPnpmInstallSettings | undefined;
   protected pnpmConfigDependenciesHash: string | undefined;
+  /** Use the same inputs to check the committed lockfile and the one PNPM writes. */
+  protected pnpmPatchSettings: IPnpmPatchSettings | undefined;
   #pnpmfileState: Pick<
     ILastInstallFlagJson,
     'pnpmfileHash' | 'pnpmfilePendingVariants' | 'pnpmfileLockfileHashes'
@@ -517,6 +519,14 @@ export abstract class BaseInstallManager {
 
   protected abstract postInstallAsync(subspace: Subspace): Promise<void>;
 
+  /**
+   * Restores the state that an interrupted `rush-pnpm` command left behind, before preparation copies
+   * the committed patches and reads the installed layout.
+   */
+  protected async restoreInterruptedCommandStateAsync(subspace: Subspace): Promise<void> {
+    // Only workspace installs restore an interrupted command's state.
+  }
+
   /** Reports why the shrinkwrap file does not match the workspace. */
   protected reportShrinkwrapWarnings(shrinkwrapWarnings: readonly string[]): void {
     if (shrinkwrapWarnings.length > 0) {
@@ -733,6 +743,9 @@ export abstract class BaseInstallManager {
       : undefined;
 
     if (this.rushConfiguration.isPnpm) {
+      // An interrupted command can have deleted or partially published committed patches.
+      await this.restoreInterruptedCommandStateAsync(subspace);
+
       // Copy the committed patches folder if using pnpm
       const commonTempPnpmPatchesFolder: string = `${subspace.getSubspaceTempFolderPath()}/${
         RushConstants.pnpmPatchesFolderName
@@ -1504,7 +1517,8 @@ ${gitLfsHookHandling}
       subspace,
       this._terminal,
       variant,
-      this.pnpmInstallSettings
+      this.pnpmInstallSettings,
+      this.pnpmPatchSettings
     );
     Utilities.syncFile(tempShrinkwrapFilePath, shrinkwrapFilePath);
     const hashes: Record<string, string> | undefined = this.#pnpmfileState.pnpmfileLockfileHashes;

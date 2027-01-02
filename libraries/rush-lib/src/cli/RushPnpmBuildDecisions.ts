@@ -12,10 +12,10 @@ import { RushConstants } from '../logic/RushConstants';
 import { InstallHelpers } from '../logic/installManager/InstallHelpers';
 import {
   getOnlyBuiltDependenciesFile,
-  getStringArray,
   type PnpmBuildSetting,
   type PnpmOptionsConfiguration
 } from '../logic/pnpm/PnpmOptionsConfiguration';
+import { getStringArray } from '../logic/pnpm/PnpmFileSettingMerging';
 import { getEffectiveAllowBuilds } from '../logic/pnpm/EffectivePnpmOptions';
 
 export interface IApprovalInputs {
@@ -113,16 +113,21 @@ export function getNeverBuiltDependenciesConflictMessage(): string {
   );
 }
 
-// PNPM already recorded its decisions in the files that Rush generated, so running "rush-pnpm approve-builds"
-// again may not ask about the same packages
-export function getUnsavedDecisionsAdvice(
+/** PNPM 12.11 and newer record decisions in "permissions". Older versions ignore it and use "allowBuilds". */
+function usesPermissions(pnpmOptions: PnpmOptionsConfiguration | undefined, pnpmVersion: string): boolean {
+  return semver.gte(pnpmVersion, '12.11.0') && pnpmOptions?.pnpmWorkspaceSettings?.permissions !== undefined;
+}
+
+/**
+ * The decisions that PNPM recorded and the current policy lacks. The current policy may have changed while PNPM was
+ * prompting, so this never includes an approval that it denies, or one that Rush could not reconcile with it.
+ */
+function getUnsavedBuildDecisions(
   { approved, denied }: IBuildDecisions,
   pnpmOptions: PnpmOptionsConfiguration | undefined,
-  settings: readonly PnpmBuildSetting[],
   canReportApprovals: boolean,
   pnpmVersion: string
-): string {
-  // The current policy may have changed while PNPM was prompting. Never advise overriding a denial.
+): IBuildDecisions {
   const current: Record<string, boolean> | undefined = pnpmOptions && getEffectiveAllowBuilds(pnpmOptions);
   const configuredDenials: Set<string> = new Set(
     getStringArray(pnpmOptions?.pnpmWorkspaceSettings?.ignoredBuiltDependencies)
@@ -132,12 +137,9 @@ export function getUnsavedDecisionsAdvice(
   }
   const denials: string[] = denied.filter((name) => !configuredDenials.has(name));
   const blocked: string[] = [...configuredDenials, ...denials];
-  // PNPM 12.11 and newer record decisions in "permissions". Older versions ignore it and use "allowBuilds".
-  const hasPermissions: boolean =
-    semver.gte(pnpmVersion, '12.11.0') && pnpmOptions?.pnpmWorkspaceSettings?.permissions !== undefined;
   const approvals: string[] =
     pnpmOptions &&
-    !hasPermissions &&
+    !usesPermissions(pnpmOptions, pnpmVersion) &&
     canReportApprovals &&
     getOnlyBuiltDependenciesFile(pnpmOptions) === undefined
       ? approved.filter(
@@ -146,20 +148,46 @@ export function getUnsavedDecisionsAdvice(
             !blocked.some((entry) => InstallHelpers.doBuildSelectorsOverlap(name, entry, pnpmVersion))
         )
       : [];
+  return { approved: approvals, denied: denials };
+}
+
+function formatBuildDecisions({ approved, denied }: IBuildDecisions): string[] {
+  return [
+    ...approved.map((name) => `${JSON.stringify(name)}: true`),
+    ...denied.map((name) => `${JSON.stringify(name)}: false`)
+  ];
+}
+
+// PNPM already recorded its decisions in the files that Rush generated, so running "rush-pnpm approve-builds"
+// again may not ask about the same packages, unless Rush restored the pending builds. Approvals are reported only
+// if the effective policy, including script suppression, is still the one that PNPM ran with.
+export function getUnsavedDecisionsAdvice(
+  decisions: IBuildDecisions,
+  pnpmOptions: PnpmOptionsConfiguration | undefined,
+  settings: readonly PnpmBuildSetting[],
+  restored: boolean,
+  canReportApprovals: boolean,
+  pnpmVersion: string
+): string {
+  const unsaved: IBuildDecisions = getUnsavedBuildDecisions(
+    decisions,
+    pnpmOptions,
+    canReportApprovals,
+    pnpmVersion
+  );
+  const { approved: approvals, denied: denials } = unsaved;
   if (!approvals.length && !denials.length) {
     return '';
   }
   const instructions: string[] = [];
-  if (hasPermissions) {
+  if (usesPermissions(pnpmOptions, pnpmVersion)) {
     instructions.push(
       `Review the denials for ${JSON.stringify(denials)} in "pnpmWorkspaceSettings.permissions".`
     );
   } else if (settings.includes('globalAllowBuilds')) {
-    const entries: string[] = [
-      ...approvals.map((name) => `${JSON.stringify(name)}: true`),
-      ...denials.map((name) => `${JSON.stringify(name)}: false`)
-    ];
-    instructions.push(`PNPM recorded ${entries.join(', ')}.  Add these entries to "globalAllowBuilds".`);
+    instructions.push(
+      `PNPM recorded ${formatBuildDecisions(unsaved).join(', ')}.  Add these entries to "globalAllowBuilds".`
+    );
     if (settings.length > 1) {
       instructions.push('Migrate the existing legacy lists to that map first.');
     }
@@ -175,7 +203,10 @@ export function getUnsavedDecisionsAdvice(
       );
     }
   }
-  return `${instructions.join('  ')}  Use only this subspace's own ${RushConstants.pnpmConfigFilename}; PNPM may not ask again.`;
+  return (
+    `${instructions.join('  ')}  Use only this subspace's own ${RushConstants.pnpmConfigFilename}` +
+    (restored ? '.' : '; PNPM may not ask again.')
+  );
 }
 
 /**

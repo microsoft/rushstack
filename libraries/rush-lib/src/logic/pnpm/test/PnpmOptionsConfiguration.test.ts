@@ -1,10 +1,10 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
-import { pinBuildFile, PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
+import { PnpmOptionsConfiguration } from '../PnpmOptionsConfiguration';
 import { TestUtilities } from '@rushstack/heft-config-file';
 
 const PACKAGE_ROOT: string = path.resolve(__dirname, '../../../..');
@@ -15,6 +15,16 @@ const fakeCommonTempFolder: string = `${__dirname}/common/temp`;
 describe(PnpmOptionsConfiguration.name, () => {
   afterEach(async () => {
     await FileSystem.deleteFolderAsync(TEST_TEMP_FOLDER);
+  });
+
+  it('does not treat an interrupted publication as an absent pnpm-config.json', () => {
+    const filename = `${TEST_TEMP_FOLDER}/pnpm-config.json`;
+    const backup = `${TEST_TEMP_FOLDER}/.pnpm-config.json.rush-pnpm-backup/original`;
+    JsonFile.save({ globalAllowBuilds: { existing: false } }, backup, { ensureFolderExists: true });
+    expect(() => PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, fakeCommonTempFolder)).toThrow(
+      /interrupted.*rush-pnpm-backup/
+    );
+    expect(JsonFile.load(backup)).toEqual({ globalAllowBuilds: { existing: false } });
   });
 
   it('throw error if pnpm-config.json does not exist', () => {
@@ -155,6 +165,11 @@ describe(PnpmOptionsConfiguration.name, () => {
   it.each([
     ['catalogs', 'Use "globalCatalogs" instead.'],
     [
+      'dir',
+      'Rush selects the folder that PNPM runs in, so the setting is not supported for Rush-managed ' +
+        'workspaces. To choose a folder for one command, pass "--dir" to "rush-pnpm".'
+    ],
+    [
       'enableGlobalVirtualStore',
       'Use the RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE environment variable instead.'
     ],
@@ -259,234 +274,6 @@ describe(PnpmOptionsConfiguration.name, () => {
     });
   });
 
-  describe('updateGlobalPatchedDependencies', () => {
-    function update(
-      patchedDependencies: Record<string, string> | undefined
-    ): Record<string, string> | undefined {
-      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-patched-deps-test.json`;
-      JsonFile.save(
-        {
-          $schema: 'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json'
-        },
-        testConfigPath,
-        { ensureFolderExists: true }
-      );
-
-      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-      pnpmConfiguration.updateGlobalPatchedDependencies(patchedDependencies);
-      return pnpmConfiguration.globalPatchedDependencies;
-    }
-
-    it('converts absolute patch paths under the common temp folder back to relative paths', () => {
-      // pnpm >= 9 "patch-commit"/"patch-remove" rewrite pre-existing "patchedDependencies" entries
-      // using absolute paths pointing into the common/temp folder
-      expect(
-        update({
-          'example@1.0.0': path.join(fakeCommonTempFolder, 'patches', 'example@1.0.0.patch'),
-          '@scope/example2@2.0.0': path.join(fakeCommonTempFolder, 'patches', '@scope__example2@2.0.0.patch')
-        })
-      ).toEqual({
-        'example@1.0.0': 'patches/example@1.0.0.patch',
-        '@scope/example2@2.0.0': 'patches/@scope__example2@2.0.0.patch'
-      });
-    });
-
-    it('leaves relative patch paths unchanged', () => {
-      expect(
-        update({
-          'example@1.0.0': 'patches/example@1.0.0.patch'
-        })
-      ).toEqual({
-        'example@1.0.0': 'patches/example@1.0.0.patch'
-      });
-    });
-
-    it('leaves absolute patch paths outside the common temp folder unchanged', () => {
-      const outsidePath: string = path.join(path.sep, 'somewhere', 'else', 'example@1.0.0.patch');
-      expect(
-        update({
-          'example@1.0.0': outsidePath
-        })
-      ).toEqual({
-        'example@1.0.0': outsidePath
-      });
-    });
-
-    it('passes through undefined', () => {
-      expect(update(undefined)).toBeUndefined();
-    });
-  });
-
-  describe('updateGlobalCatalogs', () => {
-    it('updates and saves globalCatalogs to pnpm-config.json', async () => {
-      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-update-test.json`;
-
-      const initialConfig = {
-        globalCatalogs: {
-          default: {
-            react: '^18.0.0'
-          }
-        }
-      };
-      await JsonFile.saveAsync(initialConfig, testConfigPath, { ensureFolderExists: true });
-
-      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      const updatedCatalogs = {
-        default: {
-          react: '^18.2.0',
-          'react-dom': '^18.2.0'
-        },
-        frontend: {
-          vue: '^3.4.0'
-        }
-      };
-      await pnpmConfiguration.updateGlobalCatalogsAsync(updatedCatalogs);
-
-      const reloadedConfig: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      expect(TestUtilities.stripAnnotations(reloadedConfig.globalCatalogs)).toEqual(updatedCatalogs);
-    });
-
-    it('handles undefined catalogs', async () => {
-      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-undefined-test.json`;
-
-      const initialConfig = {
-        globalCatalogs: {
-          default: {
-            react: '^18.0.0'
-          }
-        }
-      };
-      await JsonFile.saveAsync(initialConfig, testConfigPath, { ensureFolderExists: true });
-
-      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      await pnpmConfiguration.updateGlobalCatalogsAsync(undefined);
-
-      const reloadedConfig: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      expect(reloadedConfig.globalCatalogs).toBeUndefined();
-    });
-  });
-
-  describe('$schema handling', () => {
-    it('does not fail when $schema is undefined', async () => {
-      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-no-schema.json`;
-
-      const configWithoutSchema = {
-        globalCatalogs: {
-          default: {
-            react: '^18.0.0'
-          }
-        }
-      };
-      await JsonFile.saveAsync(configWithoutSchema, testConfigPath, { ensureFolderExists: true });
-
-      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      const updatedCatalogs = {
-        default: {
-          react: '^18.2.0'
-        }
-      };
-
-      await expect(pnpmConfiguration.updateGlobalCatalogsAsync(updatedCatalogs)).resolves.not.toThrow();
-
-      const reloadedConfig: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      expect(TestUtilities.stripAnnotations(reloadedConfig.globalCatalogs)).toEqual(updatedCatalogs);
-    });
-
-    it('preserves $schema when it exists', async () => {
-      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-with-schema.json`;
-
-      const configWithSchema = {
-        $schema: 'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json',
-        globalCatalogs: {
-          default: {
-            react: '^18.0.0'
-          }
-        }
-      };
-      await JsonFile.saveAsync(configWithSchema, testConfigPath, { ensureFolderExists: true });
-
-      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      const updatedCatalogs = {
-        default: {
-          react: '^18.2.0'
-        }
-      };
-      await pnpmConfiguration.updateGlobalCatalogsAsync(updatedCatalogs);
-
-      const savedConfig = await JsonFile.loadAsync(testConfigPath);
-      expect(savedConfig.$schema).toBe(
-        'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json'
-      );
-    });
-
-    it('handles undefined in updateGlobalOnlyBuiltDependenciesAsync', async () => {
-      const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-undefined-test.json`;
-
-      const initialConfig = {
-        $schema: 'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json',
-        globalOnlyBuiltDependencies: ['node-gyp', 'esbuild']
-      };
-      await JsonFile.saveAsync(initialConfig, testConfigPath, { ensureFolderExists: true });
-
-      const pnpmConfiguration: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-
-      expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalOnlyBuiltDependencies)).toEqual([
-        'node-gyp',
-        'esbuild'
-      ]);
-
-      await expect(
-        pnpmConfiguration.updateGlobalOnlyBuiltDependenciesAsync(undefined)
-      ).resolves.not.toThrow();
-
-      const reloadedConfig: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
-        testConfigPath,
-        fakeCommonTempFolder
-      );
-      expect(reloadedConfig.globalOnlyBuiltDependencies).toBeUndefined();
-
-      const savedConfigJson = await JsonFile.loadAsync(testConfigPath);
-      expect(savedConfigJson.$schema).toBe(
-        'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json'
-      );
-      expect(savedConfigJson.globalOnlyBuiltDependencies).toBeUndefined();
-    });
-  });
-
   describe('updateGlobalAllowBuildsAsync', () => {
     const SCHEMA_URL: string = 'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json';
 
@@ -535,6 +322,25 @@ describe(PnpmOptionsConfiguration.name, () => {
       expect(pnpmConfiguration.pnpmWorkspaceSettings).toBeUndefined();
     });
 
+    it('keeps a denial saved at the moment Rush displaces the configuration', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
+      const edited = { globalAllowBuilds: { existing: false } };
+      const rename = fs.renameSync;
+      const spy = jest.spyOn(fs, 'renameSync').mockImplementationOnce((from, to) => {
+        JsonFile.save(edited, testConfigPath);
+        rename(from, to);
+      });
+      try {
+        await expect(pnpmConfiguration.updateGlobalAllowBuildsAsync({ existing: true })).rejects.toThrow(
+          /changed/
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(JsonFile.load(testConfigPath)).toEqual(edited);
+      expect(pnpmConfiguration.globalAllowBuilds).toBeUndefined();
+    });
+
     it('rejects approval preflight if the folder denies staging a copy despite allowing access', async () => {
       const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
       const before = await FileSystem.readFileAsync(testConfigPath);
@@ -570,6 +376,20 @@ describe(PnpmOptionsConfiguration.name, () => {
       } finally {
         remove.mockRestore();
       }
+    });
+
+    it('refuses approval before prompting on a filesystem without hard links', async () => {
+      const { pnpmConfiguration, testConfigPath } = await loadConfigAsync({ useWorkspaces: true });
+      const link = jest.spyOn(fs, 'linkSync').mockImplementationOnce(() => {
+        throw new Error('ENOTSUP');
+      });
+      try {
+        await expect(pnpmConfiguration._checkCanSaveAsync()).rejects.toThrow('ENOTSUP');
+      } finally {
+        link.mockRestore();
+      }
+      expect(JsonFile.load(testConfigPath)).toEqual({ useWorkspaces: true });
+      expect(FileSystem.readFolderItemNames(TEST_TEMP_FOLDER)).toEqual([path.basename(testConfigPath)]);
     });
 
     it('reports persistent failure to remove the preflight copy', async () => {
@@ -684,7 +504,9 @@ describe(PnpmOptionsConfiguration.name, () => {
       });
       const saveError = new Error('ENOSPC: disk full');
       const cleanupError = new Error('EPERM: still in use');
-      const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValueOnce(saveError);
+      const rename = jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+        throw saveError;
+      });
       const remove = jest.spyOn(FileSystem, 'deleteFileAsync').mockRejectedValue(cleanupError);
       try {
         const save = pnpmConfiguration.updateGlobalAllowBuildsAsync({ old: false, probe: true });
@@ -1721,50 +1543,6 @@ describe(PnpmOptionsConfiguration.name, () => {
           TestUtilities.stripAnnotations(pnpmConfiguration.pnpmWorkspaceSettings?.ignoredBuiltDependencies)
         ).toEqual(['probe']);
       });
-    });
-  });
-
-  describe(pinBuildFile.name, () => {
-    const repository: string = `${TEST_TEMP_FOLDER}/repo`;
-    const configFolder: string = `${repository}/common/config/rush`;
-    const filename: string = `${configFolder}/pnpm-config.json`;
-    const outsideFile: string = `${TEST_TEMP_FOLDER}/outside/pnpm-config.json`;
-    const pin = (): void => {
-      const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, fakeCommonTempFolder);
-      pinBuildFile(options, filename, true, repository);
-    };
-
-    beforeEach(async () => {
-      await JsonFile.saveAsync({ useWorkspaces: true }, outsideFile, { ensureFolderExists: true });
-      await FileSystem.ensureFolderAsync(path.dirname(configFolder));
-    });
-
-    it('rejects a configuration that resolves to a file outside the repository', async () => {
-      await FileSystem.createSymbolicLinkJunctionAsync({
-        linkTargetPath: path.dirname(outsideFile),
-        newLinkPath: configFolder
-      });
-      expect(pin).toThrow(/pnpm-config\.json resolves to .*outside this repository/);
-    });
-
-    it('accepts a link within the repository', async () => {
-      await JsonFile.saveAsync({ useWorkspaces: true }, `${repository}/shared/pnpm-config.json`, {
-        ensureFolderExists: true
-      });
-      await FileSystem.createSymbolicLinkJunctionAsync({
-        linkTargetPath: `${repository}/shared`,
-        newLinkPath: configFolder
-      });
-      expect(pin).not.toThrow();
-    });
-
-    it('accepts a hard link, which saving an approval replaces without changing the other file', async () => {
-      await FileSystem.createHardLinkAsync({ linkTargetPath: outsideFile, newLinkPath: filename });
-      expect(pin).not.toThrow();
-      const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, fakeCommonTempFolder);
-      await options.updateGlobalAllowBuildsAsync({ probe: true });
-      expect(JsonFile.load(outsideFile)).toEqual({ useWorkspaces: true });
-      expect(JsonFile.load(filename)).toEqual({ useWorkspaces: true, globalAllowBuilds: { probe: true } });
     });
   });
 });

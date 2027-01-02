@@ -23,6 +23,8 @@ import {
   getShrinkwrapText,
   installedInjectedLockfile,
   createFixtureRepoAsync,
+  createInstalledSubspaceAsync,
+  createVariantSwitchAsync,
   setupWorkspaceTestAsync,
   type TestWorkspaceInstallManager
 } from './WorkspaceInstallManagerTestUtilities';
@@ -30,6 +32,8 @@ import {
 describe('WorkspaceInstallManager install state', () => {
   const tempFolderPath: string = `${__dirname}/temp/WorkspaceInstallManagerState`;
   const prepareFixtureRepoAsync = createFixtureRepoAsync.bind(undefined, tempFolderPath);
+  const prepareInstalledSubspaceAsync = createInstalledSubspaceAsync.bind(undefined, tempFolderPath);
+  const prepareVariantSwitchAsync = createVariantSwitchAsync.bind(undefined, tempFolderPath);
   let configQuery: jest.SpyInstance;
   beforeEach(async () => {
     configQuery = await setupWorkspaceTestAsync(tempFolderPath);
@@ -278,21 +282,6 @@ describe('WorkspaceInstallManager install state', () => {
     }
   );
 
-  async function prepareInstalledSubspaceAsync(pnpmVersion?: string): Promise<{
-    config: RushConfiguration;
-    subspace: Subspace;
-    installedLockfile: string;
-  }> {
-    const config: RushConfiguration = await prepareFixtureRepoAsync({ injected: true, pnpmVersion });
-    const subspace: Subspace = config.getSubspace('consumer-subspace');
-    const installedLockfile: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm/lock.yaml`;
-    await FileSystem.writeFileAsync(installedLockfile, 'installed', { ensureFolderExists: true });
-    await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), 'wanted');
-    await JsonFile.saveAsync({ variant: null }, config.currentVariantJsonFilePath);
-    jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
-    return { config, subspace, installedLockfile };
-  }
-
   it.each(['missing lockfile', 'outdated lockfile', 'successful check-only', 'store path mismatch'])(
     'preserves the installed variant, lockfiles and PNPM hook settings on a %s',
     async (scenario) => {
@@ -346,26 +335,6 @@ describe('WorkspaceInstallManager install state', () => {
       }
     }
   );
-
-  async function prepareVariantSwitchAsync(pnpmVersion: string = '12.24.0'): Promise<{
-    config: RushConfiguration;
-    subspace: Subspace;
-    installedLockfile: string;
-    flag: LastInstallFlag;
-  }> {
-    const fixture = await prepareInstalledSubspaceAsync(pnpmVersion);
-    const { config, subspace } = fixture;
-    await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
-    await FileSystem.writeFileAsync(
-      subspace.getCommittedShrinkwrapFilePath('canary'),
-      installedInjectedLockfile
-    );
-    await FileSystem.writeFileAsync(subspace.getTempShrinkwrapPreinstallFilePath(), 'previous');
-    const flag: LastInstallFlag = getCommonTempFlag(config, subspace);
-    flag.mergeFromObject({ variant: null });
-    await flag.createAsync();
-    return { ...fixture, flag };
-  }
 
   it.each([true, false])(
     "removes the requested variant's PNPM hook settings if the installation had none (checkOnly: %s)",

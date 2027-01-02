@@ -3,6 +3,7 @@
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
+import { merge } from '../../utilities/objectUtilities';
 import { RushConstants } from '../RushConstants';
 import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 
@@ -10,6 +11,13 @@ import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
  * Catalog name to package name to version. The default catalog uses the key `default`.
  */
 export type PnpmCatalogs = Record<string, Record<string, string>>;
+
+export interface IPnpmPatchSettings {
+  /** A PNPM 12 override, including an explicit empty map. */
+  readonly overrides?: Record<string, string>;
+  /** A hook or a configuration dependency can supply settings that Rush cannot read. */
+  readonly unknown: boolean;
+}
 
 export interface IEffectivePnpmOptions {
   readonly pnpmOptions: PnpmOptionsConfiguration;
@@ -66,6 +74,42 @@ export function getEffectivePnpmCatalogs(
   return globalCatalogs;
 }
 
+/** PNPM 11+ reads the workspace file, but older versions read the merged package.json. */
+export function getEffectivePatchedDependencies(
+  {
+    globalPatchedDependencies,
+    unsupportedPackageJsonSettings
+  }: Pick<PnpmOptionsConfiguration, 'globalPatchedDependencies' | 'unsupportedPackageJsonSettings'>,
+  pnpmMajor: number
+): Record<string, string> | undefined {
+  if (pnpmMajor >= 11 || !unsupportedPackageJsonSettings) return globalPatchedDependencies;
+  const manifest: { pnpm: { patchedDependencies?: Record<string, string> } } = {
+    pnpm: { patchedDependencies: globalPatchedDependencies && { ...globalPatchedDependencies } }
+  };
+  merge(manifest, unsupportedPackageJsonSettings);
+  return manifest.pnpm?.patchedDependencies;
+}
+
+/**
+ * During recovery any included configuration may refer to committed patches, even if its local files
+ * have changed or are no longer available for validation.
+ */
+export function mayIncludePatchedDependencies(
+  { pnpmWorkspaceSettings }: Pick<PnpmOptionsConfiguration, 'pnpmWorkspaceSettings'>,
+  pnpmMajor: number
+): boolean {
+  const include: unknown = pnpmWorkspaceSettings?.include;
+  return (
+    pnpmMajor >= 12 &&
+    typeof include === 'object' &&
+    include !== null &&
+    !Array.isArray(include) &&
+    Object.values(include).some(
+      (keys) => keys === '*' || (Array.isArray(keys) && keys.includes('patchedDependencies'))
+    )
+  );
+}
+
 /** PNPM 11 replaces the two legacy build lists with per-package decisions. */
 export function getEffectiveAllowBuilds({
   globalAllowBuilds,
@@ -119,10 +163,10 @@ export function mergePnpmCatalogs(
   existingCatalogs: PnpmCatalogs | undefined,
   catalogsToAdd: PnpmCatalogs | undefined
 ): PnpmCatalogs | undefined {
-  const result: PnpmCatalogs = {};
+  const result: PnpmCatalogs = Object.create(null);
   for (const catalogs of [existingCatalogs, catalogsToAdd]) {
     for (const [catalogName, packages] of Object.entries(catalogs ?? {})) {
-      const mergedPackages: Record<string, string> = (result[catalogName] ??= {});
+      const mergedPackages: Record<string, string> = (result[catalogName] ??= Object.create(null));
       // Not object spread, which would copy heft-config-file's annotation symbols
       for (const [packageName, version] of Object.entries(packages)) {
         mergedPackages[packageName] = version;

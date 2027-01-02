@@ -75,7 +75,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       'fetch --help',
       'pack --help',
       'publish --help',
-      'pack',
+      // Packing the generated workspace is refused, so pack a project.
+      'pack -C ../../../catalog-provider',
       'm --filter app publish --dry-run'
     ])('leaves the query "%s" unchanged even with a conflicting environment', async (command) => {
       const { initializeAsync, owner, runPnpm, update } = setup();
@@ -208,7 +209,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       const { initializeAsync, runPnpm, errors } = setup();
       process.argv.splice(4, 1, ...command.split(' '));
       await expect(initializeAsync()).rejects.toThrow('exit 1');
-      expect(errors()).toMatch(/incompatible|put the command first|remove "with 11\.29\.1"/);
+      expect(errors()).toMatch(/incompatible|put each command before|remove "with 11\.29\.1"/);
       expect(runPnpm).not.toHaveBeenCalled();
     });
 
@@ -218,7 +219,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         const { initializeAsync, runPnpm, errors } = setup(version);
         process.argv.splice(4, 1, 'm', '--workspace-concurrency', '2', 'run', 'task', '-C', 'other');
         await expect(initializeAsync()).rejects.toThrow('exit 1');
-        expect(errors()).toContain('put the command first');
+        expect(errors()).toContain('put each command before its options');
         expect(runPnpm).not.toHaveBeenCalled();
       }
     );
@@ -248,6 +249,22 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(errors()).toMatch(/PNPM_CONFIG_DIR.*npm_config_dir.*build policy/);
       expect(runPnpm).not.toHaveBeenCalled();
     });
+
+    it.each(['10.34.10', '11.29.1', '12.30.1'])(
+      'does not refuse the directory of "pack" under a build policy on PNPM %s, which never installs',
+      async (version) => {
+        const { initializeAsync, owner, temp, runPnpm, errors } = setup(version);
+        const allowBuilds = { probe: false };
+        JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
+        JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
+        const args = ['pack', '-C', path.join(folder, 'other')];
+        process.argv.splice(4, 1, ...args);
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+        await (await initializeAsync()).executeAsync();
+        expect(errors()).toBe('');
+        expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
+      }
+    );
 
     it.each([
       ['10.34.10', 'run task', '../other'],

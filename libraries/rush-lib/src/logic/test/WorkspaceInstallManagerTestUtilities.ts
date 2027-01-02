@@ -10,6 +10,7 @@ import {
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
+import { getCommonTempFlag, type LastInstallFlag } from '../../api/LastInstallFlag';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { Subspace } from '../../api/Subspace';
@@ -46,6 +47,14 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     this.validation = validation;
     await validation?.validateBeforeSyncAsync?.();
     return result;
+  }
+
+  public async restoreInterruptedCommandStateForTestAsync(subspace: Subspace): Promise<void> {
+    await this.restoreInterruptedCommandStateAsync(subspace);
+  }
+
+  public async canSkipInstallForTestAsync(subspace: Subspace): Promise<boolean> {
+    return await this.canSkipInstallAsync(new Date(), subspace, undefined);
   }
 
   public prepareForTestAsync(subspace: Subspace): Promise<{ variantIsUpToDate: boolean }> {
@@ -119,6 +128,27 @@ export function isolatePnpmSettings(tempFolderPath: string): void {
   process.env.HOME = tempFolderPath;
   process.env.USERPROFILE = tempFolderPath;
   process.env.XDG_CONFIG_HOME = `${tempFolderPath}/config`;
+}
+
+export async function createInstalledSubspaceAsync(
+  tempFolderPath: string,
+  pnpmVersion?: string
+): Promise<{
+  config: RushConfiguration;
+  subspace: Subspace;
+  installedLockfile: string;
+}> {
+  const config: RushConfiguration = await createFixtureRepoAsync(tempFolderPath, {
+    injected: true,
+    pnpmVersion
+  });
+  const subspace: Subspace = config.getSubspace('consumer-subspace');
+  const installedLockfile: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm/lock.yaml`;
+  await FileSystem.writeFileAsync(installedLockfile, 'installed', { ensureFolderExists: true });
+  await FileSystem.writeFileAsync(subspace.getTempShrinkwrapFilename(), 'wanted');
+  await JsonFile.saveAsync({ variant: null }, config.currentVariantJsonFilePath);
+  jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+  return { config, subspace, installedLockfile };
 }
 
 export interface IFixtureRepoOptions {
@@ -324,6 +354,23 @@ importers:
 `;
 }
 
+/** The leading document that PNPM 11+ writes for the configuration dependencies of a lockfile. */
+export function getConfigDependencyDocument(name: string, version: string = '1.0.0'): string {
+  return `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      '${name}': { specifier: ${version}, version: ${version} }
+packages:
+  '${name}@${version}':
+    resolution: { integrity: sha512-YQ== }
+snapshots:
+  '${name}@${version}': {}
+---
+`;
+}
+
 // Only the consumer's catalog appears in the lockfile. The global shim rewrites workspace:* to file:.
 export const injectedLockfile: string = `lockfileVersion: '9.0'
 catalogs: { default: { lodash: { specifier: ^3.10.1, version: 3.10.1 } } }
@@ -341,6 +388,29 @@ export const installedInjectedLockfile: string = injectedLockfile.replace(
   'workspace:*',
   'file:../catalog-provider'
 );
+
+export async function createVariantSwitchAsync(
+  tempFolderPath: string,
+  pnpmVersion: string = '12.24.0'
+): Promise<{
+  config: RushConfiguration;
+  subspace: Subspace;
+  installedLockfile: string;
+  flag: LastInstallFlag;
+}> {
+  const fixture = await createInstalledSubspaceAsync(tempFolderPath, pnpmVersion);
+  const { config, subspace } = fixture;
+  await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
+  await FileSystem.writeFileAsync(
+    subspace.getCommittedShrinkwrapFilePath('canary'),
+    installedInjectedLockfile
+  );
+  await FileSystem.writeFileAsync(subspace.getTempShrinkwrapPreinstallFilePath(), 'previous');
+  const flag: LastInstallFlag = getCommonTempFlag(config, subspace);
+  flag.mergeFromObject({ variant: null });
+  await flag.createAsync();
+  return { ...fixture, flag };
+}
 
 export const loadLockfileAsync = (lockfile: object, prefix: string = ''): Promise<PnpmShrinkwrapFile> => {
   const text = prefix + JSON.stringify({ lockfileVersion: '9.0', ...lockfile });

@@ -15,6 +15,7 @@ import { Event } from '../../api/EventHooks';
 import type { BaseInstallManager } from '../../logic/base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../../logic/base/BaseInstallManagerTypes';
 import { PurgeManager } from '../../logic/PurgeManager';
+import { withRushPnpmLockAsync } from '../../logic/pnpm/RushPnpmSyncState';
 import { SetupChecks } from '../../logic/SetupChecks';
 import { StandardScriptUpdater } from '../../logic/StandardScriptUpdater';
 import { Stopwatch } from '../../utilities/Stopwatch';
@@ -112,6 +113,10 @@ export abstract class BaseInstallAction extends BaseRushAction {
   protected abstract buildInstallOptionsAsync(): Promise<Omit<IInstallManagerOptions, 'subspace'>>;
 
   protected async runAsync(): Promise<void> {
+    await withRushPnpmLockAsync(this.rushConfiguration.commonTempFolder, () => this.#runInstallAsync());
+  }
+
+  async #runInstallAsync(): Promise<void> {
     const installManagerOptions: Omit<IInstallManagerOptions, 'subspace'> =
       await this.buildInstallOptionsAsync();
 

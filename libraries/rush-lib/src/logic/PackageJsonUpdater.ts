@@ -7,7 +7,7 @@ import type { INpmCheckPackageSummary } from '@rushstack/npm-check-fork';
 import { Colorize, type ITerminal } from '@rushstack/terminal';
 import { Async } from '@rushstack/node-core-library';
 
-import type { RushConfiguration } from '../api/RushConfiguration';
+import { RushConfiguration } from '../api/RushConfiguration';
 import type { BaseInstallManager } from './base/BaseInstallManager';
 import type { IInstallManagerOptions } from './base/BaseInstallManagerTypes';
 import { InstallManagerFactory } from './InstallManagerFactory';
@@ -42,6 +42,7 @@ import {
 } from './pnpm/PnpmCatalogReference';
 import type { PnpmCatalogs } from './pnpm/EffectivePnpmOptions';
 import { PendingPnpmCatalogUpdates } from './pnpm/PendingPnpmCatalogUpdates';
+import { withRushPnpmLockAsync } from './pnpm/RushPnpmSyncState';
 
 /**
  * Options for adding a dependency to a particular project.
@@ -71,6 +72,11 @@ export interface IPackageJsonUpdaterRushUpgradeOptions {
    * The variant to consider when performing installations and validating shrinkwrap updates.
    */
   variant: string | undefined;
+  /**
+   * The variant is the one that was installed when the command started, rather than one that it requested.
+   * The command then refuses to run if another command installed a different one since.
+   */
+  usesInstalledVariant?: boolean;
 }
 
 /**
@@ -153,6 +159,10 @@ export class PackageJsonUpdater {
    * Like `pnpm update`, a dependency referenced through a PNPM catalog is upgraded by updating the catalog entry.
    */
   public async doRushUpgradeAsync(options: IPackageJsonUpdaterRushUpgradeOptions): Promise<void> {
+    await this.#withInstallLockAsync(options, () => this.#doRushUpgradeAsync(options));
+  }
+
+  async #doRushUpgradeAsync(options: IPackageJsonUpdaterRushUpgradeOptions): Promise<void> {
     const { projects, packagesToAdd, updateOtherPackages, variant } = options;
     const { DependencyAnalyzer } = await import(
       /* webpackChunkName: 'DependencyAnalyzer' */
@@ -342,6 +352,33 @@ export class PackageJsonUpdater {
   }
 
   public async doRushUpdateAsync(options: IPackageJsonUpdaterRushBaseUpdateOptions): Promise<void> {
+    await this.#withInstallLockAsync(options, () => this.#doRushUpdateAsync(options));
+  }
+
+  // Automatic installs can run without the repository lock. They take this lock instead, so they cannot
+  // prepare the package manager, change the same files or install them while this command does.
+  async #withInstallLockAsync(
+    { variant, usesInstalledVariant }: { variant: string | undefined; usesInstalledVariant?: boolean },
+    action: () => Promise<void>
+  ): Promise<void> {
+    await withRushPnpmLockAsync(this.#rushConfiguration.commonTempFolder, async () => {
+      // An install that finished since this command read the variant, for example while the user answered a
+      // prompt, used a different one. Installing the one that this command read would undo it.
+      if (
+        usesInstalledVariant &&
+        (await RushConfiguration.loadFromConfigurationFile(
+          this.#rushConfiguration.rushJsonFile
+        ).getCurrentlyInstalledVariantAsync()) !== variant
+      ) {
+        throw new Error(
+          'Another Rush command installed a different variant after this command started. Run the command again.'
+        );
+      }
+      await action();
+    });
+  }
+
+  async #doRushUpdateAsync(options: IPackageJsonUpdaterRushBaseUpdateOptions): Promise<void> {
     const pendingCatalogUpdates: PendingPnpmCatalogUpdates = new PendingPnpmCatalogUpdates(
       this.#rushConfiguration
     );
@@ -381,10 +418,22 @@ export class PackageJsonUpdater {
       ? new Set()
       : this.#getSubspacesToUpdate(projects);
     await pendingCatalogUpdates.saveAsync(this.#terminal, subspacesToUpdate);
+    // Other processes can change settings after this command loaded them, for example deny a build script while it
+    // queried the registry, so the update must use the files saved on disk instead of the loaded ones.
+    const rushConfiguration: RushConfiguration =
+      subspacesToUpdate.size > 0
+        ? RushConfiguration.loadFromConfigurationFile(this.#rushConfiguration.rushJsonFile)
+        : this.#rushConfiguration;
 
     let remainingSubspaces: number = subspacesToUpdate.size;
-    for (const subspace of subspacesToUpdate) {
-      await this.#doUpdateAsync(debugInstall, subspace, variant, --remainingSubspaces > 0);
+    for (const { subspaceName } of subspacesToUpdate) {
+      await this.#doUpdateAsync(
+        rushConfiguration,
+        debugInstall,
+        rushConfiguration.getSubspace(subspaceName),
+        variant,
+        --remainingSubspaces > 0
+      );
     }
   }
 
@@ -397,6 +446,7 @@ export class PackageJsonUpdater {
   }
 
   async #doUpdateAsync(
+    rushConfiguration: RushConfiguration,
     debugInstall: boolean,
     subspace: Subspace,
     variant: string | undefined,
@@ -406,7 +456,7 @@ export class PackageJsonUpdater {
     this.#terminal.writeLine(Colorize.green('Running "rush update"'));
     this.#terminal.writeLine();
 
-    const purgeManager: PurgeManager = new PurgeManager(this.#rushConfiguration, this.#rushGlobalFolder);
+    const purgeManager: PurgeManager = new PurgeManager(rushConfiguration, this.#rushGlobalFolder);
     const installManagerOptions: IInstallManagerOptions = {
       debug: debugInstall,
       allowShrinkwrapUpdates: true,
@@ -421,14 +471,14 @@ export class PackageJsonUpdater {
       skipVariantUpdate,
       maxInstallAttempts: RushConstants.defaultMaxInstallAttempts,
       pnpmFilterArgumentValues: [],
-      selectedProjects: new Set(this.#rushConfiguration.projects),
+      selectedProjects: new Set(rushConfiguration.projects),
       checkOnly: false,
       subspace: subspace,
       terminal: this.#terminal
     };
 
     const installManager: BaseInstallManager = await InstallManagerFactory.getInstallManagerAsync(
-      this.#rushConfiguration,
+      rushConfiguration,
       this.#rushGlobalFolder,
       purgeManager,
       installManagerOptions

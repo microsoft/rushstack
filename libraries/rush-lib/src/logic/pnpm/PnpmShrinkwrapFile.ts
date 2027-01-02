@@ -41,11 +41,18 @@ import type { RushConfigurationProject } from '../../api/RushConfigurationProjec
 import { PnpmProjectShrinkwrapFile } from './PnpmProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from '../base/BasePackageManagerOptionsConfiguration';
 import { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
-import { getEffectivePnpmCatalogs, getEffectivePnpmOptions, type PnpmCatalogs } from './EffectivePnpmOptions';
+import { hasOutdatedLockedPatches } from './PnpmPatchValidation';
+import { getRushUpdateCommand } from './RushUpdateCommand';
+import {
+  getEffectivePnpmCatalogs,
+  getEffectivePnpmOptions,
+  type IPnpmPatchSettings,
+  type PnpmCatalogs
+} from './EffectivePnpmOptions';
 import { tryGetPnpmCatalogVersion, tryResolvePnpmCatalogReference } from './PnpmCatalogReference';
 import {
   getPnpmInstallSettingsAsync,
-  getPnpmLinkExclusionAsync,
+  getPnpmLinkSettingsAsync,
   getPnpmRegistryTarballMatcher,
   getPnpmWorkspaceSettings,
   type IPnpmInstallSettings,
@@ -720,6 +727,32 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     return false;
   }
 
+  public hasPatchedDependencies(): boolean {
+    return Object.keys(this.#shrinkwrapJson.patchedDependencies ?? {}).length > 0;
+  }
+
+  /**
+   * @param patchSettings - Patch sources resolved for this installation.
+   * @returns Whether the lockfile records other patches than those configured, or `undefined` if PNPM can take
+   * the patches from settings that Rush does not read.
+   */
+  public hasOutdatedPatches(
+    tempFolder: string,
+    pnpmMajor: number,
+    pnpmOptions: PnpmOptionsConfiguration,
+    patchSettings?: IPnpmPatchSettings,
+    deferredFiles?: ReadonlySet<string>
+  ): boolean | undefined {
+    return hasOutdatedLockedPatches(
+      this.#shrinkwrapJson.patchedDependencies ?? {},
+      tempFolder,
+      pnpmMajor,
+      pnpmOptions,
+      patchSettings,
+      deferredFiles
+    );
+  }
+
   /**
    * Returns the specifier of a catalog entry that PNPM recorded in the lockfile, if any.
    */
@@ -739,10 +772,12 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     subspace: Subspace,
     terminal: ITerminal,
     variant?: string,
-    pnpmInstallSettings?: IPnpmInstallSettings
+    pnpmInstallSettings?: IPnpmInstallSettings,
+    patchSettings?: IPnpmPatchSettings
   ): void {
     const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
     const { pnpmLockfilePolicies } = pnpmOptions;
+    const updateCommand: string = getRushUpdateCommand(rushConfiguration, subspace, variant);
     const pnpmVersion: string = rushConfiguration.packageManagerToolVersion;
 
     // Use the same effective declarations (including local includes) as the pre-install check.
@@ -764,14 +799,21 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
 
     if (this.hasOutdatedCatalogs(pnpmOptions.globalCatalogs)) {
       // Rush checks the settings that disable lockfile writes before running PNPM.
-      const subspaceParameter: string = rushConfiguration.subspacesFeatureEnabled
-        ? ` --subspace ${subspace.subspaceName}`
-        : '';
-      const variantParameter: string = variant ? ` --variant ${variant}` : '';
       throw new Error(
         `PNPM left outdated catalog specifiers in "${subspace.getTempShrinkwrapFilename()}", so Rush did not ` +
           'save it. Update every project that uses the catalogs by running ' +
-          `"rush update${subspaceParameter}${variantParameter}".`
+          `"${updateCommand}".`
+      );
+    }
+    const pnpmMajor: number = semver.major(rushConfiguration.packageManagerToolVersion);
+    if (
+      rushConfiguration.pnpmOptions.useWorkspaces &&
+      pnpmMajor >= 9 &&
+      this.hasOutdatedPatches(subspace.getSubspaceTempFolderPath(), pnpmMajor, pnpmOptions, patchSettings)
+    ) {
+      throw new Error(
+        `PNPM left outdated patches in "${subspace.getTempShrinkwrapFilename()}". ` +
+          `Make sure lockfile generation is enabled and run "${updateCommand}" again.`
       );
     }
 
@@ -1397,7 +1439,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       // Standalone comparisons lack the merged project .npmrc. Use the recorded value if necessary.
       let excludeLinksFromLockfile: boolean | undefined = prepared?.excludeLinksFromLockfile;
       if (excludeLinksFromLockfile === undefined) {
-        const configured: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+        const { linkExclusion: configured } = await getPnpmLinkSettingsAsync(
           project.rushConfiguration,
           subspace
         );

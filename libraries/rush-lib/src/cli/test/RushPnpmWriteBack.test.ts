@@ -125,7 +125,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         expect(process.exitCode).toBe(0);
         expect(runPnpm).toHaveBeenCalledTimes(1);
         expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
-        expect(couldInstall).toEqual([false, false]);
+        // The baseline, the rollback journal and the decisions all read it while Rush holds the lock.
+        expect(couldInstall).toEqual([false, false, false]);
         expect(JsonFile.load(owner)).toMatchObject(
           version === '10.25.0'
             ? {
@@ -155,7 +156,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     });
 
     // A concurrent write-back, Rush update or change to the installation would regenerate the file in which PNPM
-    // records its answers, or race the update that applies them.
+    // records its answers, or race the update that applies them. Every other command reads or runs in the same
+    // installation, so only a bare version or help request, which just prints, runs while another command holds it.
     it.each([
       ['approve-builds', false],
       ['up', false],
@@ -168,8 +170,9 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['fetch', false],
       ['rebuild', false],
       ['rb probe', false],
-      ['list', true],
-      ['exec node -v', true]
+      ['list', false],
+      ['exec node -v', false],
+      ['--version', true]
     ] as const)(
       'checks the repository lock before PNPM "%s" (runs while an install holds it: %s)',
       async (command, runs) => {
@@ -206,6 +209,11 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     it('keeps the lock while "up" runs PNPM and applies its catalog update', async () => {
       const { initializeAsync, config, owner, temp, runPnpm, errors } = setup();
       process.argv.splice(4, 1, 'up', 'lodash', '--latest');
+      // Rush generated the workspace catalogs from pnpm-config.json, which is what PNPM starts from.
+      JsonFile.save(
+        { packages: [], catalogs: JsonFile.load(owner).globalCatalogs },
+        `${temp}/pnpm-workspace.yaml`
+      );
       const locked: boolean[] = [];
       const catalog = { lodash: '^4.17.21', semver: '^6.0.0' };
       runPnpm.mockImplementationOnce(async () => {
@@ -329,9 +337,13 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         'false'
       ],
       ['12.30.1', 'exec node -v', {}, 'install', 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', 'warn'],
+      // PNPM runs a script for "start" as well, but doesn't run one for the commands that follow.
+      ['11.29.1', 'run build', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', 'warn'],
+      ['11.29.1', 'start', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', 'warn'],
+      ['11.29.1', 'remove dep', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', undefined],
       ['12.30.1', 'rebuild', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', undefined]
     ])(
-      'keeps PNPM %s "%s" from installing without the lock (%j, inherited %s)',
+      'keeps PNPM %s "%s" from installing outside Rush (%j, inherited %s)',
       async (version, command, settings, inherited, key, expected) => {
         const { initializeAsync, temp, runPnpm, errors } = setup(version);
         JsonFile.save({ packages: [], ...settings }, `${temp}/pnpm-workspace.yaml`);

@@ -41,6 +41,7 @@ import {
 } from '../../utilities/npmrcUtilities';
 import type { Subspace } from '../../api/Subspace';
 import { RushConstants } from '../RushConstants';
+import { clearPhasedCommandEnvironment } from '../operations/PhasedCommandLock';
 
 export interface ICommonPackageJsonPnpmSection {
   overrides?: typeof PnpmOptionsConfiguration.prototype.globalOverrides;
@@ -171,7 +172,9 @@ export class InstallHelpers {
   public static async generateCommonPackageJsonAsync(
     subspace: Subspace,
     dependenciesMap: Map<string, string> = new Map<string, string>(),
-    resolvedPnpmSettings: IResolvedPnpmSettings | undefined
+    resolvedPnpmSettings: IResolvedPnpmSettings | undefined,
+    // Example: "C:\MyRepo\common\temp\package.json"
+    commonPackageJsonFilename: string = `${subspace.getSubspaceTempFolderPath()}/${FileConstants.PackageJson}`
   ): Promise<void> {
     const { packageJsonPnpmSection, additionalPackageJsonProperties } = resolvedPnpmSettings ?? {};
 
@@ -193,9 +196,6 @@ export class InstallHelpers {
     if (additionalPackageJsonProperties) {
       merge(commonPackageJson, additionalPackageJsonProperties);
     }
-
-    // Example: "C:\MyRepo\common\temp\package.json"
-    const commonPackageJsonFilename: string = `${subspace.getSubspaceTempFolderPath()}/${FileConstants.PackageJson}`;
 
     // Don't update the file timestamp unless the content has changed, since "rush install"
     // will consider this timestamp
@@ -520,7 +520,8 @@ export class InstallHelpers {
         packageExtensions: globalPackageExtensions,
         peerDependencyRules: globalPeerDependencyRules,
         allowedDeprecatedVersions: globalAllowedDeprecatedVersions,
-        patchedDependencies: globalPatchedDependencies,
+        // The manifest merge must not change the subspace's configured patch paths.
+        patchedDependencies: globalPatchedDependencies && { ...globalPatchedDependencies },
         ignoredOptionalDependencies: globalIgnoredOptionalDependencies,
         trustPolicy,
         trustPolicyExclude,
@@ -802,6 +803,7 @@ export class InstallHelpers {
       );
     }
 
+    clearPhasedCommandEnvironment(packageManagerEnvironment);
     return packageManagerEnvironment;
   }
 

@@ -16,7 +16,13 @@ import { Utilities } from '../../utilities/Utilities';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
-import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
+import {
+  getEffectivePatchedDependencies,
+  getEffectivePnpmOptions,
+  mayIncludePatchedDependencies,
+  type IPnpmPatchSettings
+} from './EffectivePnpmOptions';
+import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 
 // JS PNPM compares the scalar strictly, but filters links by its truthiness.
 // eslint-disable-next-line @rushstack/no-new-null
@@ -36,7 +42,8 @@ type IncludedSettingName =
   | 'allowBuilds'
   | 'permissions'
   | 'dangerouslyAllowAllBuilds'
-  | 'configDependencies';
+  | 'configDependencies'
+  | 'patchedDependencies';
 export type PnpmYamlSettingName =
   | IncludedSettingName
   | 'autoInstallPeers'
@@ -58,26 +65,178 @@ const RUSH_PROVIDED_SETTINGS: ReadonlyMap<string, string> = new Map([
 
 interface IIncludedSetting {
   value?: unknown;
+  source?: string;
   // The setting comes from a config dependency, which may not be installed yet.
   unknown: boolean;
-  hooks: boolean;
+  hooks?: 'global' | 'other';
+}
+
+function isPatchMap(value: unknown): value is Record<string, string> {
+  return isMapping(value) && Object.values(value).every((file) => typeof file === 'string');
+}
+
+const PATCH_UNUSED_POLICIES: readonly unknown[] = ['error', 'warn', 'ignore', 'prune'];
+
+/**
+ * PNPM reads `{ unused: <policy> }`, with or without empty `rules`, as a section that only sets the policy for
+ * unused patches. It isn't a map from a package named "unused" to a patch file, and it maps no packages.
+ */
+function isPatchPolicyOnly(value: unknown): boolean {
+  if (!isMapping(value) || !Object.hasOwn(value, 'unused') || !PATCH_UNUSED_POLICIES.includes(value.unused)) {
+    return false;
+  }
+  const rules: unknown = Object.hasOwn(value, 'rules') ? value.rules : undefined;
+  return (
+    Object.keys(value).every((key) => key === 'unused' || key === 'rules') &&
+    (rules === undefined || (isMapping(rules) && Object.keys(rules).length === 0))
+  );
+}
+
+/**
+ * PNPM 12.30 also reads `{ path, unused, fixes }` entries and a `{ rules, unused }` section. Rush doesn't
+ * resolve them, but PNPM does, so they are not malformed. PNPM itself then checks the patches.
+ */
+function isDetailedPatchMap(value: unknown): boolean {
+  if (!isMapping(value)) return false;
+  const isSpec = (spec: unknown): boolean =>
+    typeof spec === 'string' || (isMapping(spec) && typeof spec.path === 'string');
+  const rules: unknown = Object.hasOwn(value, 'rules') ? value.rules : undefined;
+  return Object.values(isMapping(rules) ? rules : value).every(isSpec);
+}
+
+/** Parses the patches that PNPM 12 reads from the environment, or returns undefined if it ignores them. */
+function parsePatchOverride(value: string | undefined): unknown {
+  if (value?.trim()) {
+    try {
+      return JSON.parse(value);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+}
+
+/**
+ * PNPM 12 ignores malformed environment overrides, but an explicit empty map clears all patches.
+ * @returns `'unresolved'` for an override that PNPM applies and Rush can't resolve.
+ */
+function getPatchOverride(value: string | undefined): Record<string, string> | 'unresolved' | undefined {
+  const parsed: unknown = parsePatchOverride(value);
+  if (isPatchPolicyOnly(parsed)) return {};
+  if (isPatchMap(parsed)) return parsed;
+  if (isDetailedPatchMap(parsed)) return 'unresolved';
+}
+
+/**
+ * Resolves a path setting of an included file the way PNPM rebases it. PNPM measures a relative path from the
+ * directory of the included file and reads a backslash in it as a separator on any platform. It keeps an
+ * absolute path, one under the home directory and one that starts with an environment variable as they are,
+ * for the workspace to resolve.
+ */
+function resolveIncludedPath(value: string, includedFilename: string, workspaceFolder: string): string {
+  return value === '' || /^(?:[\\/~$]|[a-z]:)/i.test(value)
+    ? path.resolve(workspaceFolder, value)
+    : path.resolve(path.dirname(includedFilename), value.replace(/\\/g, '/'));
+}
+
+export async function getExternalPnpmPatchSettingsAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  npmrcText: string
+): Promise<IPnpmPatchSettings> {
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  if (semver.major(version) < 12) return { unknown: false };
+  const folder: string = subspace.getSubspaceTempFolderPath();
+  const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, folder, npmrcText);
+  const overrides: Record<string, string> | 'unresolved' | undefined = getPatchOverride(
+    env.PNPM_CONFIG_PATCHED_DEPENDENCIES
+  );
+  if (overrides === 'unresolved') return { unknown: true };
+  if (overrides) return { overrides, unknown: false };
+  const included: IIncludedSetting = await readIncludedSettingAsync(
+    getWorkspaceSettings(rushConfiguration, subspace),
+    folder,
+    version,
+    env,
+    'patchedDependencies'
+  );
+  if (included.value != null && included.source) {
+    const patches: unknown = isPatchPolicyOnly(included.value) ? {} : included.value;
+    if (isDetailedPatchMap(patches) && !isPatchMap(patches)) return { unknown: true };
+    if (!isPatchMap(patches)) {
+      throw new Error(`Expected "patchedDependencies" in ${included.source} to map packages to patch files.`);
+    }
+    // PNPM resolves included patch files from the directory of the YAML file, not the workspace.
+    const workspace: string = getRealFolder(folder);
+    const includedFilename: string = path.resolve(workspace, included.source);
+    return {
+      overrides: Object.fromEntries(
+        Object.entries(patches).map(([key, file]) => [
+          key,
+          resolveIncludedPath(file, includedFilename, workspace)
+        ])
+      ),
+      unknown: included.unknown
+    };
+  }
+  return { unknown: included.unknown };
+}
+
+/**
+ * Recovery deletes the committed patch files that an interrupted command published and that no mapping refers to.
+ * PNPM 12 can take the mappings from the environment instead of the workspace, which Rush does not save, but an
+ * install reads. Their files must stay, and so must any file if a mapping that Rush cannot resolve may refer to it.
+ *
+ * @returns The mappings that PNPM may read, which add the ones of the environment to the saved ones, and whether
+ * a source that Rush cannot read may refer to any committed patch file. Recovery reads only the patch files
+ * that the mappings refer to, so the added ones have keys that the saved ones cannot have.
+ */
+export function getRecoveredPatchSettings(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  pnpmOptions: PnpmOptionsConfiguration
+): { patchedDependencies: Record<string, string> | undefined; includesPatches: boolean } {
+  const major: number = semver.major(rushConfiguration.packageManagerToolVersion);
+  const saved: Record<string, string> | undefined = getEffectivePatchedDependencies(pnpmOptions, major);
+  const environment: Record<string, string> | 'unresolved' | undefined =
+    major >= 12
+      ? getPatchOverride(
+          getPnpmEnvironment(rushConfiguration, subspace.getSubspaceTempFolderPath(), undefined)
+            .PNPM_CONFIG_PATCHED_DEPENDENCIES
+        )
+      : undefined;
+  return {
+    patchedDependencies:
+      environment && environment !== 'unresolved'
+        ? {
+            ...saved,
+            ...Object.fromEntries(
+              Object.entries(environment).map(([key, file]) => [
+                `PNPM_CONFIG_PATCHED_DEPENDENCIES:${key}`,
+                file
+              ])
+            )
+          }
+        : saved,
+    includesPatches: mayIncludePatchedDependencies(pnpmOptions, major) || environment === 'unresolved'
+  };
 }
 
 /**
  * Resolve the install setting once per workspace, without running PNPM. Even `pnpm config list`
- * can install config dependencies and Node. Returns undefined if Rush cannot determine the
+ * can install config dependencies and Node. Link exclusion is undefined if Rush cannot determine the
  * setting, for example because an updateConfig hook or a config dependency may change it.
  * PNPM itself then verifies the recorded setting during installation.
  * Standalone importer checks have no prepared .npmrc and can fall back to the recorded setting.
  * @param options - Whether the worker ruled out a global updateConfig hook, or to capture inputs before hooks.
  */
-export async function getPnpmLinkExclusionAsync(
+export async function getPnpmLinkSettingsAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   npmrcText?: string,
   terminal?: ITerminal,
+  installSettings?: IPnpmInstallSettings,
   options: { beforeHooks?: boolean; globalInspected?: boolean } = {}
-): Promise<PnpmLinkExclusion | undefined> {
+): Promise<{ linkExclusion: PnpmLinkExclusion | undefined; unverifiedHooks: boolean }> {
   const version: string = rushConfiguration.packageManagerToolVersion;
   const major: number = semver.major(version);
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
@@ -137,32 +296,46 @@ export async function getPnpmLinkExclusionAsync(
   if (value === undefined && npmrcText !== undefined) {
     value = false;
   }
+  // Keep link and patch uncertainty separate. The project transformer checks the effective global
+  // pnpmfile for updateConfig, but cannot rule out other pnpmfiles or configuration plugins.
+  const hookSettings: Settings = installSettings?.configDependencies
+    ? { ...workspace, configDependencies: installSettings.configDependencies }
+    : workspace;
+  const checkConfigHooks = (globalInspected: boolean): boolean =>
+    hasConfigHooks(
+      rushConfiguration,
+      hookSettings,
+      npmrc,
+      globalSettings,
+      workingDirectory,
+      env,
+      workingDirectory,
+      globalInspected,
+      true,
+      includedConfigDependencies
+    );
+  const hasHooks = (globalInspected: boolean): boolean =>
+    included.hooks === 'other' ||
+    (!globalInspected && included.hooks === 'global') ||
+    checkConfigHooks(globalInspected);
+  const hooks: boolean = semver.gte(version, '10.8.0') && hasHooks(false);
+  const checkedGlobal: string | undefined = installSettings?.globalPnpmfile;
+  const unverifiedHooks: boolean =
+    hooks &&
+    !installSettings?.ignorePnpmfile &&
+    (!checkedGlobal || !(await FileSystem.existsAsync(checkedGlobal)) || hasHooks(true));
   // Read everything first, so that invalid configuration is still reported.
   if (included.unknown && override === undefined) {
-    return undefined;
+    return { linkExclusion: undefined, unverifiedHooks };
   }
   if (!options.beforeHooks && semver.gte(version, '10.8.0')) {
     // The prepared install has already ruled out included project hooks replacing Rush's shim.
-    if (
-      (!options.globalInspected && included.hooks) ||
-      hasConfigHooks(
-        rushConfiguration,
-        workspace,
-        npmrc,
-        globalSettings,
-        workingDirectory,
-        env,
-        workingDirectory,
-        options.globalInspected,
-        true,
-        includedConfigDependencies
-      )
-    ) {
-      return undefined;
+    if (options.globalInspected ? checkConfigHooks(true) : hooks) {
+      return { linkExclusion: undefined, unverifiedHooks };
     }
   }
   if (value == null || typeof value === 'boolean' || typeof value === 'string' || typeof value === 'number') {
-    return value;
+    return { linkExclusion: value, unverifiedHooks };
   }
   throw new Error(`Invalid PNPM "${settingName}" setting.`);
 }
@@ -1047,7 +1220,7 @@ export async function readIncludedSettingAsync(
   env: NodeJS.ProcessEnv,
   name: IncludedSettingName
 ): Promise<IIncludedSetting> {
-  const result: IIncludedSetting = { unknown: false, hooks: false };
+  const result: IIncludedSetting = { unknown: false };
   let claimed: boolean = false;
   const claim = (): void => {
     if (claimed || Object.hasOwn(workspace, name)) {
@@ -1099,25 +1272,23 @@ export async function readIncludedSettingAsync(
       if (all) {
         checkIncludedSettings(source, Object.keys(settings));
       }
-      if (
-        Object.keys(settings).some(
-          (key) => isPnpmfileSetting(key) && (all || names.includes(key)) && settings[key] != null
-        )
-      ) {
-        result.hooks = true;
+      for (const key of Object.keys(settings)) {
+        if (isPnpmfileSetting(key) && (all || names.includes(key)) && settings[key] != null) {
+          if (key === 'globalPnpmfile') result.hooks ??= 'global';
+          else result.hooks = 'other';
+        }
       }
       if ((owns && !all) || ((all || pairedBuildSetting) && Object.hasOwn(settings, name))) {
         claim();
+        result.source = source;
         const setting: unknown = settings[name];
         const value: unknown =
           name === 'pnpmfile' && Array.isArray(setting) && setting.length === 1 ? setting[0] : setting;
-        if (name === 'configDependencies') {
+        if (name === 'configDependencies' || name === 'patchedDependencies') {
           // PNPM reads a mapping as is, not as a scalar setting.
           result.value = value;
         } else if ((name === 'globalPnpmfile' || name === 'pnpmfile') && typeof value === 'string' && value) {
-          // PNPM treats "$" and "~" literally here and doesn't rebase those paths from the included file.
-          const base: string = /^([\\/~$]|[a-z]:)/i.test(value) ? workspaceFolder : path.dirname(filename);
-          result.value = path.resolve(base, value);
+          result.value = resolveIncludedPath(value, filename, workspaceFolder);
         } else {
           result.value = getYamlSetting(settings, version, env, name);
         }
@@ -1127,9 +1298,10 @@ export async function readIncludedSettingAsync(
         throw new Error(`The config dependency "${source}" must be delegated a list of settings, not "*".`);
       }
       // Never install config dependencies while validating. PNPM checks their settings itself.
-      result.hooks ||= pnpmfiles;
+      if (pnpmfiles) result.hooks = 'other';
       if (owns) {
-        claim();
+        // PNPM merges the patches of several configuration dependencies, and those of at most one local source.
+        if (name !== 'patchedDependencies') claim();
         result.unknown = true;
       }
     } else if (owns) {
@@ -1137,6 +1309,118 @@ export async function readIncludedSettingAsync(
     }
   }
   return result;
+}
+
+// PNPM 12.31 reads "unused" as the default of a "patchedDependencies" section or as the setting of one rule.
+function mayPrunePatches(value: unknown): boolean {
+  if (!isMapping(value)) return false;
+  if (Object.hasOwn(value, 'unused') && value.unused === 'prune') return true;
+  const rules: unknown = Object.hasOwn(value, 'rules') ? value.rules : value;
+  return (
+    isMapping(rules) &&
+    Object.values(rules).some(
+      (rule) => isMapping(rule) && Object.hasOwn(rule, 'unused') && rule.unused === 'prune'
+    )
+  );
+}
+
+/**
+ * PNPM 12 takes "patchedDependencies" from the environment instead of the workspace. Rush journals only the
+ * patch files that the generated workspace maps, so it can neither restore the files that PNPM deletes for such a
+ * mapping nor save the mapping that a command writes.
+ */
+function checkEnvironmentPatches(value: string | undefined, savingCommand: string | undefined): void {
+  if (mayPrunePatches(parsePatchOverride(value))) {
+    throw new Error(
+      '"PNPM_CONFIG_PATCHED_DEPENDENCIES" prunes unused patches, so PNPM would delete patch files, which Rush' +
+        ' cannot restore if the command fails. Set "unused" to another value there, or unset the variable,' +
+        ' and run the command again.'
+    );
+  }
+  if (savingCommand && getPatchOverride(value) !== undefined) {
+    throw new Error(
+      `"PNPM_CONFIG_PATCHED_DEPENDENCIES" replaces the patches of the workspace, so "pnpm ${savingCommand}"` +
+        ' could delete or write patch files that Rush neither journals nor saves to pnpm-config.json.' +
+        ' Unset the variable and run the command again.'
+    );
+  }
+}
+
+/**
+ * PNPM deletes the patch files of unused patches and edits the YAML file that lists them if it is set to
+ * prune them. Rush journals only the files it generates, so it cannot undo that if a command fails.
+ * A command that saves patches writes the mapping to the local file that owns "patchedDependencies" too, which
+ * Rush neither journals nor saves to pnpm-config.json. The same goes for the patches that the environment sets.
+ * @param savingCommand - The PNPM command, if it saves or removes patch mappings.
+ */
+export async function checkIncludedPatchesAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  savingCommand?: string
+): Promise<void> {
+  const version: string = rushConfiguration.packageManagerToolVersion;
+  const folder: string = subspace.getSubspaceTempFolderPath();
+  if (semver.major(version) >= 12) {
+    const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, folder, '');
+    checkEnvironmentPatches(env.PNPM_CONFIG_PATCHED_DEPENDENCIES, savingCommand);
+  }
+  if (semver.lt(version, '12.15.0')) {
+    return;
+  }
+  // PNPM runs the generated workspace, which keeps the includes of the last install if the configuration dropped
+  // them since.
+  const generatedFilename: string = `${folder}/${RushConstants.pnpmWorkspaceFileName}`;
+  const generated: Settings = (await FileSystem.existsAsync(generatedFilename))
+    ? await readYamlAsync(generatedFilename)
+    : {};
+  const configured: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+  // Whether an include exists only in the generated workspace, so that regenerating it resolves a refusal.
+  const includes: [string, unknown, boolean][] = [];
+  if (isMapping(configured.include)) {
+    for (const [source, selection] of Object.entries(configured.include))
+      includes.push([source, selection, false]);
+  }
+  if (isMapping(generated.include)) {
+    for (const [source, selection] of Object.entries(generated.include)) {
+      const current: boolean = includes.some(
+        ([other, otherSelection]) =>
+          other === source && JSON.stringify(otherSelection) === JSON.stringify(selection)
+      );
+      if (!current) includes.push([source, selection, true]);
+    }
+  }
+  for (const [source, selection, stale] of includes) {
+    const owned: boolean =
+      selection === '*' ||
+      (Array.isArray(selection) &&
+        selection.some((key) => key === 'patchedDependencies' || key === 'patchedDependencies.unused'));
+    const included: ILocalPnpmInclude | undefined = owned
+      ? await readLocalPnpmIncludeAsync(folder, source)
+      : undefined;
+    const stalenessHint: string = stale
+      ? ` The generated ${RushConstants.pnpmWorkspaceFileName} still has this include, so run "rush update"` +
+        ' to regenerate it.'
+      : '';
+    if (mayPrunePatches(included?.settings.patchedDependencies)) {
+      throw new Error(
+        `"${source}" in "include" prunes unused patches, so PNPM would delete patch files and edit the` +
+          ' included file, which Rush cannot restore if the command fails. Set "patchedDependencies.unused"' +
+          ' to another value there, or list other settings in "include", and run the command again.' +
+          stalenessHint
+      );
+    }
+    const ownsMappings: boolean = Array.isArray(selection)
+      ? selection.includes('patchedDependencies')
+      : selection === '*' && !!included && Object.hasOwn(included.settings, 'patchedDependencies');
+    if (savingCommand && included && ownsMappings) {
+      throw new Error(
+        `"${source}" in "include" owns "patchedDependencies", so "pnpm ${savingCommand}" would write the patch` +
+          ' mapping there, which Rush neither journals nor saves to pnpm-config.json. Use' +
+          ` "globalPatchedDependencies" in pnpm-config.json instead, or edit "${source}" by hand.` +
+          stalenessHint
+      );
+    }
+  }
 }
 
 /** Rush checks dependencies with its own catalogs and overrides, so no included file can provide them. */

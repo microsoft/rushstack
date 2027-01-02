@@ -35,7 +35,7 @@ import './mockRushCommandLineParser';
 import * as path from 'node:path';
 import type { SpawnOptions } from 'node:child_process';
 
-import { LockFile } from '@rushstack/node-core-library';
+import { JsonFile, LockFile } from '@rushstack/node-core-library';
 import type { IDetailedRepoState } from '@rushstack/package-deps-hash';
 import { NoOpTerminalProvider } from '@rushstack/terminal';
 
@@ -88,11 +88,20 @@ async function runAsync(repoPath: string, commandName: string): Promise<string[]
 
 /**
  * Runs two daemon graph iterations and returns the folder names of the projects whose script each one spawned.
+ * With `pnpm`, the repo is treated as a PNPM repo, and each iteration runs during an execution lease.
  */
-async function runEngineTwiceAsync(repoPath: string, commandName: string): Promise<[string[], string[]]> {
+async function runEngineTwiceAsync(
+  repoPath: string,
+  commandName: string,
+  {
+    pnpm,
+    getSpawnResult = (spawnCall: SpawnMockCall) => path.basename(String((spawnCall[2] as SpawnOptions).cwd))
+  }: { pnpm?: boolean; getSpawnResult?: (spawnCall: SpawnMockCall) => string } = {}
+): Promise<[string[], string[]]> {
   const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
     path.join(repoPath, 'rush.json')
   );
+  if (pnpm) (rushConfiguration as { isPnpm: boolean }).isPnpm = true;
   const command: PhasedCommandEngine = await PhasedCommandEngine.parseAsync({
     argv: [commandName],
     cwd: repoPath,
@@ -121,17 +130,22 @@ async function runEngineTwiceAsync(repoPath: string, commandName: string): Promi
       for (const [operation, enabled] of selectedOperations) {
         operation.enabled = enabled;
       }
-      if (
-        await activeEngine.operationGraph.scheduleIterationAsync({
-          inputsSnapshot: activeEngine.inputsSnapshot,
-          isIncrementalBuildAllowed: command.requestSettings.isIncrementalBuildAllowed
-        })
-      ) {
-        await activeEngine.operationGraph.executeScheduledIterationAsync();
+      const lease: AsyncDisposable | undefined = pnpm
+        ? await activeEngine.acquireExecutionLeaseAsync?.()
+        : undefined;
+      try {
+        if (
+          await activeEngine.operationGraph.scheduleIterationAsync({
+            inputsSnapshot: activeEngine.inputsSnapshot,
+            isIncrementalBuildAllowed: command.requestSettings.isIncrementalBuildAllowed
+          })
+        ) {
+          await activeEngine.operationGraph.executeScheduledIterationAsync();
+        }
+      } finally {
+        await lease?.[Symbol.asyncDispose]();
       }
-      return spawnMock.mock.calls
-        .map((spawnCall: SpawnMockCall) => path.basename(String((spawnCall[2] as SpawnOptions).cwd)))
-        .sort();
+      return spawnMock.mock.calls.map(getSpawnResult).sort();
     };
     return [await runIterationAsync(), await runIterationAsync()];
   } finally {
@@ -210,4 +224,64 @@ describe('RushCommandLineParser phased command with disableBuildCache', () => {
       ['a', 'b']
     ]);
   });
+
+  it('identifies the lease of a daemon graph to the operations of a command that is safe to run simultaneously', async () => {
+    const { repoPath } = await getCommandLineParserInstanceAsync(REPO_NAME, 'ship');
+    const commandLineFile: string = `${repoPath}/common/config/rush/command-line.json`;
+    const commandLine: { commands: { name: string; safeForSimultaneousRushProcesses?: boolean }[] } =
+      await JsonFile.loadAsync(commandLineFile);
+    commandLine.commands.find(({ name }) => name === 'ship')!.safeForSimultaneousRushProcesses = true;
+    await JsonFile.saveAsync(commandLine, commandLineFile);
+    // The lease holds the repository lock, so "rush-pnpm pack" in an operation must prove that it runs within it.
+    const [first, second] = await runEngineTwiceAsync(repoPath, 'ship', {
+      pnpm: true,
+      getSpawnResult: (spawnCall: SpawnMockCall) =>
+        String((spawnCall[2] as SpawnOptions).env?._RUSH_PHASED_COMMAND_LOCK_ID)
+    });
+    expect(first).toHaveLength(2);
+    expect(first[0]).toMatch(new RegExp(`^${process.pid}-[a-f0-9-]{36}$`));
+    expect([...first, ...second]).toEqual(Array(4).fill(first[0]));
+  });
+
+  it.each([true, false])(
+    'identifies the packs of the operations of a CLI command (safe to run simultaneously: %s)',
+    async (safe) => {
+      const { repoPath } = await getCommandLineParserInstanceAsync(REPO_NAME, 'ship');
+      const commandLineFile: string = `${repoPath}/common/config/rush/command-line.json`;
+      const commandLine: { commands: { name: string; safeForSimultaneousRushProcesses?: boolean }[] } =
+        await JsonFile.loadAsync(commandLineFile);
+      commandLine.commands.find(({ name }) => name === 'ship')!.safeForSimultaneousRushProcesses = safe;
+      await JsonFile.saveAsync(commandLine, commandLineFile);
+      const { RushCommandLineParser: Parser } = await import('../RushCommandLineParser');
+      EnvironmentConfiguration.reset();
+      const parser: RushCommandLineParser = new Parser({ cwd: repoPath });
+      (parser.rushConfiguration as { isPnpm: boolean }).isPnpm = true;
+      process.argv = ['pretend-this-is-node.exe', 'pretend-this-is-rush', 'ship'];
+      const spawnMock: jest.Mock = setSpawnMock();
+      // The repo has no PNPM shrinkwrap files, so run the operations without diffing them, without a warning.
+      const snapshotSpy: jest.SpiedFunction<ProjectChangeAnalyzer['_tryGetSnapshotProviderAsync']> = jest
+        .spyOn(ProjectChangeAnalyzer.prototype, '_tryGetSnapshotProviderAsync')
+        .mockResolvedValue(undefined);
+      try {
+        await expect(parser.executeAsync()).resolves.toEqual(true);
+      } finally {
+        snapshotSpy.mockRestore();
+      }
+
+      const id = expect.stringMatching(new RegExp(`^${process.pid}-[a-f0-9-]{36}$`));
+      // Without the repository lock, a command has no proof that "rush-pnpm pack" in its operations could
+      // share it, so they take turns at it instead.
+      const expected: { lock: unknown; turn: unknown } = safe
+        ? { lock: process.env._RUSH_PHASED_COMMAND_LOCK_ID, turn: id }
+        : { lock: id, turn: undefined };
+      const identities: { lock: unknown; turn: unknown }[] = spawnMock.mock.calls.map(
+        (spawnCall: SpawnMockCall) => {
+          const { env } = spawnCall[2] as SpawnOptions;
+          return { lock: env?._RUSH_PHASED_COMMAND_LOCK_ID, turn: env?._RUSH_PHASED_COMMAND_TURN_ID };
+        }
+      );
+      expect(identities).toEqual([expected, expected]);
+      expect(identities[1]).toEqual(identities[0]);
+    }
+  );
 });

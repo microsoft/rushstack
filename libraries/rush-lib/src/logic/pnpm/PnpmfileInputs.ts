@@ -17,7 +17,7 @@ import { RushConstants } from '../RushConstants';
 import {
   expandPnpmWorkspaceKeys,
   getPnpmInstallSettingsAsync,
-  getPnpmLinkExclusionAsync,
+  getPnpmLinkSettingsAsync,
   type IPnpmInstallSettings,
   isPnpmfileSetting,
   resolveLocalPnpmConfig,
@@ -113,10 +113,11 @@ export async function getPnpmfileInputDigestsAsync(
   addSetting('the effective "autoInstallPeers" setting', autoInstallPeers);
   addSetting('the effective "ignorePnpmfile" setting', ignorePnpmfile);
   addSetting('the effective "globalPnpmfile" setting', globalPnpmfile);
-  const exclusion: unknown = await getPnpmLinkExclusionAsync(
+  const { linkExclusion: exclusion } = await getPnpmLinkSettingsAsync(
     rushConfiguration,
     subspace,
     npmrcText ?? '',
+    undefined,
     undefined,
     { beforeHooks: true }
   );

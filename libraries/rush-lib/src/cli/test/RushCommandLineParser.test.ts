@@ -36,6 +36,7 @@ import type { CommandLineAction } from '@rushstack/ts-command-line';
 import { EnvironmentConfiguration } from '../../api/EnvironmentConfiguration';
 import { getSubspaceInstallFlag, type ILastInstallFlagJson } from '../../api/LastInstallFlag';
 import { PhasedCommandEngine } from '../../api/PhasedCommandEngine';
+import { CobuildConfiguration } from '../../api/CobuildConfiguration';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { Autoinstaller } from '../../logic/Autoinstaller';
 import { InstallManagerFactory } from '../../logic/InstallManagerFactory';
@@ -43,6 +44,7 @@ import { WorkspaceInstallManager } from '../../logic/installManager/WorkspaceIns
 import { ProjectChangeAnalyzer } from '../../logic/ProjectChangeAnalyzer';
 import type { IOperationGraph, IOperationGraphRequestResult } from '../../logic/operations/IOperationGraph';
 import { OperationStatus } from '../../logic/operations/OperationStatus';
+import { RUSH_PNPM_LOCK_NAME, RUSH_PNPM_ROLLBACK_FILENAME } from '../../logic/pnpm/RushPnpmSyncState';
 import type { IRepositoryLockWait } from '../../logic/RepositoryLockWait';
 import type { ITelemetryData } from '../../logic/Telemetry';
 import type { RushCommandLineParser as RushCommandLineParserType } from '../RushCommandLineParser';
@@ -752,6 +754,78 @@ describe('RushCommandLineParser', () => {
         cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/b`);
       });
 
+      it('destroys the cobuild lock provider when the phased command lock fails to release', async () => {
+        const destroyLockProviderAsync: jest.Mock = jest.fn(async () => {});
+        const cobuildSpy = jest.spyOn(CobuildConfiguration, 'tryLoadAsync').mockResolvedValue({
+          cobuildFeatureEnabled: false,
+          createLockProviderAsync: async () => {},
+          destroyLockProviderAsync
+        } as unknown as CobuildConfiguration);
+        const acquireAsync: typeof LockFile.acquireAsync = LockFile.acquireAsync;
+        const acquireSpy = jest.spyOn(LockFile, 'acquireAsync').mockImplementation(async (...args) => {
+          if (args[1].startsWith('rush-pack-')) {
+            return {
+              release: () => {
+                throw new Error('The phased command lock could not be released.');
+              }
+            } as unknown as LockFile;
+          }
+          return acquireAsync(...args);
+        });
+        const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+          const { RushCommandLineParser } = await import('../RushCommandLineParser');
+          const parser = new RushCommandLineParser({ cwd: repoPath });
+          setSpawnMock();
+          await parser.executeAsync(['build', '--only', 'b']);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(errorSpy.mock.calls.flat().join(' ')).toContain('could not be released');
+          expect(exitSpy).toHaveBeenCalledWith(1);
+          expect(destroyLockProviderAsync).toHaveBeenCalledTimes(1);
+        } finally {
+          errorSpy.mockRestore();
+          exitSpy.mockRestore();
+          acquireSpy.mockRestore();
+          cobuildSpy.mockRestore();
+        }
+      });
+
+      it.each([
+        [undefined, false, 'run "rush install --subspace default" before building'],
+        ['canary', true, 'run "rush install --subspace default --variant canary" before building'],
+        ['canary', false, 'run "rush install --subspace default" before building']
+      ])(
+        'rejects a pending rush-pnpm journal even when the last link flag is valid (variant: %s, defined: %s)',
+        async (variant, defined, expected) => {
+          JsonFile.save({ variant: variant ?? null }, `${repoPath}/common/temp/current-variants.json`);
+          if (defined) {
+            const rushJson = JsonFile.load(`${repoPath}/rush.json`);
+            rushJson.variants = [{ variantName: variant, description: 'Canary' }];
+            JsonFile.save(rushJson, `${repoPath}/rush.json`);
+          }
+          const { RushCommandLineParser } = await import('../RushCommandLineParser');
+          const parser = new RushCommandLineParser({ cwd: repoPath });
+          const spawnMock = setSpawnMock();
+          const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+          const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+          try {
+            JsonFile.save({ files: {} }, `${repoPath}/common/temp/default/${RUSH_PNPM_ROLLBACK_FILENAME}`);
+            await parser.executeAsync(['build', '--only', 'b']);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(exitSpy).toHaveBeenCalledWith(1);
+            expect(spawnMock).not.toHaveBeenCalled();
+            // The error is colored per line, so a wrapped command would otherwise contain escape codes.
+            const message = AnsiEscape.removeCodes(errorSpy.mock.calls.flat().join(' ')).replace(/\s+/g, ' ');
+            expect(message).toContain('rush-pnpm');
+            expect(message).toContain(expected);
+          } finally {
+            exitSpy.mockRestore();
+            errorSpy.mockRestore();
+          }
+        }
+      );
+
       it('checks newly enabled watch operations before dispatch and permits a repaired retry', async () => {
         configurePhasedBuild(false, true, true);
         const { RushCommandLineParser } = await import('../RushCommandLineParser');
@@ -858,6 +932,45 @@ describe('RushCommandLineParser', () => {
     });
 
     describe('in basic repo', () => {
+      it.each(['install', 'update', 'purge'])(
+        'refuses %s before changing the workspace during an automatic install',
+        async (command) => {
+          const reporterSink = new CapturingReporterSink();
+          const { parser, spawnMock } = await getCommandLineParserInstanceAsync(
+            'catalogSyncTestRepo',
+            command,
+            {
+              eventSink: reporterSink,
+              sessionId: 'parser-install-conflict',
+              operationStreamEnabled: true
+            }
+          );
+          const folder = parser.rushConfiguration.commonTempFolder;
+          const lock = LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!;
+          const originalExitCode = process.exitCode;
+          const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+          try {
+            await parser.executeAsync();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(reporterSink.inputs).toContainEqual(
+              expect.objectContaining({
+                type: 'messageEmitted',
+                payload: expect.objectContaining({
+                  severity: 'error',
+                  text: expect.stringContaining('Another Rush command is installing dependencies')
+                })
+              })
+            );
+            expect(spawnMock).not.toHaveBeenCalled();
+            expect(FileSystem.exists(`${folder}/last-link.flag`)).toBe(true);
+          } finally {
+            exitSpy.mockRestore();
+            process.exitCode = originalExitCode;
+            lock.release();
+          }
+        }
+      );
+
       describe("'build' action", () => {
         if (IS_WINDOWS) {
           it.each([

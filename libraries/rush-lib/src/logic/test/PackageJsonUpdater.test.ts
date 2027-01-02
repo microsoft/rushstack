@@ -5,6 +5,7 @@ import * as path from 'node:path';
 
 import type { INpmCheckPackageSummary } from '@rushstack/npm-check-fork';
 import { TestUtilities } from '@rushstack/heft-config-file';
+import { LockFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import { RushConfiguration } from '../../api/RushConfiguration';
@@ -21,6 +22,7 @@ import { type IPackageJsonUpdaterRushAddOptions, SemVerStyle } from '../PackageJ
 import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
 import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import { PurgeManager } from '../PurgeManager';
+import { RUSH_PNPM_LOCK_NAME } from '../pnpm/RushPnpmSyncState';
 import { VersionMismatchFinderProject } from '../versionMismatch/VersionMismatchFinderProject';
 import { VersionMismatchFinderCommonVersions } from '../versionMismatch/VersionMismatchFinderCommonVersions';
 
@@ -28,6 +30,7 @@ interface IAddOptions {
   makeConsistent?: boolean;
   dev?: boolean;
   skipUpdate?: boolean;
+  usesInstalledVariant?: boolean;
 }
 
 describe(PackageJsonUpdater.name, () => {
@@ -44,6 +47,8 @@ describe(PackageJsonUpdater.name, () => {
     rushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.resolve(__dirname, repoFolderName, 'rush.json')
     );
+    // Don't create install locks in the fixture, which other test suites load too
+    jest.replaceProperty(rushConfiguration, 'commonTempFolder', `${__dirname}/temp/PackageJsonUpdater`);
     terminalProvider = new StringBufferTerminalProvider();
     packageJsonUpdater = new PackageJsonUpdater(
       new Terminal(terminalProvider),
@@ -126,7 +131,7 @@ describe(PackageJsonUpdater.name, () => {
   async function addAsync(
     projectNames: string[],
     packagesToAdd: (string | [string, string])[],
-    { makeConsistent = false, dev = false, skipUpdate = true }: IAddOptions = {}
+    { makeConsistent = false, dev = false, skipUpdate = true, usesInstalledVariant }: IAddOptions = {}
   ): Promise<void> {
     const options: IPackageJsonUpdaterRushAddOptions = {
       actionName: 'add',
@@ -141,7 +146,8 @@ describe(PackageJsonUpdater.name, () => {
       peerDependency: false,
       skipUpdate,
       debugInstall: false,
-      variant: undefined
+      variant: undefined,
+      usesInstalledVariant
     };
     await packageJsonUpdater.doRushUpdateAsync(options);
   }
@@ -152,7 +158,7 @@ describe(PackageJsonUpdater.name, () => {
       INpmCheckPackageSummary,
       'moduleName' | 'latest' | 'packageJson' | 'devDependency'
     >[],
-    { makeConsistent = false }: IAddOptions = {}
+    { makeConsistent = false, skipUpdate = true, usesInstalledVariant }: IAddOptions = {}
   ): Promise<void> {
     await packageJsonUpdater.doRushUpgradeAsync({
       projects: projectNames.map(getProject),
@@ -167,9 +173,10 @@ describe(PackageJsonUpdater.name, () => {
           }) as INpmCheckPackageSummary
       ),
       updateOtherPackages: makeConsistent,
-      skipUpdate: true,
+      skipUpdate,
       debugInstall: false,
-      variant: undefined
+      variant: undefined,
+      usesInstalledVariant
     });
   }
 
@@ -473,6 +480,34 @@ describe(PackageJsonUpdater.name, () => {
       expect(warnings).not.toContain('own-config-subspace');
     });
 
+    it.each([
+      ['after saving catalogs', '^18.3.0', 1],
+      // For example, an editor denied a build script while this command queried the registry.
+      ['without catalog changes', '^18.0.0', 0]
+    ])(
+      'updates with the configuration saved on disk %s, which keeps the changes of other processes',
+      async (when, version, savedFiles) => {
+        const savedConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          rushConfiguration.rushJsonFile
+        );
+        const loadSpy: jest.SpyInstance = jest
+          .spyOn(RushConfiguration, 'loadFromConfigurationFile')
+          .mockReturnValue(savedConfiguration);
+        setPreferredVersion('react', version);
+
+        await addAsync(['b'], [['react', version]], { makeConsistent: true, skipUpdate: false });
+
+        expect(savedCatalogsByFilePath.size).toEqual(savedFiles);
+        expect(loadSpy).toHaveBeenCalledWith(rushConfiguration.rushJsonFile);
+        const [[configuration, , , { subspace, selectedProjects }]] = jest.mocked(
+          InstallManagerFactory.getInstallManagerAsync
+        ).mock.calls;
+        expect(configuration).toBe(savedConfiguration);
+        expect(subspace).toBe(savedConfiguration.getSubspace('default'));
+        expect(selectedProjects).toEqual(new Set(savedConfiguration.projects));
+      }
+    );
+
     it('updates the catalogs of a subspace with its own pnpm-config.json file', async () => {
       const ownConfigSubspace: Subspace = rushConfiguration.getSubspace('own-config-subspace');
       setPreferredVersion('react', '^17.0.2', ownConfigSubspace);
@@ -574,5 +609,135 @@ describe(PackageJsonUpdater.name, () => {
       ).rejects.toThrow("Adding 'typescript@~5.4.5' causes mismatched dependencies.");
       expect(savedCatalogsByFilePath.size).toEqual(0);
     });
+  });
+
+  describe('with automatic installs', () => {
+    type Command = 'add' | 'remove' | 'upgrade';
+    const commands: Command[] = ['add', 'remove', 'upgrade'];
+    // Each step that changes what an automatic install uses, and whether this command held the install lock
+    let steps: [string, boolean][];
+
+    function isInstallLocked(): boolean {
+      const lock: LockFile | undefined = LockFile.tryAcquire(
+        rushConfiguration.commonTempFolder,
+        RUSH_PNPM_LOCK_NAME
+      );
+      lock?.release();
+      return !lock;
+    }
+
+    beforeEach(() => {
+      loadRepo('repoWithSubspacesCommonCatalogs');
+      steps = [];
+      const record = (step: string): void => {
+        steps.push([step, isInstallLocked()]);
+      };
+      jest.mocked(InstallHelpers.ensureLocalPackageManagerAsync).mockImplementation(async () => {
+        record('prepare');
+      });
+      for (const saveIfModifiedAsync of [
+        VersionMismatchFinderProject.prototype.saveIfModifiedAsync,
+        VersionMismatchFinderCommonVersions.prototype.saveIfModifiedAsync
+      ]) {
+        jest.mocked(saveIfModifiedAsync).mockImplementation(async () => {
+          record('save');
+          return false;
+        });
+      }
+      jest
+        .mocked(PnpmOptionsConfiguration.prototype.updateGlobalCatalogsAsync)
+        .mockImplementation(async () => {
+          record('catalog');
+        });
+      doInstallAsyncMock.mockImplementation(async () => {
+        record('install');
+      });
+    });
+
+    async function runAsync(
+      command: Command,
+      skipUpdate: boolean,
+      usesInstalledVariant?: boolean
+    ): Promise<void> {
+      if (command === 'add') {
+        // Without a version, Rush prepares the package manager to query the registry
+        latestVersionByPackageName.set('left-pad', '1.3.0');
+        await addAsync(['a'], ['left-pad'], { skipUpdate, usesInstalledVariant });
+      } else if (command === 'remove') {
+        await packageJsonUpdater.doRushUpdateAsync({
+          actionName: 'remove',
+          projects: [getProject('a')],
+          packagesToUpdate: [{ packageName: 'react' }],
+          skipUpdate,
+          debugInstall: false,
+          variant: undefined,
+          usesInstalledVariant
+        });
+      } else {
+        latestVersionByPackageName.set('typescript', '5.4.5');
+        await upgradeAsync(
+          ['b'],
+          [{ moduleName: 'typescript', latest: '5.4.5', packageJson: '~5.3.0', devDependency: true }],
+          { skipUpdate, usesInstalledVariant }
+        );
+      }
+    }
+
+    it.each(commands.flatMap((command: Command) => [true, false].map((skip) => [command, skip] as const)))(
+      'refuses "%s" (skipUpdate: %s) before changing anything while one installs',
+      async (command: Command, skipUpdate: boolean) => {
+        const held: LockFile = LockFile.tryAcquire(rushConfiguration.commonTempFolder, RUSH_PNPM_LOCK_NAME)!;
+        try {
+          await expect(runAsync(command, skipUpdate)).rejects.toThrow(
+            'Another Rush command is installing dependencies'
+          );
+        } finally {
+          held.release();
+        }
+        expect(steps).toEqual([]);
+        expect(Utilities.executeCommandAndCaptureOutputAsync).not.toHaveBeenCalled();
+        expect(InstallManagerFactory.getInstallManagerAsync).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(commands)('holds the install lock from the first change until "%s" installs', async (command) => {
+      await runAsync(command, false);
+
+      const expectedSteps: string[] = {
+        add: ['prepare', 'save', 'install'],
+        remove: ['save', 'install'],
+        upgrade: ['save', 'catalog', 'install']
+      }[command];
+      expect(steps.map(([step]) => step)).toEqual(expect.arrayContaining(expectedSteps));
+      expect(steps.filter(([, locked]) => !locked)).toEqual([]);
+      expect(isInstallLocked()).toBe(false);
+    });
+
+    // An install can finish after the command read the installed variant, for example while "upgrade-interactive"
+    // waited for an answer, and updating for the variant that it read would undo that installation.
+    it.each(
+      commands.flatMap((command: Command) =>
+        [undefined, 'canary'].map((installed) => [command, installed] as const)
+      )
+    )(
+      'checks under the lock that "%s" still uses the installed variant (installed now: %s)',
+      async (command: Command, installed: string | undefined) => {
+        jest
+          .spyOn(RushConfiguration.prototype, 'getCurrentlyInstalledVariantAsync')
+          .mockResolvedValue(installed);
+
+        if (installed) {
+          await expect(runAsync(command, false, true)).rejects.toThrow(
+            'Another Rush command installed a different variant after this command started.'
+          );
+          expect(steps).toEqual([]);
+          expect(InstallManagerFactory.getInstallManagerAsync).not.toHaveBeenCalled();
+        } else {
+          await runAsync(command, false, true);
+          expect(steps.map(([step]) => step)).toContain('install');
+        }
+        expect(isInstallLocked()).toBe(false);
+      }
+    );
   });
 });

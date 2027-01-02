@@ -47,6 +47,33 @@ interface IConfigDependencyPackageJson extends IPackageJson {
   bundledDependencies?: boolean | string[];
 }
 
+/** Identify only patches that PNPM installs itself, including through an alias of the workspace, by provider. */
+export function getConfigDependencyPatches(
+  folder: string,
+  dependencies: Record<string, unknown> | undefined,
+  patches: Record<string, string> | undefined
+): Map<string, string> {
+  const files: Map<string, string> = new Map();
+  if (dependencies && patches) {
+    const packages: [string, string][] = Object.entries(dependencies).map(([name, specifier]) => {
+      const pin: unknown = Objects.isRecord(specifier) ? specifier.integrity : specifier;
+      const version: string = typeof pin === 'string' ? `@${pin.split('+')[0]}` : '';
+      return [getRealFolder(path.join(folder, 'node_modules', '.pnpm-config', name)), name + version];
+    });
+    for (const file of Object.values(patches)) {
+      const absolute: string = path.resolve(folder, file);
+      const real: string = getRealFolder(absolute);
+      const provider: [string, string] | undefined = packages.find(([dependency]) =>
+        Path.isUnder(real, dependency)
+      );
+      if (provider) {
+        files.set(absolute, provider[1]);
+      }
+    }
+  }
+  return files;
+}
+
 export function isMissingConfigImport(
   error: unknown,
   subspace: Subspace,

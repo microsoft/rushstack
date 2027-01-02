@@ -15,6 +15,7 @@ import type { IExperimentsJson } from '../../api/ExperimentsConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import type { BaseProjectShrinkwrapFile } from './BaseProjectShrinkwrapFile';
 import type { PackageManagerOptionsConfigurationBase } from './BasePackageManagerOptionsConfiguration';
+import type { IPnpmPatchSettings } from '../pnpm/EffectivePnpmOptions';
 import type { Subspace } from '../../api/Subspace';
 
 /**
@@ -34,6 +35,8 @@ export abstract class BaseShrinkwrapFile {
   /**
    * Determine whether `pnpm-lock.yaml` complies with the rules specified in `common/config/rush/pnpm-config.schema.json`.
    *
+   * @param pnpmInstallSettings - The effective install settings that Rush checked before the installation.
+   * @param patchSettings - Patch sources resolved for this installation.
    * @virtual
    */
   public validateShrinkwrapAfterUpdate(
@@ -41,7 +44,8 @@ export abstract class BaseShrinkwrapFile {
     subspace: Subspace,
     terminal: ITerminal,
     variant?: string,
-    pnpmInstallSettings?: IPnpmInstallSettings
+    pnpmInstallSettings?: IPnpmInstallSettings,
+    patchSettings?: IPnpmPatchSettings
   ): void {}
 
   /**

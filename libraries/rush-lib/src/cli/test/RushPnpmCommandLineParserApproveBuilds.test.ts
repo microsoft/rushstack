@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 
 import { FileSystem, JsonFile, PosixModeBits } from '@rushstack/node-core-library';
@@ -12,6 +12,7 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 import { InstallHelpers } from '../../logic/installManager/InstallHelpers';
+import * as RushPnpmSyncState from '../../logic/pnpm/RushPnpmSyncState';
 import { Utilities } from '../../utilities/Utilities';
 import { loadApprovalConfiguration } from './RushPnpmApprovalContextTestUtilities';
 
@@ -134,6 +135,18 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
   // PNPM 10 writes its answers, together with the settings that it started with, to this "pnpm" field
   async function writePackageJsonPnpmAsync(pnpm: Record<string, unknown>): Promise<void> {
     await JsonFile.saveAsync({ name: 'rush-common', pnpm }, COMMON_PACKAGE_JSON_FILENAME);
+  }
+
+  // The flags that let "rush install" and the build commands trust the installation
+  const INSTALLATION_FLAGS: string[] = ['last-install.flag', 'last-link.flag'];
+  async function writeInstallationFlagsAsync(): Promise<void> {
+    for (const flag of INSTALLATION_FLAGS) {
+      await FileSystem.writeFileAsync(`${TEST_TEMP_FOLDER}/common/temp/${flag}`, '{}');
+    }
+  }
+  async function getInstallationFlagsAsync(): Promise<string[]> {
+    const names: string[] = await FileSystem.readFolderItemNamesAsync(`${TEST_TEMP_FOLDER}/common/temp`);
+    return INSTALLATION_FLAGS.filter((flag) => names.includes(flag));
   }
 
   // Runs the whole command, with a PNPM that makes the changes of "pnpmEffect" to the generated files
@@ -508,6 +521,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         pnpmConfig: { useWorkspaces: true, globalOnlyBuiltDependencies: ['esbuild'] },
         packageJsonPnpm: { onlyBuiltDependencies: ['esbuild'] }
       });
+      await writeInstallationFlagsAsync();
 
       expect(await runPnpmAsync(context, 0, async () => {})).toEqual({ exitCode: 0 });
 
@@ -516,6 +530,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         useWorkspaces: true,
         globalOnlyBuiltDependencies: ['esbuild']
       });
+      expect(await getInstallationFlagsAsync()).toEqual(INSTALLATION_FLAGS);
     });
 
     it('fails instead of dropping a denial that cannot be recorded without useWorkspaces', async () => {
@@ -544,7 +559,8 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(await runPnpmAsync(context, 0, () => writePackageJsonPnpmAsync(pnpm))).toEqual({ exitCode: 1 });
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
       expect(await loadSavedConfigAsync()).toEqual({ useWorkspaces: true });
-      expect((await JsonFile.loadAsync(COMMON_PACKAGE_JSON_FILENAME)).pnpm).toEqual(pnpm);
+      // Nothing was saved, so the unsaved PNPM changes are discarded and PNPM asks again.
+      expect((await JsonFile.loadAsync(COMMON_PACKAGE_JSON_FILENAME)).pnpm).toBeUndefined();
       expect(errorText(context)).toMatch(/"allowed".*globalOnlyBuiltDependencies.*"declined".*10\.6/);
     });
   });
@@ -947,6 +963,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
         },
         workspaceSettings: { packageExtensions: { 'configured-dep': configuredExtension } }
       });
+      await writeInstallationFlagsAsync();
 
       expect(
         await runPnpmAsync(context, 0, async () => {
@@ -964,6 +981,8 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
 
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
       expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ [TARBALL_SELECTOR]: true });
+      // The saved approval retired the journal, but the installation that PNPM changed was not refreshed
+      expect(await getInstallationFlagsAsync()).toEqual([]);
       expect((await JsonFile.loadAsync(WORKSPACE_YAML_FILENAME)).packageExtensions).toEqual({
         'configured-dep': configuredExtension,
         [TARBALL_SELECTOR]: nodePeer
@@ -1290,6 +1309,78 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       }
     );
 
+    it.each([
+      ['before saving the decisions', true, true],
+      ['after saving both decisions', false, false]
+    ])(
+      'restores the PNPM 10 pending list only while a decision is unsaved (stop %s)',
+      async (stopped, stopBeforeSave, restored) => {
+        const context = await setupWorkspaceAsync('10.25.0');
+        const journal: string = `${context.subspace.getSubspaceTempFolderPath()}/rush-pnpm-rollback.json`;
+        const originalPackageJson: string = await FileSystem.readFileAsync(COMMON_PACKAGE_JSON_FILENAME);
+        const decisions = {
+          onlyBuiltDependencies: ['allowed-dep'],
+          ignoredBuiltDependencies: ['blocked-dep']
+        };
+        let atStop: { journal: string; config: string } | undefined;
+        // The save displaces the file before it links the new one, so a stop before it leaves the original.
+        const originalConfig: string = FileSystem.readFile(PNPM_CONFIG_FILENAME);
+        expect(
+          await runPnpmAsync(context, 0, async () => {
+            await writePackageJsonPnpmAsync(decisions);
+            const link = fs.linkSync;
+            jest.spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+              const isSave: boolean = String(to).endsWith('pnpm-config.json');
+              if (isSave && stopBeforeSave) {
+                atStop ??= { journal: FileSystem.readFile(journal), config: originalConfig };
+              }
+              link(from, to);
+              if (isSave && !stopBeforeSave) {
+                atStop ??= {
+                  journal: FileSystem.readFile(journal),
+                  config: FileSystem.readFile(PNPM_CONFIG_FILENAME)
+                };
+              }
+            });
+          })
+        ).toEqual({ exitCode: 0 });
+        jest.restoreAllMocks();
+
+        // Replay a process stop immediately before or after that single save
+        await FileSystem.writeFileAsync(journal, atStop!.journal);
+        await FileSystem.writeFileAsync(PNPM_CONFIG_FILENAME, atStop!.config);
+        await writeInstallationFlagsAsync();
+        // Like a new process, the retry loads the configuration that the stop left
+        const rushConfiguration: RushConfiguration = loadApprovalConfiguration(TEST_TEMP_FOLDER, '10.25.0');
+        const retry: IApproveBuildsTestContext = {
+          ...context,
+          rushConfiguration,
+          subspace: rushConfiguration.defaultSubspace,
+          parserOptions: {
+            ...context.parserOptions,
+            rushConfiguration,
+            subspace: rushConfiguration.defaultSubspace
+          }
+        };
+        // A retry runs PNPM, which asks again about a decision that Rush did not save
+        expect(await runPnpmAsync(retry, 0, async () => {})).toEqual({ exitCode: 0 });
+        expect(Utilities.executeCommandAsync).toHaveBeenCalledTimes(1);
+
+        expect(await FileSystem.existsAsync(journal)).toBe(false);
+        expect(await FileSystem.readFileAsync(PNPM_CONFIG_FILENAME)).toBe(atStop!.config);
+        // Either way, the stopped command may have changed the installation without refreshing it
+        expect(await getInstallationFlagsAsync()).toEqual([]);
+        const warnings: string = context.terminalProvider.getWarningOutput();
+        if (restored) {
+          expect(await FileSystem.readFileAsync(COMMON_PACKAGE_JSON_FILENAME)).toBe(originalPackageJson);
+          expect(warnings).toContain('discarded the unsaved PNPM changes');
+        } else {
+          expect((await JsonFile.loadAsync(COMMON_PACKAGE_JSON_FILENAME)).pnpm).toEqual(decisions);
+          expect(warnings).toContain('Build decisions were saved before interruption');
+        }
+      }
+    );
+
     it.each(['deleted', 'invalid'])(
       'keeps the reload error but does not recommend approvals when pnpm-config.json becomes %s',
       async (state: string) => {
@@ -1316,27 +1407,56 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       }
     );
 
-    it('does not record anything after PNPM failed, and names what PNPM recorded before it failed', async () => {
+    it('does not record anything after PNPM failed, and restores the pending builds that PNPM recorded', async () => {
       const allowBuilds: Record<string, boolean> = { 'denied-dep': false };
       const context = await setupAsync({
         pnpmVersion: '12.24.0',
         pnpmConfig: { useWorkspaces: true, globalAllowBuilds: allowBuilds },
         workspaceAllowBuilds: allowBuilds
       });
+      const workspaceYaml: string = await FileSystem.readFileAsync(WORKSPACE_YAML_FILENAME);
+      await writeInstallationFlagsAsync();
 
       expect(await runAsync(context, 1, { [TARBALL_SELECTOR]: true, 'denied-dep@1.0.0': true })).toEqual({
         exitCode: 1
       });
       expect(context.doRushUpdateAsync).not.toHaveBeenCalled();
       expect(await loadSavedConfigAsync()).toEqual({ useWorkspaces: true, globalAllowBuilds: allowBuilds });
-      // PNPM keeps an approval whose build script failed, and does not ask about the package again
+      // PNPM keeps an approval whose build script failed, so Rush restores the generated file to ask again
+      expect(await FileSystem.readFileAsync(WORKSPACE_YAML_FILENAME)).toBe(workspaceYaml);
+      // The failed build script may have left its package incomplete, so the next install must not trust it
+      expect(await getInstallationFlagsAsync()).toEqual([]);
+      const warnings: string = context.terminalProvider
+        .getWarningOutput({ normalizeSpecialCharacters: false })
+        .replace(/\s+/g, ' ');
+      expect(warnings).toContain(
+        'PNPM failed, so Rush did not save its decisions. Rush restored the pending builds, so ' +
+          '"rush-pnpm approve-builds" asks about them again. To save the same decisions manually instead: ' +
+          `PNPM recorded "${TARBALL_SELECTOR}": true. Add these entries to "globalAllowBuilds".`
+      );
+      expect(warnings).not.toContain('denied-dep@1.0.0');
+      expect(warnings).not.toContain('may not ask');
+    });
+
+    it('names what PNPM recorded if Rush cannot restore the pending builds after PNPM failed', async () => {
+      const context = await setupAsync({
+        pnpmVersion: '12.24.0',
+        pnpmConfig: { useWorkspaces: true },
+        workspaceAllowBuilds: {}
+      });
+      jest
+        .spyOn(RushPnpmSyncState, 'restoreRushPnpmRollbackAsync')
+        .mockRejectedValue(new Error('Cannot restore'));
+
+      expect(await runAsync(context, 1)).toEqual({ exitCode: 1 });
+      expect(errorText(context)).toContain('Cannot restore');
       const warnings: string = context.terminalProvider
         .getWarningOutput({ normalizeSpecialCharacters: false })
         .replace(/\s+/g, ' ');
       expect(warnings).toContain(
         `PNPM failed, so Rush did not save its decisions. PNPM recorded "${TARBALL_SELECTOR}": true. Add these entries`
       );
-      expect(warnings).not.toContain('denied-dep@1.0.0');
+      expect(warnings).not.toContain('asks about them again');
     });
 
     it.each([0, 7])(
