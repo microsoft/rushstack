@@ -9,6 +9,11 @@ import { PNPM_SHRINKWRAP_YAML_FORMAT } from './PnpmYamlCommon';
 
 export interface IPnpmYamlCodec {
   parse(contents: string, options?: LoadOptions): unknown;
+  /**
+   * Parses every document, such as a PNPM 12 configuration dependency lockfile followed by the
+   * workspace lockfile.
+   */
+  parseAll(contents: string, options?: LoadOptions): unknown[];
   serialize(value: unknown, options?: DumpOptions): string;
 }
 
@@ -110,6 +115,8 @@ export class PnpmLockfileEditor {
     const yaml: typeof import('js-yaml') = await import('js-yaml');
     return {
       parse: (contents: string, options?: LoadOptions): unknown => yaml.load(contents, options),
+      parseAll: (contents: string, options?: LoadOptions): unknown[] =>
+        yaml.loadAll(contents, undefined, options),
       serialize: (value: unknown, options: DumpOptions = PNPM_SHRINKWRAP_YAML_FORMAT): string =>
         yaml.dump(value, options)
     };

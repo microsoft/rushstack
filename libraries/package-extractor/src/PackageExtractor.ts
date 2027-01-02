@@ -105,9 +105,10 @@ export interface IExtractorSubspace {
   pnpmInstallFolder?: string;
   /**
    * The pnpmfile configuration if using PNPM, otherwise undefined. The configuration will be used to
-   * transform the package.json prior to extraction.
+   * transform the package.json prior to extraction. Like PNPM's `readPackage` hook, the transform
+   * may return a promise.
    */
-  transformPackageJson?: (packageJson: IPackageJson) => IPackageJson;
+  transformPackageJson?: (packageJson: IPackageJson) => IPackageJson | Promise<IPackageJson>;
   /**
    * Whether PNPM hoisting is enabled for this subspace. When set to `false`,
    * the extractor will skip looking for hoisted packages in the PNPM virtual store, since no
@@ -252,14 +253,15 @@ export interface IExtractorOptions {
 
   /**
    * The pnpmfile configuration if using PNPM, otherwise `undefined`. The configuration will be used to
-   * transform the package.json prior to extraction.
+   * transform the package.json prior to extraction. Like PNPM's `readPackage` hook, the transform
+   * may return a promise.
    *
    * @remarks
    * When Rush subspaces are enabled, this setting applies to `default` subspace only.  To configure
    * each subspace, use the {@link IExtractorOptions.subspaces} array instead.  The two approaches
    * cannot be combined.
    */
-  transformPackageJson?: (packageJson: IPackageJson) => IPackageJson;
+  transformPackageJson?: (packageJson: IPackageJson) => IPackageJson | Promise<IPackageJson>;
 
   /**
    * If dependencies from the "devDependencies" package.json field should be included in the extraction.
@@ -544,7 +546,7 @@ export class PackageExtractor {
 
         // Transform packageJson using the provided transformer, if requested
         const packageJson: IPackageJson =
-          targetSubspace?.transformPackageJson?.(originalPackageJson) ?? originalPackageJson;
+          (await targetSubspace?.transformPackageJson?.(originalPackageJson)) ?? originalPackageJson;
 
         state.packageJsonByPath.set(packageJsonRealFolderPath, packageJson);
         // Union of keys from regular dependencies, peerDependencies, optionalDependencies

@@ -13,24 +13,28 @@ import {
   Async,
   type IDependenciesMetaTable,
   InternalError,
-  JsonFile,
   Objects,
   Path,
   Sort
 } from '@rushstack/node-core-library';
-import { Colorize, ConsoleTerminalProvider } from '@rushstack/terminal';
+import {
+  Colorize,
+  ConsoleTerminalProvider,
+  StringBufferTerminalProvider,
+  Terminal
+} from '@rushstack/terminal';
 
 import { BaseInstallManager } from '../base/BaseInstallManager';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
 import {
+  type PackageJsonDependency,
   type PackageJsonEditor,
   DependencyType,
   type PackageJsonDependencyMeta
 } from '../../api/PackageJsonEditor';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
-import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -45,8 +49,37 @@ import type { PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { ShrinkwrapFileFactory } from '../ShrinkwrapFileFactory';
 import { BaseProjectShrinkwrapFile } from '../base/BaseProjectShrinkwrapFile';
 import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../api/CustomTipsConfiguration';
-import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
-import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
+import {
+  createPnpmProjectTransformerAsync,
+  getPnpmLinkTarget,
+  PnpmShrinkwrapFile,
+  type TransformPnpmProject
+} from '../pnpm/PnpmShrinkwrapFile';
+import {
+  ESM_PNPMFILE_FILENAME,
+  getChangedPnpmfileInputs,
+  getPnpmfileInputDigestsAsync,
+  type IPnpmfileInputDigests,
+  readWorkspaceSettingsAsync
+} from '../pnpm/PnpmfileInputs';
+import {
+  evaluateGlobalPnpmfileAsync,
+  getPnpmfileShimName,
+  getPnpmInstallSettingsAsync,
+  getPnpmLinkExclusionAsync,
+  getPnpmWorkspaceSettings,
+  getRealFolder,
+  isPnpmfileSetting,
+  isPnpmPlugin,
+  isUserPnpmfile,
+  mayDefineUpdateConfigHookAsync,
+  resolvePnpmfilePath,
+  type IPnpmfileEvaluation,
+  type IPnpmInstallSettings,
+  type PnpmLinkExclusion
+} from '../pnpm/PnpmLinkExclusion';
+import { hasReorderedOverrides, PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
+import { getProjectDependencySpecifier, tryGetProjectDependency } from '../pnpm/ProjectDependencySpecifier';
 import type { Subspace } from '../../api/Subspace';
 import { BaseLinkManager, SymlinkKind } from '../base/BaseLinkManager';
 import { FlagFile } from '../../api/FlagFile';
@@ -54,8 +87,11 @@ import { Stopwatch } from '../../utilities/Stopwatch';
 import { checkExternalVirtualStoreLayoutAsync } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { getEffectivePnpmCatalogs, type PnpmCatalogs } from '../pnpm/EffectivePnpmOptions';
-import { tryGetPnpmCatalogVersion, tryParsePnpmCatalogName } from '../pnpm/PnpmCatalogReference';
-import { tryGetProjectDependency } from '../pnpm/ProjectDependencySpecifier';
+import {
+  tryGetPnpmCatalogVersion,
+  tryParsePnpmCatalogName,
+  tryResolvePnpmCatalogReference
+} from '../pnpm/PnpmCatalogReference';
 import { SubspacePnpmfileConfiguration } from '../pnpm/SubspacePnpmfileConfiguration';
 
 export interface IPnpmModules {
@@ -156,6 +192,7 @@ export function validateGlobalVirtualStoreOptionsAndGetWarning(
 export class WorkspaceInstallManager extends BaseInstallManager {
   #directLinks: PnpmDirectLinks | undefined;
   #validatedEnvironment: NodeJS.ProcessEnv | undefined;
+  #checkValidatedPnpmfilesAsync: (() => Promise<IPnpmInstallSettings>) | undefined;
 
   public override async doInstallAsync(): Promise<void> {
     // TODO: Remove when "rush link" and "rush unlink" are deprecated
@@ -181,10 +218,12 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    */
   protected override async prepareCommonTempAsync(
     subspace: Subspace,
-    shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined
+    shrinkwrapFile: (PnpmShrinkwrapFile & BaseShrinkwrapFile) | undefined,
+    npmrcText?: string
   ): Promise<{
     shrinkwrapIsUpToDate: boolean;
     shrinkwrapWarnings: string[];
+    recommendFullUpdate?: boolean;
     validateAfterHookAsync?: () => Promise<void>;
   }> {
     // Block use of the RUSH_TEMP_FOLDER environment variable
@@ -197,7 +236,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     const { fullUpgrade, allowShrinkwrapUpdates, variant } = this.options;
 
-    const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
+    const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
+    const pnpmMajor: number = semver.major(pnpmVersion);
     if (
       this.rushConfiguration.isPnpm &&
       pnpmMajor >= 8 &&
@@ -226,6 +266,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     console.log('\n' + Colorize.bold('Updating workspace files in ' + subspace.getSubspaceTempFolderPath()));
 
     const shrinkwrapWarnings: string[] = [];
+    let recommendFullUpdate: boolean | undefined;
 
     // We will start with the assumption that it's valid, and then set it to false if
     // any of the checks fail
@@ -333,14 +374,26 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
     // To generate the workspace file, we will add each project to the file as we loop through and
     // validate. The file already carries the pnpm settings; here we add the workspace packages.
-    const { workspaceFile, configuredOverrides, configuredPackageExtensions } = pnpmSettings;
+    const { workspaceFile, configuredOverrides, configuredOverrideEntries, configuredPackageExtensions } =
+      pnpmSettings;
+    const commonTempFolder: string = subspace.getSubspaceTempFolderPath();
+
+    if (
+      shrinkwrapFile?.hasOutdatedConfigDependencies(
+        getPnpmWorkspaceSettings(this.rushConfiguration, subspace).configDependencies,
+        pnpmVersion,
+        { rushConfiguration: this.rushConfiguration, subspace, npmrcText }
+      )
+    ) {
+      shrinkwrapWarnings.push('The configDependencies setting does not match the current shrinkwrap.');
+      shrinkwrapIsUpToDate = false;
+    }
 
     // For pnpm package manager, we need to handle dependenciesMeta changes in package.json. See more: https://pnpm.io/package_json#dependenciesmeta
     // If dependenciesMeta settings is different between package.json and pnpm-lock.yaml, then shrinkwrapIsUpToDate return false.
     // Build a object for dependenciesMeta settings in projects' package.json
     // key is the package path, value is the dependenciesMeta info for that package
     const expectedDependenciesMetaByProjectRelativePath: Record<string, IDependenciesMetaTable> = {};
-    const commonTempFolder: string = subspace.getSubspaceTempFolderPath();
     const rushJsonFolder: string = this.rushConfiguration.rushJsonFolder;
     // get the relative path from common temp folder to repo root folder
     const relativeFromTempFolderToRootFolder: string = path.relative(commonTempFolder, rushJsonFolder);
@@ -355,10 +408,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       const packageJson: PackageJsonEditor = rushProject.packageJsonEditor;
       workspaceFile.addPackage(rushProject.projectFolder);
 
-      for (const { name, version, dependencyType } of [
-        ...packageJson.dependencyList,
-        ...packageJson.devDependencyList
-      ]) {
+      for (const dependency of [...packageJson.dependencyList, ...packageJson.devDependencyList]) {
+        const { name, version, dependencyType } = dependency;
+
         // Allow the package manager to handle peer dependency resolution, since this is simply a constraint
         // enforced by the package manager. Additionally, peer dependencies are simply a version constraint
         // and do not need to be converted to workspaces protocol.
@@ -471,14 +523,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         );
       }
 
-      // Now validate that the shrinkwrap file matches what is in the package.json
-      if (await shrinkwrapFile?.isWorkspaceProjectModifiedAsync(rushProject, subspace, variant)) {
-        shrinkwrapWarnings.push(
-          `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
-        );
-        shrinkwrapIsUpToDate = false;
-      }
-
       const dependencyMetaList: ReadonlyArray<PackageJsonDependencyMeta> = packageJson.dependencyMetaList;
       if (dependencyMetaList.length !== 0) {
         const dependenciesMeta: IDependenciesMetaTable = {};
@@ -529,15 +573,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       shrinkwrapIsUpToDate = false;
     }
 
-    // Check if the configured overrides match the shrinkwrap
-    const overridesAreEqual: boolean = Objects.areDeepEqual<Record<string, string>>(
-      configuredOverrides,
-      shrinkwrapFile?.overrides ? Object.fromEntries(shrinkwrapFile?.overrides) : {}
-    );
-
-    if (!overridesAreEqual) {
+    const recorded: ReadonlyMap<string, string> | undefined = shrinkwrapFile?.overrides;
+    if (!Objects.areDeepEqual(configuredOverrides, recorded ? Object.fromEntries(recorded) : {})) {
       shrinkwrapWarnings.push("The overrides settings doesn't match the current shrinkwrap.");
       shrinkwrapIsUpToDate = false;
+    } else if (recorded && hasReorderedOverrides(configuredOverrides, recorded, pnpmVersion)) {
+      // PNPM can reuse transitive resolutions from the old order, even on a non-frozen update.
+      const message: string = 'The order of competing PNPM overrides changed.';
+      if (allowShrinkwrapUpdates) {
+        throw new Error(`${message} Run "rush update --full" to resolve transitive dependencies again.`);
+      }
+      shrinkwrapWarnings.push(message);
+      shrinkwrapIsUpToDate = false;
+      recommendFullUpdate = true;
     }
 
     // Check if packageExtensionsChecksum matches the configured packageExtensions' hash
@@ -604,42 +652,348 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // update the file timestamp unless the content has changed, since "rush install" considers it.
     await workspaceFile.saveAsync(workspaceFile.workspaceFilename, { onlyIfChanged: true });
 
+    const installSettingsWarnings: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+    let installSettings: IPnpmInstallSettings;
+    try {
+      installSettings = await getPnpmInstallSettingsAsync(
+        this.rushConfiguration,
+        subspace,
+        npmrcText ?? '',
+        new Terminal(installSettingsWarnings)
+      );
+    } finally {
+      for (const warning of getWarningLines(installSettingsWarnings)) {
+        this._terminal.writeWarningLine(warning);
+      }
+    }
+    const initialWarnings: Set<string> = new Set(getWarningLines(installSettingsWarnings));
+    const tempFolder: string = subspace.getSubspaceTempFolderPath();
+    const esmPnpmfile: string = `${tempFolder}/${ESM_PNPMFILE_FILENAME}`;
+    if (pnpmMajor >= 11 && (await FileSystem.existsAsync(esmPnpmfile))) {
+      // Rush never writes this file, and PNPM would load it instead of Rush's shim.
+      this._terminal.writeWarningLine(
+        `Deleting ${esmPnpmfile}, which PNPM ${pnpmVersion} would load instead of the pnpmfile that Rush generates.`
+      );
+      await FileSystem.deleteFileAsync(esmPnpmfile);
+    }
+    // Snapshot the settings and pnpmfiles before validating the dependencies they affect.
+    const pnpmfileInputDigests: IPnpmfileInputDigests = await getPnpmfileInputDigestsAsync(
+      this.rushConfiguration,
+      subspace,
+      variant,
+      installSettings,
+      npmrcText
+    );
+    const { globalPnpmfile, ignorePnpmfile } = installSettings;
+    const shimName: string | undefined = globalPnpmfile && getPnpmfileShimName(globalPnpmfile, tempFolder);
+    const userPnpmfile: string | undefined = ignorePnpmfile || shimName ? undefined : globalPnpmfile;
+    const subspaceShimDisabled: boolean =
+      this.rushConfiguration.subspacesFeatureEnabled &&
+      (ignorePnpmfile || shimName !== RushConstants.pnpmfileGlobalFilename);
+    const globalEvaluation: IPnpmfileEvaluation | undefined = userPnpmfile
+      ? await evaluateGlobalPnpmfileAsync(this.rushConfiguration, subspace, userPnpmfile)
+      : undefined;
+    const linkExclusion: PnpmLinkExclusion | undefined = await getPnpmLinkExclusionAsync(
+      this.rushConfiguration,
+      subspace,
+      npmrcText ?? '',
+      this._terminal,
+      { globalPnpmfileMayUpdateConfig: globalEvaluation?.mayUpdateConfig }
+    );
+    if (shrinkwrapFile?.isLinkExclusionModified(linkExclusion)) {
+      shrinkwrapWarnings.push('The excludeLinksFromLockfile setting does not match the current shrinkwrap.');
+      shrinkwrapIsUpToDate = false;
+    }
+    const excludeLinksFromLockfile: boolean =
+      shrinkwrapFile?.getEffectiveLinkExclusion(linkExclusion) ?? !!linkExclusion;
+    // A global readPackage hook can change only transitive edges. Save those changes on update too.
+    const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(
+      userPnpmfile,
+      pnpmfileInputDigests.files,
+      pnpmfileInputDigests.globalPnpmfileEnvironmentHash,
+      shrinkwrapFile?.hash
+    );
+    if (refreshPnpmfile && (allowShrinkwrapUpdates || this.options.checkOnly)) {
+      if (this.options.checkOnly) {
+        shrinkwrapWarnings.push('The dependencies were not resolved with the current global pnpmfile.');
+      }
+      shrinkwrapIsUpToDate = false;
+    }
+    const checkValidatedPnpmfilesAsync = async (): Promise<IPnpmInstallSettings> => {
+      // A "beforeInstall" plugin hook can also edit the .npmrc file that BaseInstallManager generated.
+      let currentNpmrcText: string | undefined;
+      try {
+        currentNpmrcText = await FileSystem.readFileAsync(`${tempFolder}/.npmrc`);
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
+        }
+      }
+      // Report why settings changed, for example if PNPM ignores an .npmrc file with an undefined variable.
+      const warnings: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+      const currentSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
+        this.rushConfiguration,
+        subspace,
+        currentNpmrcText ?? '',
+        new Terminal(warnings)
+      );
+      const changedInputs: string[] = getChangedPnpmfileInputs(
+        pnpmfileInputDigests,
+        await getPnpmfileInputDigestsAsync(
+          this.rushConfiguration,
+          subspace,
+          variant,
+          currentSettings,
+          currentNpmrcText
+        )
+      );
+      if (changedInputs.length > 0) {
+        // Warnings that Rush already reported, such as for a user .npmrc file with an undefined variable,
+        // didn't cause the change.
+        const causes: string[] = getWarningLines(warnings).filter((warning) => !initialWarnings.has(warning));
+        throw new Error(
+          'PNPM settings or pnpmfiles changed after Rush checked the dependencies, ' +
+            'for example in a "beforeInstall" plugin hook:\n' +
+            changedInputs.map((input) => `  ${input}\n`).join('') +
+            causes.map((cause) => `${cause}\n`).join('') +
+            'Change them before running "rush install" or "rush update".'
+        );
+      }
+      return currentSettings;
+    };
+    this.#checkValidatedPnpmfilesAsync = checkValidatedPnpmfilesAsync;
+    // PNPM 8+ auto-installs peers by default.
+    const autoInstallPeers: boolean =
+      shrinkwrapFile?.getEffectiveAutoInstallPeers(installSettings.autoInstallPeers) ??
+      installSettings.autoInstallPeers ??
+      true;
+
+    // Overlapping selectors can change precedence even when only their declaration order changed.
+    const overrides: PnpmOverrides = new PnpmOverrides(configuredOverrideEntries, pnpmVersion);
+    const hasLinkOverrides: boolean = configuredOverrideEntries.some(([, value]) =>
+      value.startsWith('link:')
+    );
+    const checkExcludedLinks: boolean = pnpmMajor >= 12 && excludeLinksFromLockfile;
+    const getCatalogVersion = ({ name, version }: PackageJsonDependency): string | undefined =>
+      tryResolvePnpmCatalogReference(name, version, catalogs)?.resolvedVersion;
+    const transformProject: TransformPnpmProject = await createPnpmProjectTransformerAsync(
+      this.rushConfiguration,
+      subspace,
+      variant,
+      // User global hooks have already run in isolation. Only Rush's generated shims remain.
+      { ignorePnpmfile, globalPnpmfile: shimName ? globalPnpmfile : undefined }
+    );
+    let projectsByRealFolder: Map<string, RushConfigurationProject> | undefined;
+    // PNPM resolves the manifests after the pnpmfile hooks change them. The filtered-update check uses them too.
+    const editors: Map<RushConfigurationProject, PackageJsonEditor> = new Map();
+    for (const [index, rushProject] of subspace.getProjects().entries()) {
+      // Validate the same post-hook dependencies even for "update --full" or a missing importer.
+      const editor: PackageJsonEditor = await transformProject(
+        rushProject,
+        globalEvaluation?.manifests[index]
+      );
+      editors.set(rushProject, editor);
+      const resolveOverride: ResolvePnpmOverride = overrides.forProject(editor, catalogs);
+      const validateLink = (
+        dependency: PackageJsonDependency,
+        link: string,
+        fromWorkspace: boolean
+      ): void => {
+        const target: string = getPnpmLinkTarget(rushProject, link, fromWorkspace);
+        projectsByRealFolder ??= new Map(
+          this.rushConfiguration.projects.map((project) => [getRealFolder(project.projectFolder), project])
+        );
+        const linkedProject: RushConfigurationProject | undefined = projectsByRealFolder.get(
+          getRealFolder(target)
+        );
+        if (!linkedProject) {
+          return;
+        }
+        const { name, version, dependencyType } = dependency;
+        const original: PackageJsonDependency | undefined =
+          dependencyType === DependencyType.Dev
+            ? rushProject.packageJsonEditor.tryGetDevDependency(name)
+            : rushProject.packageJsonEditor.tryGetDependency(name);
+        if (original) {
+          // The split-workspace shim itself converts workspace edges and cross-subspace npm aliases to links.
+          const specifier: DependencySpecifier = getProjectDependencySpecifier(
+            rushProject,
+            name,
+            original.version
+          );
+          if (
+            (specifier.specifierType === DependencySpecifierType.Workspace &&
+              rushProject.dependencyProjects.has(linkedProject)) ||
+            (!fromWorkspace &&
+              linkedProject.subspace !== subspace &&
+              specifier.specifierType === DependencySpecifierType.Alias &&
+              specifier.aliasTarget?.packageName === linkedProject.packageName)
+          ) {
+            return;
+          }
+        }
+        // eslint-disable-next-line no-console
+        console.log(
+          Colorize.red(
+            `"${rushProject.packageName}" links to the Rush project "${linkedProject.packageName}" ` +
+              `(${link === version ? version : `${version} resolves to ${link}`}). Use the "workspace:" protocol ` +
+              'so that Rush can order builds and select dependent projects.'
+          )
+        );
+        throw new AlreadyReportedError();
+      };
+
+      for (const dependency of [...editor.dependencyList, ...editor.devDependencyList]) {
+        const { name, version, dependencyType } = dependency;
+        const catalogVersion: string | undefined = getCatalogVersion(dependency);
+        const declared: string = catalogVersion ?? version;
+        const declaredLink: boolean = declared.startsWith('link:');
+        // The subspace shim also rewrites direct npm aliases, but not optional or catalog npm aliases.
+        const checkSubspaceTarget: boolean =
+          subspaceShimDisabled &&
+          dependencyType !== DependencyType.Peer &&
+          (declared.startsWith('workspace:') ||
+            (dependencyType !== DependencyType.Optional && version.startsWith('npm:')));
+        const override: string | undefined =
+          hasLinkOverrides || declaredLink || checkSubspaceTarget ? resolveOverride(dependency) : undefined;
+        if (!declaredLink && !override?.startsWith('link:') && !checkSubspaceTarget) {
+          continue;
+        }
+        // PNPM 12 can install a manifest link on disk even when it omits the importer entry.
+        const fallbackLink: boolean =
+          declaredLink &&
+          pnpmMajor >= 12 &&
+          dependencyType !== DependencyType.Peer &&
+          (catalogVersion === undefined || semver.gte(pnpmVersion, '12.23.0'));
+        const primary: PackageJsonDependency | undefined =
+          dependencyType === DependencyType.Dev ? editor.tryGetDependency(name) : undefined;
+        if (primary) {
+          const primaryOverride: string | undefined = resolveOverride(primary);
+          const primaryType: DependencyType | undefined = overrides.getDependencyType(
+            primary,
+            primaryOverride
+          );
+          if (primaryType === DependencyType.Regular || primaryType === DependencyType.Optional) {
+            // A regular or optional dependency wins over dev. Only an excluded regular link can
+            // expose the literal dev link (not a dev override).
+            const primaryVersion: string = primaryOverride ?? getCatalogVersion(primary) ?? primary.version;
+            if (
+              primaryType === DependencyType.Regular &&
+              checkExcludedLinks &&
+              fallbackLink &&
+              primaryVersion.startsWith('link:')
+            ) {
+              validateLink(dependency, declared, catalogVersion !== undefined);
+            }
+            continue;
+          }
+        }
+        if (checkSubspaceTarget && override === undefined) {
+          const target: RushConfigurationProject | undefined = tryGetProjectDependency(
+            rushProject,
+            name,
+            version
+          );
+          if (target && target.subspace !== subspace) {
+            throw new Error(
+              `Rush's global pnpmfile subspace shim is required for "${rushProject.packageName}" to depend on ` +
+                `"${target.packageName}" in subspace "${target.subspace.subspaceName}". ` +
+                'Remove "ignorePnpmfile" and any "globalPnpmfile" override, including PNPM_CONFIG_GLOBAL_PNPMFILE.'
+            );
+          }
+        }
+        const type: DependencyType | undefined = overrides.getDependencyType(dependency, override);
+        if (type === DependencyType.Peer && !autoInstallPeers) {
+          continue;
+        }
+        if (type === DependencyType.Peer || type === undefined) {
+          const dev: PackageJsonDependency | undefined = editor.tryGetDevDependency(name);
+          if (dev && overrides.getDependencyType(dev, resolveOverride(dev)) !== undefined) {
+            continue;
+          }
+        }
+        if (override?.startsWith('link:')) {
+          validateLink(dependency, override, true);
+        }
+        if (
+          (declaredLink && override === undefined) ||
+          (fallbackLink && (type === undefined || (checkExcludedLinks && override?.startsWith('link:'))))
+        ) {
+          validateLink(dependency, declared, catalogVersion !== undefined);
+        }
+      }
+
+      let invalidLink: string | undefined;
+      if (
+        await shrinkwrapFile?.isWorkspaceProjectModifiedAsync(rushProject, subspace, variant, {
+          editor,
+          overrides,
+          resolveOverride,
+          excludeLinksFromLockfile,
+          autoInstallPeers,
+          onNonLinkResolution: (name) => {
+            invalidLink = name;
+          }
+        })
+      ) {
+        if (invalidLink) {
+          recommendFullUpdate = true;
+          shrinkwrapWarnings.push(
+            `The "link:" dependency "${invalidLink}" of project "${rushProject.packageName}" ` +
+              'has a non-link resolution in the shrinkwrap.'
+          );
+        } else {
+          shrinkwrapWarnings.push(
+            `Dependencies of project "${rushProject.packageName}" do not match the current shrinkwrap.`
+          );
+        }
+        shrinkwrapIsUpToDate = false;
+      }
+    }
+    if (recommendFullUpdate && allowShrinkwrapUpdates) {
+      shrinkwrapWarnings.push('If PNPM retains the non-link resolution, run "rush update --full".');
+    }
+
     this.#validatedEnvironment = undefined;
     const needsUpdate: boolean = !shrinkwrapIsUpToDate || this.options.recheckShrinkwrap;
     if (allowShrinkwrapUpdates && needsUpdate) {
       // Rush saves the lockfile from this update, so refuse before PNPM changes the installation.
-      await this.#validateFilteredUpdateAsync(
+      this.#validateFilteredUpdate(
         subspace,
         shrinkwrapFile,
+        editors,
         catalogs,
         catalogsChanged,
         !!injectedHash && injectedInputsChanged
       );
     }
-    if (
+    const validateLockfileSettings: boolean =
       allowShrinkwrapUpdates &&
       pnpmMajor >= 9 &&
       (catalogsChanged ||
         injectedInputsChanged ||
         // Every stale update needs PNPM to rewrite the lockfile. Otherwise, the temporary copy of the
         // committed lockfile passes the missing-output check and Rush keeps the stale lockfile.
-        (needsUpdate && (subspace.getProjects().length > 0 || !!(catalogsHash || injectedHash))))
-    ) {
+        (needsUpdate && (subspace.getProjects().length > 0 || !!(catalogsHash || injectedHash))));
+    if (validateLockfileSettings) {
       // Check before BaseInstallManager replaces the temporary lockfiles. Injected catalog ranges aren't in
       // the consumer's lockfile, and a compatible edit may legitimately keep it byte-identical.
-      await this.#validateEffectiveLockfileSettingsAsync(subspace);
-      if (this.options.beforeInstallAsync && needsUpdate) {
-        return {
-          shrinkwrapIsUpToDate,
-          shrinkwrapWarnings,
-          validateAfterHookAsync: async () => {
-            this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(subspace);
-          }
-        };
-      }
+      await this.#validateEffectiveLockfileSettingsAsync(subspace, !installSettings.ignorePnpmfile);
     }
-
-    return { shrinkwrapIsUpToDate, shrinkwrapWarnings };
+    let validateAfterHookAsync: (() => Promise<void>) | undefined;
+    if (this.options.beforeInstallAsync) {
+      validateAfterHookAsync = async () => {
+        const currentSettings: IPnpmInstallSettings = await checkValidatedPnpmfilesAsync();
+        this.#checkValidatedPnpmfilesAsync = undefined;
+        if (validateLockfileSettings && needsUpdate) {
+          this.#validatedEnvironment = await this.#validateEffectiveLockfileSettingsAsync(
+            subspace,
+            !currentSettings.ignorePnpmfile
+          );
+        }
+      };
+    }
+    return { shrinkwrapIsUpToDate, shrinkwrapWarnings, recommendFullUpdate, validateAfterHookAsync };
   }
 
   #getPackageManagerEnvironment(subspace: Subspace): NodeJS.ProcessEnv {
@@ -656,13 +1010,14 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    * catalog entries that only the other projects use. PNPM 12 updates them. Like PNPM 11, prereleases of
    * PNPM 12 are checked, which can only refuse an update unnecessarily.
    */
-  async #validateFilteredUpdateAsync(
+  #validateFilteredUpdate(
     subspace: Subspace,
     shrinkwrapFile: PnpmShrinkwrapFile | undefined,
+    editors: ReadonlyMap<RushConfigurationProject, PackageJsonEditor>,
     catalogs: PnpmCatalogs | undefined,
     catalogsChanged: boolean,
     injectedInputsChanged: boolean
-  ): Promise<void> {
+  ): void {
     const { pnpmFilterArgumentValues, selectedProjects, variant } = this.options;
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
     if (
@@ -689,13 +1044,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     })[] = [];
     for (const project of subspace.getProjects()) {
       const isSelected: boolean = selectedProjects.has(project);
-      // PNPM resolves each manifest after the pnpmfile hooks change it. isWorkspaceProjectModifiedAsync()
-      // checks the same manifests.
-      const { dependencyList, devDependencyList } = await shrinkwrapFile.getTransformedPackageJsonAsync(
-        project,
-        subspace,
-        variant
-      );
+      const { dependencyList, devDependencyList } = editors.get(project)!;
       // Like PNPM, a regular or optional dependency replaces a dev dependency on the same package. With
       // "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the project
       // also has another kind of dependency on that package.
@@ -802,14 +1151,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    * installation will use. The effective configuration is not printed, since it can contain credentials.
    * This check must not change the installation: if it fails before a beforeInstall hook runs, Rush keeps the
    * previous installation flag.
+   * @param loadsPnpmfiles - Whether PNPM loads pnpmfiles, so that Rush may load them to inspect their hooks
    */
-  async #validateEffectiveLockfileSettingsAsync(subspace: Subspace): Promise<NodeJS.ProcessEnv> {
+  async #validateEffectiveLockfileSettingsAsync(
+    subspace: Subspace,
+    loadsPnpmfiles: boolean
+  ): Promise<NodeJS.ProcessEnv> {
     const workingDirectory: string = subspace.getSubspaceTempFolderPath();
     const environment: NodeJS.ProcessEnv = this.#getPackageManagerEnvironment(subspace);
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
     const pnpmMajor: number = semver.major(pnpmVersion);
     const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
-      `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
+      workingDirectory,
+      this.rushConfiguration
     );
     if (
       pnpmMajor === 10 &&
@@ -855,13 +1209,13 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       'the effective PNPM configuration (including environment variables)',
       sources
     );
-    const { pnpmfileFilename } = this.rushConfiguration.packageManagerWrapper as PnpmPackageManager;
-    const hookSources: string[] = getUpdateConfigHookSources(
+    const hookSources: string[] = await getUpdateConfigHookSourcesAsync(
       pnpmVersion,
       settings,
       workspaceSettings,
       workingDirectory,
-      [pnpmfileFilename, RushConstants.pnpmfileGlobalFilename]
+      // Don't load a pnpmfile that PNPM ignores, since it may require a config dependency that isn't installed.
+      loadsPnpmfiles ? environment : undefined
     );
     if (hookSources.length > 0) {
       throw new Error(
@@ -941,6 +1295,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
    * Runs "pnpm install" in the common folder.
    */
   protected async installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void> {
+    // A "beforeInstall" plugin hook runs after Rush validated the dependencies that the pnpmfiles add.
+    await this.#checkValidatedPnpmfilesAsync?.();
+
     // Example: "C:\MyRepo\common\temp\npm-local\node_modules\.bin\npm"
     const packageManagerFilename: string = this.rushConfiguration.packageManagerToolFilename;
 
@@ -1410,86 +1767,63 @@ async function createObjectChecksumAsync(obj: Record<string, unknown>): Promise<
   return `${defaultOptions.algorithm}-${packageExtensionsChecksum}`;
 }
 
-async function readWorkspaceSettingsAsync(workspaceFilename: string): Promise<Record<string, unknown>> {
-  let workspaceYaml: unknown;
-  try {
-    const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
-    workspaceYaml = yaml.parse(await FileSystem.readFileAsync(workspaceFilename));
-  } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return {};
-    }
-    // Do not include excerpts of the user's PNPM configuration in the error.
-    throw new Error(`Unable to read the lockfile settings from ${workspaceFilename}.`);
-  }
-  return workspaceYaml && typeof workspaceYaml === 'object' && !Array.isArray(workspaceYaml)
-    ? (workspaceYaml as Record<string, unknown>)
-    : {};
-}
-
 async function hasPackageJsonConfigDependenciesAsync(packageJsonFilename: string): Promise<boolean> {
-  let packageJson: Record<string, unknown>;
-  try {
-    packageJson = await JsonFile.loadAsync(packageJsonFilename);
-  } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return false;
-    }
-    // Do not include excerpts of the PNPM configuration in the error.
-    throw new Error(`Unable to read the PNPM settings from ${packageJsonFilename}.`);
-  }
-  const { pnpm } = packageJson;
-  const configDependencies: unknown =
-    pnpm && typeof pnpm === 'object' ? (pnpm as Record<string, unknown>).configDependencies : undefined;
+  const { pnpm } = await InstallHelpers.readCommonPackageJsonAsync(packageJsonFilename);
+  const configDependencies: unknown = pnpm?.configDependencies;
   return (
     !!configDependencies &&
     (typeof configDependencies !== 'object' || Object.keys(configDependencies).length > 0)
   );
 }
 
-const PNPMFILE_SETTING_NAMES: ReadonlySet<string> = new Set(['pnpmfile', 'globalpnpmfile']);
+function getWarningLines(provider: StringBufferTerminalProvider): string[] {
+  return provider
+    .getWarningOutput({ normalizeSpecialCharacters: false })
+    .split(/\r?\n/)
+    .filter((line) => line.trim());
+}
 
 /**
  * Since PNPM 10.8, "updateConfig" hooks can change any setting after "pnpm config list" reports it.
  * Rush's generated pnpmfiles don't have this hook, so only other pnpmfiles and config dependency plugins matter.
+ * PNPM loads a global pnpmfile that it doesn't ignore before the update anyway, so Rush loads it to allow
+ * one without "updateConfig".
  */
-function getUpdateConfigHookSources(
+async function getUpdateConfigHookSourcesAsync(
   pnpmVersion: string,
   settings: Record<string, unknown>,
   workspaceSettings: Record<string, unknown>,
   workingDirectory: string,
-  rushPnpmfiles: string[]
-): string[] {
+  environment: NodeJS.ProcessEnv | undefined
+): Promise<string[]> {
   if (semver.lt(pnpmVersion, '10.8.0')) {
     return [];
   }
-  // PNPM resolves relative paths from the folder where Rush runs it, which contains Rush's pnpmfiles.
-  const rushPnpmfilePaths: string[] = rushPnpmfiles.map((filename) =>
-    path.resolve(workingDirectory, filename)
-  );
-  const isOtherPnpmfile = (value: unknown): boolean =>
-    Array.isArray(value)
-      ? value.some(isOtherPnpmfile)
-      : !!value &&
-        (typeof value !== 'string' ||
-          !rushPnpmfilePaths.some((filename) =>
-            Path.isEqual(path.resolve(workingDirectory, value), filename)
-          ));
-  const sources: string[] = Object.keys(settings)
-    .filter(
-      (key) =>
-        PNPMFILE_SETTING_NAMES.has(key.replace(/[-_]/g, '').toLowerCase()) && isOtherPnpmfile(settings[key])
-    )
-    .map((key) => `the "${key}" setting`);
+  const sources: string[] = [];
+  for (const [key, value] of Object.entries(settings)) {
+    if (
+      isPnpmfileSetting(key) &&
+      isUserPnpmfile(value, workingDirectory) &&
+      !(
+        key.replace(/[-_]/g, '').toLowerCase() === 'globalpnpmfile' &&
+        environment &&
+        typeof value === 'string' &&
+        !(await mayDefineUpdateConfigHookAsync(
+          resolvePnpmfilePath(value, workingDirectory, environment),
+          pnpmVersion,
+          workingDirectory,
+          environment
+        ))
+      )
+    ) {
+      sources.push(`the "${key}" setting`);
+    }
+  }
   // PNPM 10.13 added config dependency plugins.
   const { configDependencies } = workspaceSettings;
   if (semver.gte(pnpmVersion, '10.13.0') && configDependencies && typeof configDependencies === 'object') {
     for (const name of Object.keys(configDependencies)) {
-      if (
-        name.startsWith('pnpm-plugin-') ||
-        name.startsWith('@pnpm/plugin-') ||
-        name.includes('/pnpm-plugin-')
-      ) {
+      if (isPnpmPlugin(name)) {
         sources.push(`the "${name}" config dependency`);
       }
     }
