@@ -637,6 +637,35 @@ describe('ConfigurationFile', () => {
       expect(JSON.stringify(loadedConfigFile)).toEqual(JSON.stringify(expectedConfigFile));
     });
 
+    it('Returns the original values of the items of an appended array', () => {
+      const configFileLoader: ProjectConfigurationFile<ISimpleConfigFile> =
+        new ProjectConfigurationFile<ISimpleConfigFile>({
+          projectRelativeFilePath,
+          jsonSchemaPath: schemaPath,
+          jsonPathMetadata: {
+            '$.things.*': {
+              pathResolutionMethod: PathResolutionMethod.resolvePathRelativeToConfigurationFile
+            }
+          },
+          propertyInheritance: {
+            things: {
+              inheritanceType: InheritanceType.append
+            }
+          }
+        });
+      const { things }: ISimpleConfigFile = configFileLoader.loadConfigurationFileForProject(
+        terminal,
+        __dirname
+      );
+
+      expect(things.map((thing) => nodeJsPath.basename(thing))).toEqual(['A', 'B', 'C', 'D', 'E']);
+      expect(
+        things.map((thing, index) =>
+          configFileLoader.getPropertyOriginalValue({ parentObject: things, propertyName: index })
+        )
+      ).toEqual(['A', 'B', 'C', 'D', 'E']);
+    });
+
     it('Correctly loads the config file with "custom" in config meta', () => {
       const configFileLoader: ProjectConfigurationFile<ISimpleConfigFile> =
         new ProjectConfigurationFile<ISimpleConfigFile>({
