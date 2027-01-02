@@ -32,12 +32,19 @@ import {
   trySavePnpmConfigFile
 } from './PnpmFilePublication';
 import {
-  type FileSetting,
+  type IFileSyncedSetting,
+  type PnpmSyncedSetting,
+  type PnpmSyncedSettingValue,
+  copySyncedSetting,
   getBuildSettingKey,
   getFileListSetting,
   getFileMapSetting,
+  getFileSyncedSetting,
+  getInheritanceType,
+  getInheritanceTypeKey,
   getStringArray,
-  isRecord
+  isRecord,
+  replaceInheritanceOfHiddenSetting
 } from './PnpmFileSettingMerging';
 
 const pnpmConfigSchema: JsonSchema = JsonSchema.fromLoadedObject(schemaJson);
@@ -295,10 +302,6 @@ function getEffectiveSettings(config: IEffectiveSettings): IEffectiveSettings {
   };
 }
 
-function getInheritanceTypeKey(settingName: string): string {
-  return `$${settingName}.inheritanceType`;
-}
-
 // The same pattern that heft-config-file uses to find the inheritance type of a property
 const INHERITANCE_TYPE_KEY_REGEX: RegExp = /^\$([^\.]+)\.inheritanceType$/;
 
@@ -338,12 +341,6 @@ function withoutInheritanceTypes<T>(value: T): T {
   }
 
   return (result ?? value) as T;
-}
-
-// The explicit inheritance type of a setting of the file: "append", "merge" or "replace"
-function getInheritanceType(fileJson: JsonObject, settingName: string): string | undefined {
-  const inheritanceType: unknown = fileJson[getInheritanceTypeKey(settingName)];
-  return typeof inheritanceType === 'string' ? inheritanceType.toLowerCase() : undefined;
 }
 
 function resolveParentFilename(filename: string, specifier: string): string {
@@ -425,26 +422,6 @@ export function* getPnpmBuildPolicySources(
   }
 }
 
-// A file that hides a setting with null and then writes a whole new value must replace the setting of the file
-// that it extends, because "merge" or "append" (the default for a list) would bring back what the file hid, now
-// or when that file changes later.
-function replaceInheritanceOfHiddenSetting(
-  content: JsonObject,
-  fileJson: JsonObject,
-  settingName: string
-): void {
-  const newValue: unknown = content[settingName];
-  if (fileJson[settingName] !== null || newValue === null || newValue === undefined) {
-    return;
-  }
-
-  const inheritanceType: string =
-    getInheritanceType(fileJson, settingName) ?? (Array.isArray(newValue) ? 'append' : 'replace');
-  if (inheritanceType !== 'replace') {
-    content[getInheritanceTypeKey(settingName)] = 'replace';
-  }
-}
-
 // The same JSON for the same value, whichever order the properties of an object have
 function getStableJson(value: unknown): string | undefined {
   return JSON.stringify(value, (key: string, entry: unknown) =>
@@ -500,63 +477,6 @@ function loadInheritedBuildSettings(filename: string, fileJson: JsonObject): IIn
     globalOnlyBuiltDependencies: getList(parent.globalOnlyBuiltDependencies),
     globalAllowBuilds: getMap(parent.globalAllowBuilds)
   };
-}
-
-// The settings that rush-pnpm saves from the changes that PNPM made to the files that Rush generated
-type PnpmSyncedSetting = 'globalPatchedDependencies' | 'globalCatalogs';
-type PnpmSyncedSettingValue = Record<string, unknown> | undefined;
-
-interface IFileSyncedSetting {
-  value: FileSetting<Record<string, unknown>>;
-  // Whether the file must start to merge its map with the inherited one
-  merges?: boolean;
-}
-
-function copySyncedSetting(value: PnpmSyncedSettingValue): PnpmSyncedSettingValue {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-// Returns what the file itself must contain so that the map setting, after the file is merged with the files that
-// it extends, becomes `newValue`. A file that merges its map with an inherited one keeps its own entries, but does not
-// copy the inherited ones, so that later changes to them still apply. For the same reason, a file without a map of
-// its own starts to merge one with the inherited map. An entry that only an extended file defines cannot be removed,
-// which the verification of the merged setting reports.
-function getFileSyncedSetting(
-  current: PnpmSyncedSettingValue,
-  fileJson: JsonObject,
-  settingName: PnpmSyncedSetting,
-  newValue: PnpmSyncedSettingValue,
-  normalize: (value: PnpmSyncedSettingValue) => PnpmSyncedSettingValue
-): IFileSyncedSetting {
-  const fileValue: unknown = fileJson[settingName];
-  if (newValue === undefined) {
-    // Keep hiding an inherited map
-    return { value: fileValue === null ? null : undefined };
-  }
-
-  const inheritanceType: string | undefined = getInheritanceType(fileJson, settingName);
-  const inheritsMap: boolean = fileValue === undefined && inheritanceType === undefined;
-  if (fileValue === null || (inheritanceType !== 'merge' && !inheritsMap) || !fileJson.extends || !current) {
-    return { value: newValue };
-  }
-
-  // Every entry that the file doesn't own is inherited. Use the same merged snapshot we verified;
-  // reading the parent again here could turn a concurrent edit into an unintended local override.
-  const normalizedInherited: Record<string, unknown> = normalize(current) ?? {};
-  const normalizedNew: Record<string, unknown> = normalize(newValue) ?? {};
-  const value: Record<string, unknown> = Object.fromEntries(
-    Object.entries(newValue).filter(
-      ([key]) =>
-        (isRecord(fileValue) && Object.prototype.hasOwnProperty.call(fileValue, key)) ||
-        !Object.prototype.hasOwnProperty.call(normalizedInherited, key) ||
-        !Objects.areDeepEqual(normalizedInherited[key], normalizedNew[key])
-    )
-  );
-  if (!inheritsMap) {
-    return { value };
-  }
-  // Without any entries of its own, the file keeps inheriting the whole map.
-  return Object.keys(value).length > 0 ? { value, merges: true } : { value: undefined };
 }
 
 // Deleting the staged copy can fail as well, for example while another process has it open. Report both problems.
