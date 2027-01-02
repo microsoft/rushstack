@@ -851,6 +851,7 @@ describe(InstallHelpers.name, () => {
 
     it.each([
       { lockfile: true, packageLock: true, sharedWorkspaceLockfile: true, lockfileDir: '.' },
+      { lockfile: true, packageLock: false },
       { gitBranchLockfile: false, mergeGitBranchLockfiles: false, mergeGitBranchLockfilesBranchPattern: [] },
       { lockfile: { format: 'v9' } },
       { lockfile: { includeResolutionSettings: true } }
@@ -867,6 +868,38 @@ describe(InstallHelpers.name, () => {
       );
       expect(resolved?.workspaceFile.additionalSettings).toEqual(settings);
     });
+
+    it.each([
+      // PNPM 12.10 added a lockfile settings section, which turns the lockfile on.
+      { pnpmVersion: '12.10.0', lockfile: {}, accepted: true },
+      { pnpmVersion: '12.24.0', lockfile: { format: 'v9' }, accepted: true },
+      // PNPM 11 ignores the section, and earlier PNPM 12 versions cannot read it.
+      { pnpmVersion: '11.29.0', lockfile: { format: 'v9' }, accepted: false },
+      { pnpmVersion: '12.9.1', lockfile: {}, accepted: false }
+    ])(
+      'checks whether a lockfile section overrides packageLock=false on PNPM $pnpmVersion',
+      ({ pnpmVersion, lockfile, accepted }) => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          `${__dirname}/pnpmWorkspaceSettings/rush.json`
+        );
+        Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: pnpmVersion });
+        const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+        Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', {
+          value: { lockfile, packageLock: false }
+        });
+        const resolve = (): unknown =>
+          InstallHelpers.resolvePnpmSettings(
+            rushConfiguration,
+            rushConfiguration.defaultSubspace,
+            new Terminal(new StringBufferTerminalProvider())
+          );
+        if (accepted) {
+          expect(resolve).not.toThrow();
+        } else {
+          expect(resolve).toThrow('The "packageLock" setting');
+        }
+      }
+    );
 
     it('leaves lockfile.format to PNPM versions before the v13 opt-in was introduced', () => {
       const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(

@@ -88,6 +88,11 @@ export interface IInstallManagerOptions {
   variant: string | undefined;
 
   /**
+   * Another subspace in this command will publish the repo-wide variant after its checks pass.
+   */
+  skipVariantUpdate?: boolean;
+
+  /**
    * Retry the install the specified number of times
    */
   maxInstallAttempts: number;

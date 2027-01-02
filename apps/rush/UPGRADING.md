@@ -74,6 +74,56 @@ the new field.
    depends on that published parent, PNPM can also install dependencies of the redirected
    workspace project, even though Rush did not add it to the filter.
 
+### PNPM catalogs and installation variants
+
+After changing a catalog, run `rush update` for the default installation and `rush update --variant <name>`
+for each affected named variant. Include subspaces that inject a project using the changed catalog, even
+if their own catalog definitions did not change. The injected project's catalog references are resolved
+before PNPM writes the consumer's lockfile.
+
+With subspaces, a `rush update` that selects only some of a subspace's projects stops before running PNPM
+if PNPM would leave the lockfile out of date for the other projects. Before PNPM 12, this happens when one
+of them uses a changed catalog entry, including through a peer dependency that the `autoInstallPeers` setting
+in `pnpm-config.json` installs or a reference that only its lockfile records. It also happens when one of them
+has injected dependencies and the `package.json` files of those dependencies, or the catalogs of other
+subspaces that they use, changed. Before PNPM 11.28.6, it also happens for a catalog entry that only
+unselected projects use, because those versions remove it from the lockfile. If an earlier update already
+removed such an entry, any catalog change stops the update, because Rush can't tell whether that entry
+changed. Run `rush update --subspace <name>` or `rush update` without selecting projects instead, adding
+`--variant <name>` for a named variant. Those updates don't always record a removed entry again;
+`rush update --full --subspace <name>` does, but it also upgrades the other dependencies of the subspace.
+
+When PNPM 10 or 11 installs a copy of an injected project from the same subspace, it doesn't update that
+copy if only a catalog entry that the injected project uses changed, even if `rush update` selects every
+project. Run `rush update --full` to update the copy, or use PNPM 12.
+
+If your repository uses **both installation variants and injected dependencies**, run `rush update`
+for the default installation and `rush update --variant <name>` for each named variant once after
+upgrading. Commit the updated `repo-state.json` and any changed lockfiles. Older versions stored
+the hash from whichever variant was updated last, so even a matching hash cannot confirm that the
+default lockfile is current. Repositories without named variants keep their existing injected hash.
+To remove all of the variants, refresh the default installation first; once the last variant is removed,
+the default installation needs one more `rush update`. If `repo-state.json` still records an injected
+dependencies hash after the injected dependencies were removed, `rush install` now reports the lockfile as
+out of date. Run `rush update` for that installation once to remove the hash.
+
+`rush install --check-only` no longer selects an installed variant. In repositories using subspaces and
+variants, Rush records the installed variant in each subspace's `last-install.flag`. The first install
+after upgrading replaces older flags. If an update stops partway through, the next install can tell
+which subspaces still need to switch variants.
+
+Keep shared lockfile writes enabled during updates. In particular, remove `saveLockfile: false`
+on PNPM 10 and 11 and `useLockfile: false` on PNPM 10 from `pnpmWorkspaceSettings`. If a `beforeInstall`
+plugin changes PNPM settings, Rush rechecks them before replacing lockfiles on affected updates.
+The hook receives the requested variant as its third argument; the installed variant still reflects the
+previous installation until this check passes.
+
+PNPM `updateConfig` hooks can change these settings after Rush checks them. On PNPM 10.8 and newer, an update
+that needs to refresh the lockfile stops if PNPM would load a pnpmfile other than Rush's, for example from
+`global-pnpmfile` in `.npmrc` or a `PNPM_CONFIG_GLOBAL_PNPMFILE` environment variable. On PNPM 10.13 and newer, it
+also stops for PNPM plugins in `configDependencies`. Remove them while updating the lockfile. On PNPM 10, specify
+`configDependencies` in `pnpmWorkspaceSettings`, not in `unsupportedPackageJsonSettings`.
+
 ### PNPM 11.6.0 and newer: migrate project `.npmrc` credentials
 
 PNPM 11.5.3 stopped expanding environment variables in registry credentials and request destinations

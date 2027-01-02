@@ -112,8 +112,9 @@ export class UpdateAction extends BaseInstallAction {
       pnpmFilterArgumentValues:
         (await this._selectionParameters?.getPnpmFilterArgumentValuesAsync(this.terminal)) ?? [],
       checkOnly: false,
-      beforeInstallAsync: (subspace: Subspace) =>
-        this.rushSession.hooks.beforeInstall.promise(this, subspace, variant),
+      beforeInstallAsync: this.rushSession.hooks.beforeInstall.isUsed()
+        ? (subspace: Subspace) => this.rushSession.hooks.beforeInstall.promise(this, subspace, variant)
+        : undefined,
       afterInstallAsync: (subspace: Subspace) =>
         this.rushSession.hooks.afterInstall.promise(this, subspace, variant),
       terminal: this.terminal

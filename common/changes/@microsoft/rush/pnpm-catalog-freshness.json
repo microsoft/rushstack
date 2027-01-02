@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@microsoft/rush",
+      "comment": "Fix `rush install` and `rush install --check-only` accepting stale PNPM catalogs. Preserve the installed variant during checks, track it per subspace, and prevent `rush update` from keeping or deleting a lockfile when PNPM 9 or newer is configured not to write it, or when PNPM plugins or other pnpmfiles could change that setting. Stop a `rush update` that selects only some of a subspace's projects before PNPM 9-11 would leave the catalog entries or injected dependencies of the other projects outdated, or remove their catalog entries, including the entries that only their lockfile importers or automatically installed peer dependencies use. Keep the `untrackedPnpmfileReadPackageHook` lockfile field that PNPM 12 omits after such an update, so that the next `rush install` doesn't report a changed lockfile. Repositories using both installation variants and injected dependencies must run `rush update` for the default installation and `rush update --variant <name>` for each named variant once after upgrading.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@microsoft/rush",
+  "email": "223556219+Copilot@users.noreply.github.com"
+}
