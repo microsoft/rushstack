@@ -12,6 +12,7 @@ import { RushConfiguration } from '../../api/RushConfiguration';
 import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
 import { hooks } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { SubspacePnpmfileConfiguration } from '../../logic/pnpm/SubspacePnpmfileConfiguration';
+import { pnpmfileShimFilename, scriptsFolderPath } from '../../utilities/PathConstants';
 import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 import {
@@ -135,6 +136,33 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         expect(fs.readdirSync(path.dirname(owner)).filter((file) => file.endsWith('.tmp'))).toEqual([]);
       }
     );
+
+    it.each([
+      ['10.27.0', '.pnpmfile.cjs', true],
+      ['11.29.0', '.pnpmfile.mjs', false],
+      ['12.24.0', 'global-pnpmfile.cjs', false],
+      ['12.24.0', '.pnpmfile.cjs', false]
+    ] as const)('rejects a PNPM %s hook change to %s during staging', async (version, hook, existing) => {
+      const { initializeAsync, temp, owner, before, errors, update } = setup(version);
+      const filename = path.join(temp, hook);
+      if (existing) {
+        FileSystem.copyFile({
+          sourcePath: path.join(scriptsFolderPath, pnpmfileShimFilename),
+          destinationPath: filename
+        });
+      }
+      const parser = await initializeAsync();
+      const copy = fs.promises.copyFile;
+      jest.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+        await copy(...args);
+        FileSystem.writeFile(filename, 'throw new Error("not loaded");');
+      });
+      await parser.executeAsync();
+      expect(process.exitCode).toBe(1);
+      expect(errors()).toContain(`${hook} changed while Rush was saving`);
+      expect(update).not.toHaveBeenCalled();
+      expect(FileSystem.readFile(owner)).toBe(before);
+    });
 
     it('rejects a PNPM downgrade during initial project enumeration', async () => {
       const { initializeAsync, runPnpm, owner, before, errors, update } = setup();

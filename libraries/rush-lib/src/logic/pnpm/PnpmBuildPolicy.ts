@@ -708,17 +708,19 @@ function getInstallNpmrc(rushConfiguration: RushConfiguration, subspace: Subspac
 
 // Do not load a hook to inspect it. A default filename alone doesn't make it a Rush-generated shim.
 function hasUnexpectedPnpmfile(folder: string, major: number): boolean {
-  const changed = (filename: string, shim: string): boolean => {
+  const changed = (filename: string, shim?: string): boolean => {
     const installed: string = path.join(folder, filename);
+    const contents: Buffer | undefined = FileSystem.exists(installed)
+      ? FileSystem.readFileToBuffer(installed)
+      : undefined;
+    recordPnpmConfigRead(installed, contents?.toString());
     return (
-      FileSystem.exists(installed) &&
-      !FileSystem.readFileToBuffer(installed).equals(
-        FileSystem.readFileToBuffer(path.join(scriptsFolderPath, shim))
-      )
+      contents !== undefined &&
+      (!shim || !contents.equals(FileSystem.readFileToBuffer(path.join(scriptsFolderPath, shim))))
     );
   };
   return (
-    (major >= 11 && FileSystem.exists(path.join(folder, '.pnpmfile.mjs'))) ||
+    (major >= 11 && changed('.pnpmfile.mjs')) ||
     changed(RushConstants.pnpmfileV6Filename, pnpmfileShimFilename) ||
     changed(RushConstants.pnpmfileGlobalFilename, subspacePnpmfileShimFilename)
   );
