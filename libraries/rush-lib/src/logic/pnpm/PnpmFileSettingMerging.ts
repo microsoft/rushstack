@@ -204,9 +204,10 @@ export function copySyncedSetting(value: PnpmSyncedSettingValue): PnpmSyncedSett
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
-// Returns what the file itself must contain so that the map setting, after the file is merged with the files that
-// it extends, becomes `newValue`. A file that merges its map with an inherited one keeps its own entries, but does not
-// copy the inherited ones, so that later changes to them still apply. For the same reason, a file without a map of
+// Returns what the file itself must contain so that the map setting, after the file is merged with the files that it
+// extends, becomes `newValue`. A file that merges its map with an inherited one keeps what it has, including the
+// entries that hide inherited ones and the inheritance types of its entries, and only changes the entries that
+// differ, so that later changes to the inherited ones still apply. For the same reason, a file without a map of
 // its own starts to merge one with the inherited map. An entry that only an extended file defines cannot be removed,
 // which the verification of the merged setting reports.
 export function getFileSyncedSetting(
@@ -230,19 +231,56 @@ export function getFileSyncedSetting(
 
   // Every entry that the file doesn't own is inherited. Use the same merged snapshot we verified;
   // reading the parent again here could turn a concurrent edit into an unintended local override.
-  const normalizedInherited: Record<string, unknown> = normalize(current) ?? {};
-  const normalizedNew: Record<string, unknown> = normalize(newValue) ?? {};
-  const value: Record<string, unknown> = Object.fromEntries(
-    Object.entries(newValue).filter(
-      ([key]) =>
-        (isRecord(fileValue) && Object.prototype.hasOwnProperty.call(fileValue, key)) ||
-        !Object.prototype.hasOwnProperty.call(normalizedInherited, key) ||
-        !Objects.areDeepEqual(normalizedInherited[key], normalizedNew[key])
-    )
+  const value: Record<string, unknown> = getChangedEntries(
+    isRecord(fileValue) ? fileValue : {},
+    current,
+    newValue,
+    normalize
   );
   if (!inheritsMap) {
     return { value };
   }
   // Without any entries of its own, the file keeps inheriting the whole map.
   return Object.keys(value).length > 0 ? { value, merges: true } : { value: undefined };
+}
+
+// The entries that a file that merges its map with the inherited one must have, given what it has, the map that it
+// merges to now and the one that it must merge to. An entry that the file has with the inheritance type "merge"
+// changes in the same way, because copying its merged entries would keep them from following the inherited ones.
+function getChangedEntries(
+  fileMap: Record<string, unknown>,
+  current: Record<string, unknown>,
+  newMap: Record<string, unknown>,
+  normalize?: (value: PnpmSyncedSettingValue) => PnpmSyncedSettingValue
+): Record<string, unknown> {
+  const normalizedCurrent: Record<string, unknown> = (normalize ? normalize(current) : current) ?? {};
+  const normalizedNew: Record<string, unknown> = (normalize ? normalize(newMap) : newMap) ?? {};
+  const entries: Map<string, unknown> = new Map(Object.entries(fileMap));
+  for (const [key, entry] of Object.entries(newMap)) {
+    if (
+      Object.hasOwn(normalizedCurrent, key) &&
+      Objects.areDeepEqual(normalizedCurrent[key], normalizedNew[key])
+    ) {
+      continue;
+    }
+    const fileEntry: unknown = Object.hasOwn(fileMap, key) ? fileMap[key] : undefined;
+    const currentEntry: unknown = Object.hasOwn(current, key) ? current[key] : undefined;
+    entries.set(
+      key,
+      isRecord(fileEntry) &&
+        isRecord(currentEntry) &&
+        isRecord(entry) &&
+        getInheritanceType(fileMap, key) === 'merge'
+        ? getChangedEntries(fileEntry, currentEntry, entry)
+        : entry
+    );
+  }
+  for (const key of Object.keys(current)) {
+    if (!Object.hasOwn(newMap, key)) {
+      entries.delete(key);
+      // An inheritance type without the entry that it applies to does not load.
+      entries.delete(getInheritanceTypeKey(key));
+    }
+  }
+  return Object.fromEntries(entries);
 }

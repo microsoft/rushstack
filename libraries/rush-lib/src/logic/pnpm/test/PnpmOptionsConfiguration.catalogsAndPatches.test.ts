@@ -202,6 +202,70 @@ describe(PnpmOptionsConfiguration.name, () => {
       expect((await JsonFile.loadAsync(testConfigPath)).globalCatalogs).toEqual(catalogs);
       expect(TestUtilities.stripAnnotations(pnpmConfiguration.globalCatalogs)).toEqual(catalogs);
     });
+
+    // heft-config-file merges a catalog with the inherited one of the same name only if its file says so.
+    it.each<{
+      change: string;
+      catalogs: Record<string, Record<string, string>>;
+      saved: Record<string, unknown>;
+    }>([
+      {
+        change: 'adds an entry to the catalog',
+        catalogs: {
+          default: { react: '^18.0.0', lodash: '^4.0.0', typescript: '~5.3.0', zod: '^3.0.0' }
+        },
+        saved: { default: { typescript: '~5.3.0', zod: '^3.0.0' } }
+      },
+      {
+        change: 'adds another catalog',
+        catalogs: {
+          default: { react: '^18.0.0', lodash: '^4.0.0', typescript: '~5.3.0' },
+          tools: { vitest: '^2.0.0' }
+        },
+        saved: { default: { typescript: '~5.3.0' }, tools: { vitest: '^2.0.0' } }
+      }
+    ])('keeps a catalog that merges with the inherited one merged when it $change', async (fixture) => {
+      const baseConfigPath: string = `${TEST_TEMP_FOLDER}/base.json`;
+      const configPath: string = `${TEST_TEMP_FOLDER}/subspace/pnpm-config.json`;
+      await JsonFile.saveAsync(
+        { globalCatalogs: { default: { react: '^18.0.0', lodash: '^4.0.0' } } },
+        baseConfigPath,
+        { ensureFolderExists: true }
+      );
+      await JsonFile.saveAsync(
+        {
+          extends: '../base.json',
+          '$globalCatalogs.inheritanceType': 'merge',
+          globalCatalogs: { '$default.inheritanceType': 'merge', default: { typescript: '~5.3.0' } }
+        },
+        configPath,
+        { ensureFolderExists: true }
+      );
+      const options: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        configPath,
+        fakeCommonTempFolder
+      );
+
+      await options.updateGlobalCatalogsAsync(fixture.catalogs);
+
+      // The entries that the file inherits are not copied into it, and it still merges the catalog.
+      expect((await JsonFile.loadAsync(configPath)).globalCatalogs).toEqual({
+        '$default.inheritanceType': 'merge',
+        ...fixture.saved
+      });
+      await JsonFile.saveAsync(
+        { globalCatalogs: { default: { react: '^19.0.0', lodash: '^4.0.0' } } },
+        baseConfigPath
+      );
+      const reloaded: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+        configPath,
+        fakeCommonTempFolder
+      );
+      expect(TestUtilities.stripAnnotations(reloaded.globalCatalogs)).toEqual({
+        ...fixture.catalogs,
+        default: { ...fixture.catalogs.default, react: '^19.0.0' }
+      });
+    });
   });
 
   describe.each([
@@ -399,6 +463,41 @@ describe(PnpmOptionsConfiguration.name, () => {
           `the "${setting}" setting would not be what was requested`
         );
         expect(await FileSystem.readFileAsync(configPath)).toBe(saved);
+        expect(getTemporaryFiles()).toEqual([]);
+      });
+
+      it('keeps hiding an inherited entry when it saves another one', async () => {
+        const sample: unknown = Object.values(before)[0];
+        await JsonFile.saveAsync({ [setting]: { hidden: sample, inherited: sample } }, baseConfigPath, {
+          ensureFolderExists: true
+        });
+        await JsonFile.saveAsync(
+          { extends: '../base.json', [`$${setting}.inheritanceType`]: 'merge', [setting]: { hidden: null } },
+          configPath,
+          { ensureFolderExists: true }
+        );
+        const options: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+          configPath,
+          fakeCommonTempFolder
+        );
+
+        await saveAsync(options, { inherited: sample, ...added });
+
+        expect((await JsonFile.loadAsync(configPath))[setting]).toEqual({ hidden: null, ...added });
+        // The entry stays hidden, and the others still follow the file that they are inherited from.
+        await JsonFile.saveAsync(
+          { [setting]: { hidden: sample, inherited: sample, later: sample } },
+          baseConfigPath
+        );
+        const reloaded: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(
+          configPath,
+          fakeCommonTempFolder
+        );
+        expect(TestUtilities.stripAnnotations(reloaded[setting as 'globalCatalogs'])).toEqual({
+          inherited: sample,
+          later: sample,
+          ...added
+        });
         expect(getTemporaryFiles()).toEqual([]);
       });
 
