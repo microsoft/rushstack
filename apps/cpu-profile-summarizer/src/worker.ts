@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import worker_threads from 'node:worker_threads';
 
 import type { ICallFrame, ICpuProfile, INodeSummary, IProfileSummary } from './types';
-import type { IMessageToWorker } from './protocol';
+import type { IMessageFromWorker, IMessageToWorker } from './protocol';
 
 interface ILocalTimeInfo {
   self: number;
@@ -157,16 +157,15 @@ if (parentPort) {
       return;
     }
 
+    let response: IMessageFromWorker;
     try {
       const summary: IProfileSummary = new Map();
       addFileToSummary(message, summary);
-      parentPort.postMessage({ file: message, data: summary });
+      response = { type: 'success', file: message, data: summary };
     } catch (error) {
-      parentPort.postMessage({
-        file: message,
-        data: error.stack || error.message
-      });
+      response = { type: 'error', file: message, data: error.stack || error.message };
     }
+    parentPort.postMessage(response);
   };
 
   parentPort.on('message', messageHandler);

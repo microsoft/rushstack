@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/cpu-profile-summarizer",
+      "comment": "Fix a crash when a `.cpuprofile` file cannot be read. The error is now reported, and the remaining files are still summarized.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/cpu-profile-summarizer",
+  "email": "149528362+Rishav5505@users.noreply.github.com"
+}
