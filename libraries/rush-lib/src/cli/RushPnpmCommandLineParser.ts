@@ -98,6 +98,24 @@ const WRITE_BACK_COMMANDS: ReadonlySet<string> = new Set([
   'up'
 ]);
 
+// These change the installed dependencies or the lockfile, which "rush install" and the update that follows
+// a write-back also change
+const INSTALLATION_COMMANDS: ReadonlySet<string> = new Set([
+  'dedupe',
+  'link',
+  'ln',
+  'prune',
+  'rebuild',
+  'rb',
+  'remove',
+  'rm',
+  'uninstall',
+  'un',
+  'uni',
+  'unlink',
+  'dislink'
+]);
+
 /**
  * Options for RushPnpmCommandLineParser
  */
@@ -350,7 +368,8 @@ export class RushPnpmCommandLineParser {
     // and set it to 0 only on success.
     process.exitCode = 1;
     try {
-      if (!this.#commandName || !WRITE_BACK_COMMANDS.has(this.#commandName)) {
+      const commandName: string | undefined = this.#commandName;
+      if (!commandName || !(WRITE_BACK_COMMANDS.has(commandName) || INSTALLATION_COMMANDS.has(commandName))) {
         await this.#executeAndSyncAsync();
         return;
       }

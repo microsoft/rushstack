@@ -23,7 +23,8 @@ the new field.
    `onlyBuiltDependenciesFile`: PNPM 10 can run a script from that file despite an explicit denial.
    `dangerouslyAllowAllBuilds` permits unlisted packages to build. Rush blocks it, including from
    `PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS`, when PNPM cannot enforce individual denials. Rush also
-   rejects that variable if `pnpmWorkspaceSettings` sets `dangerouslyAllowAllBuilds` to `false`.
+   rejects that variable and `rush-pnpm` options such as `--config.dangerously-allow-all-builds` if
+   `pnpmWorkspaceSettings` sets `dangerouslyAllowAllBuilds` to `false`.
    PNPM 12.12 honors package-name denials, but versions before 12.23
    can still build `pkg@lab:1.0.0` from a named registry despite `"pkg@1.0.0": false`. Rush rejects
    both blanket grants and conflicting registry-specific approvals in that case. Remove the grant
@@ -52,6 +53,8 @@ the new field.
    stops before saving if `useWorkspaces` changed. Finish any running Rush install before approving
    builds. Rush holds the repository lock while PNPM records decisions and until the following
    `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
+   `rush-pnpm` commands that change the installation, such as `remove`, `prune` and `rebuild`, take
+   the lock as well, and fail while another Rush command holds it.
    The update reloads the saved settings, catalogs and project manifests, including those of
    injected dependencies from other subspaces. The next daemon build discards previous incremental
    results if PNPM could have rebuilt a pending package, even if the policy is unchanged.

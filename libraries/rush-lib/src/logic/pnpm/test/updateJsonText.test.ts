@@ -26,4 +26,15 @@ describe(updateJsonText.name, () => {
   ])('keeps the comments when it updates %s', (description, previousJson, content, expected) => {
     expect(updateJsonText(previousJson, content)).toEqual(expected);
   });
+
+  it.each([
+    ['an unterminated comment', '/*', 'a/*'],
+    ['an unterminated double-quoted string', '"', '\\"'],
+    ['an unterminated single-quoted string', "'", "\\'"]
+  ])('reads %s in linear time', (description, start, repeated) => {
+    const startTime: number = performance.now();
+    expect(() => updateJsonText(`{ "a": 1, ${start}${repeated.repeat(100000)}`, { a: 2 })).toThrow();
+    // A quadratic scan takes several seconds.
+    expect(performance.now() - startTime).toBeLessThan(1000);
+  });
 });
