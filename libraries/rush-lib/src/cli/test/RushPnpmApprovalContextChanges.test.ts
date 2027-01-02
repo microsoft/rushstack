@@ -10,10 +10,14 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { Utilities } from '../../utilities/Utilities';
 import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
-import { useApprovalRepo } from './RushPnpmApprovalContextTestUtilities';
+import { registerApprovalFixture } from './RushPnpmApprovalContextTestUtilities';
 
 describe('rush-pnpm approve-builds repository inputs', () => {
-  const { folder, rushFile, subspacesFile } = useApprovalRepo('rush-pnpm-approval-context-changes-test');
+  const folder = path.resolve(__dirname, '../../../temp/rush-pnpm-approval-context-changes-test');
+  const rushFile = `${folder}/rush.json`;
+  const subspacesFile = `${folder}/common/config/rush/subspaces.json`;
+
+  registerApprovalFixture(folder);
 
   async function approveAsync(
     change: () => void,

@@ -147,6 +147,17 @@ export function isolateEnvironmentConfigurationForTests(
 
   const restoreFns: Array<() => void> = [];
 
+  // Each Rush action prepends the repository's bin folder to PATH, so PATH grows with every test that runs one.
+  // On Windows, cmd.exe stops finding commands once PATH reaches 8192 characters.
+  const savedPath: string | undefined = process.env.PATH;
+  restoreFns.push(() => {
+    if (savedPath === undefined) {
+      delete process.env.PATH;
+    } else {
+      process.env.PATH = savedPath;
+    }
+  });
+
   restoreFns.push(() => {
     for (const envVarName of envVarNamesToClear) {
       const oldValue: string | undefined = savedProcessEnv[envVarName];

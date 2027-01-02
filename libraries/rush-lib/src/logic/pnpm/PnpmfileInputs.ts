@@ -5,26 +5,56 @@ import { createHash } from 'node:crypto';
 
 import * as semver from 'semver';
 
-import { FileConstants, FileSystem, Import } from '@rushstack/node-core-library';
+import { FileConstants, FileSystem, Import, Objects } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
+import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
-import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
-import { RushConstants } from '../RushConstants';
 import { getPnpmfileDigestAsync } from '../base/BaseInstallManager';
+import { InstallHelpers } from '../installManager/InstallHelpers';
+import { RushConstants } from '../RushConstants';
 import {
+  expandPnpmWorkspaceKeys,
   getPnpmInstallSettingsAsync,
   getPnpmLinkSettingsAsync,
   type IPnpmInstallSettings,
+  isPnpmfileSetting,
+  resolveLocalPnpmConfig,
   usesNpmrcAutoInstallPeers
-} from '../pnpm/PnpmLinkExclusion';
-import { InstallHelpers } from './InstallHelpers';
-import { readWorkspaceSettingsAsync } from './PnpmConfigurationChecks';
+} from './PnpmLinkExclusion';
+import { PnpmLockfileEditor, type IPnpmYamlCodec } from './PnpmLockfileEditor';
 
 // PNPM 11+ loads this file instead of the generated .pnpmfile.cjs shim when both exist.
 export const ESM_PNPMFILE_FILENAME: '.pnpmfile.mjs' = '.pnpmfile.mjs';
 const ini: typeof import('ini') = Import.lazy('ini', require);
+
+export async function readWorkspaceSettingsAsync(
+  workingDirectory: string,
+  rushConfiguration: RushConfiguration
+): Promise<Record<string, unknown>> {
+  const workspaceFilename: string = `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`;
+  let workspaceYaml: unknown;
+  try {
+    const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
+    workspaceYaml = yaml.parse(await FileSystem.readFileAsync(workspaceFilename));
+  } catch (error) {
+    if (FileSystem.isNotExistError(error)) {
+      return {};
+    }
+    // Do not include excerpts of the user's PNPM configuration in the error.
+    throw new Error(`Unable to read the lockfile settings from ${workspaceFilename}.`);
+  }
+  if (!Objects.isRecord(workspaceYaml)) {
+    return {};
+  }
+  const settings: Record<string, unknown> = expandPnpmWorkspaceKeys(
+    workspaceYaml,
+    rushConfiguration,
+    workingDirectory
+  );
+  return resolveLocalPnpmConfig(settings, rushConfiguration.packageManagerToolVersion, workingDirectory);
+}
 
 export interface IPnpmfileInputDigests {
   /** Digests of settings that affect dependency validation, by description */
@@ -65,6 +95,7 @@ export async function getPnpmfileInputDigestsAsync(
   variant: string | undefined,
   {
     autoInstallPeers,
+    npmrcAutoInstallPeers,
     ignorePnpmfile,
     globalPnpmfile,
     configDependencies,
@@ -108,6 +139,10 @@ export async function getPnpmfileInputDigestsAsync(
       readWorkspaceOverrides = false;
     }
     const npmrcFilename: string = `${workingDirectory}/.npmrc`;
+    if (npmrcAutoInstallPeers !== undefined) {
+      // The parsed input also accounts for interpolated keys, even when a hook makes the result unknown.
+      addSetting(`"auto-install-peers" in ${npmrcFilename}`, npmrcAutoInstallPeers);
+    }
     // Digest the values that ini parses, since a later or quoted key can override a key, and keys can
     // move into sections.
     const addNpmrcSettings = (fields: Record<string, unknown>, sections: string[]): void => {
@@ -123,11 +158,16 @@ export async function getPnpmfileInputDigestsAsync(
     addNpmrcSettings(ini.parse(npmrcText ?? ''), []);
   }
   const workspaceFilename: string = `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`;
-  for (const [key, value] of Object.entries(await readWorkspaceSettingsAsync(workspaceFilename))) {
+  const workspace: Record<string, unknown> = await readWorkspaceSettingsAsync(
+    workingDirectory,
+    rushConfiguration
+  );
+  for (const [key, value] of Object.entries(workspace)) {
     if (key === 'overrides' && readWorkspaceOverrides && value && typeof value === 'object') {
       addSetting(`"overrides" in ${workspaceFilename}`, Object.entries(value));
     } else if (
-      /pnpmfile/i.test(key) ||
+      isPnpmfileSetting(key) ||
+      /^ignore[-_]?pnpmfile$/i.test(key) ||
       key === 'include' ||
       key === 'excludeLinksFromLockfile' ||
       key === 'configDependencies' ||

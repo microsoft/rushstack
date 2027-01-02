@@ -561,24 +561,8 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
   if (semver.major(version) >= 11) {
     // A "beforeInstall" hook can change the file that PNPM reads after Rush loaded the settings.
     const workspace: Settings = generated ?? pnpmOptions.pnpmWorkspaceSettings ?? {};
-    if (getYamlSetting(workspace, version, childEnv, 'ignoreScripts', true)) {
+    if (await isWorkspaceIgnoringScriptsAsync(workspace, workspaceFolder, version, childEnv)) {
       env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
-    } else if (getPnpmBooleanOverride(version, childEnv.PNPM_CONFIG_IGNORE_SCRIPTS) === false) {
-      // Only an explicit false can lift suppression. Don't load a config dependency to find out.
-      const { value, unknown } = await readIncludedSettingAsync(
-        workspace,
-        workspaceFolder,
-        version,
-        childEnv,
-        'ignoreScripts'
-      );
-      if (unknown) {
-        throw new Error(
-          'Remove PNPM_CONFIG_IGNORE_SCRIPTS=false (or its npm alias). Rush cannot verify "ignoreScripts" ' +
-            'from a config dependency in "include" before installation.'
-        );
-      }
-      if (value) env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
     }
     if (semver.lt(version, '11.0.6') && env.PNPM_CONFIG_IGNORE_SCRIPTS !== undefined) {
       env.pnpm_config_ignore_scripts = env.PNPM_CONFIG_IGNORE_SCRIPTS;
@@ -586,6 +570,39 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
     }
   }
   return env;
+}
+
+/**
+ * PNPM 11 and newer let the environment override "ignoreScripts" from pnpm-workspace.yaml. Returns whether the
+ * workspace suppresses scripts, so that the caller can keep that in the environment like "rush install".
+ */
+export async function isWorkspaceIgnoringScriptsAsync(
+  workspace: Settings,
+  workspaceFolder: string,
+  version: string,
+  env: NodeJS.ProcessEnv
+): Promise<boolean> {
+  if (getYamlSetting(workspace, version, env, 'ignoreScripts', true)) {
+    return true;
+  }
+  // Only an explicit false can lift suppression. Don't load a config dependency to find out.
+  if (getPnpmBooleanOverride(version, env.PNPM_CONFIG_IGNORE_SCRIPTS) !== false) {
+    return false;
+  }
+  const { value, unknown } = await readIncludedSettingAsync(
+    workspace,
+    workspaceFolder,
+    version,
+    env,
+    'ignoreScripts'
+  );
+  if (unknown) {
+    throw new Error(
+      'Remove PNPM_CONFIG_IGNORE_SCRIPTS=false (or its npm alias). Rush cannot verify "ignoreScripts" ' +
+        'from a config dependency in "include" before installation.'
+    );
+  }
+  return !!value;
 }
 
 // Preview the file that BaseInstallManager will generate, without changing the installed .npmrc.

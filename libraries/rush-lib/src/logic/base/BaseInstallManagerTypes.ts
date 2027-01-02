@@ -6,6 +6,9 @@ import type { ITerminal } from '@rushstack/terminal';
 import type { Subspace } from '../../api/Subspace';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 
+/** Discards recovery state only once Rush has accepted and finished publishing this installation. */
+export type FinalizeInstallAsync = () => Promise<void>;
+
 export interface IInstallManagerOptions {
   /**
    * Whether the global "--debug" flag was specified.

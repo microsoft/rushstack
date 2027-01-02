@@ -1,11 +1,10 @@
 // Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT license.
 // See LICENSE in the project root for license information.
 
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { FileSystem, JsonFile, LockFile } from '@rushstack/node-core-library';
+import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
 import { RushConfiguration } from '../../api/RushConfiguration';
 import { PnpmOptionsConfiguration } from '../../logic/pnpm/PnpmOptionsConfiguration';
@@ -14,43 +13,26 @@ import { hooks } from '../../logic/pnpm/SubspaceGlobalPnpmfileShim';
 import { SubspacePnpmfileConfiguration } from '../../logic/pnpm/SubspacePnpmfileConfiguration';
 import { Utilities } from '../../utilities/Utilities';
 import {
-  type IApprovalSetup,
-  PrepareOnlyInstallManager,
-  setupApproval,
-  useApprovalRepo
+  expectLockReleased,
+  type IApprovalLifecycle,
+  registerApprovalFixture,
+  setupApprovalLifecycle
 } from './RushPnpmApprovalContextTestUtilities';
 
-// Like BaseRushAction, exit without releasing the lock so the next owner sees a native command.
-function tryNativeCommand(commonTempFolder: string): boolean {
-  const script =
-    `const { LockFile } = require(${JSON.stringify(require.resolve('@rushstack/node-core-library'))});` +
-    `const lock = LockFile.tryAcquire(${JSON.stringify(commonTempFolder)}, 'rush');` +
-    `process.stdout.write(lock ? 'acquired' : 'busy');`;
-  const result = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' });
-  expect(['acquired', 'busy']).toContain(result);
-  return result === 'acquired';
-}
-
-function expectLockReleased(commonTempFolder: string, dirty: boolean): void {
-  // Unix identifies a native command by its PID file once the process exits. Check it before
-  // reacquiring in this same process, which would overwrite that file.
-  for (const filename of LockFile.getLockFilePaths(commonTempFolder, 'rush')) {
-    expect(FileSystem.exists(filename)).toBe(dirty);
-  }
-  const next = LockFile.tryAcquire(commonTempFolder, 'rush');
-  expect(next).toBeDefined();
-  next?.release();
-}
-
 describe('rush-pnpm approve-builds repository inputs', () => {
-  const { folder, rushFile, subspacesFile } = useApprovalRepo('rush-pnpm-approval-context-test');
+  const folder = path.resolve(__dirname, '../../../temp/rush-pnpm-approval-context-test');
+  const rushFile = `${folder}/rush.json`;
+  const subspacesFile = `${folder}/common/config/rush/subspaces.json`;
+
+  registerApprovalFixture(folder);
 
   describe('approval lifecycle', () => {
     const name = 'consumer-subspace';
     const providerFile = `${folder}/catalog-provider/package.json`;
 
-    const setup = (pnpmVersion: string = '12.24.0', duringPrompt?: () => void): IApprovalSetup =>
-      setupApproval(rushFile, name, pnpmVersion, duringPrompt);
+    function setup(pnpmVersion: string = '12.24.0', duringPrompt?: () => void): IApprovalLifecycle {
+      return setupApprovalLifecycle(rushFile, name, pnpmVersion, duringPrompt);
+    }
 
     it.each(['10.25.0', '12.24.0'])(
       'rejects a redirected approval target even with identical contents on PNPM %s',
@@ -758,7 +740,12 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       'm -v rebuild',
       'multi approve-builds --help',
       'recursive --filter app update -h',
-      'dedupe --check'
+      'dedupe --check',
+      'pack --help',
+      'publish --help',
+      // Packing the generated workspace is refused, so pack a project.
+      'pack -C ../../../catalog-provider',
+      'm --filter app publish --dry-run'
     ])('leaves the query "%s" unchanged even with a conflicting environment', async (command) => {
       const { initializeAsync, owner, runPnpm, update } = setup();
       JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: { probe: false } }, owner);
@@ -786,18 +773,67 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['12.24.0', 'rebuild -H', false],
       ['12.24.0', 'rebuild -?', false],
       ['12.30.1', 'rebuild --usage', false],
-      ['12.30.1', 'rebuild --version', false]
+      ['12.30.1', 'rebuild --version', false],
+      // A leading help flag prints help without running the command, even a script.
+      ['10.27.0', '--help add dep', true],
+      ['10.27.0', '-? task', true],
+      ['11.29.1', '-h install', true],
+      ['11.29.1', '--usage add dep', true],
+      ['11.29.1', '-vh task', true],
+      ['12.24.0', '--help add dep', true],
+      ['12.30.1', '-h --filter app install', true],
+      ['12.30.1', '-hv task', true],
+      // JS PNPM can turn a flag off again (`--help false`), Rust PNPM 12 cannot.
+      ['10.27.0', '-h -- --no-help install', true],
+      ['11.29.1', 'm --help false rebuild', false],
+      ['11.29.1', 'm -v false rebuild', false],
+      ['12.24.0', '-h false install', true],
+      ['12.30.1', '--help --no-help install', true]
     ] as const)('checks whether PNPM %s treats "%s" as help', async (version, command, help) => {
       const { initializeAsync, owner, runPnpm, errors } = setup(version);
       // PNPM 12.23+ enforces the denial itself, but not an explicit opt-out that the environment overrides.
       const optOut = { pnpmWorkspaceSettings: { dangerouslyAllowAllBuilds: false } };
       JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: { probe: false }, ...optOut }, owner);
       process.env.npm_config_dangerously_allow_all_builds = 'true';
-      process.argv.splice(4, 1, ...command.split(' '));
+      const args = command.split(' ');
+      process.argv.splice(4, 1, ...args);
       runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
       await (await initializeAsync()).executeAsync();
       expect(runPnpm).toHaveBeenCalledTimes(help ? 1 : 0);
+      if (help) expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
       if (!help) expect(errors()).toContain('PNPM_CONFIG_DANGEROUSLY_ALLOW_ALL_BUILDS');
+    });
+
+    it.each([
+      // A leading version flag is not help: JS PNPM 9-10 runs the script for "-v task".
+      ['10.27.0', '-v task'],
+      ['10.27.0', '--version=true task'],
+      ['11.29.1', '--version add dep'],
+      // PNPM 12 rejects these flags.
+      ['12.24.0', '-? add dep'],
+      ['12.30.1', '--usage add dep'],
+      // JS PNPM turns help off again here, and PNPM 9-10 then run the script in "-h false task".
+      ['10.27.0', '-h false task'],
+      ['10.27.0', '-vh false task'],
+      ['10.27.0', '--help false -v task'],
+      ['10.27.0', '-h false install'],
+      ['10.27.0', '--help false rebuild'],
+      ['11.29.1', '--help --no-help install'],
+      ['11.29.1', '-h --help=false add dep']
+    ] as const)('still requires a verb before PNPM %s "%s"', async (version, command) => {
+      const { initializeAsync, runPnpm, errors } = setup(version);
+      process.argv.splice(4, 1, ...command.split(' '));
+      await expect(initializeAsync()).rejects.toThrow('exit 1');
+      expect(errors()).toContain(`expects a command verb before "${command.split(' ')[0]}"`);
+      expect(runPnpm).not.toHaveBeenCalled();
+    });
+
+    it('checks the command after a JS PNPM help flag is turned off', async () => {
+      const { initializeAsync, runPnpm, errors } = setup('11.29.1');
+      process.argv.splice(4, 1, 'm', '--help', 'false', 'install');
+      await expect(initializeAsync()).rejects.toThrow('exit 1');
+      expect(errors()).toContain('"pnpm install" command is incompatible');
+      expect(runPnpm).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -1612,150 +1648,6 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expect(errors()).toMatch(/shares .*pnpm-config\.json with the "unrelated-subspace" subspace/);
       expect(FileSystem.readFile(owner)).toBe(before);
       expectLockReleased(config.commonTempFolder, false);
-    });
-
-    it.each([false, true])(
-      'invalidates daemon state even if PNPM rebuilds without changing policy (dirty: %s)',
-      async (dirty) => {
-        const { config, initializeAsync, runPnpm, update } = setup();
-        const parser = await initializeAsync();
-        if (dirty) {
-          expect(tryNativeCommand(config.commonTempFolder)).toBe(true);
-        }
-        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
-        await parser.executeAsync();
-        expect(process.exitCode).toBe(0);
-        expect(runPnpm).toHaveBeenCalledTimes(1);
-        expect(update).not.toHaveBeenCalled();
-        expectLockReleased(config.commonTempFolder, true);
-      }
-    );
-
-    it.each([
-      ['12.8.0', 'approve-builds --usage', false],
-      ['12.24.0', 'approve-builds probe -H', false],
-      ['12.30.1', 'm approve-builds -?', false],
-      ['12.24.0', 'approve-builds --usage', true]
-    ] as const)(
-      'preserves the daemon state on PNPM %s usage error "%s" (dirty: %s)',
-      async (version, command, dirty) => {
-        const { config, initializeAsync, runPnpm, update, owner, before } = setup(version);
-        process.argv.splice(4, 1, ...command.split(' '));
-        const parser = await initializeAsync();
-        if (dirty) expect(tryNativeCommand(config.commonTempFolder)).toBe(true);
-        runPnpm.mockResolvedValueOnce({ exitCode: 2, signal: null });
-        await parser.executeAsync();
-        expect(process.exitCode).toBe(2);
-        expect(runPnpm).toHaveBeenCalledTimes(1);
-        expect(update).not.toHaveBeenCalled();
-        expect(FileSystem.readFile(owner)).toBe(before);
-        expectLockReleased(config.commonTempFolder, dirty);
-      }
-    );
-
-    it.each([
-      ['11.29.1', 2],
-      ['12.24.0', 1]
-    ] as const)(
-      'invalidates daemon state when PNPM %s fails rebuilding an existing approval',
-      async (version, exitCode) => {
-        const { config, initializeAsync, runPnpm, owner, temp } = setup(version);
-        const allowBuilds = { probe: true };
-        JsonFile.save({ ...JsonFile.load(owner), globalAllowBuilds: allowBuilds }, owner);
-        JsonFile.save({ packages: [], allowBuilds }, `${temp}/pnpm-workspace.yaml`);
-        process.argv.push('probe', '--yes');
-        runPnpm.mockResolvedValueOnce({ exitCode, signal: null });
-        await (await initializeAsync()).executeAsync();
-        expect(process.exitCode).toBe(exitCode);
-        expect(runPnpm).toHaveBeenCalledTimes(1);
-        expectLockReleased(config.commonTempFolder, true);
-      }
-    );
-
-    it('invalidates daemon state if PNPM fails after recording an approval', async () => {
-      const { config, initializeAsync, runPnpm, update } = setup();
-      const parser = await initializeAsync();
-      const approve = runPnpm.getMockImplementation()!;
-      runPnpm.mockImplementationOnce(async () => {
-        await approve();
-        return { exitCode: 2, signal: null };
-      });
-      await parser.executeAsync();
-      expect(process.exitCode).toBe(2);
-      expect(update).not.toHaveBeenCalled();
-      expectLockReleased(config.commonTempFolder, true);
-    });
-
-    it.each([
-      ['12.24.0', 'approve-builds'],
-      ['12.24.0', 'multi approve-builds allowed --yes'],
-      ['10.25.0', 'approve-builds']
-    ])(
-      'prevents check-only workspace preparation from erasing PNPM %s decisions from "%s"',
-      async (version, command) => {
-        const { config, initializeAsync, owner, runPnpm, update, errors } = setup(version);
-        const args = command.split(' ');
-        process.argv.splice(4, 1, ...args);
-        const parser = await initializeAsync();
-        const read = FileSystem.readFileAsync;
-        const couldInstall: boolean[] = [];
-        jest.spyOn(FileSystem, 'readFileAsync').mockImplementation(async (filename, options) => {
-          // A check-only install can overwrite both the baseline and the generated answers.
-          if (filename.endsWith('pnpm-workspace.yaml') && !update.mock.calls.length) {
-            couldInstall.push(tryNativeCommand(config.commonTempFolder));
-          }
-          return await read(filename, options);
-        });
-        await parser.executeAsync();
-        expect(errors()).toBe('');
-        expect(process.exitCode).toBe(0);
-        expect(runPnpm).toHaveBeenCalledTimes(1);
-        // The baseline, the rollback journal and the decisions all read it while Rush holds the lock.
-        expect(runPnpm).toHaveBeenCalledWith(expect.objectContaining({ args }));
-        expect(couldInstall).toEqual([false, false, false]);
-        expect(JsonFile.load(owner)).toMatchObject(
-          version === '10.25.0'
-            ? {
-                globalOnlyBuiltDependencies: ['allowed'],
-                pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['declined'] }
-              }
-            : { globalAllowBuilds: { allowed: true } }
-        );
-        expect(update).toHaveBeenCalledTimes(1);
-        expectLockReleased(config.commonTempFolder, true);
-      }
-    );
-
-    it('keeps the lock through the update and releases it if the update fails', async () => {
-      const { initializeAsync, config, errors } = setup();
-      const parser = await initializeAsync();
-      let couldInstall: boolean | undefined;
-      jest.spyOn(PrepareOnlyInstallManager.prototype, 'doInstallAsync').mockImplementationOnce(async () => {
-        couldInstall = tryNativeCommand(config.commonTempFolder);
-        throw new Error('install failed');
-      });
-      await parser.executeAsync();
-      expect(process.exitCode).toBe(1);
-      expect(errors()).toContain('install failed');
-      expect(couldInstall).toBe(false);
-      expectLockReleased(config.commonTempFolder, true);
-    });
-
-    it('does not start PNPM if an install holds the repository lock', async () => {
-      const { initializeAsync, config, runPnpm, errors } = setup();
-      const parser = await initializeAsync();
-      const acquire = LockFile.tryAcquire.bind(LockFile);
-      jest
-        .spyOn(LockFile, 'tryAcquire')
-        .mockImplementation((directory, resource) =>
-          directory === config.commonTempFolder && resource === 'rush'
-            ? undefined
-            : acquire(directory, resource)
-        );
-      await parser.executeAsync();
-      expect(runPnpm).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(1);
-      expect(errors()).toContain('Another Rush command');
     });
 
     it.each(['catalog', 'manifest'])('runs the update with the current injected %s', async (change) => {

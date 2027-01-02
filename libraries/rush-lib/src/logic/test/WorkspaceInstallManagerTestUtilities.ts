@@ -24,6 +24,7 @@ import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import type { IPnpmOptionsJson, PnpmStoreLocation } from '../pnpm/PnpmOptionsConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { PurgeManager } from '../PurgeManager';
+import { RushConstants } from '../RushConstants';
 
 export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
   /** The checks that the last preparation returned. */
@@ -38,6 +39,10 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     shrinkwrapFile?: PnpmShrinkwrapFile,
     npmrcText?: string
   ): Promise<{ shrinkwrapIsUpToDate: boolean; shrinkwrapWarnings: string[]; recommendFullUpdate?: boolean }> {
+    // BaseInstallManager prepends this line even when a subspace has no committed .npmrc.
+    if (this.rushConfiguration.subspacesFeatureEnabled && npmrcText === undefined) {
+      npmrcText = `global-pnpmfile=${subspace.getSubspaceTempFolderPath()}/${RushConstants.pnpmfileGlobalFilename}`;
+    }
     const { validation, ...result } = await super.prepareCommonTempAsync(subspace, shrinkwrapFile, npmrcText);
     this.validation = validation;
     await validation?.validateBeforeSyncAsync?.();
@@ -52,8 +57,12 @@ export class TestWorkspaceInstallManager extends WorkspaceInstallManager {
     return await this.canSkipInstallAsync(new Date(), subspace, undefined);
   }
 
-  public installForTestAsync(subspace: Subspace): Promise<void> {
-    return super.installAsync(false, subspace);
+  public prepareForTestAsync(subspace: Subspace): Promise<{ variantIsUpToDate: boolean }> {
+    return super.prepareAsync(subspace, this.options.variant, undefined);
+  }
+
+  public async installForTestAsync(subspace: Subspace): Promise<void> {
+    await super.installAsync(false, subspace);
   }
 }
 
@@ -210,6 +219,81 @@ export async function createFixtureRepoAsync(
   const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonPath);
   await FileSystem.ensureFolderAsync(rushConfiguration.defaultSubspace.getSubspaceTempFolderPath());
   return rushConfiguration;
+}
+
+export const hookSource: string = `exports.readPackage = async (pkg) => {
+  if (pkg.name === 'a' && process.env.CONFIG_HOOK === 'link') pkg.dependencies.b = 'link:../b';
+  if (pkg.name === 'b' && process.env.CONFIG_HOOK === 'outdated') pkg.dependencies.foo = '~2.0.0';
+  return pkg;
+};`;
+
+export function hookLockfile(
+  specifier: string = '1.0.0',
+  version: string = '1.0.0',
+  integrity: string = 'sha512-YQ=='
+): string {
+  return `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      hook-config: {specifier: ${specifier}, version: ${version}}
+packages:
+  hook-config@${version}:
+    resolution: {integrity: ${integrity}}
+snapshots:
+  hook-config@${version}: {}
+---
+${getShrinkwrapText('catalog:')}`;
+}
+
+export async function createConfigHookFixtureAsync(
+  tempFolderPath: string,
+  pnpmVersion: string,
+  installedVersion?: string,
+  workspaceSettings: Record<string, unknown> = {
+    configDependencies: { 'hook-config': '1.0.0+sha512-YQ==' }
+  },
+  environmentVariables?: IConfigurationEnvironment
+): Promise<{
+  config: RushConfiguration;
+  subspace: Subspace;
+  configDependencyFolder: string;
+  installConfigDependencyAsync: () => Promise<void>;
+}> {
+  const config: RushConfiguration = await createFixtureRepoAsync(tempFolderPath, {
+    pnpmVersion,
+    workspaceSettings,
+    environmentVariables
+  });
+  const subspace: Subspace = config.defaultSubspace;
+  const folder: string = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm-config/hook-config`;
+  const writeConfigDependencyAsync = async (version: string): Promise<void> => {
+    await JsonFile.saveAsync({ name: 'hook-config', version }, `${folder}/package.json`, {
+      ensureFolderExists: true
+    });
+    await FileSystem.writeFileAsync(`${folder}/index.js`, hookSource);
+  };
+  await FileSystem.writeFileAsync(
+    subspace.getPnpmfilePath(undefined),
+    `module.exports = { hooks: require(${JSON.stringify(folder)}) };`
+  );
+  await subspace.getRepoState().refreshStateAsync(config, subspace);
+  const hasConfigDocument =
+    parseInt(pnpmVersion, 10) >= 11 &&
+    (workspaceSettings.configDependencies || workspaceSettings.include || workspaceSettings['${CONFIG_KEY}']);
+  const committed = hasConfigDocument ? hookLockfile() : getShrinkwrapText('catalog:');
+  await FileSystem.writeFileAsync(subspace.getCommittedShrinkwrapFilePath(), committed);
+  if (installedVersion) {
+    await writeConfigDependencyAsync(installedVersion);
+  }
+  jest.spyOn(InstallHelpers, 'ensureLocalPackageManagerAsync').mockResolvedValue(undefined);
+  return {
+    config,
+    subspace,
+    configDependencyFolder: folder,
+    installConfigDependencyAsync: () => writeConfigDependencyAsync('1.0.0')
+  };
 }
 
 export function getInstallOptions(rushConfiguration: RushConfiguration): IInstallManagerOptions {

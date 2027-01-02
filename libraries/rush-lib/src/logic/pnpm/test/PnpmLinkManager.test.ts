@@ -5,8 +5,18 @@ import * as path from 'node:path';
 
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 
+import { EnvironmentConfiguration } from '../../../api/EnvironmentConfiguration';
+import { getCommonTempFlag } from '../../../api/LastInstallFlag';
 import { RushConfiguration } from '../../../api/RushConfiguration';
+import { RushCommandLineParser } from '../../../cli/RushCommandLineParser';
+import { LinkAction } from '../../../cli/actions/LinkAction';
 import { PnpmLinkManager } from '../PnpmLinkManager';
+
+class TestLinkAction extends LinkAction {
+  public override runAsync(): Promise<void> {
+    return super.runAsync();
+  }
+}
 
 describe(PnpmLinkManager.name, () => {
   const root: string = path.resolve(__dirname, '../../../../temp/test/pnpm-link-manager');
@@ -62,9 +72,10 @@ describe(PnpmLinkManager.name, () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    EnvironmentConfiguration.reset();
   });
 
-  async function linkAppAsync(staged: object, installed: object): Promise<void> {
+  async function stageAppAsync(staged: object, installed: object): Promise<void> {
     const manifest: object = { name: '@rush-temp/app', version: '0.0.0', private: true };
     await JsonFile.saveAsync({ ...manifest, ...staged }, path.join(temp, 'projects/app/package.json'), {
       ensureFolderExists: true
@@ -74,11 +85,38 @@ describe(PnpmLinkManager.name, () => {
       path.join(temp, 'node_modules/@rush-temp/app/package.json'),
       { ensureFolderExists: true }
     );
+  }
+
+  async function linkAppAsync(staged: object, installed: object): Promise<void> {
+    await stageAppAsync(staged, installed);
     const config: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       path.join(root, 'rush.json')
     );
     await new PnpmLinkManager(config).createSymlinksForProjectsAsync(true);
   }
+
+  it.each(['{"packageManager":', '{}', '{"packageManager":"pnpm"}'])(
+    'refuses standalone linking with invalid install state: %s',
+    async (contents) => {
+      const manifest = { rushDependencies: { lib: '1.0.0' } };
+      await stageAppAsync(manifest, manifest);
+      const parser = new RushCommandLineParser({ cwd: root });
+      const config = parser.rushConfiguration;
+      const action = new TestLinkAction(parser);
+      const flag = getCommonTempFlag(config, config.defaultSubspace);
+      const linkFlag = path.join(temp, 'last-link.flag');
+      const link = path.join(root, 'app/node_modules/lib');
+      await FileSystem.writeFileAsync(flag.path, contents);
+      await expect(action.runAsync()).rejects.toThrow('Run "rush install" first');
+      expect(await FileSystem.existsAsync(linkFlag)).toBe(false);
+      expect(await FileSystem.existsAsync(link)).toBe(false);
+
+      await flag.createAsync();
+      await action.runAsync();
+      expect(await FileSystem.existsAsync(linkFlag)).toBe(true);
+      expect(FileSystem.getRealPath(link)).toBe(FileSystem.getRealPath(path.join(root, 'lib')));
+    }
+  );
 
   it('links the dependencies that PNPM installed instead of a newer staged manifest', async () => {
     // A resolution-only run can stage a dependency without installing it.

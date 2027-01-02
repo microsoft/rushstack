@@ -900,8 +900,8 @@ snapshots:
 
   describe('PNPM workspace installs', () => {
     class TestWorkspaceInstallManager extends WorkspaceInstallManager {
-      public runAsync(): Promise<void> {
-        return this.installAsync(false, this.options.subspace);
+      public async runAsync(): Promise<void> {
+        await this.installAsync(false, this.options.subspace);
       }
     }
 

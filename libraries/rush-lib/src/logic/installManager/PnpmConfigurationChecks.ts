@@ -24,6 +24,7 @@ import { RushConstants } from '../RushConstants';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
+import { readWorkspaceSettingsAsync } from '../pnpm/PnpmfileInputs';
 import {
   getPnpmConfigEnvironment,
   getRealFolder,
@@ -31,14 +32,17 @@ import {
   isPnpmfileSetting,
   isPnpmPlugin,
   isUserPnpmfile,
-  readIncludedSettingAsync,
   resolvePnpmfilePath
 } from '../pnpm/PnpmLinkExclusion';
-import { PnpmLockfileEditor, type IPnpmYamlCodec } from '../pnpm/PnpmLockfileEditor';
 import type { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import { InstallHelpers, type IPnpmLockfileSettingSources } from './InstallHelpers';
 
 export type ConfigDependencyState = 'current' | 'missing' | 'outdated';
+
+interface IConfigDependencyPackageJson extends IPackageJson {
+  bundleDependencies?: boolean | string[];
+  bundledDependencies?: boolean | string[];
+}
 
 /** Identify only patches that PNPM installs itself, including through an alias of the workspace, by provider. */
 export function getConfigDependencyPatches(
@@ -108,22 +112,26 @@ export function isMissingConfigImport(
     const roots: string[] = [dependency, getRealFolder(dependency)];
     if (roots.some((root) => Path.isUnder(realImporter, root))) {
       // The hook file can survive a partial install even when its manifest and helpers are missing.
-      let manifest: IPackageJson;
+      let manifest: IConfigDependencyPackageJson;
       try {
         manifest = JsonFile.load(path.join(dependency, FileConstants.PackageJson));
       } catch (manifestError) {
         // Only a missing manifest warrants a retry. Otherwise report the original hook import error.
         return FileSystem.isNotExistError(manifestError);
       }
-      // A broken relative import inside an installed package is a hook error, not a bootstrap request.
-      // A partial restore can omit a bundled dependency or an optional child but keep the manifest.
-      if (
-        !requestedPath &&
-        Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).some(
-          (child) => request === child || request.startsWith(`${child}/`)
-        )
-      ) {
-        return true;
+      // PNPM can restore bundled or optional children, but it doesn't install a configuration
+      // package's other dependencies. A relative import failure is also a hook error.
+      if (!requestedPath) {
+        const bundled: boolean | string[] | undefined =
+          manifest.bundleDependencies ?? manifest.bundledDependencies;
+        const matches = (child: string): boolean => request === child || request.startsWith(`${child}/`);
+        if (
+          Object.keys(manifest.optionalDependencies ?? {}).some(matches) ||
+          (Array.isArray(bundled) && bundled.some(matches)) ||
+          (bundled === true && Object.keys(manifest.dependencies ?? {}).some(matches))
+        ) {
+          return true;
+        }
       }
     } else if (requestedPath && roots.some((root) => Path.isUnderOrEqual(requestedPath, root))) {
       return true;
@@ -156,25 +164,6 @@ export function getConfigDependencyFolder(
     }
   }
   return undefined;
-}
-
-export async function readWorkspaceSettingsAsync(
-  workspaceFilename: string
-): Promise<Record<string, unknown>> {
-  let workspaceYaml: unknown;
-  try {
-    const yaml: IPnpmYamlCodec = await PnpmLockfileEditor.loadYamlAsync();
-    workspaceYaml = yaml.parse(await FileSystem.readFileAsync(workspaceFilename));
-  } catch (error) {
-    if (FileSystem.isNotExistError(error)) {
-      return {};
-    }
-    // Do not include excerpts of the user's PNPM configuration in the error.
-    throw new Error(`Unable to read the lockfile settings from ${workspaceFilename}.`);
-  }
-  return workspaceYaml && typeof workspaceYaml === 'object' && !Array.isArray(workspaceYaml)
-    ? (workspaceYaml as Record<string, unknown>)
-    : {};
 }
 
 /**
@@ -315,15 +304,8 @@ export async function getUpdateConfigHookSourcesAsync(
     }
   }
   // PNPM 10.13 added config dependency plugins. PNPM 12.15 also loads them from local includes.
-  const { value: included } = await readIncludedSettingAsync(
-    workspaceSettings,
-    workingDirectory,
-    pnpmVersion,
-    environment,
-    'configDependencies'
-  );
-  const configDependencies: unknown = included ?? workspaceSettings.configDependencies;
-  if (semver.gte(pnpmVersion, '10.13.0') && configDependencies && typeof configDependencies === 'object') {
+  const { configDependencies } = workspaceSettings;
+  if (semver.gte(pnpmVersion, '10.13.0') && Objects.isRecord(configDependencies)) {
     for (const name of Object.keys(configDependencies)) {
       if (isPnpmPlugin(name)) {
         sources.push(`the "${name}" config dependency`);
@@ -467,7 +449,8 @@ export async function validateEffectiveLockfileSettingsAsync(
   const { subspace } = options;
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const workspaceSettings: Record<string, unknown> = await readWorkspaceSettingsAsync(
-    `${workingDirectory}/${RushConstants.pnpmWorkspaceFileName}`
+    workingDirectory,
+    rushConfiguration
   );
   const environment: NodeJS.ProcessEnv = await getPnpmWorkspaceInstallEnvironmentAsync(
     rushConfiguration,

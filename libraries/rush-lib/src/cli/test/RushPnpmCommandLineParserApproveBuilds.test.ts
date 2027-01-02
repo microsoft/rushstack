@@ -14,13 +14,7 @@ import { RushPnpmCommandLineParser } from '../RushPnpmCommandLineParser';
 import { InstallHelpers } from '../../logic/installManager/InstallHelpers';
 import * as RushPnpmSyncState from '../../logic/pnpm/RushPnpmSyncState';
 import { Utilities } from '../../utilities/Utilities';
-
-// The post-prompt checks reload rush.json, so the version must also be correct on disk.
-function loadApprovalConfiguration(folder: string, pnpmVersion: string): RushConfiguration {
-  const filename = `${folder}/rush.json`;
-  JsonFile.save({ ...JsonFile.load(filename), pnpmVersion }, filename);
-  return RushConfiguration.loadFromConfigurationFile(filename);
-}
+import { loadApprovalConfiguration } from './RushPnpmApprovalContextTestUtilities';
 
 // Fails the edit of the copy that Rush writes before it replaces pnpm-config.json.
 function failStagedSave(truncate?: boolean): void {
@@ -874,6 +868,26 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds`, () => {
       expect(await runAsync(context, 0)).toEqual({ exitCode: 0 });
       expect((await loadSavedConfigAsync()).globalAllowBuilds).toEqual({ [TARBALL_SELECTOR]: true });
     });
+
+    it.each(['11.29.0', '12.10.0'])(
+      'reports unsaved decisions for "globalAllowBuilds" when PNPM %s ignores "permissions"',
+      async (pnpmVersion) => {
+        const pnpmConfig = { useWorkspaces: true, pnpmWorkspaceSettings: { permissions: {} } };
+        const context = await setupAsync({ pnpmVersion, pnpmConfig });
+
+        expect(await runAsync(context, 1, { [TARBALL_SELECTOR]: true, 'declined-dep': false })).toEqual({
+          exitCode: 1
+        });
+        expect(await loadSavedConfigAsync()).toEqual(pnpmConfig);
+        const warnings: string = context.terminalProvider
+          .getWarningOutput({ normalizeSpecialCharacters: false })
+          .replace(/\s+/g, ' ');
+        expect(warnings).toContain(
+          `PNPM recorded "${TARBALL_SELECTOR}": true, "declined-dep": false. Add these entries to "globalAllowBuilds".`
+        );
+        expect(warnings).not.toContain('pnpmWorkspaceSettings.permissions');
+      }
+    );
 
     it.each([true, false])(
       'compares extensions with the latest annotated config (removed: %s)',

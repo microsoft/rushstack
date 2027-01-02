@@ -11,10 +11,12 @@ import type { IExtractorOptions, IExtractorSubspace } from '@rushstack/package-e
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import type { RushConfiguration } from '../../api/RushConfiguration';
+import type { Subspace } from '../../api/Subspace';
 // Load the parser first, as Rush does, so that the action modules it imports resolve their base classes.
 import '../RushCommandLineParser';
 import { DeployAction } from '../actions/DeployAction';
 import type { RushCommandLineParser } from '../RushCommandLineParser';
+import { PnpmfileConfiguration } from '../../logic/pnpm/PnpmfileConfiguration';
 import {
   createFixtureRepoAsync,
   isolatePnpmSettings
@@ -52,15 +54,20 @@ describe(DeployAction.name, () => {
     projectName?: string;
   }
 
+  function transformFor(
+    subspaces: readonly IExtractorSubspace[],
+    subspace: Subspace
+  ): NonNullable<IExtractorSubspace['transformPackageJson']> {
+    return subspaces.find((s) => s.subspaceName === subspace.subspaceName)!.transformPackageJson!;
+  }
+
   async function getTransformAsync({
     globalHook,
     workspaceSettings,
     pnpmVersion = '12.24.0',
     globalPnpmfileSource = 'environment',
     projectName = 'a'
-  }: ITransformOptions): Promise<
-    ((packageJson: IPackageJson) => IPackageJson | Promise<IPackageJson>) | undefined
-  > {
+  }: ITransformOptions): Promise<NonNullable<IExtractorSubspace['transformPackageJson']>> {
     const hook: string = `${tempFolderPath}/global-${++hookCount}.cjs`;
     await FileSystem.writeFileAsync(hook, globalHook);
     const rushConfiguration: RushConfiguration = await createFixtureRepoAsync(tempFolderPath, {
@@ -82,8 +89,7 @@ describe(DeployAction.name, () => {
       subspace.getPnpmfilePath(),
       "exports.hooks = { readPackage: (p) => (p.dependencies?.['is-number'] && (p.dependencies['is-number'] = '7.0.1'), p) };"
     );
-    const subspaces = await deployAsync(rushConfiguration, projectName);
-    return subspaces.find(({ subspaceName }) => subspaceName === subspace.subspaceName)!.transformPackageJson;
+    return transformFor(await deployAsync(rushConfiguration, projectName), subspace);
   }
 
   async function deployAsync(
@@ -114,9 +120,15 @@ describe(DeployAction.name, () => {
     "exports.hooks = { readPackage: (p) => p.name === 'ms' ? { ...p, dependencies: { 'is-number': '7.0.0' } } : p };";
   const transformed: IPackageJson = { name: 'ms', version: '2.1.2', dependencies: { 'is-number': '7.0.1' } };
 
-  it('applies the global pnpmfile before the workspace pnpmfile', async () => {
+  it('shares the global and workspace pnpmfiles across concurrent packages', async () => {
+    const initialize = jest.spyOn(PnpmfileConfiguration, 'initializeAsync');
     const transform = await getTransformAsync({ globalHook: addIsNumber });
-    expect(transform!({ name: 'ms', version: '2.1.2' })).toEqual(transformed);
+    expect(initialize).not.toHaveBeenCalled();
+
+    const other = { name: 'other', version: '1.0.0' };
+    const results = await Promise.all([transform({ name: 'ms', version: '2.1.2' }), transform(other)]);
+    expect(results).toEqual([transformed, other]);
+    expect(initialize).toHaveBeenCalledTimes(1);
   });
 
   it('applies the global pnpmfile from the .npmrc file that PNPM 10 reads', async () => {
@@ -125,15 +137,16 @@ describe(DeployAction.name, () => {
       pnpmVersion: '10.27.0',
       globalPnpmfileSource: 'npmrc'
     });
-    expect(transform!({ name: 'ms', version: '2.1.2' })).toEqual(transformed);
+    expect(await transform({ name: 'ms', version: '2.1.2' })).toEqual(transformed);
   });
 
   it('reads the user .npmrc file that PNPM 10 reads when the subspace has no .npmrc file', async () => {
     // isolatePnpmSettings makes the temp folder the home folder.
     await FileSystem.writeFileAsync(`${tempFolderPath}/.npmrc`, 'ignore-pnpmfile=true\n');
-    await expect(
-      getTransformAsync({ globalHook: addIsNumber, pnpmVersion: '10.27.0' })
-    ).resolves.toBeUndefined();
+    const transform = await getTransformAsync({ globalHook: addIsNumber, pnpmVersion: '10.27.0' });
+    const manifest = { name: 'ms', version: '2.1.2', dependencies: { 'is-number': '7.0.0' } };
+    expect(await transform(manifest)).toBe(manifest);
+    expect(manifest.dependencies['is-number']).toBe('7.0.0');
   });
 
   it('applies an asynchronous global readPackage hook', async () => {
@@ -141,16 +154,29 @@ describe(DeployAction.name, () => {
       globalHook:
         "exports.hooks = { readPackage: async (p) => p.name === 'ms' ? { ...p, dependencies: { 'is-number': '7.0.0' } } : p };"
     });
-    await expect(transform!({ name: 'ms', version: '2.1.2' })).resolves.toEqual(transformed);
+    await expect(transform({ name: 'ms', version: '2.1.2' })).resolves.toEqual(transformed);
   });
 
   it('does not transform manifests in a subspace where PNPM ignores pnpmfiles', async () => {
-    await expect(
-      getTransformAsync({
-        globalHook: 'exports.hooks = { readPackage: (p) => p };',
-        workspaceSettings: { ignorePnpmfile: true }
-      })
-    ).resolves.toBeUndefined();
+    const transform = await getTransformAsync({
+      globalHook: "throw new Error('Ignored pnpmfile was loaded');",
+      workspaceSettings: { ignorePnpmfile: true }
+    });
+    const manifest = { name: 'ms', version: '2.1.2' };
+    expect(await transform(manifest)).toBe(manifest);
+  });
+
+  it('only reports a missing local include when extracting packages from that subspace', async () => {
+    const config = await createFixtureRepoAsync(tempFolderPath, {
+      pnpmVersion: '12.24.0',
+      workspaceSettings: { include: { './missing.yaml': ['ignorePnpmfile'] } }
+    });
+    const subspaces = await deployAsync(config, 'd');
+    const deployed = transformFor(subspaces, config.getProjectByName('d')!.subspace);
+    const unused = transformFor(subspaces, config.defaultSubspace);
+    const manifest = { name: 'ms', version: '2.1.2' };
+    expect(await deployed(manifest)).toEqual(manifest);
+    await expect(unused(manifest)).rejects.toThrow('missing.yaml');
   });
 
   it('does not load a global hook when omitPnpmWorkaroundLinks disables the transforms', async () => {
@@ -180,8 +206,11 @@ describe(DeployAction.name, () => {
 
     const subspaces = await deployAsync(config, 'a');
     const results = await Promise.all(
-      [first, second].map(({ subspaceName }) =>
-        subspaces.find((s) => s.subspaceName === subspaceName)!.transformPackageJson!({
+      [first, second].map((subspace) =>
+        transformFor(
+          subspaces,
+          subspace
+        )({
           name: 'external',
           version: '1.0.0'
         })
@@ -200,6 +229,6 @@ describe(DeployAction.name, () => {
       workspaceSettings: { ignorePnpmfile: true },
       projectName: 'd'
     });
-    expect(transform!({ name: 'ms', version: '2.1.2' })).toEqual(transformed);
+    expect(await transform({ name: 'ms', version: '2.1.2' })).toEqual(transformed);
   });
 });

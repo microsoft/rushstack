@@ -10,11 +10,8 @@ import type { RushConfiguration } from '../api/RushConfiguration';
 import type { Subspace } from '../api/Subspace';
 import { RushConstants } from '../logic/RushConstants';
 import { isDedupeCheck, PNPM_OPTIONS_WITH_VALUE, PNPM_SEPARATOR } from './RushPnpmCommandLineArguments';
-import {
-  checkApprovalInputs,
-  checkCanApproveBuildsAsync,
-  type IApprovalInputs
-} from './RushPnpmApproveBuildsUtilities';
+import { checkApprovalInputs, checkCanApproveBuildsAsync } from './RushPnpmApproveBuildsUtilities';
+import type { IApprovalInputs } from './RushPnpmBuildDecisions';
 
 export const RUSH_SKIP_CHECKS_PARAMETER: string = '--rush-skip-checks';
 export const BYPASS_NOTICE: string = `To bypass this check, add "${RUSH_SKIP_CHECKS_PARAMETER}" as the very first command line option.`;

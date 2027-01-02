@@ -82,7 +82,10 @@ import { CobuildConfiguration } from '../../api/CobuildConfiguration';
 import { CacheableOperationPlugin } from '../../logic/operations/CacheableOperationPlugin';
 import { DeferredCacheEntryWrites } from '../../logic/buildCache/DeferredCacheEntryWrites';
 import type { IInputsSnapshot, GetInputsSnapshotAsyncFn } from '../../logic/incremental/InputsSnapshot';
-import { hasProjectConfigurationFile, RushProjectConfiguration } from '../../api/RushProjectConfiguration';
+import {
+  getProjectsForConfigurationInstallAsync,
+  RushProjectConfiguration
+} from '../../api/RushProjectConfiguration';
 import { LegacySkipInvalidationPlugin, LegacySkipPlugin } from '../../logic/operations/LegacySkipPlugin';
 import { ValidateOperationsPlugin } from '../../logic/operations/ValidateOperationsPlugin';
 import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhaseOperationPlugin';
@@ -793,12 +796,15 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
               generateFullGraph ? this.rushConfiguration.projects : getBuildProjects(projects)
             )
           );
-          if (!generateFullGraph) {
-            // Disabled dependencies can still supply a rig or extended configuration for input hashing.
-            for (const project of getConfigurationProjects(projects)) {
-              if (!installSubspaces.has(project.subspace) && hasProjectConfigurationFile(project)) {
-                installSubspaces.add(project.subspace);
-              }
+          if (!generateFullGraph && installSubspaces.size < this.rushConfiguration.subspaces.length) {
+            // Input hashing also loads the configurations of disabled dependencies.
+            const configurationProjects: ReadonlySet<RushConfigurationProject> =
+              await getProjectsForConfigurationInstallAsync(
+                this.rushConfiguration,
+                getConfigurationProjects(projects)
+              );
+            for (const project of configurationProjects) {
+              installSubspaces.add(project.subspace);
             }
           }
           subspaces = installSubspaces;
@@ -1107,15 +1113,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       );
       abortSignal?.throwIfAborted();
 
-      if (subspacesFeatureEnabled && !onEngine) {
-        // Include phase dependencies, but not disabled operations used for hashing or a full watch graph.
-        const projects: Set<RushConfigurationProject> = new Set();
-        for (const operation of operations) {
-          if (operation.enabled) projects.add(operation.associatedProject);
-        }
-        await this.#validateInstallStateAsync(projects);
-      }
-
       const [getInputsSnapshotAsync, initialSnapshot] = await measureAsyncFn(
         `${PERF_PREFIX}:analyzeRepoState`,
         async () => {
@@ -1201,6 +1198,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         abortController: this.sessionAbortController,
         closeRunnersOnAbort: !onEngine,
         supportsTerminateRunning: !!onEngine,
+        requireSelectionForExtensions: !!onEngine && subspacesFeatureEnabled && !this._runsBeforeInstall,
         telemetry: executionTelemetryHandler
       };
 
@@ -1223,6 +1221,26 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           }
           return environment;
         });
+      }
+      if (subspacesFeatureEnabled) {
+        // A plugin can enable more work than a watch or daemon request selected. Check the prepared
+        // records, not the mutable graph selection, which may change while the iteration is paused.
+        graph.hooks.beforeExecuteIterationAsync.tapPromise(
+          'PhasedScriptAction',
+          async (records): Promise<OperationStatus | undefined> => {
+            const projects: Set<RushConfigurationProject> = new Set();
+            for (const [operation, record] of records) {
+              if (record.enabled) projects.add(operation.associatedProject);
+            }
+            try {
+              await this.#validateInstallStateAsync(projects);
+            } catch (error) {
+              // A resumed iteration can have no caller to handle a rejection. Fail just this iteration.
+              terminal.writeErrorLine((error as Error).message);
+              return OperationStatus.Failure;
+            }
+          }
+        );
       }
       if (onEngine) {
         // BaseRushAction prepends the repository bin directory by mutating PATH. Engine hosts

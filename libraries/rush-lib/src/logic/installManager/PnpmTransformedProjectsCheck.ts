@@ -29,7 +29,7 @@ import {
 import type { PnpmOverrides, ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { createPnpmProjectTransformerAsync, type TransformPnpmProject } from '../pnpm/PnpmProjectTransformer';
 import { getPnpmLinkTarget, type PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
-import { getProjectDependencySpecifier } from '../pnpm/ProjectDependencySpecifier';
+import { getProjectDependencySpecifier, tryGetProjectDependency } from '../pnpm/ProjectDependencySpecifier';
 import { InstallHelpers } from './InstallHelpers';
 import { getHookEnvironment } from './PnpmConfigurationChecks';
 
@@ -53,6 +53,8 @@ export interface ITransformedProjectsCheckContext {
   catalogs: PnpmCatalogs | undefined;
   overrides: PnpmOverrides;
   hasLinkOverrides: boolean;
+  /** Whether Rush's split-workspace shim can't rewrite the cross-subspace dependencies. */
+  subspaceShimDisabled: boolean;
   autoInstallPeers: boolean;
   shrinkwrapFile: PnpmShrinkwrapFile | undefined;
   terminal: ITerminal;
@@ -81,6 +83,7 @@ export async function checkTransformedProjectsAsync(
     catalogs,
     overrides,
     hasLinkOverrides,
+    subspaceShimDisabled,
     autoInstallPeers,
     shrinkwrapFile,
     terminal,
@@ -231,9 +234,15 @@ export async function checkTransformedProjectsAsync(
       const catalogVersion: string | undefined = getCatalogVersion(dependency);
       const declared: string = catalogVersion ?? version;
       const declaredLink: boolean = declared.startsWith('link:');
+      // The subspace shim also rewrites direct npm aliases, but not optional or catalog npm aliases.
+      const checkSubspaceTarget: boolean =
+        subspaceShimDisabled &&
+        dependencyType !== DependencyType.Peer &&
+        (declared.startsWith('workspace:') ||
+          (dependencyType !== DependencyType.Optional && version.startsWith('npm:')));
       const override: string | undefined =
-        hasLinkOverrides || declaredLink ? resolveOverride(dependency) : undefined;
-      if (!declaredLink && !override?.startsWith('link:')) {
+        hasLinkOverrides || declaredLink || checkSubspaceTarget ? resolveOverride(dependency) : undefined;
+      if (!declaredLink && !override?.startsWith('link:') && !checkSubspaceTarget) {
         continue;
       }
       const fallbackLink: boolean = isFallbackLink(dependency);
@@ -255,6 +264,20 @@ export async function checkTransformedProjectsAsync(
             validateLink(dependency, declared, catalogVersion !== undefined);
           }
           continue;
+        }
+      }
+      if (checkSubspaceTarget && override === undefined) {
+        const target: RushConfigurationProject | undefined = tryGetProjectDependency(
+          rushProject,
+          name,
+          version
+        );
+        if (target && target.subspace !== subspace) {
+          throw new Error(
+            `Rush's global pnpmfile subspace shim is required for "${rushProject.packageName}" to depend on ` +
+              `"${target.packageName}" in subspace "${target.subspace.subspaceName}". ` +
+              'Remove "ignorePnpmfile" and any "globalPnpmfile" override, including PNPM_CONFIG_GLOBAL_PNPMFILE.'
+          );
         }
       }
       const type: DependencyType | undefined = overrides.getDependencyType(dependency, override);

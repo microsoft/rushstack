@@ -56,7 +56,8 @@ import {
   getPnpmRegistryTarballMatcher,
   type IPnpmInstallSettings,
   type IPnpmRegistryContext,
-  type PnpmLinkExclusion
+  type PnpmLinkExclusion,
+  resolveLocalPnpmConfig
 } from './PnpmLinkExclusion';
 import {
   getPnpmHomeFolder,
@@ -777,6 +778,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
     const { pnpmOptions } = getEffectivePnpmOptions(subspace, rushConfiguration);
     const { pnpmLockfilePolicies } = pnpmOptions;
     const updateCommand: string = getRushUpdateCommand(rushConfiguration, subspace, variant);
+    const pnpmVersion: string = rushConfiguration.packageManagerToolVersion;
 
     // Use the same effective declarations (including local includes) as the pre-install check.
     if (
@@ -784,8 +786,12 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       this.hasOutdatedConfigDependencies(
         pnpmInstallSettings
           ? pnpmInstallSettings.configDependencies
-          : pnpmOptions.pnpmWorkspaceSettings?.configDependencies,
-        rushConfiguration.packageManagerToolVersion,
+          : resolveLocalPnpmConfig(
+              pnpmOptions.pnpmWorkspaceSettings,
+              pnpmVersion,
+              subspace.getSubspaceTempFolderPath()
+            ).configDependencies,
+        pnpmVersion,
         { rushConfiguration, subspace }
       )
     ) {
@@ -1468,7 +1474,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
             ? tryResolvePnpmCatalogReference(name, version, catalogs)?.resolvedVersion
             : undefined;
         const isLink: boolean = (override ?? catalogVersion ?? version).startsWith('link:');
-        if (isPeer && isLink) {
+        const checkPeerSpecifier: boolean =
+          isPeer && (isLink || (autoInstallPeers && override !== undefined));
+        if (checkPeerSpecifier) {
           const dev: PackageJsonDependency | undefined = editor.tryGetDevDependency(name);
           if (
             !autoInstallPeers ||
@@ -1476,9 +1484,9 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
           ) {
             continue;
           }
-          // An unprovided peer link is auto-installed in dependencies, unless links are excluded.
+          // PNPM records an auto-installed peer in dependencies unless it excludes a link.
           if (!importer.dependencies?.[name]) {
-            if (excludeLinksFromLockfile) {
+            if (isLink && excludeLinksFromLockfile) {
               continue;
             }
             return true;
@@ -1568,10 +1576,10 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
               : isLink
                 ? version
                 : Path.convertToSlashes(version);
-          // Preserve flexible semver peer resolution, but detect changing to or from a link.
+          // Keep unoverridden peers flexible, but detect changing to or from a link.
           const checkSpecifier: boolean =
             !isPeer ||
-            isLink ||
+            checkPeerSpecifier ||
             (!!importer.dependencies?.[name] &&
               (specifier?.startsWith('link:') ||
                 normalizePnpmVersionSpecifier(specifierFromLockfile).startsWith('link:')));

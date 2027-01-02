@@ -7,6 +7,7 @@ import yaml from 'js-yaml';
 import type { RushConfiguration } from '../../api/RushConfiguration';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
+import { RushConstants } from '../RushConstants';
 import { Utilities } from '../../utilities/Utilities';
 import {
   cleanupWorkspaceTestAsync,
@@ -467,7 +468,14 @@ describe(WorkspaceInstallManager.name, () => {
         recheckShrinkwrap: true,
         beforeInstallAsync
       });
-      await manager.prepareCommonTempForTestAsync(subspace);
+      // Like BaseInstallManager, prepend the subspace shim to the generated .npmrc that the recheck reads.
+      const folder = subspace.getSubspaceTempFolderPath();
+      const npmrcFile = `${folder}/.npmrc`;
+      const npmrcText =
+        `global-pnpmfile=${folder}/${RushConstants.pnpmfileGlobalFilename}\n` +
+        (FileSystem.exists(npmrcFile) ? FileSystem.readFile(npmrcFile) : '');
+      FileSystem.writeFile(npmrcFile, npmrcText);
+      await manager.prepareCommonTempForTestAsync(subspace, undefined, npmrcText);
       await beforeInstallAsync();
       await manager.validation!.validateSettingsAsync!(undefined);
     }

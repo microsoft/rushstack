@@ -1052,14 +1052,30 @@ describe(InstallHelpers.name, () => {
       expect(warnings).not.toContain('globalNeverBuiltDependencies');
     });
 
-    it('does not emit an empty PNPM 10 denylist alongside globalAllowBuilds', () => {
-      expect(() =>
-        resolveWithBuildSettings('10.27.0', {
+    it.each(['10.26.0', '10.27.0'])(
+      'does not emit an empty PNPM %s denylist alongside globalAllowBuilds',
+      (version) => {
+        expect(() =>
+          resolveWithBuildSettings(version, {
+            globalNeverBuiltDependencies: [],
+            globalAllowBuilds: { probe: false }
+          })
+        ).toThrow(/globalNeverBuiltDependencies.*globalAllowBuilds/);
+      }
+    );
+
+    it.each(['10.1.0', '10.25.0'])(
+      'keeps an empty denylist on PNPM %s, which ignores globalAllowBuilds with a warning',
+      (version) => {
+        const { resolved, warnings } = resolveWithBuildSettings(version, {
           globalNeverBuiltDependencies: [],
-          globalAllowBuilds: { probe: false }
-        })
-      ).toThrow(/globalNeverBuiltDependencies.*globalAllowBuilds/);
-    });
+          globalAllowBuilds: { probe: true }
+        });
+        expect(resolved.packageJsonPnpmSection?.neverBuiltDependencies).toEqual([]);
+        expect(resolved.workspaceFile.allowBuilds).toBeUndefined();
+        expect(warnings).toContain('upgrade to pnpm 10.26.0 or newer');
+      }
+    );
 
     it('rejects globalAllowBuilds without useWorkspaces, where Rush does not generate pnpm-workspace.yaml', () => {
       // Rush writes "globalAllowBuilds" only to pnpm-workspace.yaml.

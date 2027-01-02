@@ -23,7 +23,7 @@ import {
 } from '@rushstack/terminal';
 
 import { BaseInstallManager, type IInstallValidation } from '../base/BaseInstallManager';
-import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
+import type { FinalizeInstallAsync, IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
 import type { BaseShrinkwrapFile } from '../base/BaseShrinkwrapFile';
 import { DependencySpecifier, DependencySpecifierType } from '../DependencySpecifier';
 import {
@@ -44,12 +44,20 @@ import { BaseProjectShrinkwrapFile } from '../base/BaseProjectShrinkwrapFile';
 import { type CustomTipId, type ICustomTipInfo, PNPM_CUSTOM_TIPS } from '../../api/CustomTipsConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import {
+  checkPnpmfileInputsAsync,
+  ESM_PNPMFILE_FILENAME,
+  getPnpmfileInputDigestsAsync,
+  getWarningLines,
+  type IPnpmfileInputDigests,
+  readWorkspaceSettingsAsync
+} from '../pnpm/PnpmfileInputs';
+import {
   getExternalPnpmPatchSettingsAsync,
+  getPnpmfileShimName,
   getPnpmInstallSettingsAsync,
   getPnpmLinkSettingsAsync,
   type IPnpmInstallSettings,
-  type IPnpmRegistryContext,
-  isUserPnpmfile
+  type IPnpmRegistryContext
 } from '../pnpm/PnpmLinkExclusion';
 import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
 import {
@@ -59,7 +67,6 @@ import {
   getConfigDependencyStateAsync,
   isConfigDependencyMissingAsync,
   isMissingConfigImport,
-  readWorkspaceSettingsAsync,
   validateEffectiveLockfileSettingsAsync
 } from './PnpmConfigurationChecks';
 import {
@@ -81,11 +88,7 @@ import {
   type IInstalledLayout
 } from '../pnpm/checkExternalVirtualStoreLayout';
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
-import {
-  type IPendingLinkCheck,
-  PnpmPendingLinkCheck,
-  removeUndeclaredProjectLinksAfterInstallAsync
-} from '../pnpm/PnpmPendingLinkCheck';
+import { PnpmPendingLinkCheck } from '../pnpm/PnpmPendingLinkCheck';
 import {
   getPatchEditsItemsToKeep,
   getPnpmPatchRefreshFlag,
@@ -104,13 +107,6 @@ import {
 } from '../pnpm/EffectivePnpmOptions';
 import { getRushInstallCommand, getRushUpdateCommand } from '../pnpm/RushUpdateCommand';
 import { validateFilteredPnpmUpdate } from './PnpmFilteredUpdateValidation';
-import {
-  checkPnpmfileInputsAsync,
-  ESM_PNPMFILE_FILENAME,
-  getPnpmfileInputDigestsAsync,
-  getWarningLines,
-  type IPnpmfileInputDigests
-} from './PnpmfileInputDigests';
 
 export interface IPnpmModules {
   hoistedDependencies: { [dep in string]: { [depPath in string]: string } };
@@ -811,11 +807,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       npmrcText
     );
     const { globalPnpmfile, ignorePnpmfile } = installSettings;
-    // Rush's subspace shim comes from the committed configuration, not from the user.
-    const userPnpmfile: string | undefined =
-      globalPnpmfile && !ignorePnpmfile && isUserPnpmfile(globalPnpmfile, tempFolder)
-        ? globalPnpmfile
-        : undefined;
+    const shimName: string | undefined = globalPnpmfile && getPnpmfileShimName(globalPnpmfile, tempFolder);
+    const userPnpmfile: string | undefined = ignorePnpmfile || shimName ? undefined : globalPnpmfile;
+    const subspaceShimDisabled: boolean =
+      this.rushConfiguration.subspacesFeatureEnabled &&
+      (ignorePnpmfile || shimName !== RushConstants.pnpmfileGlobalFilename);
     // A global readPackage hook can change only transitive edges. Save those changes on update too.
     const refreshPnpmfile: boolean = await this.trackPnpmfileAsync(
       userPnpmfile,
@@ -877,7 +873,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         (await FileSystem.existsAsync(globalPnpmfile))) ||
         (await FileSystem.existsAsync(subspace.getPnpmfilePath(variant))));
     this.#loadsUserPnpmfilesAsync = () => loadsPnpmfilesAsync(true);
-    const loadsPnpmfiles: boolean = await loadsPnpmfilesAsync();
+    const loadsUserPnpmfiles: boolean = await this.#loadsUserPnpmfilesAsync();
     // PNPM installs the configuration dependencies before it loads a global pnpmfile inside one of them.
     const pendingGlobalHookFolder: string | undefined =
       !ignorePnpmfile &&
@@ -888,7 +884,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         : undefined;
     // A local or global pnpmfile can load its hooks from a configuration dependency.
     const configDependencies: Record<string, unknown> | undefined =
-      loadsPnpmfiles || pendingGlobalHookFolder ? installSettings.configDependencies : undefined;
+      loadsUserPnpmfiles || pendingGlobalHookFolder ? installSettings.configDependencies : undefined;
     // Apply the pnpmfiles to each project, then check its links and compare it with the shrinkwrap.
     const checkProjectsAsync = (
       environment?: NodeJS.ProcessEnv,
@@ -906,6 +902,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
           catalogs,
           overrides,
           hasLinkOverrides,
+          subspaceShimDisabled,
           autoInstallPeers,
           shrinkwrapFile,
           terminal: this._terminal,
@@ -961,7 +958,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         (await isConfigDependencyMissingAsync(subspace, installSettings.configDependencies)));
     // PNPM may replace the configuration graph even if an earlier hook was loadable.
     this.#configDependencyHooks = !!configDependencies;
-    // An earlier installation that didn't finish may have created links that a hook no longer adds.
+    // An earlier installation that didn't finish may have created links no longer declared by the projects.
     const tracksLinks: boolean =
       this.rushConfiguration.isPnpm &&
       pnpmMajor >= 8 &&
@@ -1181,9 +1178,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       subspace,
       this.options,
       this.options.beforeInstallAsync
-        ? await readWorkspaceSettingsAsync(
-            `${subspace.getSubspaceTempFolderPath()}/${RushConstants.pnpmWorkspaceFileName}`
-          )
+        ? await readWorkspaceSettingsAsync(subspace.getSubspaceTempFolderPath(), this.rushConfiguration)
         : undefined
     );
   }
@@ -1444,7 +1439,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
   /**
    * Runs "pnpm install" in the common folder.
    */
-  protected async installAsync(cleanInstall: boolean, subspace: Subspace): Promise<void> {
+  protected async installAsync(
+    cleanInstall: boolean,
+    subspace: Subspace
+  ): Promise<void | FinalizeInstallAsync> {
     // A "beforeInstall" plugin hook runs after Rush validated the dependencies that the pnpmfiles add.
     await this.#checkValidatedPnpmfilesAsync?.();
 
@@ -1476,10 +1474,10 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       // The beforeInstall plugin left no pnpmfile that could change the projects.
       this.#checkProjectsAfterInstallAsync = undefined;
     }
-    const linkCheck: PnpmPendingLinkCheck | undefined =
-      this.#directLinks && this.#checkProjectsAfterInstallAsync ? this.#linkCheck : undefined;
+    // Even without a hook to recheck, PNPM can create project links before a lifecycle script fails.
+    const linkCheck: PnpmPendingLinkCheck | undefined = this.#linkCheck;
     const { pnpmFilterArgumentValues, selectedProjects } = this.options;
-    const installedProjectFolders: string[] = this.#directLinks
+    const installedProjectFolders: string[] = linkCheck
       ? subspace
           .getProjects()
           .filter((project) => !pnpmFilterArgumentValues.length || selectedProjects.has(project))
@@ -1539,22 +1537,17 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       throw error;
     }
     await this.#reconcileDirectLinksAsync(subspace, installedProjectFolders);
-    if (linkCheck && check) {
-      const remaining: IPendingLinkCheck | undefined = linkCheck.previous
-        ? await removeUndeclaredProjectLinksAfterInstallAsync(
-            this.rushConfiguration,
-            subspace,
-            linkCheck.previous,
-            check.dependencyNames,
-            new Set(installedProjectFolders),
-            this._terminal
-          )
-        : undefined;
-      await linkCheck.finishAsync(remaining);
-    }
+    const finalizeInstallAsync: FinalizeInstallAsync | undefined = await linkCheck?.reconcileAsync(
+      this.rushConfiguration,
+      subspace,
+      check?.dependencyNames,
+      installedProjectFolders,
+      this._terminal
+    );
 
     // eslint-disable-next-line no-console
     console.log('');
+    return finalizeInstallAsync;
   }
 
   async #reconcileDirectLinksAsync(

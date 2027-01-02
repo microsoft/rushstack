@@ -61,7 +61,8 @@ import {
   getPnpmConfigEnvironment,
   getYamlSetting
 } from '../logic/pnpm/PnpmLinkExclusion';
-import { checkPnpmBuildGrantsAsync } from '../logic/pnpm/PnpmBuildPolicy';
+import { checkPnpmBuildGrantsAsync, isWorkspaceIgnoringScriptsAsync } from '../logic/pnpm/PnpmBuildPolicy';
+import { getStringArray } from '../logic/pnpm/PnpmFileSettingMerging';
 import { PNPM_WORKSPACE_YAML_FORMAT } from '../logic/pnpm/PnpmYamlCommon';
 import { getRushUpdateCommand } from '../logic/pnpm/RushUpdateCommand';
 import { excludeRushWorkspaceFromPack } from './RushPnpmWorkspaceArguments';
@@ -70,6 +71,7 @@ import {
   getPnpmBuildArgs,
   getPnpmCommandIndex,
   isPnpmInformationalRequest,
+  isPnpmLeadingHelpRequest,
   mayPrunePatchesOfPnpmCommand
 } from './RushPnpmCommandLineArguments';
 import {
@@ -110,17 +112,10 @@ import { EnvironmentVariableNames } from '../api/EnvironmentConfiguration';
 import { initializeDotEnv } from '../logic/dotenv';
 import {
   type IApprovalContext,
-  type IApprovalInputs,
-  readApprovalInputs,
-  type IBuildPolicySnapshot,
-  type IBuildDecisions,
   type IUnsavedDecisions,
-  getStringArray,
-  getNeverBuiltDependenciesConflictMessage,
   getUnsavedDecisionsErrorAsync,
   getRestoredDecisionsWarning,
   getUnrestoredDecisionsWarning,
-  getNewBuildDecisions,
   readBuildPolicySnapshotAsync,
   getApproveBuildsPnpmOptionsOrThrow,
   getBuildSettingsToUpdate,
@@ -133,6 +128,14 @@ import {
   getRuntimeSettingsAdviceAsync,
   readUnsavedDecisionsAsync
 } from './RushPnpmApproveBuildsUtilities';
+import {
+  getNeverBuiltDependenciesConflictMessage,
+  getNewBuildDecisions,
+  type IApprovalInputs,
+  type IBuildDecisions,
+  type IBuildPolicySnapshot,
+  readApprovalInputs
+} from './RushPnpmBuildDecisions';
 import { BYPASS_NOTICE, checkPnpmCommandAsync, RUSH_SKIP_CHECKS_PARAMETER } from './RushPnpmUsageChecks';
 
 const RUSH_PNPM_CATALOG_COMMANDS: Set<string> = new Set(['update', 'up', 'upgrade']);
@@ -814,7 +817,13 @@ export class RushPnpmCommandLineParser {
     const firstArg: string = pnpmArgs[0];
     const version: string = this.#rushConfiguration.packageManagerToolVersion;
 
-    if (pnpmArgs.length === 1 && isPnpmInformationalRequest(pnpmArgs, 0, version)) return;
+    // A leading version flag is informational only on its own: JS PNPM 9-10 runs the script for `-v task`.
+    if (
+      isPnpmLeadingHelpRequest(pnpmArgs, version) ||
+      (pnpmArgs.length === 1 && isPnpmInformationalRequest(pnpmArgs, 0, version))
+    ) {
+      return;
+    }
 
     if (!/^[a-z]+([a-z0-9\-])*$/.test(firstArg)) {
       // We can't parse this CLI syntax
@@ -880,6 +889,14 @@ export class RushPnpmCommandLineParser {
     const version: string = rushConfiguration.packageManagerToolVersion;
     const major: number = parseInt(version, 10);
     const isPnpm11OrNewer: boolean = major >= 11;
+    const buildArgs: readonly string[] | undefined =
+      this.#commandName && this.#commandName !== 'approve-builds'
+        ? getPnpmBuildArgs(this.#commandName, this.#pnpmArgs, this.#commandIndex, version)
+        : undefined;
+    // The generated workspace that PNPM reads if the command can install or rebuild dependencies
+    const buildWorkspace: Record<string, unknown> | undefined = buildArgs
+      ? (await readBuildPolicySnapshotAsync(workspaceFolder, version)).workspace
+      : undefined;
     const npmConfigAliases: Map<string, string> = new Map();
     const pnpmEnvironmentMap: EnvironmentMap = new EnvironmentMap(
       isPnpm11OrNewer ? normalizePnpmEnvironmentVariables(process.env, npmConfigAliases) : process.env
@@ -925,6 +942,16 @@ export class RushPnpmCommandLineParser {
           'ignoreScripts',
           true
         )
+      ) {
+        pnpmEnvironmentMap.set('PNPM_CONFIG_IGNORE_SCRIPTS', 'true');
+      } else if (
+        buildWorkspace &&
+        (await isWorkspaceIgnoringScriptsAsync(
+          buildWorkspace,
+          workspaceFolder,
+          version,
+          getPnpmConfigEnvironment(pnpmEnvironmentMap.toObject(), { keepEnvironment: true })
+        ))
       ) {
         pnpmEnvironmentMap.set('PNPM_CONFIG_IGNORE_SCRIPTS', 'true');
       }
@@ -1011,28 +1038,20 @@ export class RushPnpmCommandLineParser {
         this.#rushConfiguration.rushJsonFile,
         'before PNPM could start'
       );
-    } else if (this.#commandName) {
-      const buildArgs: readonly string[] | undefined = getPnpmBuildArgs(
-        this.#commandName,
-        this.#pnpmArgs,
-        this.#commandIndex,
-        version
+    } else if (buildArgs) {
+      const { pnpmOptions } = getEffectivePnpmOptions(this.#subspace, rushConfiguration);
+      await checkPnpmBuildGrantsAsync(
+        pnpmOptions,
+        {
+          version,
+          env: getPnpmConfigEnvironment(environment, { keepEnvironment: true }),
+          cwd: workingDirectory,
+          workspaceFolder,
+          terminal: this.#terminal
+        },
+        buildWorkspace,
+        buildArgs
       );
-      if (buildArgs) {
-        const { pnpmOptions } = getEffectivePnpmOptions(this.#subspace, rushConfiguration);
-        await checkPnpmBuildGrantsAsync(
-          pnpmOptions,
-          {
-            version,
-            env: getPnpmConfigEnvironment(environment, { keepEnvironment: true }),
-            cwd: workingDirectory,
-            workspaceFolder,
-            terminal: this.#terminal
-          },
-          (await readBuildPolicySnapshotAsync(workspaceFolder, version)).workspace,
-          buildArgs
-        );
-      }
     }
     if (this.#holdsInstallLock || packToken) {
       // A Rush command that PNPM runs, such as through "exec", must not wait for this process to finish.
