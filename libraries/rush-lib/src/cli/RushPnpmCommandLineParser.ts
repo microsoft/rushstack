@@ -59,6 +59,7 @@ import { PnpmWorkspaceFile } from '../logic/pnpm/PnpmWorkspaceFile';
 import {
   checkIncludedPatchesAsync,
   getPnpmConfigEnvironment,
+  getRecoveredPatchSettings,
   getYamlSetting
 } from '../logic/pnpm/PnpmLinkExclusion';
 import { checkPnpmBuildGrantsAsync, isWorkspaceIgnoringScriptsAsync } from '../logic/pnpm/PnpmBuildPolicy';
@@ -526,14 +527,18 @@ export class RushPnpmCommandLineParser {
       this.#getRequiredPnpmOptions(),
       tempFolder
     );
-    const major: number = parseInt(this.#rushConfiguration.packageManagerToolVersion, 10);
+    const { patchedDependencies, includesPatches } = getRecoveredPatchSettings(
+      this.#rushConfiguration,
+      this.#subspace,
+      options
+    );
     await recoverInterruptedPatchFilesAsync(
       this.#terminal,
       tempFolder,
       this.#subspace.getSubspacePnpmPatchesFolderPath(),
       rollback,
-      getEffectivePatchedDependencies(options, major),
-      mayIncludePatchedDependencies(options, major),
+      patchedDependencies,
+      includesPatches,
       this.#rushConfiguration.variants
     );
   }

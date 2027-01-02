@@ -16,7 +16,13 @@ import { Utilities } from '../../utilities/Utilities';
 import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
-import { getEffectivePnpmOptions, type IPnpmPatchSettings } from './EffectivePnpmOptions';
+import {
+  getEffectivePatchedDependencies,
+  getEffectivePnpmOptions,
+  mayIncludePatchedDependencies,
+  type IPnpmPatchSettings
+} from './EffectivePnpmOptions';
+import type { PnpmOptionsConfiguration } from './PnpmOptionsConfiguration';
 
 // JS PNPM compares the scalar strictly, but filters links by its truthiness.
 // eslint-disable-next-line @rushstack/no-new-null
@@ -172,6 +178,46 @@ export async function getExternalPnpmPatchSettingsAsync(
     };
   }
   return { unknown: included.unknown };
+}
+
+/**
+ * Recovery deletes the committed patch files that an interrupted command published and that no mapping refers to.
+ * PNPM 12 can take the mappings from the environment instead of the workspace, which Rush does not save, but an
+ * install reads. Their files must stay, and so must any file if a mapping that Rush cannot resolve may refer to it.
+ *
+ * @returns The mappings that PNPM may read, which add the ones of the environment to the saved ones, and whether
+ * a source that Rush cannot read may refer to any committed patch file. Recovery reads only the patch files
+ * that the mappings refer to, so the added ones have keys that the saved ones cannot have.
+ */
+export function getRecoveredPatchSettings(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  pnpmOptions: PnpmOptionsConfiguration
+): { patchedDependencies: Record<string, string> | undefined; includesPatches: boolean } {
+  const major: number = semver.major(rushConfiguration.packageManagerToolVersion);
+  const saved: Record<string, string> | undefined = getEffectivePatchedDependencies(pnpmOptions, major);
+  const environment: Record<string, string> | 'unresolved' | undefined =
+    major >= 12
+      ? getPatchOverride(
+          getPnpmEnvironment(rushConfiguration, subspace.getSubspaceTempFolderPath(), undefined)
+            .PNPM_CONFIG_PATCHED_DEPENDENCIES
+        )
+      : undefined;
+  return {
+    patchedDependencies:
+      environment && environment !== 'unresolved'
+        ? {
+            ...saved,
+            ...Object.fromEntries(
+              Object.entries(environment).map(([key, file]) => [
+                `PNPM_CONFIG_PATCHED_DEPENDENCIES:${key}`,
+                file
+              ])
+            )
+          }
+        : saved,
+    includesPatches: mayIncludePatchedDependencies(pnpmOptions, major) || environment === 'unresolved'
+  };
 }
 
 /**

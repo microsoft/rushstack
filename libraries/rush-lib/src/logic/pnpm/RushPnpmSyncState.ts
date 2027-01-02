@@ -602,9 +602,9 @@ export async function restoreProtectedPatchFilesAsync(
 }
 
 /**
- * PNPM 12 can take patch mappings from an included configuration, which Rush does not read and which can refer to
- * any committed patch file. Keeps these files that Rush would delete by adding them to the referenced ones, and
- * reports those that exist.
+ * PNPM 12 can take patch mappings from an included configuration or the environment, which Rush does not read or
+ * cannot resolve, and which can refer to any committed patch file. Keeps these files that Rush would delete by
+ * adding them to the referenced ones, and reports those that exist.
  */
 export async function keepIncludedPatchFilesAsync(
   terminal: ITerminal,
@@ -623,12 +623,12 @@ export async function keepIncludedPatchFilesAsync(
   reportIncludedPatchFiles(terminal, kept);
 }
 
-/** Reports the patch files that Rush kept or restored only because an included PNPM configuration may use them. */
+/** Reports the patch files that Rush kept or restored only because PNPM settings that it does not read may use them. */
 export function reportIncludedPatchFiles(terminal: ITerminal, files: string[]): void {
   if (files.length) {
     terminal.writeWarningLine(
-      `Rush kept ${files.map((file) => `"${file}"`).join(', ')}, which an included PNPM configuration may refer ` +
-        'to. Delete them if they are not needed.'
+      `Rush kept ${files.map((file) => `"${file}"`).join(', ')}, which PNPM settings that Rush does not read, ` +
+        'such as an included configuration, may refer to. Delete them if they are not needed.'
     );
   }
 }
@@ -777,8 +777,10 @@ export function reportKeptPatchFiles(
  * may have had them changed by someone else, so it restores every deleted file, and reports those that no saved
  * mapping refers to.
  *
- * @param includesPatches - Whether an included PNPM configuration may refer to any of the files, so that Rush must
- * keep and restore them all.
+ * @param patchedDependencies - The mappings that PNPM may read, which Rush keeps the files of. Only their files
+ * matter, not their keys.
+ * @param includesPatches - Whether PNPM settings that Rush does not read, such as an included configuration, may
+ * refer to any of the files, so that Rush must keep and restore them all.
  */
 export async function recoverInterruptedPatchFilesAsync(
   terminal: ITerminal,
@@ -1018,7 +1020,8 @@ async function _restorePendingBuildsAsync(
  * A locked install reads the installed layout and copies the committed patches first, which an interrupted
  * command may have left unreadable, partially published or deleted.
  *
- * @param includesPatches - Whether an included PNPM configuration may refer to any committed patch file.
+ * @param includesPatches - Whether PNPM settings that Rush does not read, such as an included configuration, may
+ * refer to any committed patch file.
  * @returns Whether an interrupted command left its state, after which the installation can't be trusted.
  */
 export async function restorePendingBuildsBeforeInstallAsync(

@@ -703,7 +703,7 @@ describe(restorePendingBuildsBeforeInstallAsync.name, () => {
         ]);
         expect(await FileSystem.readFileAsync(c)).toBe('C');
         expect(warnings).toContain(`"${path.resolve(committed, 'a.patch')}"`);
-        expect(warnings).toContain(`"${c}", which an included PNPM configuration may refer to`);
+        expect(warnings).toContain(`"${c}", which PNPM settings that Rush does not read`);
       } else {
         expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual([]);
         expect(warnings).toBe('');

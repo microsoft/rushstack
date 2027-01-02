@@ -56,6 +56,7 @@ import {
   getPnpmfileShimName,
   getPnpmInstallSettingsAsync,
   getPnpmLinkSettingsAsync,
+  getRecoveredPatchSettings,
   type IPnpmInstallSettings,
   type IPnpmRegistryContext
 } from '../pnpm/PnpmLinkExclusion';
@@ -102,7 +103,6 @@ import {
   getEffectivePatchedDependencies,
   getEffectivePnpmCatalogs,
   getEffectivePnpmOptions,
-  mayIncludePatchedDependencies,
   type PnpmCatalogs
 } from '../pnpm/EffectivePnpmOptions';
 import { getRushInstallCommand, getRushUpdateCommand } from '../pnpm/RushUpdateCommand';
@@ -241,15 +241,19 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     // incomplete. Copying and checking the configured patches reads files that PNPM may have deleted, and
     // that an interrupted publication may have left without their mappings.
     const { pnpmOptions } = getEffectivePnpmOptions(subspace, this.rushConfiguration);
-    const pnpmMajor: number = semver.major(this.rushConfiguration.packageManagerToolVersion);
+    const { patchedDependencies, includesPatches } = getRecoveredPatchSettings(
+      this.rushConfiguration,
+      subspace,
+      pnpmOptions
+    );
     if (
       await restorePendingBuildsBeforeInstallAsync(
         subspace,
         pnpmOptions,
-        getEffectivePatchedDependencies(pnpmOptions, pnpmMajor),
+        patchedDependencies,
         this.rushConfiguration.variants,
         this._terminal,
-        mayIncludePatchedDependencies(pnpmOptions, pnpmMajor)
+        includesPatches
       )
     ) {
       this.#recoveredSubspaces.add(subspace);

@@ -293,6 +293,47 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     expect(await FileSystem.existsAsync(journal)).toBe(false);
   });
 
+  it.each([
+    { env: { 'a@1.0.0': 'patches/y.patch' }, kept: true },
+    // PNPM applies the mapping, but Rush cannot tell which file it refers to.
+    { env: { 'a@1.0.0': { path: 'patches/y.patch' } }, kept: true },
+    { env: { 'a@1.0.0': 'patches/z.patch' }, kept: false }
+  ])(
+    'keeps the committed patch files that PNPM 12 takes from the environment when it recovers ($env)',
+    async ({ env, kept }) => {
+      // Rush does not save these mappings, so no saved mapping refers to the file that an interrupted command
+      // published, but the install reads them.
+      process.env.PNPM_CONFIG_PATCHED_DEPENDENCIES = JSON.stringify(env);
+      const { config, subspace } = await prepareVariantSwitchAsync('12.30.1');
+      const temp = subspace.getSubspaceTempFolderPath();
+      const journal = `${temp}/rush-pnpm-rollback.json`;
+      const committed = subspace.getSubspacePnpmPatchesFolderPath();
+      await JsonFile.saveAsync(
+        {
+          files: { 'pnpm-workspace.yaml': 'packages: []' },
+          publishingPatchFiles: ['y.patch'],
+          publishingPatchFileHashes: { 'y.patch': getPatchFileHash('Y') }
+        },
+        journal
+      );
+      await FileSystem.writeFileAsync(`${committed}/y.patch`, 'Y', { ensureFolderExists: true });
+      await FileSystem.writeFileAsync(`${committed}/z.patch`, 'Z');
+      jest.spyOn(Utilities, 'executeCommandWithRetryAsync').mockImplementation(async () => {
+        expect(await FileSystem.readFolderItemNamesAsync(`${temp}/patches`)).toEqual(
+          kept ? ['y.patch', 'z.patch'] : ['z.patch']
+        );
+        throw new Error('installed');
+      });
+      await expect(createInstallManager(config, subspace, 'canary').doInstallAsync()).rejects.toThrow(
+        'installed'
+      );
+      expect(await FileSystem.readFolderItemNamesAsync(committed)).toEqual(
+        kept ? ['y.patch', 'z.patch'] : ['z.patch']
+      );
+      expect(await FileSystem.existsAsync(journal)).toBe(false);
+    }
+  );
+
   it('keeps patch edits through a clean update and clears only a published patch refresh', async () => {
     const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
     const temp = subspace.getSubspaceTempFolderPath();

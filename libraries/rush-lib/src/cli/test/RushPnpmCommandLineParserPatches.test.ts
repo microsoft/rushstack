@@ -1194,11 +1194,27 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
     { stage: 'removal before its mapping', before: 'old', mapped: true, kept: true },
     // Recovery keeps a file that an editor changed after the interruption, or whose contents it cannot verify.
     { stage: 'new file edited later', before: undefined, mapped: false, kept: true, edit: 'USER' },
-    { stage: 'new file without a record', before: undefined, mapped: false, kept: true, unrecorded: true }
+    { stage: 'new file without a record', before: undefined, mapped: false, kept: true, unrecorded: true },
+    // PNPM 12 takes mappings from the environment, which Rush does not save, but the next install reads them.
+    {
+      stage: 'new file that the environment maps',
+      before: undefined,
+      mapped: false,
+      kept: true,
+      env: '{"a@1.0.0":"patches/a.patch"}',
+      reported: false
+    },
+    {
+      stage: 'new file that the environment may map',
+      before: undefined,
+      mapped: false,
+      kept: true,
+      env: '{"a@1.0.0":{"path":"patches/a.patch"}}'
+    }
   ])(
     'recovers a patch commit interrupted while publishing a $stage',
-    async ({ before, mapped, kept, direct, edit, unrecorded }) => {
-      await setPnpmVersionAsync('11.29.0');
+    async ({ before, mapped, kept, direct, edit, unrecorded, env, reported }) => {
+      await setPnpmVersionAsync(env ? '12.30.1' : '11.29.0');
       const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'list');
       const temp = parserOptions.subspace.getSubspaceTempFolderPath();
       const committed = `${TEST_TEMP_FOLDER}/common/pnpm-patches/a.patch`;
@@ -1231,14 +1247,19 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
       const warning = jest.spyOn(parserOptions.terminal, 'writeWarningLine');
       const originalExitCode = process.exitCode;
+      const originalPatches = process.env.PNPM_CONFIG_PATCHED_DEPENDENCIES;
+      if (env) process.env.PNPM_CONFIG_PATCHED_DEPENDENCIES = env;
       try {
         await RushPnpmCommandLineParser._runForTestingAsync(parserOptions);
         expect(process.exitCode).toBe(0);
         // A saved mapping never refers to a missing file, and no file is left without its mapping.
         expect(await FileSystem.existsAsync(committed)).toBe(kept);
         if (edit) expect(await FileSystem.readFileAsync(committed)).toBe(edit);
-        const reported: boolean = warning.mock.calls.some(([line]) => String(line).includes('"a.patch"'));
-        expect(reported).toBe(kept && !mapped);
+        // One warning names the file, and another names its full path.
+        const reportedPatch: boolean = warning.mock.calls.some(([line]) =>
+          /"(?:[^"]*[\\/])?a\.patch"/.test(String(line))
+        );
+        expect(reportedPatch).toBe(reported ?? (kept && !mapped));
         const yaml = await import('js-yaml');
         const workspace = yaml.load(await FileSystem.readFileAsync(`${temp}/pnpm-workspace.yaml`)) as {
           patchedDependencies?: unknown;
@@ -1252,6 +1273,8 @@ describe(`${RushPnpmCommandLineParser.name} patch sync`, () => {
       } finally {
         jest.restoreAllMocks();
         process.exitCode = originalExitCode;
+        if (originalPatches === undefined) delete process.env.PNPM_CONFIG_PATCHED_DEPENDENCIES;
+        else process.env.PNPM_CONFIG_PATCHED_DEPENDENCIES = originalPatches;
       }
     }
   );
