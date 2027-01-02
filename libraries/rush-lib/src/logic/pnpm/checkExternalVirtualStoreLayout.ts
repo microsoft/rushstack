@@ -16,6 +16,7 @@ export interface IInstalledLayout {
 interface IModulesManifest extends Partial<IInstalledLayout> {
   nodeLinker?: string;
   storeDir?: string;
+  ignoredBuilds?: string[];
 }
 
 interface IPnpmWorkspaceState {

@@ -153,6 +153,9 @@ describe(WorkspaceInstallManager.name, () => {
       ['10.34.9', 'interpolated', true],
       ['11.29.0', 'interpolated', true],
       ['12.24.0', 'interpolated', false],
+      ['10.27.0', 'escaped', false],
+      ['11.29.0', 'escaped', false],
+      ['12.24.0', 'escaped', false],
       ['10.27.0', 'kebab', false],
       ['10.27.0', 'plugin', undefined],
       ['10.27.0', 'ignored-plugin', undefined],
@@ -203,6 +206,10 @@ describe(WorkspaceInstallManager.name, () => {
       } else if (source === 'interpolated') {
         process.env.FLAG = 'excludeLinksFromLockfile';
         workspaceSettings['${FLAG}'] = true;
+      } else if (source === 'escaped') {
+        // PNPM reads the literal key "${UNSET_FLAG}" and ignores it. Rush must not expand it a second time.
+        delete process.env.UNSET_FLAG;
+        workspaceSettings['\\${UNSET_FLAG}'] = true;
       } else if (source === 'kebab') {
         await FileSystem.writeFileAsync(`${tempFolderPath}/.npmrc`, 'fetch-retries=0');
         workspaceSettings['exclude-links-from-lockfile'] = true;

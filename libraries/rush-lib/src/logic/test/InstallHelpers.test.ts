@@ -11,12 +11,13 @@ import { FileSystem, type IPackageJson, JsonFile, LockFile } from '@rushstack/no
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { TestUtilities } from '@rushstack/heft-config-file';
 
-import { InstallHelpers } from '../installManager/InstallHelpers';
+import { InstallHelpers, type IResolvedPnpmSettings } from '../installManager/InstallHelpers';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import { Utilities } from '../../utilities/Utilities';
 import { copyTemplateFileAsync } from '../../utilities/templateUtilities';
-import { PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
+import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
+import { type IPnpmOptionsJson, PnpmOptionsConfiguration } from '../pnpm/PnpmOptionsConfiguration';
 import type { PnpmWorkspaceFile } from '../pnpm/PnpmWorkspaceFile';
 import { getEffectivePnpmOptions } from '../pnpm/EffectivePnpmOptions';
 import type { Subspace } from '../../api/Subspace';
@@ -111,7 +112,8 @@ describe(InstallHelpers.name, () => {
           ['npm_config_userconfig']: '/custom/my settings.npmrc',
           [key]: 'true',
           INIT_CWD: '/parent',
-          ['npm_config_workspace_dir']: '/parent/workspace'
+          ['npm_config_workspace_dir']: '/parent/workspace',
+          ['pnpm_config_workspace_dir']: '/another/workspace'
         });
         try {
           await FileSystem.writeFileAsync(
@@ -121,7 +123,8 @@ describe(InstallHelpers.name, () => {
                userconfig: env.NPM_CONFIG_USERCONFIG,
                scoped: env[${JSON.stringify(key)}],
                initCwd: env.INIT_CWD,
-               workspace: env.NPM_CONFIG_WORKSPACE_DIR ?? env.npm_config_workspace_dir
+               workspace: env.NPM_CONFIG_WORKSPACE_DIR ?? env.npm_config_workspace_dir,
+               pnpmWorkspace: env.PNPM_CONFIG_WORKSPACE_DIR ?? env.pnpm_config_workspace_dir
              }));`
           );
           const output: string = await Utilities.executeCommandAndCaptureOutputAsync({
@@ -220,9 +223,12 @@ describe(InstallHelpers.name, () => {
       Object.defineProperty(rushConfiguration.pnpmOptions, 'environmentVariables', { value: configured });
       const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
       try {
-        const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
-          debug
-        });
+        const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
+          rushConfiguration,
+          {
+            debug
+          }
+        );
         const logs: string = logSpy.mock.calls.flat().join('\n');
         for (const setting of settings) {
           expect(environment[`PNPM_CONFIG_//registry.example/Team/:${setting}`]).toBe(
@@ -242,63 +248,69 @@ describe(InstallHelpers.name, () => {
       }
     });
 
-    it.each([false, true])('redacts generic secrets and authenticated URLs with debug %s', (debug: boolean) => {
-      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
-        `${__dirname}/pnpmWorkspaceSettings/rush.json`
-      );
-      const inherited: NodeJS.ProcessEnv = {
-        HTTPS_PROXY: 'https://old-user:old-password@proxy.example/',
-        NPM_CONFIG_REGISTRY: 'https://old-registry-user:old-registry-password@registry.example/',
-        NPM_TOKEN: 'old-token-placeholder',
-        SERVICE_SECRET: 'old-secret-placeholder',
-        AUTHORIZATION: 'old-auth-placeholder',
-        API_KEY: 'old-key-placeholder',
-        SERVICE_URL: 'https://service.example/path/old-path-placeholder'
-      };
-      const configured: Record<string, { value: string; override: boolean }> = {
-        HTTPS_PROXY: { value: 'https://new-user:new-password@proxy.example/', override: true },
-        PNPM_CONFIG_REGISTRY: {
-          value: 'https://new-registry-user:new-registry-password@registry.example/',
-          override: true
-        },
-        NPM_TOKEN: { value: 'new-token-placeholder', override: true },
-        SERVICE_SECRET: { value: 'new-secret-placeholder', override: true },
-        AUTHORIZATION: { value: 'new-auth-placeholder', override: true },
-        API_KEY: { value: 'new-key-placeholder', override: true },
-        SERVICE_URL: { value: 'https://service.example/?token=new-query-placeholder', override: true },
-        PNPM_CONFIG_HTTPS_PROXY: {
-          value: 'https://single-user:single-password@proxy.example/',
-          override: true
-        },
-        PLAIN_VALUE: { value: 'useful-diagnostic', override: true }
-      };
-      const environmentSpy = jest.replaceProperty(process, 'env', inherited);
-      Object.defineProperty(rushConfiguration.pnpmOptions, 'environmentVariables', { value: configured });
-      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
-      try {
-        const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
-          debug
-        });
-        const logs: string = logSpy.mock.calls.flat().join('\n');
-        const values: (string | undefined)[] = [
-          ...Object.values(inherited),
-          ...Object.values(configured).map((item) => item.value)
-        ];
-        for (const value of values) {
-          if (value !== 'useful-diagnostic') {
-            expect(logs).not.toContain(value);
+    it.each([false, true])(
+      'redacts generic secrets and authenticated URLs with debug %s',
+      (debug: boolean) => {
+        const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+          `${__dirname}/pnpmWorkspaceSettings/rush.json`
+        );
+        const inherited: NodeJS.ProcessEnv = {
+          HTTPS_PROXY: 'https://old-user:old-password@proxy.example/',
+          NPM_CONFIG_REGISTRY: 'https://old-registry-user:old-registry-password@registry.example/',
+          NPM_TOKEN: 'old-token-placeholder',
+          SERVICE_SECRET: 'old-secret-placeholder',
+          AUTHORIZATION: 'old-auth-placeholder',
+          API_KEY: 'old-key-placeholder',
+          SERVICE_URL: 'https://service.example/path/old-path-placeholder'
+        };
+        const configured: Record<string, { value: string; override: boolean }> = {
+          HTTPS_PROXY: { value: 'https://new-user:new-password@proxy.example/', override: true },
+          PNPM_CONFIG_REGISTRY: {
+            value: 'https://new-registry-user:new-registry-password@registry.example/',
+            override: true
+          },
+          NPM_TOKEN: { value: 'new-token-placeholder', override: true },
+          SERVICE_SECRET: { value: 'new-secret-placeholder', override: true },
+          AUTHORIZATION: { value: 'new-auth-placeholder', override: true },
+          API_KEY: { value: 'new-key-placeholder', override: true },
+          SERVICE_URL: { value: 'https://service.example/?token=new-query-placeholder', override: true },
+          PNPM_CONFIG_HTTPS_PROXY: {
+            value: 'https://single-user:single-password@proxy.example/',
+            override: true
+          },
+          PLAIN_VALUE: { value: 'useful-diagnostic', override: true }
+        };
+        const environmentSpy = jest.replaceProperty(process, 'env', inherited);
+        Object.defineProperty(rushConfiguration.pnpmOptions, 'environmentVariables', { value: configured });
+        const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+          const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
+            rushConfiguration,
+            {
+              debug
+            }
+          );
+          const logs: string = logSpy.mock.calls.flat().join('\n');
+          const values: (string | undefined)[] = [
+            ...Object.values(inherited),
+            ...Object.values(configured).map((item) => item.value)
+          ];
+          for (const value of values) {
+            if (value !== 'useful-diagnostic') {
+              expect(logs).not.toContain(value);
+            }
           }
+          expect(environment.NPM_TOKEN).toBe('new-token-placeholder');
+          expect(environment.PNPM_CONFIG_REGISTRY).toBe(configured.PNPM_CONFIG_REGISTRY.value);
+          if (debug) {
+            expect(logs).toContain('useful-diagnostic');
+          }
+        } finally {
+          environmentSpy.restore();
+          logSpy.mockRestore();
         }
-        expect(environment.NPM_TOKEN).toBe('new-token-placeholder');
-        expect(environment.PNPM_CONFIG_REGISTRY).toBe(configured.PNPM_CONFIG_REGISTRY.value);
-        if (debug) {
-          expect(logs).toContain('useful-diagnostic');
-        }
-      } finally {
-        environmentSpy.restore();
-        logSpy.mockRestore();
       }
-    });
+    );
 
     (process.platform === 'win32' ? it : it.skip).each([false, true])(
       'honors Windows credential aliases with override %s',
@@ -310,15 +322,20 @@ describe(InstallHelpers.name, () => {
         const normalizedInheritedKey: string = 'PNPM_CONFIG_//registry.example/Team/:_AUTHTOKEN';
         const configuredKey: string = 'pnpm_config_//registry.example/Team/:_authToken';
         const normalizedConfiguredKey: string = 'PNPM_CONFIG_//registry.example/Team/:_authToken';
-        const environmentSpy = jest.replaceProperty(process, 'env', { [inheritedKey]: 'inherited-placeholder' });
+        const environmentSpy = jest.replaceProperty(process, 'env', {
+          [inheritedKey]: 'inherited-placeholder'
+        });
         Object.defineProperty(rushConfiguration.pnpmOptions, 'environmentVariables', {
           value: { [configuredKey]: { value: 'configured-placeholder', override } }
         });
         const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
         try {
-          const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration, {
-            debug: true
-          });
+          const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(
+            rushConfiguration,
+            {
+              debug: true
+            }
+          );
           const matchingKeys: string[] = Object.keys(environment).filter(
             (key) => key.toUpperCase() === normalizedInheritedKey.toUpperCase()
           );
@@ -348,7 +365,8 @@ describe(InstallHelpers.name, () => {
           ['pnpm_config_//registry.example/Team/:_authToken']: 'native-placeholder'
         });
         try {
-          const environment: NodeJS.ProcessEnv = InstallHelpers.getPackageManagerEnvironment(rushConfiguration);
+          const environment: NodeJS.ProcessEnv =
+            InstallHelpers.getPackageManagerEnvironment(rushConfiguration);
           const matchingKeys: string[] = Object.keys(environment).filter(
             (key) => key.toUpperCase() === nativeKey.toUpperCase()
           );
@@ -372,6 +390,210 @@ describe(InstallHelpers.name, () => {
       packageManagerEnvironment[environmentVariableName] = 'test value';
 
       expect(process.env[environmentVariableName]).toBe(originalValue);
+    });
+  });
+
+  describe(getPnpmWorkspaceInstallEnvironmentAsync.name, () => {
+    let folder: string;
+
+    beforeEach(() => {
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-pnpm-build-policy-'));
+      jest.replaceProperty(
+        process,
+        'env',
+        Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^p?npm_config_/i.test(key)))
+      );
+    });
+
+    afterEach(async () => {
+      jest.restoreAllMocks();
+      await FileSystem.deleteFolderAsync(folder);
+    });
+
+    async function getChildEnvironmentAsync(
+      pnpmVersion: string,
+      options: IPnpmOptionsJson = {},
+      generated?: Record<string, unknown>
+    ): Promise<NodeJS.ProcessEnv> {
+      const rushJson = `${folder}/rush.json`;
+      JsonFile.save(
+        { ...JsonFile.load(`${__dirname}/pnpmWorkspaceSettings/rush.json`), pnpmVersion },
+        rushJson
+      );
+      JsonFile.save({ useWorkspaces: true, ...options }, `${folder}/common/config/rush/pnpm-config.json`, {
+        ensureFolderExists: true
+      });
+      const config = RushConfiguration.loadFromConfigurationFile(rushJson);
+      const environment = await getPnpmWorkspaceInstallEnvironmentAsync(
+        config,
+        config.defaultSubspace,
+        {
+          terminal: new Terminal(new StringBufferTerminalProvider()),
+          suppressOutput: true
+        },
+        generated
+      );
+      return Utilities.createEnvironmentForRushCommand({
+        initialEnvironment: environment,
+        preserveNpmUserConfig: InstallHelpers.getPackageManagerExecutionOptions(config).preserveNpmUserConfig
+      });
+    }
+
+    it.each([
+      ['12.29.0', true, 'true', 'true'],
+      ['12.8.0', '${BLOCK_BUILDS}', 'true', 'true'],
+      ['12.29.0', '${BLOCK_BUILDS}', 'false', 'false'],
+      ['11.29.0', '${BLOCK_BUILDS}', 'true', 'true']
+    ] as const)(
+      'preserves PNPM %s ignoreScripts=%s with BLOCK_BUILDS=%s',
+      async (pnpmVersion, ignoreScripts, value, expected) => {
+        const environment = await getChildEnvironmentAsync(pnpmVersion, {
+          pnpmWorkspaceSettings: { ignoreScripts },
+          environmentVariables: {
+            BLOCK_BUILDS: { value, override: true },
+            PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'false', override: true }
+          }
+        });
+        expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
+    it.each([
+      [{ ignoreScripts: false, '${SCRIPT_FLAG}': true }, 'true'],
+      [{ '${SCRIPT_FLAG}': true, ignoreScripts: false }, 'false']
+    ])('reads a generated PNPM 11 workspace %j in file order', async (generated, expected) => {
+      const environment = await getChildEnvironmentAsync(
+        '11.29.1',
+        {
+          environmentVariables: {
+            SCRIPT_FLAG: { value: 'ignoreScripts', override: true },
+            PNPM_CONFIG_IGNORE_SCRIPTS: { value: 'false', override: true }
+          }
+        },
+        generated
+      );
+      expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+    });
+    it.each([
+      ['10.27.0', '${SETTING}', 'onlyBuiltDependencies', ['probe']],
+      ['11.29.1', 'allowBuilds${SETTING-unused}', '', { probe: true }]
+    ] as const)('prevents PNPM %s from overriding a denial via %s', async (version, key, value, grants) => {
+      process.env.SETTING = value;
+      await expect(
+        getChildEnvironmentAsync(version, {
+          globalAllowBuilds: { probe: false },
+          pnpmWorkspaceSettings: { [key]: grants }
+        })
+      ).rejects.toThrow(/interpolated build.*pnpm-config\.json/i);
+    });
+
+    it.each([
+      ['11.29.1', 'probe', { allowBuilds: { probe: true } }],
+      ['11.29.1', 'probe', { allowBuilds: { 'probe@1.0.0': true } }],
+      ['12.8.0', 'probe@1.0.0', { allowBuilds: { probe: true } }],
+      ['12.17.0', 'probe', { permissions: { probe: { build: true } } }],
+      ['12.24.0', 'probe', { permissions: { rules: { probe: { build: true } } } }]
+    ] as const)(
+      'rejects a generated PNPM %s grant replacing a denial for %s (%j)',
+      async (version, key, generated) => {
+        await expect(
+          getChildEnvironmentAsync(version, { globalAllowBuilds: { [key]: false } }, generated)
+        ).rejects.toThrow(/probe.*denial.*rush update/);
+      }
+    );
+
+    it('rechecks a configured permission denial when the generated policy uses only allowBuilds', async () => {
+      await expect(
+        getChildEnvironmentAsync(
+          '12.24.0',
+          { pnpmWorkspaceSettings: { permissions: { rules: { probe: { build: false } } } } },
+          { allowBuilds: { probe: true } }
+        )
+      ).rejects.toThrow(/probe.*denial.*rush update/);
+    });
+
+    it.each([
+      { allowBuilds: { 'probe@2.0.0': true } },
+      { allowBuilds: { probe: true, 'probe@1.0.0': false } },
+      { allowBuilds: { probe: false, 'probe@1.0.0': true } },
+      { allowBuilds: { probe: true }, permissions: { probe: { build: false } } }
+    ])('preserves disjoint or still-denied generated PNPM 12 grants: %j', async (generated) => {
+      await getChildEnvironmentAsync('12.24.0', { globalAllowBuilds: { 'probe@1.0.0': false } }, generated);
+    });
+
+    it.each(['12.24.0', '12.30.1'])(
+      'checks a locally included blanket grant when the generated PNPM %s policy drops a denial',
+      async (version) => {
+        const include = { './shared.yaml': ['dangerouslyAllowAllBuilds'] };
+        FileSystem.writeFile(`${folder}/common/temp/shared.yaml`, 'dangerouslyAllowAllBuilds: true\n', {
+          ensureFolderExists: true
+        });
+        const options = { globalAllowBuilds: { probe: false }, pnpmWorkspaceSettings: { include } };
+        await getChildEnvironmentAsync(version, options, { include, allowBuilds: { probe: false } });
+        await expect(getChildEnvironmentAsync(version, options, { include })).rejects.toThrow(
+          /cannot enforce individual build denials with "dangerouslyAllowAllBuilds"/
+        );
+      }
+    );
+
+    it.each(['11.0.5', '11.0.6'])(
+      'passes the ignoreScripts spelling that PNPM %s reads through child environment filtering',
+      async (pnpmVersion) => {
+        process.env.pnpm_config_ignore_scripts = 'true';
+        const child = await getChildEnvironmentAsync(pnpmVersion);
+        expect(
+          child[pnpmVersion === '11.0.5' ? 'pnpm_config_ignore_scripts' : 'PNPM_CONFIG_IGNORE_SCRIPTS']
+        ).toBe('true');
+      }
+    );
+
+    it.each([
+      ['12.14.0', ['ignoreScripts'], true, 'false', 'false'],
+      ['12.15.0', ['ignoreScripts'], '${BLOCK_BUILDS}', 'false', 'true'],
+      ['12.24.0', '*', true, 'false', 'true'],
+      ['12.29.0', '*', false, 'true', 'true'],
+      ['12.29.0', ['hoist'], true, 'false', 'false']
+    ] as const)(
+      'checks PNPM %s include %j for ignoreScripts=%s against environment %s',
+      async (pnpmVersion, keys, ignoreScripts, override, expected) => {
+        JsonFile.save(keys[0] === 'hoist' ? { hoist: false } : { ignoreScripts }, `${folder}/shared.yaml`);
+        process.env.BLOCK_BUILDS = 'true';
+        process.env.npm_config_ignore_scripts = override;
+        const environment = await getChildEnvironmentAsync(pnpmVersion, {
+          pnpmWorkspaceSettings: { include: { '../../shared.yaml': keys } }
+        });
+        expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
+    // PNPM 11 and newer let an environment variable override the workspace file, so Rush reinforces
+    // the suppression in the file that PNPM will read, including after a "beforeInstall" hook.
+    it.each([
+      ['12.30.1', {}, { ignoreScripts: true }, 'false', 'true'],
+      ['11.29.1', { ignoreScripts: true }, { ignoreScripts: false }, undefined, undefined],
+      ['12.30.1', {}, { include: { '../../shared.yaml': ['ignoreScripts'] } }, 'false', 'true']
+    ] as const)(
+      'resolves PNPM %s ignoreScripts from the generated workspace instead of %j: %j',
+      async (pnpmVersion, pnpmWorkspaceSettings, generated, override, expected) => {
+        JsonFile.save({ ignoreScripts: true }, `${folder}/shared.yaml`);
+        if (override !== undefined) process.env.PNPM_CONFIG_IGNORE_SCRIPTS = override;
+        const environment = await getChildEnvironmentAsync(pnpmVersion, { pnpmWorkspaceSettings }, generated);
+        expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe(expected);
+      }
+    );
+
+    it('does not let an environment override disable unresolved script suppression from a config dependency', async () => {
+      const pnpmWorkspaceSettings = {
+        configDependencies: { policy: '1.0.0+sha512-YQ==' },
+        include: { policy: ['ignoreScripts'] }
+      };
+      process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'false';
+      await expect(getChildEnvironmentAsync('12.29.0', { pnpmWorkspaceSettings })).rejects.toThrow(
+        /PNPM_CONFIG_IGNORE_SCRIPTS.*include/
+      );
+      process.env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
+      const environment = await getChildEnvironmentAsync('12.29.0', { pnpmWorkspaceSettings });
+      expect(environment.PNPM_CONFIG_IGNORE_SCRIPTS).toBe('true');
     });
   });
 
@@ -690,7 +912,7 @@ describe(InstallHelpers.name, () => {
   });
 
   describe(InstallHelpers.resolvePnpmSettings.name, () => {
-    it('does not activate workspace settings in the generated pnpm-config template', async () => {
+    it('does not activate workspace or build settings in the generated pnpm-config template', async () => {
       const tempFolder: string = fs.mkdtempSync(path.join(os.tmpdir(), 'rush-pnpm-config-template-'));
       try {
         const sourcePath: string = path.resolve(
@@ -701,6 +923,10 @@ describe(InstallHelpers.name, () => {
         await copyTemplateFileAsync(sourcePath, destinationPath, true);
         const generatedConfig: Record<string, unknown> = JsonFile.load(destinationPath);
         expect(generatedConfig.pnpmWorkspaceSettings).toBeUndefined();
+        // Even an empty legacy list is a setting: PNPM 10 then runs every build script and rejects any approvals
+        expect(generatedConfig.globalNeverBuiltDependencies).toBeUndefined();
+        expect(generatedConfig.globalOnlyBuiltDependencies).toBeUndefined();
+        expect(generatedConfig.globalAllowBuilds).toBeUndefined();
       } finally {
         fs.rmSync(tempFolder, { recursive: true, force: true });
       }
@@ -748,7 +974,10 @@ describe(InstallHelpers.name, () => {
             '"block-exotic-subdeps", "ignore-scripts", "verify-store-integrity"'
           );
 
-          const { pnpmOptions } = getEffectivePnpmOptions(rushConfiguration.defaultSubspace, rushConfiguration);
+          const { pnpmOptions } = getEffectivePnpmOptions(
+            rushConfiguration.defaultSubspace,
+            rushConfiguration
+          );
           Object.defineProperty(pnpmOptions, 'pnpmWorkspaceSettings', {
             value: { ignoreScripts: true, verifyStoreIntegrity: true, blockExoticSubdeps: true }
           });
@@ -786,6 +1015,321 @@ describe(InstallHelpers.name, () => {
       );
       expect(resolved?.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['esbuild']);
       expect(resolved?.workspaceFile.additionalSettings?.ignoredBuiltDependencies).toEqual(['fsevents']);
+    });
+
+    function resolveWithBuildSettings(
+      version: string,
+      pnpmConfigJson: Record<string, unknown>,
+      useWorkspaces: boolean = true
+    ): { resolved: IResolvedPnpmSettings; warnings: string } {
+      const rushConfiguration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
+        `${__dirname}/pnpmWorkspaceSettings/rush.json`
+      );
+      Object.defineProperty(rushConfiguration, 'packageManagerToolVersion', { value: version });
+      Object.defineProperty(rushConfiguration.pnpmOptions, 'useWorkspaces', { value: useWorkspaces });
+      const pnpmOptions: PnpmOptionsConfiguration = PnpmOptionsConfiguration.loadFromJsonObject(
+        pnpmConfigJson,
+        rushConfiguration.commonTempFolder
+      );
+      const subspace: Subspace = rushConfiguration.defaultSubspace;
+      jest.spyOn(subspace, 'getPnpmOptions').mockReturnValue(pnpmOptions);
+      const provider: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+      const resolved: IResolvedPnpmSettings | undefined = InstallHelpers.resolvePnpmSettings(
+        rushConfiguration,
+        subspace,
+        new Terminal(provider)
+      );
+      if (!resolved) {
+        throw new Error('Expected the PNPM settings to be resolved');
+      }
+      return { resolved, warnings: provider.getWarningOutput() };
+    }
+
+    it.each(['10.26.0', '10.27.0', '11.29.0', '12.24.0'])(
+      'writes globalAllowBuilds to pnpm-workspace.yaml for PNPM %s',
+      (version: string) => {
+        const { resolved, warnings } = resolveWithBuildSettings(version, {
+          globalAllowBuilds: { esbuild: true, fsevents: false }
+        });
+
+        expect(resolved.workspaceFile.allowBuilds).toEqual({ esbuild: true, fsevents: false });
+        expect(resolved.packageJsonPnpmSection?.onlyBuiltDependencies).toBeUndefined();
+        expect(resolved.packageJsonPnpmSection?.neverBuiltDependencies).toBeUndefined();
+        expect(warnings).not.toContain('globalAllowBuilds');
+      }
+    );
+
+    it.each(['11.29.1', '12.24.0'])('loads old rush init approvals on PNPM %s', (version) => {
+      const { resolved, warnings } = resolveWithBuildSettings(version, {
+        globalNeverBuiltDependencies: [],
+        globalAllowBuilds: { probe: true, other: false }
+      });
+      expect(resolved.workspaceFile.allowBuilds).toEqual({ probe: true, other: false });
+      expect(warnings).not.toContain('globalNeverBuiltDependencies');
+    });
+
+    it.each(['10.26.0', '10.27.0'])(
+      'does not emit an empty PNPM %s denylist alongside globalAllowBuilds',
+      (version) => {
+        expect(() =>
+          resolveWithBuildSettings(version, {
+            globalNeverBuiltDependencies: [],
+            globalAllowBuilds: { probe: false }
+          })
+        ).toThrow(/globalNeverBuiltDependencies.*globalAllowBuilds/);
+      }
+    );
+
+    it.each(['10.1.0', '10.25.0'])(
+      'keeps an empty denylist on PNPM %s, which ignores globalAllowBuilds with a warning',
+      (version) => {
+        const { resolved, warnings } = resolveWithBuildSettings(version, {
+          globalNeverBuiltDependencies: [],
+          globalAllowBuilds: { probe: true }
+        });
+        expect(resolved.packageJsonPnpmSection?.neverBuiltDependencies).toEqual([]);
+        expect(resolved.workspaceFile.allowBuilds).toBeUndefined();
+        expect(warnings).toContain('upgrade to pnpm 10.26.0 or newer');
+      }
+    );
+
+    it('rejects globalAllowBuilds without useWorkspaces, where Rush does not generate pnpm-workspace.yaml', () => {
+      // Rush writes "globalAllowBuilds" only to pnpm-workspace.yaml.
+      // PNPM fails with CONFIG_CONFLICT_BUILT_DEPENDENCIES if both legacy lists are set.
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', { globalAllowBuilds: { esbuild: true } }, false)
+      ).toThrow(
+        /"globalAllowBuilds".*requires "useWorkspaces": true.*"globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them, but not both/
+      );
+    });
+
+    it('still accepts the legacy build lists without useWorkspaces', () => {
+      const { resolved } = resolveWithBuildSettings(
+        '10.27.0',
+        { globalOnlyBuiltDependencies: ['esbuild'] },
+        false
+      );
+
+      expect(resolved.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['esbuild']);
+    });
+
+    it('only warns about globalAllowBuilds before PNPM 10.26, whether or not useWorkspaces is enabled', () => {
+      const { warnings } = resolveWithBuildSettings(
+        '10.25.0',
+        { globalAllowBuilds: { esbuild: true } },
+        false
+      );
+
+      expect(warnings).toContain('upgrade to pnpm 10.26.0 or newer');
+    });
+
+    it('ignores globalAllowBuilds with a warning before PNPM 10.26', () => {
+      const { resolved, warnings } = resolveWithBuildSettings('10.25.0', {
+        globalAllowBuilds: { esbuild: true }
+      });
+
+      expect(resolved.workspaceFile.allowBuilds).toBeUndefined();
+      expect(warnings).toContain('"globalAllowBuilds"');
+      expect(warnings).toContain('upgrade to pnpm 10.26.0 or newer');
+    });
+
+    it.each(['10.1.0', '10.27.0'])(
+      'keeps the legacy build lists in package.json for PNPM %s',
+      (version: string) => {
+        const { resolved } = resolveWithBuildSettings(version, {
+          globalOnlyBuiltDependencies: ['esbuild'],
+          globalNeverBuiltDependencies: ['fsevents']
+        });
+
+        expect(resolved.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['esbuild']);
+        expect(resolved.packageJsonPnpmSection?.neverBuiltDependencies).toEqual(['fsevents']);
+        expect(resolved.workspaceFile.allowBuilds).toBeUndefined();
+      }
+    );
+
+    it.each(['11.29.0', '12.24.0'])(
+      'maps the legacy build lists to allowBuilds for PNPM %s',
+      (version: string) => {
+        const { resolved } = resolveWithBuildSettings(version, {
+          globalOnlyBuiltDependencies: ['esbuild'],
+          globalNeverBuiltDependencies: ['fsevents']
+        });
+
+        expect(resolved.workspaceFile.allowBuilds).toEqual({ esbuild: true, fsevents: false });
+        expect(resolved.packageJsonPnpmSection).toBeUndefined();
+      }
+    );
+
+    it.each([
+      ['10.26.0', 'probe@1.2.3', 'probe'],
+      ['10.27.0', '@scope/probe', '@scope/probe@1.2.3 || 2.0.0'],
+      ['10.34.9', 'probe@file:../../probe.tgz', 'probe'],
+      ['10.34.10', 'probe@file:pkg(test).tgz(patch_hash=abc)(react@18.2.0)', 'probe@file:pkg(test).tgz'],
+      ['10.34.10', 'probe@file:pkg(test)(@scope/peer@1.0.0(react@18.2.0))', 'probe@file:pkg(test)']
+    ])('rejects overlapping globalAllowBuilds on PNPM %s: %s and %s', (version, approved, denied) => {
+      expect(() =>
+        resolveWithBuildSettings(version, { globalAllowBuilds: { [denied]: false, [approved]: true } })
+      ).toThrow(`"${approved}" conflicts with "${denied}"`);
+    });
+
+    it.each(['pkg(test).tgz', 'pkg(test)', 'pkg(team@work)(test)'])(
+      'preserves disjoint PNPM 10 paths containing literal parentheses: %s',
+      (file) => {
+        const globalAllowBuilds = {
+          [`probe@file:../../${file}`]: false,
+          [`probe@file:../../${file.replace('test', 'other')}`]: true
+        };
+        const { resolved } = resolveWithBuildSettings('10.34.10', { globalAllowBuilds });
+        expect(resolved.workspaceFile.allowBuilds).toEqual(globalAllowBuilds);
+      }
+    );
+
+    it.each(['pkg', 'pKg'])('treats "%s" as a named registry only before PNPM 12.5', (alias) => {
+      const approval = `probe@${alias}:1.2.3`;
+      expect(InstallHelpers.doBuildSelectorsOverlap(approval, 'probe@1.2.3', '12.4.0')).toBe(true);
+      expect(InstallHelpers.doBuildSelectorsOverlap(approval, 'probe@1.2.3', '12.5.0')).toBe(false);
+    });
+
+    it.each(['10.27.0', '11.29.0', '12.24.0'])('preserves compatible version rules on PNPM %s', (version) => {
+      const globalAllowBuilds = {
+        [version === '10.27.0' ? 'probe@2.0.0' : 'probe']: true,
+        'probe@1.2.3': false
+      };
+      const { resolved } = resolveWithBuildSettings(version, { globalAllowBuilds });
+      expect(resolved.workspaceFile.allowBuilds).toEqual(globalAllowBuilds);
+    });
+
+    it('rejects allowing a package that ignoredBuiltDependencies ignores for PNPM 10.26 and newer', () => {
+      // PNPM 10 does not report the conflict itself: it lists the package in both onlyBuiltDependencies
+      // and ignoredBuiltDependencies
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', {
+          globalAllowBuilds: { esbuild: true, fsevents: false },
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['esbuild', 'fsevents'] }
+        })
+      ).toThrow(/allows build scripts for "esbuild".*ignoredBuiltDependencies/);
+    });
+
+    it.each([
+      ['10.12.1', 'esbuild', 'esbuild'],
+      ['10.19.0', 'probe@1.0.0', 'probe'],
+      ['10.27.0', '@scope/probe@1.0.0 || 2.0.0', '@scope/probe@2.0.0'],
+      ['10.34.9', 'probe@file:../../probe.tgz', 'probe']
+    ])('rejects overlapping legacy build lists on PNPM %s: %s and %s', (version, approved, denied) => {
+      expect(() =>
+        resolveWithBuildSettings(version, {
+          globalOnlyBuiltDependencies: [approved],
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: [denied] }
+        })
+      ).toThrow(/globalOnlyBuiltDependencies.*ignoredBuiltDependencies/);
+    });
+
+    it('ignores versioned legacy approvals that PNPM 10.12 does not apply', () => {
+      const { resolved } = resolveWithBuildSettings('10.12.1', {
+        globalOnlyBuiltDependencies: ['probe@1.0.0'],
+        pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['probe'] }
+      });
+      expect(resolved.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['probe@1.0.0']);
+    });
+
+    it('keeps disjoint versions in the legacy PNPM 10 build lists', () => {
+      const { resolved } = resolveWithBuildSettings('10.27.0', {
+        globalOnlyBuiltDependencies: ['probe@2.0.0'],
+        pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['probe@1.0.0'] }
+      });
+      expect(resolved.packageJsonPnpmSection?.onlyBuiltDependencies).toEqual(['probe@2.0.0']);
+      expect(resolved.workspaceFile.additionalSettings?.ignoredBuiltDependencies).toEqual(['probe@1.0.0']);
+    });
+
+    it.each([{ onlyBuiltDependencies: ['probe@file:../../probe.tgz'] }, { allowBuilds: { probe: true } }])(
+      'checks PNPM 10 package.json grants against workspace denials (%j)',
+      (pnpm) => {
+        const extra = { unsupportedPackageJsonSettings: { pnpm } };
+        expect(() =>
+          resolveWithBuildSettings('10.34.9', {
+            ...extra,
+            pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['probe'] }
+          })
+        ).toThrow(/unsupportedPackageJsonSettings.*ignoredBuiltDependencies/);
+        expect(() =>
+          resolveWithBuildSettings('10.34.9', {
+            ...extra,
+            pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['other'] }
+          })
+        ).not.toThrow();
+      }
+    );
+
+    it.each([{ globalAllowBuilds: { probe: false } }, { globalOnlyBuiltDependencies: ['other'] }])(
+      'does not let the package.json override replace a PNPM 10 policy (%j)',
+      (policy) => {
+        const settings = {
+          ...policy,
+          unsupportedPackageJsonSettings: { pnpm: { onlyBuiltDependencies: ['probe'] } }
+        };
+        expect(() => resolveWithBuildSettings('10.27.0', settings)).toThrow(/unsupportedPackageJsonSettings/);
+        expect(() => resolveWithBuildSettings('11.29.0', settings)).not.toThrow();
+      }
+    );
+
+    it('does not treat a PNPM 10 denylist as an allowlist for ignored packages', () => {
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', {
+          globalNeverBuiltDependencies: ['other'],
+          pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['probe'] }
+        })
+      ).toThrow(/globalNeverBuiltDependencies.*probe/);
+    });
+
+    it('also checks manifest denials without blocking a disjoint PNPM 10 list', () => {
+      const extra = { unsupportedPackageJsonSettings: { pnpm: { ignoredBuiltDependencies: ['probe'] } } };
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', { ...extra, globalOnlyBuiltDependencies: ['other'] })
+      ).not.toThrow();
+      expect(() =>
+        resolveWithBuildSettings('10.27.0', { ...extra, globalOnlyBuiltDependencies: ['probe'] })
+      ).toThrow(/globalOnlyBuiltDependencies.*unsupportedPackageJsonSettings.pnpm.ignoredBuiltDependencies/);
+    });
+
+    it.each([
+      ['a version union', 'nx@21.6.4 || 21.6.5', 'nx'],
+      ['a scoped package version', '@nx/nx-win32-x64-msvc@21.6.4', '@nx/nx-win32-x64-msvc'],
+      ['a dependency path', 'rush-probe-build@file:../../probe.tgz', 'rush-probe-build'],
+      ['a name whose version is ignored', 'nx', 'nx@21.6.5']
+    ])(
+      'rejects allowing a package by %s that ignoredBuiltDependencies ignores',
+      (description: string, allowedKey: string, ignoredEntry: string) => {
+        // PNPM 10 builds a package that a selector allows, even when ignoredBuiltDependencies lists it
+        expect(() =>
+          resolveWithBuildSettings('10.27.0', {
+            globalAllowBuilds: { [allowedKey]: true },
+            pnpmWorkspaceSettings: { ignoredBuiltDependencies: [ignoredEntry] }
+          })
+        ).toThrow(`allows build scripts for "${allowedKey}"`);
+      }
+    );
+
+    it('accepts allowing a version that ignoredBuiltDependencies does not ignore', () => {
+      const globalAllowBuilds: Record<string, boolean> = {
+        'nx@21.6.4': true,
+        '@nx/nx-win32-x64-msvc@21.6.4 || 21.6.6': true
+      };
+      const { resolved } = resolveWithBuildSettings('10.27.0', {
+        globalAllowBuilds,
+        pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['nx@21.6.5', '@nx/nx-win32-x64-msvc@21.6.5'] }
+      });
+
+      expect(resolved.workspaceFile.allowBuilds).toEqual(globalAllowBuilds);
+    });
+
+    it('accepts ignoredBuiltDependencies that agrees with globalAllowBuilds for PNPM 10.26 and newer', () => {
+      const { resolved } = resolveWithBuildSettings('10.27.0', {
+        globalAllowBuilds: { esbuild: true, fsevents: false },
+        pnpmWorkspaceSettings: { ignoredBuiltDependencies: ['fsevents'] }
+      });
+
+      expect(resolved.workspaceFile.allowBuilds).toEqual({ esbuild: true, fsevents: false });
+      expect(resolved.workspaceFile.additionalSettings?.ignoredBuiltDependencies).toEqual(['fsevents']);
     });
 
     it.each(['11.19.0', '12.24.0'])(
