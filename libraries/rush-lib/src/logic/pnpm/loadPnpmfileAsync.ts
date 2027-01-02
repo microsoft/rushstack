@@ -8,6 +8,7 @@ import * as semver from 'semver';
 import type { IPackageJson } from '@rushstack/node-core-library';
 
 import type { IPnpmfile, IPnpmfileContext, IPnpmfileHooks } from './IPnpmfile';
+import type { IPnpmfileEvaluation } from './PnpmLinkExclusion';
 
 const PNPMFILE_EXPORT_NAMES: readonly string[] = ['hooks', 'finders', 'resolvers', 'fetchers'];
 const ESM_REQUIRE_ERROR_CODES: ReadonlySet<string | undefined> = new Set([
@@ -60,11 +61,6 @@ function getPnpmfileExports(namespace: unknown): IPnpmfile | undefined {
   return (PNPMFILE_EXPORT_NAMES.some(hasOwn) || !hasOwn('default') ? exports : exports.default) as
     | IPnpmfile
     | undefined;
-}
-
-export interface IPnpmfileEvaluation {
-  mayUpdateConfig: boolean;
-  manifests: IPackageJson[];
 }
 
 /** Called in the isolated pnpmfile process. An empty batch just checks for an updateConfig hook. */

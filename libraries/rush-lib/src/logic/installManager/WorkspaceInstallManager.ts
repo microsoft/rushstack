@@ -74,10 +74,10 @@ import {
   isUserPnpmfile,
   mayDefineUpdateConfigHookAsync,
   resolvePnpmfilePath,
+  type IPnpmfileEvaluation,
   type IPnpmInstallSettings,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
-import type { IPnpmfileEvaluation } from '../pnpm/loadPnpmfileAsync';
 import { hasReorderedOverrides, PnpmOverrides, type ResolvePnpmOverride } from '../pnpm/PnpmOverrides';
 import { getProjectDependencySpecifier, tryGetProjectDependency } from '../pnpm/ProjectDependencySpecifier';
 import type { Subspace } from '../../api/Subspace';

@@ -26,7 +26,6 @@ import { isVariableSetInNpmrcFile } from '../../utilities/npmrcUtilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
 import { getEffectivePnpmOptions } from './EffectivePnpmOptions';
-import type { IPnpmfileEvaluation } from './loadPnpmfileAsync';
 
 // JS PNPM compares the scalar strictly, but filters links by its truthiness.
 // eslint-disable-next-line @rushstack/no-new-null
@@ -646,6 +645,11 @@ const EVALUATE_PNPMFILE: string = [
   '  );',
   '});'
 ].join(' ');
+
+export interface IPnpmfileEvaluation {
+  mayUpdateConfig: boolean;
+  manifests: IPackageJson[];
+}
 
 /**
  * An earlier subspace's install can replace a shared pnpmfile or retarget its symlink. Use one fresh
