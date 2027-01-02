@@ -867,7 +867,7 @@ function isMapping(value: unknown): value is Settings {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-async function readYamlAsync(filename: string): Promise<Settings> {
+export async function readYamlAsync(filename: string): Promise<Settings> {
   return parseYamlSettings(await FileSystem.readFileAsync(filename), filename);
 }
 

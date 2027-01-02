@@ -474,9 +474,12 @@ export abstract class BaseInstallManager {
     }
     const hashes: Record<string, string> | undefined = previous?.pnpmfileLockfileHashes;
     const differentLockfile: boolean = !!hashes && hashes[variant] !== lockfileHash;
-    // A first frozen install can reuse a lockfile produced without the hook. Resolve on the first update,
-    // not on every install. Before PNPM 12, a filtered update resolves only the selected projects.
-    const pending: string[] = previous?.pnpmfilePendingVariants ?? (!previous && filename ? [variant] : []);
+    // A frozen install can reuse a lockfile produced without the hook. On a fresh checkout,
+    // keep each variant pending until an update resolves all of its projects.
+    const pending: string[] =
+      previous?.pnpmfilePendingVariants ??
+      (!previous && filename ? ['', ...this.rushConfiguration.variants] : []);
+    // Before PNPM 12, a filtered update resolves only the selected projects.
     const resolvesAll: boolean =
       allowShrinkwrapUpdates &&
       (!pnpmFilterArgumentValues.length ||

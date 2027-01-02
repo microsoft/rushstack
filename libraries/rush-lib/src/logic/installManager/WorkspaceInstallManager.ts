@@ -52,8 +52,7 @@ import {
   ESM_PNPMFILE_FILENAME,
   getPnpmfileInputDigestsAsync,
   getWarningLines,
-  type IPnpmfileInputDigests,
-  readWorkspaceSettingsAsync
+  type IPnpmfileInputDigests
 } from '../pnpm/PnpmfileInputs';
 import {
   getPnpmConfigEnvironment,
@@ -65,7 +64,10 @@ import {
   type IPnpmRegistryContext,
   type PnpmLinkExclusion
 } from '../pnpm/PnpmLinkExclusion';
-import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
+import {
+  getPnpmWorkspaceInstallEnvironmentAsync,
+  readGeneratedWorkspaceAsync
+} from '../pnpm/PnpmBuildPolicy';
 import {
   type ConfigDependencyState,
   getConfigDependencyFolder,
@@ -1235,7 +1237,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       subspace,
       this.options,
       this.options.beforeInstallAsync
-        ? await readWorkspaceSettingsAsync(subspace.getSubspaceTempFolderPath(), this.rushConfiguration)
+        ? await readGeneratedWorkspaceAsync(subspace.getSubspaceTempFolderPath())
         : undefined
     );
   }

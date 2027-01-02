@@ -393,7 +393,7 @@ previously kept a wider range.
 Changing the active global pnpmfile's path or contents causes Rush to run PNPM again.
 On a fresh clone or after `rush purge`, the first `rush install` records
 the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
-The first `rush update` still resolves dependencies with that hook. Rush also adopts the current pnpmfile
+Each variant's first `rush update` resolves dependencies with that hook. Rush also adopts the current pnpmfile
 when upgrading from an older version that didn't record it. Rush tracks the installed lockfile for each
 variant so it knows when to run PNPM again. `--check-only` doesn't require a local install after pulling
 a new lockfile or switching variants. After the hook changes, run `rush update` for the default variant
