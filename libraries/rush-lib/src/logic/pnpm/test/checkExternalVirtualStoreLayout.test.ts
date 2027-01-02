@@ -157,6 +157,38 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
     }
   );
 
+  it.each([
+    ['10.34.10', '../../external/custom-links'],
+    ['11.29.1', '../../external/custom-links'],
+    ['12.30.1', '../../external/custom-links'],
+    ['12.30.1', '../../relocated']
+  ])(
+    'recognizes a PNPM %s global virtual store that virtualStoreDir moves to %s',
+    async (version, virtualStoreDir) => {
+      // PNPM places its global virtual store at virtualStoreDir, and a partial cache restore can omit the
+      // workspace state that records the setting.
+      await JsonFile.saveAsync(
+        {
+          nodeLinker: 'isolated',
+          packageManager: `pnpm@${version}`,
+          storeDir: '../../external',
+          virtualStoreDir,
+          virtualStoreDirMaxLength: 60
+        },
+        manifest
+      );
+      const flag: Partial<ILastInstallFlagJson> = {
+        packageManager: 'pnpm',
+        packageManagerVersion: version,
+        pnpmGlobalVirtualStore: true
+      };
+      expect(await readIsolatedPnpmLayoutAsync(workspace, flag)).toBeUndefined();
+      expect(
+        await readIsolatedPnpmLayoutAsync(workspace, { ...flag, pnpmGlobalVirtualStore: false })
+      ).toMatchObject({ isExternal: true, virtualStoreDirMaxLength: 60 });
+    }
+  );
+
   it('recognizes the fixed PNPM 8 limit without guessing for an unknown installation', async () => {
     const layout = { nodeLinker: 'isolated', virtualStoreDir: '../../external' };
     await JsonFile.saveAsync({ ...layout, packageManager: 'pnpm@8.14.0' }, manifest);

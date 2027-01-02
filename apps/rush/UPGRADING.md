@@ -160,8 +160,9 @@ the new field.
    Rush checks for an in-place external store resize before starting the PNPM 12 install. This includes
    layouts restored from a cache by a `beforeInstall` plugin. If Rush refuses the resize, it keeps
    the previous temporary lockfile and installed variant. PNPM 10 and early PNPM 11 do not record
-   whether `storeDir/links` is private or shared. On those versions, or if PNPM 12's workspace state
-   is missing, Rush checks that path unless a matching `last-install.flag` confirms a global store.
+   whether a virtual store is private or shared, and PNPM places either kind at `virtualStoreDir`, or
+   at `storeDir/links` by default for a global store. On those versions, or if PNPM 12's workspace
+   state is missing, Rush checks the store unless a matching `last-install.flag` confirms a global store.
    Do not rely on this check after removing `.modules.yaml`.
    PNPM 12 can report a successful frozen install and create the new folders while dependencies
    still point at the old ones. Recreating only the subspace's
