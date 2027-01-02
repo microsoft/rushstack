@@ -388,6 +388,46 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     }
   );
 
+  it('keeps inherited catalogs and build policy live after an upgrade', async () => {
+    const parentPath = `${TEST_TEMP_FOLDER}/common/config/base.json`;
+    const childPath = `${TEST_TEMP_FOLDER}/common/config/rush/pnpm-config.json`;
+    const parent = {
+      useWorkspaces: true,
+      globalAllowBuilds: { probe: true },
+      globalCatalogs: { default: { react: '^18.0.0' }, tools: { typescript: '~5.3.0' } }
+    };
+    await JsonFile.saveAsync(parent, parentPath);
+    await FileSystem.writeFileAsync(
+      childPath,
+      '{\n  // Use the shared policy\n  "extends": "../base.json",\n  "minimumReleaseAgeMinutes": 5\n}\n'
+    );
+    const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'upgrade');
+    const catalogs = { ...parent.globalCatalogs, default: { react: '^19.0.0' } };
+    await JsonFile.saveAsync({ catalogs }, `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`);
+    const update = jest.fn(async () => {
+      expect(parserOptions.subspace.getPnpmOptions()?.globalCatalogs).toEqual(catalogs);
+    });
+    parserOptions.doRushUpdateAsync = update;
+    await RushPnpmCommandLineParser._postExecuteForTestingAsync(parserOptions);
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(JsonFile.load(parentPath)).toEqual(parent);
+    expect(FileSystem.readFile(childPath)).toContain('// Use the shared policy');
+    expect(JsonFile.load(childPath)).toEqual({
+      extends: '../base.json',
+      minimumReleaseAgeMinutes: 5,
+      '$globalCatalogs.inheritanceType': 'merge',
+      globalCatalogs: { default: catalogs.default }
+    });
+    parent.globalAllowBuilds.probe = false;
+    parent.globalCatalogs.tools.typescript = '~5.8.0';
+    await JsonFile.saveAsync(parent, parentPath);
+    const { pnpmOptions } = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
+    expect(pnpmOptions.globalAllowBuilds?.probe).toBe(false);
+    expect(pnpmOptions.globalCatalogs?.tools.typescript).toBe('~5.8.0');
+    expect(pnpmOptions.globalCatalogs?.default.react).toBe('^19.0.0');
+  });
+
   it('does not modify pnpm-config.json when the catalog is unchanged', async () => {
     const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'up');
 

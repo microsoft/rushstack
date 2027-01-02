@@ -24,6 +24,12 @@ import {
 } from '../base/BasePackageManagerOptionsConfiguration';
 import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import schemaJson from '../../schemas/pnpm-config.schema.json';
+import {
+  getInheritanceType,
+  getInheritanceTypeKey,
+  getLocalCatalogEntries,
+  replaceInheritanceOfHiddenSetting
+} from './PnpmFileSettingMerging';
 import { updateJsonText } from './updateJsonText';
 
 const pnpmConfigSchema: JsonSchema = JsonSchema.fromLoadedObject(schemaJson);
@@ -212,10 +218,6 @@ export function getStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 }
 
-function getInheritanceTypeKey(settingName: string): string {
-  return `$${settingName}.inheritanceType`;
-}
-
 // The same pattern that heft-config-file uses to find the inheritance type of a property
 const INHERITANCE_TYPE_KEY_REGEX: RegExp = /^\$([^\.]+)\.inheritanceType$/;
 
@@ -255,12 +257,6 @@ function withoutInheritanceTypes<T>(value: T): T {
   }
 
   return (result ?? value) as T;
-}
-
-// The explicit inheritance type of a setting of the file: "append", "merge" or "replace"
-function getInheritanceType(fileJson: JsonObject, settingName: string): string | undefined {
-  const inheritanceType: unknown = fileJson[getInheritanceTypeKey(settingName)];
-  return typeof inheritanceType === 'string' ? inheritanceType.toLowerCase() : undefined;
 }
 
 function resolveParentFilename(filename: string, specifier: string): string {
@@ -316,26 +312,6 @@ export function* getPnpmBuildPolicySources(
       throw new Error(`Expected "extends" in ${filename} to be a string.`);
     }
     filename = resolveParentFilename(filename, file.extends);
-  }
-}
-
-// A file that hides a setting with null and then writes a whole new value must replace the setting of the file
-// that it extends, because "merge" or "append" (the default for a list) would bring back what the file hid, now
-// or when that file changes later.
-function replaceInheritanceOfHiddenSetting(
-  content: JsonObject,
-  fileJson: JsonObject,
-  settingName: string
-): void {
-  const newValue: unknown = content[settingName];
-  if (fileJson[settingName] !== null || newValue === null || newValue === undefined) {
-    return;
-  }
-
-  const inheritanceType: string =
-    getInheritanceType(fileJson, settingName) ?? (Array.isArray(newValue) ? 'append' : 'replace');
-  if (inheritanceType !== 'replace') {
-    content[getInheritanceTypeKey(settingName)] = 'replace';
   }
 }
 
@@ -747,6 +723,8 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   readonly #commonTempFolder: string;
   #globalPatchedDependencies: Record<string, string> | undefined;
   #globalCatalogs: Record<string, Record<string, string>> | undefined;
+  // Callers may edit the returned catalogs in place before saving them.
+  #loadedCatalogsJson: string | undefined;
   #globalNeverBuiltDependencies: string[] | undefined;
   #globalOnlyBuiltDependencies: string[] | undefined;
   #globalAllowBuilds: Record<string, boolean> | undefined;
@@ -1215,6 +1193,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
     this.alwaysFullInstall = json.alwaysFullInstall;
     this.pnpmLockfilePolicies = json.pnpmLockfilePolicies;
     this.#globalCatalogs = json.globalCatalogs;
+    this.#loadedCatalogsJson = getStableJson(json.globalCatalogs);
   }
 
   /** @internal */
@@ -1298,19 +1277,57 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   }
 
   /**
-   * Updates globalCatalogs field of the PNPM options in the common/config/rush/pnpm-config.json file.
+   * Updates `globalCatalogs` in pnpm-config.json without copying unrelated settings or inherited catalogs
+   * into the file. An inherited entry must be removed from the file that defines it.
    */
   public async updateGlobalCatalogsAsync(
     catalogs: Record<string, Record<string, string>> | undefined
   ): Promise<void> {
+    const filename: string = this.#getJsonFilenameOrThrow();
+    const previousJson: string = FileSystem.readFile(filename);
+    const file: JsonObject = JsonFile.parseString(previousJson);
+    const load = (): PnpmOptionsConfiguration =>
+      PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, this.#commonTempFolder);
+    const current: PnpmOptionsConfiguration = load();
+    if (current.#loadedCatalogsJson !== this.#loadedCatalogsJson) {
+      throw new Error(`Cannot save ${filename} because "globalCatalogs" changed after it was loaded.`);
+    }
+    const content: JsonObject = { ...file, globalCatalogs: catalogs };
+    const key: string = getInheritanceTypeKey('globalCatalogs');
+    if (!catalogs) {
+      if (file.globalCatalogs === null) content.globalCatalogs = null;
+      else delete content[key];
+    } else if (
+      file.extends &&
+      current.globalCatalogs &&
+      (file.globalCatalogs === undefined || getInheritanceType(file, 'globalCatalogs') === 'merge')
+    ) {
+      const own: JsonObject = isRecord(file.globalCatalogs) ? file.globalCatalogs : {};
+      content.globalCatalogs = getLocalCatalogEntries(own, current.globalCatalogs, catalogs);
+      if (file.globalCatalogs === undefined) {
+        if (Object.keys(content.globalCatalogs).length > 0) content[key] = 'merge';
+        else delete content.globalCatalogs;
+      }
+    } else {
+      replaceInheritanceOfHiddenSetting(content, file, 'globalCatalogs');
+    }
+    const saved: PnpmOptionsConfiguration = this.#verifyFileContent(content, getEffectiveSettings(current));
+    if (saved.#loadedCatalogsJson !== getStableJson(catalogs)) {
+      throw new Error(
+        `Cannot save "globalCatalogs" in ${filename}. Change inherited entries in the file that defines them.`
+      );
+    }
+    await this.#saveConfigFileAsync(
+      previousJson,
+      content,
+      () => load().#loadedCatalogsJson !== current.#loadedCatalogsJson
+    );
+
     // The "rush update" that follows "rush-pnpm up" runs in this process and must see the new catalogs
+    this.#loadedCatalogsJson = saved.#loadedCatalogsJson;
     this.#globalCatalogs = catalogs;
     this.#json.globalCatalogs = catalogs;
     invalidateProjectGraphByPnpmOptions.get(this)?.();
-    await JsonFile.saveAsync(this.#json, this.#getJsonFilenameOrThrow(), {
-      updateExistingFile: true,
-      ignoreUndefinedValues: true
-    });
   }
 
   /**
@@ -1578,7 +1595,11 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       throw firstError ?? new Error(`Cannot save ${filename} because it has no valid content.`);
     }
 
-    await this.#saveBuildFileAsync(previousJson, verified.content, current);
+    await this.#saveConfigFileAsync(
+      previousJson,
+      verified.content,
+      () => current._getBuildSettingsChangedOnDisk().length > 0
+    );
 
     this.#commitBuildSettings(updates);
     const saved: Record<string, unknown> | undefined = verified.settings.#pnpmWorkspaceSettings;
@@ -1607,18 +1628,21 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       updates,
       current
     );
-    await this.#saveBuildFileAsync(previousJson, content, current);
+    await this.#saveConfigFileAsync(
+      previousJson,
+      content,
+      () => current._getBuildSettingsChangedOnDisk().length > 0
+    );
 
     this.#commitBuildSettings(updates);
   }
 
   // Edit a copy so that a failed write cannot truncate the configuration (including earlier decisions).
   // Resolve links before renaming, and use a hidden file that Rush accepts in common/config/rush.
-  // The baseline is the configuration that was loaded to prepare the new content.
-  async #saveBuildFileAsync(
+  async #saveConfigFileAsync(
     previousJson: string,
     content: JsonObject,
-    baseline: PnpmOptionsConfiguration
+    inheritedSettingsChanged: () => boolean
   ): Promise<void> {
     const filename: string = this.#getJsonFilenameOrThrow();
     const { target, temporary } = await this.#stageBuildFileAsync();
@@ -1630,7 +1654,7 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
       if (
         (owner &&
           (owner.dev !== current.dev || owner.ino !== current.ino || owner.nlink !== current.nlink)) ||
-        (content.extends && baseline._getBuildSettingsChangedOnDisk().length > 0) ||
+        (content.extends && inheritedSettingsChanged()) ||
         !Path.isEqual(fs.realpathSync.native(filename), target) ||
         FileSystem.readFile(target) !== previousJson
       ) {

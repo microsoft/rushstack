@@ -2,6 +2,11 @@
   "changes": [
     {
       "packageName": "@microsoft/rush",
+      "comment": "Preserve pnpm-config.json inheritance when rush-pnpm up, update or upgrade saves catalog changes, so later changes to inherited build policies still apply.",
+      "type": "patch"
+    },
+    {
+      "packageName": "@microsoft/rush",
       "comment": "Support \"globalAllowBuilds\" in pnpm-config.json with PNPM 10.26 and newer in workspaces. Keep the legacy lists on PNPM 10 and map them to \"allowBuilds\" on PNPM 11 and newer. Reject combining these lists or \"onlyBuiltDependenciesFile\" with \"globalAllowBuilds\". On PNPM 10, reject conflicting grants and denials, including grants in \"unsupportedPackageJsonSettings.pnpm\" or an effective .npmrc allowlist. Block blanket or named-registry grants when PNPM cannot enforce explicit denials, including on recursive rush-pnpm commands, and rush-pnpm blanket options that override an explicit \"dangerouslyAllowAllBuilds\": false.",
       "type": "minor"
     },

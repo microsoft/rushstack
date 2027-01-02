@@ -357,6 +357,42 @@ describe(PnpmOptionsConfiguration.name, () => {
       expect(TestUtilities.stripAnnotations(reloadedConfig.globalCatalogs)).toEqual(updatedCatalogs);
     });
 
+    it('updates only local entries in a merged catalog and refuses to remove inherited entries', async () => {
+      const filename = `${TEST_TEMP_FOLDER}/pnpm-config.json`;
+      const parent = { globalCatalogs: { default: { react: '^18.0.0' } } };
+      JsonFile.save(parent, `${TEST_TEMP_FOLDER}/base.json`, { ensureFolderExists: true });
+      const child = {
+        extends: './base.json',
+        '$globalCatalogs.inheritanceType': 'merge',
+        globalCatalogs: { '$default.inheritanceType': 'merge', default: { lodash: '^4.0.0' } }
+      };
+      JsonFile.save(child, filename);
+      const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, fakeCommonTempFolder);
+      const catalogs = { default: { react: '^18.0.0', lodash: '^4.1.0' } };
+      await options.updateGlobalCatalogsAsync(catalogs);
+      child.globalCatalogs.default.lodash = '^4.1.0';
+      expect(JsonFile.load(filename)).toEqual(child);
+      await expect(options.updateGlobalCatalogsAsync(undefined)).rejects.toThrow(/globalCatalogs/);
+      expect(JsonFile.load(filename)).toEqual(child);
+      expect(options.globalCatalogs).toEqual(catalogs);
+    });
+
+    it('does not overwrite a parent catalog edit made after loading the child', async () => {
+      const filename = `${TEST_TEMP_FOLDER}/pnpm-config.json`;
+      const base = `${TEST_TEMP_FOLDER}/base.json`;
+      JsonFile.save({ globalCatalogs: { default: { react: '^18.0.0' } } }, base, {
+        ensureFolderExists: true
+      });
+      JsonFile.save({ extends: './base.json' }, filename);
+      const options = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(filename, fakeCommonTempFolder);
+      JsonFile.save({ globalCatalogs: { default: { react: '^18.3.0' } } }, base);
+      await expect(options.updateGlobalCatalogsAsync({ default: { react: '^19.0.0' } })).rejects.toThrow(
+        /globalCatalogs.*changed/
+      );
+      expect(JsonFile.load(filename)).toEqual({ extends: './base.json' });
+      expect(options.globalCatalogs?.default.react).toBe('^18.0.0');
+    });
+
     it('handles undefined catalogs', async () => {
       const testConfigPath: string = `${TEST_TEMP_FOLDER}/pnpm-config-undefined-test.json`;
 
