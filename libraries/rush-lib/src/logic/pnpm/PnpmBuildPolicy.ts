@@ -26,6 +26,7 @@ import { readPnpmModulesManifestAsync } from './checkExternalVirtualStoreLayout'
 import { getEffectiveAllowBuilds, getEffectivePnpmOptions } from './EffectivePnpmOptions';
 import {
   expandSetting,
+  expandYamlKeys,
   getPnpmBooleanOverride,
   getPnpmConfigCwd,
   getPnpmConfigEnvironment,
@@ -799,17 +800,22 @@ async function checkScriptSettingsAsync(
   const getSetting = (name: PnpmYamlSettingName, npmrcName: string): unknown =>
     getYamlSetting(workspace, version, env, name, sortKeys) ??
     (major < 11 ? external[npmrcName] : getYamlSetting(external, version, env, name));
+  // Expand the keys once in the order PNPM reads them, so a later duplicate "ignorePnpmfile" or
+  // "configDependencies" key wins like it does in PNPM
+  const hookSettings: Settings = expandYamlKeys(workspace, version, env, sortKeys);
   if (
     semver.gte(version, '10.8.0') &&
-    !isPnpmfileIgnored(version, env, workspace, external) &&
+    !isPnpmfileIgnored(version, env, hookSettings, external, undefined, true) &&
     (hasConfigHooks(
       rushConfiguration,
-      workspace,
+      hookSettings,
       major === 10 ? external : {},
       major >= 11 ? { globalPnpmfile: external.globalPnpmfile } : {},
       files.workspaceFolder,
       env,
-      files.cwd
+      files.cwd,
+      false,
+      true
     ) ||
       hasUnexpectedPnpmfile(files.workspaceFolder, major))
   ) {

@@ -103,6 +103,8 @@ const WRITE_BACK_COMMANDS: ReadonlySet<string> = new Set([
 // a write-back also change
 const INSTALLATION_COMMANDS: ReadonlySet<string> = new Set([
   'dedupe',
+  // Rewrites node_modules/.modules.yaml and the virtual store
+  'fetch',
   'link',
   'ln',
   'prune',
@@ -580,6 +582,7 @@ export class RushPnpmCommandLineParser {
         }
 
         // Show warning
+        case 'fetch':
         case 'link':
         /* synonym */
         case 'ln':

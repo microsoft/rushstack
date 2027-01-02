@@ -827,6 +827,34 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       }
     );
 
+    // PNPM 10.7 through 11 expand the keys of the generated file in its order, and the last duplicate wins.
+    // Sorting would put "${FLAG}" first and let the literal key hide the hook.
+    it.each([
+      ['10.27.0', 'ignorePnpmfile', { ignorePnpmfile: true, '${FLAG}': false }],
+      ['11.29.1', 'ignorePnpmfile', { ignorePnpmfile: true, '${FLAG}': false }],
+      [
+        '11.29.1',
+        'configDependencies',
+        { configDependencies: {}, '${FLAG}': { 'pnpm-plugin-test': '1.0.0+sha512-YQ==' } }
+      ]
+    ])(
+      'finds a hook that a generated PNPM %s workspace enables with a later "${FLAG}" (%s) key',
+      async (version, flag, generated) => {
+        const { initializeAsync, runPnpm, temp, errors, owner } = setup(version);
+        JsonFile.save({ ...JsonFile.load(owner), pnpmWorkspaceSettings: { ignorePnpmfile: true } }, owner);
+        if (flag === 'ignorePnpmfile') {
+          FileSystem.writeFile(`${temp}/.pnpmfile.cjs`, 'throw new Error("not loaded");');
+        }
+        JsonFile.save(generated, `${temp}/pnpm-workspace.yaml`);
+        process.env.FLAG = flag;
+        const parser = await initializeAsync();
+        await parser.executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(errors()).toContain('updateConfig');
+        expect(runPnpm).not.toHaveBeenCalled();
+      }
+    );
+
     it('stops before saving when a hook appears during approval', async () => {
       const { initializeAsync, runPnpm, update, errors, owner, before } = setup('12.29.0', () => {
         process.env.PNPM_CONFIG_PNPMFILE = './hook.cjs';

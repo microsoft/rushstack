@@ -973,18 +973,34 @@ export function expandPnpmWorkspaceKeys(
   workingDirectory: string,
   options?: { sortKeys: boolean; env?: NodeJS.ProcessEnv }
 ): Settings {
-  const keys: string[] = Object.keys(settings);
+  const version: string = rushConfiguration.packageManagerToolVersion;
   if (
-    !keys.some((key) => key.includes('${')) ||
-    !semver.satisfies(rushConfiguration.packageManagerToolVersion, '>=10.7.0 <12')
+    !Object.keys(settings).some((key) => key.includes('${')) ||
+    !semver.satisfies(version, '>=10.7.0 <12')
   ) {
     return settings;
   }
-  if (options?.sortKeys) {
+  const env: NodeJS.ProcessEnv = options?.env ?? getPnpmEnvironment(rushConfiguration, workingDirectory, '');
+  return expandYamlKeys(settings, version, env, !!options?.sortKeys);
+}
+
+/**
+ * Expands the keys once, as PNPM 10.7 through 11 do. If two keys expand to the same name, the last one wins,
+ * so pass sortKeys for settings that Rush has yet to write, and false for an existing file.
+ */
+export function expandYamlKeys(
+  settings: Settings,
+  version: string,
+  env: NodeJS.ProcessEnv,
+  sortKeys: boolean
+): Settings {
+  const keys: string[] = Object.keys(settings);
+  if (!keys.some((key) => key.includes('${')) || !semver.satisfies(version, '>=10.7.0 <12')) {
+    return settings;
+  }
+  if (sortKeys) {
     keys.sort();
   }
-  const env: NodeJS.ProcessEnv = options?.env ?? getPnpmEnvironment(rushConfiguration, workingDirectory, '');
-  // If two keys expand to the same name, the last one wins.
   return Object.fromEntries(keys.map((key) => [expandSetting(key, env), settings[key]]));
 }
 

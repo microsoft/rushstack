@@ -53,7 +53,7 @@ the new field.
    stops before saving if `useWorkspaces` changed. Finish any running Rush install before approving
    builds. Rush holds the repository lock while PNPM records decisions and until the following
    `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
-   `rush-pnpm` commands that change the installation, such as `remove`, `prune` and `rebuild`, take
+   `rush-pnpm` commands that change the installation, such as `remove`, `prune`, `rebuild` and `fetch`, take
    the lock as well, and fail while another Rush command holds it. `ci`, `clean-install`, `install-clean`
    and `ic`, which install again starting with PNPM 11, are rejected like `install`.
    Other commands, such as `run` and `exec`, don't take the lock, so Rush sets PNPM's `verifyDepsBeforeRun`,
