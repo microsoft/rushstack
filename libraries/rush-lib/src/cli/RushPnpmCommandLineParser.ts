@@ -112,7 +112,7 @@ import {
   RUSH_PNPM_ROLLBACK_FILENAME,
   saveRushPnpmRollbackAsync,
   setRushPnpmLockOwner,
-  tryGetRecordedInstalledVariantAsync,
+  tryGetRecordedInstalledVariant,
   tryReadFileAsync,
   wereBuildDecisionsSaved,
   withPhasedPackLockAsync,
@@ -1776,7 +1776,7 @@ export class RushPnpmCommandLineParser {
       await getCommonTempFlag(rushConfiguration, subspace).tryLoadStateAsync()
     )?.variant;
     const installedVariant: string | null | undefined =
-      flagVariant === undefined ? await tryGetRecordedInstalledVariantAsync(subspaceTempFolder) : flagVariant;
+      flagVariant === undefined ? tryGetRecordedInstalledVariant(subspaceTempFolder) : flagVariant;
     const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
     const purgeManager: PurgeManager = new PurgeManager(rushConfiguration, rushGlobalFolder);
     const installManagerOptions: IInstallManagerOptions = {

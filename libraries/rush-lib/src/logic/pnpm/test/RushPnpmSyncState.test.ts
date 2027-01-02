@@ -36,7 +36,7 @@ import {
   RUSH_PNPM_LOCK_OWNER_FILENAME,
   saveRushPnpmRollbackAsync,
   setRushPnpmLockOwner,
-  tryGetRecordedInstalledVariantAsync,
+  tryGetRecordedInstalledVariant,
   wereBuildDecisionsSaved,
   withRushPnpmLockAsync,
   withPhasedPackLockAsync,
@@ -1009,10 +1009,10 @@ describe(recordInstalledVariantAsync.name, () => {
     await recordInstalledVariantAsync(TEMP_FOLDER);
     await invalidateInstallationAsync(TEMP_FOLDER);
     expect(await FileSystem.existsAsync(flag)).toBe(false);
-    expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBe(variant);
+    expect(tryGetRecordedInstalledVariant(TEMP_FOLDER)).toBe(variant);
 
     await clearRecordedInstalledVariantAsync(TEMP_FOLDER);
-    expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBeUndefined();
+    expect(tryGetRecordedInstalledVariant(TEMP_FOLDER)).toBeUndefined();
     expect(await FileSystem.existsAsync(`${TEMP_FOLDER}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`)).toBe(
       false
     );
@@ -1029,7 +1029,7 @@ describe(recordInstalledVariantAsync.name, () => {
     if (contents !== undefined) await FileSystem.writeFileAsync(flag, contents);
 
     await recordInstalledVariantAsync(TEMP_FOLDER);
-    expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBe('canary');
+    expect(tryGetRecordedInstalledVariant(TEMP_FOLDER)).toBe('canary');
   });
 
   it('replaces the variant that it kept before with that of the installed flag', async () => {
@@ -1037,14 +1037,14 @@ describe(recordInstalledVariantAsync.name, () => {
     await recordInstalledVariantAsync(TEMP_FOLDER);
     await JsonFile.saveAsync({ variant: null }, flag);
     await recordInstalledVariantAsync(TEMP_FOLDER);
-    expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBeNull();
+    expect(tryGetRecordedInstalledVariant(TEMP_FOLDER)).toBeNull();
   });
 
   it.each(['', '{"variant":', '{"variant":1}', '{"variant":{}}', 'null', '[]'])(
     'identifies no variant from the record %j',
     async (contents) => {
       await FileSystem.writeFileAsync(`${TEMP_FOLDER}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`, contents);
-      expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBeUndefined();
+      expect(tryGetRecordedInstalledVariant(TEMP_FOLDER)).toBeUndefined();
     }
   );
 });

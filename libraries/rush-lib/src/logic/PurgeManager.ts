@@ -9,9 +9,11 @@ import { Colorize } from '@rushstack/terminal';
 
 import { AsyncRecycler } from '../utilities/AsyncRecycler';
 import type { RushConfiguration } from '../api/RushConfiguration';
+import type { Subspace } from '../api/Subspace';
 import { RushConstants } from './RushConstants';
 import type { RushGlobalFolder } from '../api/RushGlobalFolder';
 import { PHASED_COMMAND_TURN_LOCK_FILE } from './operations/PhasedCommandLock';
+import { getRushInstallCommand, getRushUpdateCommand } from './pnpm/RushUpdateCommand';
 import {
   getPatchEditsItemsToKeep,
   getPatchEditsLinkChain,
@@ -21,7 +23,8 @@ import {
   PNPM_PATCH_REFRESH_FLAG_NAME,
   RUSH_PNPM_LOCK_NAME,
   RUSH_PNPM_LOCK_OWNER_FILENAME,
-  RUSH_PNPM_ROLLBACK_FILENAME
+  RUSH_PNPM_ROLLBACK_FILENAME,
+  tryGetRecordedInstalledVariant
 } from './pnpm/RushPnpmSyncState';
 
 interface ISubspaceTempFolder {
@@ -150,18 +153,22 @@ export class PurgeManager {
   #getItemsToKeep(removesProjectModules: boolean = false, unsafe: boolean = false): Map<string, string[]> {
     const getKey = (folder: string): string =>
       process.platform === 'win32' ? path.resolve(folder).toLowerCase() : path.resolve(folder);
-    const configured: Set<string> = new Set(
-      this.#rushConfiguration.subspaces.map((subspace) => getKey(subspace.getSubspaceTempFolderPath()))
+    const configured: Map<string, Subspace> = new Map(
+      this.#rushConfiguration.subspaces.map((subspace): [string, Subspace] => [
+        getKey(subspace.getSubspaceTempFolderPath()),
+        subspace
+      ])
     );
     const itemsToKeep: Map<string, string[]> = new Map();
     for (const { folder, isLink } of this.#getSubspaceTempFolders()) {
       const file: string = path.join(folder, RUSH_PNPM_ROLLBACK_FILENAME);
       if (FileSystem.exists(file)) {
+        const subspace: Subspace | undefined = configured.get(getKey(folder));
         throw new Error(
           `A "rush-pnpm" command was interrupted before saving its changes, and purging would delete its` +
             ` recovery file: "${file}". ` +
-            (configured.has(getKey(folder))
-              ? `Run "rush install" or "rush update" without "--purge" first.`
+            (subspace
+              ? `Run ${this.#getRecoveryCommands(subspace)} without "--purge" first.`
               : `No subspace in the current configuration uses that folder. Restore the configuration that` +
                 ` the command ran with and run "rush install", or delete the file to discard what it would recover.`)
         );
@@ -201,6 +208,19 @@ export class PurgeManager {
       }
     }
     return itemsToKeep;
+  }
+
+  // A bare "rush install" can be rejected if it cannot select every subspace, or install a different variant than
+  // the one that the subspace had installed, which the interrupted command recorded.
+  #getRecoveryCommands(subspace: Subspace): string {
+    const recorded: string | undefined =
+      tryGetRecordedInstalledVariant(subspace.getSubspaceTempFolderPath()) ?? undefined;
+    const variant: string | undefined =
+      recorded && this.#rushConfiguration.variants.has(recorded) ? recorded : undefined;
+    return (
+      `"${getRushInstallCommand(this.#rushConfiguration, subspace, variant)}" or ` +
+      `"${getRushUpdateCommand(this.#rushConfiguration, subspace, variant)}"`
+    );
   }
 
   // Purge keeps a link to edits but removes everything else in the common temp folder, and "rush purge"

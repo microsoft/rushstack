@@ -16,6 +16,7 @@ import { RushConstants } from '../RushConstants';
 import { takePhasedCommandTurnAsync } from '../operations/PhasedCommandLock';
 import {
   PACK_ENTRY_LOCK_NAME,
+  RUSH_PNPM_INSTALLED_VARIANT_FILENAME,
   RUSH_PNPM_LOCK_NAME,
   RUSH_PNPM_LOCK_OWNER_FILENAME
 } from '../pnpm/RushPnpmSyncState';
@@ -341,6 +342,64 @@ describe(PurgeManager.name, () => {
       const manager: PurgeManager = new PurgeManager(configuration, globalFolder);
       manager.purgeNormal();
       await manager.startDeleteAllAsync();
+    } finally {
+      if (originalTemp === undefined) delete process.env.RUSH_TEMP_FOLDER;
+      else process.env.RUSH_TEMP_FOLDER = originalTemp;
+      EnvironmentConfiguration.reset();
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [{ variant: 'canary' }, ' --variant canary'],
+    [{ variant: null }, ''],
+    [{ variant: 'removed' }, '']
+  ])('names the subspace of an interrupted command, and the variant that it recorded: %j', (record, args) => {
+    const folder: string = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(__dirname, 'rush-purge-subspace-'))
+    );
+    const originalTemp: string | undefined = process.env.RUSH_TEMP_FOLDER;
+    try {
+      process.env.RUSH_TEMP_FOLDER = path.join(folder, 'common/temp');
+      EnvironmentConfiguration.reset();
+      fs.mkdirSync(path.join(folder, 'projects/a'), { recursive: true });
+      fs.writeFileSync(path.join(folder, 'projects/a/package.json'), '{"name":"a","version":"1.0.0"}');
+      for (const name of ['rush', 'subspaces/default', 'subspaces/team']) {
+        fs.mkdirSync(path.join(folder, 'common/config', name), { recursive: true });
+      }
+      fs.writeFileSync(path.join(folder, 'common/config/rush/pnpm-config.json'), '{"useWorkspaces":true}');
+      // A bare "rush install" or "rush update" is rejected.
+      fs.writeFileSync(
+        path.join(folder, 'common/config/rush/subspaces.json'),
+        JSON.stringify({
+          subspacesEnabled: true,
+          preventSelectingAllSubspaces: true,
+          subspaceNames: ['team']
+        })
+      );
+      const rushJsonFile: string = path.join(folder, 'rush.json');
+      fs.writeFileSync(
+        rushJsonFile,
+        JSON.stringify({
+          rushVersion: Rush.version,
+          pnpmVersion: '10.27.0',
+          variants: [{ variantName: 'canary', description: 'Canary' }],
+          projects: [{ packageName: 'a', projectFolder: 'projects/a', subspaceName: 'team' }]
+        })
+      );
+      const configuration: RushConfiguration = RushConfiguration.loadFromConfigurationFile(rushJsonFile);
+      const temp: string = configuration.getSubspace('team').getSubspaceTempFolderPath();
+      fs.mkdirSync(temp, { recursive: true });
+      fs.writeFileSync(path.join(temp, 'rush-pnpm-rollback.json'), '{"files":{}}');
+      fs.writeFileSync(path.join(temp, RUSH_PNPM_INSTALLED_VARIANT_FILENAME), JSON.stringify(record));
+      const globalFolder: RushGlobalFolder = {
+        path: path.join(folder, 'global'),
+        nodeSpecificPath: path.join(folder, 'global/node')
+      };
+
+      expect(() => new PurgeManager(configuration, globalFolder).purgeNormal()).toThrow(
+        `Run "rush install --subspace team${args}" or "rush update --subspace team${args}" without "--purge" first.`
+      );
     } finally {
       if (originalTemp === undefined) delete process.env.RUSH_TEMP_FOLDER;
       else process.env.RUSH_TEMP_FOLDER = originalTemp;

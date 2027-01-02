@@ -465,7 +465,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         expect(update).toHaveBeenCalledTimes(1);
         expect(update.mock.calls[0][3].variant).toBe('canary');
         // The installation of the subspace replaces what the command kept.
-        expect(await RushPnpmSyncState.tryGetRecordedInstalledVariantAsync(temp)).toBeUndefined();
+        expect(RushPnpmSyncState.tryGetRecordedInstalledVariant(temp)).toBeUndefined();
       });
 
       it('is refreshed by the update of the retry of a command that was stopped', async () => {

@@ -14,7 +14,7 @@ import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
 import {
   getPatchFileHash,
   RUSH_PNPM_INSTALLED_VARIANT_FILENAME,
-  tryGetRecordedInstalledVariantAsync
+  tryGetRecordedInstalledVariant
 } from '../pnpm/RushPnpmSyncState';
 import { Utilities } from '../../utilities/Utilities';
 import {
@@ -140,20 +140,33 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
 
   it.each([
     { name: 'a locked install', options: {}, kept: false },
+    { name: 'a locked install whose preparation fails', options: {}, failure: 'preparation', kept: true },
+    { name: 'a locked install whose PNPM run fails', options: {}, failure: 'install', kept: true },
     { name: 'the follow-up of a command', options: { rushPnpmContext: 'follow-up' as const }, kept: true },
     { name: 'a check-only install', options: { checkOnly: true }, kept: true }
-  ])('keeps the variant that a command recorded, unless $name replaces it', async ({ options, kept }) => {
-    const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
-    const subspace: Subspace = config.defaultSubspace;
+  ])('keeps the variant that a command recorded, unless $name replaces it', async (row) => {
+    const { config, subspace } = await prepareVariantSwitchAsync('11.29.0');
     const temp: string = subspace.getSubspaceTempFolderPath();
     await JsonFile.saveAsync({ variant: 'canary' }, `${temp}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`);
-    await createInstallManager(
-      config,
-      subspace,
-      undefined,
-      options
-    ).restoreInterruptedCommandStateForTestAsync(subspace);
-    expect(await tryGetRecordedInstalledVariantAsync(temp)).toBe(kept ? 'canary' : undefined);
+    const install = jest.spyOn(Utilities, 'executeCommandWithRetryAsync');
+    if (row.failure === 'install') install.mockRejectedValue(new Error('install failed'));
+    else install.mockResolvedValue(undefined);
+    const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
+      allowShrinkwrapUpdates: false,
+      ...row.options
+    });
+    if (row.failure === 'preparation') {
+      jest
+        .spyOn(
+          manager as unknown as { prepareCommonTempAsync: () => Promise<unknown> },
+          'prepareCommonTempAsync'
+        )
+        .mockRejectedValue(new Error('preparation failed'));
+    }
+    const result: Promise<void> = manager.doInstallAsync();
+    if (row.failure) await expect(result).rejects.toThrow(`${row.failure} failed`);
+    else await result;
+    expect(tryGetRecordedInstalledVariant(temp)).toBe(row.kept ? 'canary' : undefined);
   });
 
   it.each([false, true])('recovers pending approvals before a real install (update: %s)', async (update) => {
@@ -684,7 +697,10 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
         allowShrinkwrapUpdates: false,
         checkOnly: true
       }).prepareCommonTempForTestAsync(subspace, lockfile, '')
-    ).rejects.toThrow('Rush cannot check the patches supplied by the PNPM configuration');
+    ).rejects.toThrow(
+      'Rush cannot check the patches supplied by the PNPM configuration. ' +
+        'Run "rush install --subspace default" instead.'
+    );
     const update = await createInstallManager(config, subspace).prepareCommonTempForTestAsync(
       subspace,
       lockfile,

@@ -226,6 +226,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     }
 
     await super.doInstallAsync();
+    // This install established the variant of the subspace, which a command that invalidated its installation
+    // recorded. A failed preparation or install keeps the record.
+    if (this.#recoversInterruptedCommand) {
+      await clearRecordedInstalledVariantAsync(this.options.subspace.getSubspaceTempFolderPath());
+    }
     // Only an update that saved this variant's lockfile completes its pending patch refresh.
     if (this.options.allowShrinkwrapUpdates && !this.options.checkOnly && !this.options.resolutionOnly) {
       await this.#pendingPatchRefresh?.clearAsync();
@@ -240,8 +245,6 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
   protected override async restoreInterruptedCommandStateAsync(subspace: Subspace): Promise<void> {
     if (!this.#recoversInterruptedCommand) return;
-    // This install establishes the variant of the subspace, which a command that invalidated its installation kept.
-    await clearRecordedInstalledVariantAsync(subspace.getSubspaceTempFolderPath());
     // Reading the installed layout parses PNPM's metadata, which an interrupted command may have left
     // incomplete. Copying and checking the configured patches reads files that PNPM may have deleted, and
     // that an interrupted publication may have left without their mappings.
@@ -427,7 +430,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       (unverifiedHooks && !!(patches || shrinkwrapFile?.hasPatchedDependencies()));
     if (this.#needsPatchValidation && this.options.checkOnly) {
       throw new Error(
-        'Rush cannot check the patches supplied by the PNPM configuration. Run "rush install" instead.'
+        'Rush cannot check the patches supplied by the PNPM configuration. ' +
+          `Run "${getRushInstallCommand(this.rushConfiguration, subspace, variant)}" instead.`
       );
     }
     const patchRefresh: FlagFile = getPnpmPatchRefreshFlag(folder, variant);

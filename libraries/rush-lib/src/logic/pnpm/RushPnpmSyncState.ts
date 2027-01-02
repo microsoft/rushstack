@@ -1208,12 +1208,10 @@ export async function recordInstalledVariantAsync(tempFolder: string): Promise<v
 }
 
 /** The variant that {@link recordInstalledVariantAsync} kept, or undefined if there is none. Null identifies the default. */
-export async function tryGetRecordedInstalledVariantAsync(
-  tempFolder: string
-): Promise<string | JsonNull | undefined> {
+export function tryGetRecordedInstalledVariant(tempFolder: string): string | JsonNull | undefined {
   let record: { variant?: unknown } | undefined;
   try {
-    record = await JsonFile.loadAsync(`${tempFolder}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`);
+    record = JsonFile.load(`${tempFolder}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`);
   } catch {
     // A missing record, or one that a stopped process left incomplete, identifies no variant.
     return undefined;
