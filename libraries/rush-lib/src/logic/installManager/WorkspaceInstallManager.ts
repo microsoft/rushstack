@@ -967,7 +967,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
         editors,
         catalogs,
         catalogsChanged,
-        !!injectedHash && injectedInputsChanged
+        !!injectedHash && injectedInputsChanged,
+        overrides,
+        installSettings.autoInstallPeers
       );
     }
     const validateLockfileSettings: boolean =
@@ -1012,7 +1014,9 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     editors: ReadonlyMap<RushConfigurationProject, PackageJsonEditor>,
     catalogs: PnpmCatalogs | undefined,
     catalogsChanged: boolean,
-    injectedInputsChanged: boolean
+    injectedInputsChanged: boolean,
+    overrides: PnpmOverrides,
+    autoInstallPeers: boolean | undefined
   ): void {
     const { pnpmFilterArgumentValues, selectedProjects, variant } = this.options;
     const pnpmVersion: string = this.rushConfiguration.packageManagerToolVersion;
@@ -1029,10 +1033,11 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     const advice: string =
       `Run "rush update --subspace ${subspace.subspaceName}${variantParameter}", or run ` +
       `"rush update${variantParameter}" without selecting projects.`;
-    // Like pushConfigurationArgs(), which passes the "autoInstallPeers" setting of pnpm-config.json. If only
-    // .npmrc enables "auto-install-peers", PNPM decides, and ignoring the peer dependencies of the selected
-    // projects can only refuse an update unnecessarily.
-    const autoInstallPeers: boolean = this.rushConfiguration.pnpmOptions.autoInstallPeers === true;
+    // Like getPnpmInstallSettingsAsync(), which reads "auto-install-peers" from .npmrc before PNPM 11 unless
+    // pnpm-config.json sets it. If Rush cannot determine the setting, only count the peer dependencies of the
+    // unselected projects: either way, a mistake can only refuse an update unnecessarily.
+    const selectedPeers: boolean = autoInstallPeers === true;
+    const unselectedPeers: boolean = autoInstallPeers !== false;
     const selectedEntries: Set<string> = new Set();
     const unselectedReferences: (ICatalogEntryReference & {
       project: RushConfigurationProject;
@@ -1040,27 +1045,39 @@ export class WorkspaceInstallManager extends BaseInstallManager {
     })[] = [];
     for (const project of subspace.getProjects()) {
       const isSelected: boolean = selectedProjects.has(project);
-      const { dependencyList, devDependencyList } = editors.get(project)!;
+      const editor: PackageJsonEditor = editors.get(project)!;
+      // PNPM replaces or removes a catalog reference that an override matches. Still counting the references
+      // of the unselected projects can only refuse an update unnecessarily.
+      const resolveOverride: ResolvePnpmOverride | undefined = isSelected
+        ? overrides.forProject(editor, catalogs)
+        : undefined;
+      const { dependencyList, devDependencyList } = editor;
       // Like PNPM, a regular or optional dependency replaces a dev dependency on the same package. With
       // "auto-install-peers", PNPM installs a peer dependency like a regular dependency, unless the project
       // also has another kind of dependency on that package.
-      const specifiers: Map<string, string> = new Map();
-      for (const { name, version, dependencyType } of [...devDependencyList, ...dependencyList]) {
-        if (dependencyType !== DependencyType.Peer) {
-          specifiers.set(name, version);
+      const dependencies: Map<string, PackageJsonDependency> = new Map();
+      for (const dependency of [...devDependencyList, ...dependencyList]) {
+        if (dependency.dependencyType !== DependencyType.Peer) {
+          dependencies.set(dependency.name, dependency);
         }
       }
-      for (const { name, version, dependencyType } of dependencyList) {
-        if (autoInstallPeers && dependencyType === DependencyType.Peer && !specifiers.has(name)) {
-          specifiers.set(name, version);
+      for (const dependency of dependencyList) {
+        if (
+          (isSelected ? selectedPeers : unselectedPeers) &&
+          dependency.dependencyType === DependencyType.Peer &&
+          !dependencies.has(dependency.name)
+        ) {
+          dependencies.set(dependency.name, dependency);
         }
       }
-      for (const [name, version] of specifiers) {
-        const catalogName: string | undefined = tryParsePnpmCatalogName(version);
+      for (const [name, dependency] of dependencies) {
+        const catalogName: string | undefined = tryParsePnpmCatalogName(dependency.version);
         if (catalogName === undefined) {
           continue;
         } else if (isSelected) {
-          selectedEntries.add(`${catalogName}\0${name}`);
+          if (resolveOverride?.(dependency) === undefined) {
+            selectedEntries.add(`${catalogName}\0${name}`);
+          }
         } else {
           unselectedReferences.push({ project, catalogName, name, isInLockfile: false });
         }
