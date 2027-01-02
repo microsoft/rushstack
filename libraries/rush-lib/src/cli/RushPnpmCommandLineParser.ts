@@ -562,7 +562,13 @@ export class RushPnpmCommandLineParser {
         case 'i':
         case 'install-test':
         /* synonym */
-        case 'it': {
+        case 'it':
+        // PNPM 11 and newer remove node_modules and install again
+        case 'clean-install':
+        /* synonyms */
+        case 'install-clean':
+        case 'ic':
+        case 'ci': {
           this.#terminal.writeErrorLine(
             PrintUtilities.wrapWords(
               `Error: The "pnpm ${commandName}" command is incompatible with Rush's environment.` +
@@ -849,7 +855,8 @@ export class RushPnpmCommandLineParser {
       const name: string = isPnpm11OrNewer
         ? 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN'
         : 'pnpm_config_verify_deps_before_run';
-      const verifyDepsBeforeRun: 'warn' | undefined = await getVerifyDepsBeforeRunOverrideAsync(
+      // Always set, because a "--config.verify-deps-before-run" argument would override the file
+      const verifyDepsBeforeRun: string = await getVerifyDepsBeforeRunOverrideAsync(
         buildWorkspace,
         {
           version,
@@ -859,10 +866,8 @@ export class RushPnpmCommandLineParser {
         },
         pnpmEnvironmentMap.get(name) ?? pnpmEnvironmentMap.get(name.toLowerCase())
       );
-      if (verifyDepsBeforeRun) {
-        pnpmEnvironmentMap.unset(name.toLowerCase());
-        pnpmEnvironmentMap.set(name, verifyDepsBeforeRun);
-      }
+      pnpmEnvironmentMap.unset(name.toLowerCase());
+      pnpmEnvironmentMap.set(name, verifyDepsBeforeRun);
     }
 
     // Tools launched by PNPM (e.g. `rush-pnpm exec npm`) still read the original npm names.
@@ -1440,6 +1445,18 @@ export class RushPnpmCommandLineParser {
         InstallHelpers.doBuildSelectorsOverlap(selector, entry, version)
       );
 
+    // PNPM already recorded these approvals in the generated files, so dropping them would leave those files
+    // approving what pnpm-config.json denies. Reject them before saving anything.
+    const conflicts: string[] = [];
+    const throwIfConflicts = (): void => {
+      if (conflicts.length) {
+        throw new Error(
+          `${conflicts.join('  ')}  No build decisions were saved.  Run "rush update" to restore the ` +
+            `generated files, and change the denial in ${configFilename} first if the package should build.`
+        );
+      }
+    };
+
     if (!settings.includes('globalAllowBuilds')) {
       // PNPM 10.x with the legacy lists records its answers in onlyBuiltDependencies and ignoredBuiltDependencies
       // in package.json. Add them to the lists in pnpm-config.json, and never remove or change one that is there.
@@ -1448,19 +1465,20 @@ export class RushPnpmCommandLineParser {
       const approvals: string[] = [];
       for (const packageName of decisions.approved) {
         if (currentNever.includes(packageName)) {
-          this.#terminal.writeWarningLine(
+          conflicts.push(
             `PNPM recorded "${packageName}": true, but "globalNeverBuiltDependencies" in ${configFilename} ` +
-              `denies it.  Rush kept the denial.`
+              `denies it.`
           );
         } else if (isIgnoredByWorkspaceSettings(packageName)) {
-          this.#terminal.writeWarningLine(
+          conflicts.push(
             `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
-              `in ${configFilename} denies it.  Rush kept the denial.`
+              `in ${configFilename} denies it.`
           );
         } else if (!currentOnly.includes(packageName)) {
           approvals.push(packageName);
         }
       }
+      throwIfConflicts();
       const denials: string[] = decisions.denied.filter((packageName) => !currentNever.includes(packageName));
       InstallHelpers.checkPnpm10BuildConflicts([...currentOnly, ...approvals], denials, configFilename);
 
@@ -1511,14 +1529,14 @@ export class RushPnpmCommandLineParser {
         if (!Object.prototype.hasOwnProperty.call(approvedAllowBuilds, packageName)) {
           const denial: string | undefined = allowed ? getOverlappingDenial(packageName) : undefined;
           if (denial !== undefined) {
-            this.#terminal.writeWarningLine(
+            conflicts.push(
               `PNPM recorded "${packageName}": true, but "${denial}": false in "globalAllowBuilds" in ` +
-                `${configFilename} denies it.  Rush kept the denial.`
+                `${configFilename} denies it.`
             );
           } else if (allowed && isIgnoredByWorkspaceSettings(packageName)) {
-            this.#terminal.writeWarningLine(
+            conflicts.push(
               `PNPM recorded "${packageName}": true, but "ignoredBuiltDependencies" in "pnpmWorkspaceSettings" ` +
-                `in ${configFilename} denies it.  Rush kept the denial.`
+                `in ${configFilename} denies it.`
             );
           } else {
             approvedAllowBuilds[packageName] = allowed;
@@ -1530,14 +1548,14 @@ export class RushPnpmCommandLineParser {
             approvedAllowBuilds[packageName] = false;
             newDecisions.denied.push(packageName);
           } else {
-            this.#terminal.writeWarningLine(
-              `PNPM recorded "${packageName}": true, but "globalAllowBuilds" in ${configFilename} ` +
-                'denies it.  Rush kept the denial.'
+            conflicts.push(
+              `PNPM recorded "${packageName}": true, but "globalAllowBuilds" in ${configFilename} denies it.`
             );
           }
         }
       }
     }
+    throwIfConflicts();
 
     if (parseInt(version, 10) === 10) {
       InstallHelpers.checkPnpm10BuildConflicts(

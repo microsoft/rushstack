@@ -54,9 +54,14 @@ the new field.
    builds. Rush holds the repository lock while PNPM records decisions and until the following
    `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
    `rush-pnpm` commands that change the installation, such as `remove`, `prune` and `rebuild`, take
-   the lock as well, and fail while another Rush command holds it.
+   the lock as well, and fail while another Rush command holds it. `ci`, `clean-install`, `install-clean`
+   and `ic`, which install again starting with PNPM 11, are rejected like `install`.
    Other commands, such as `run` and `exec`, don't take the lock, so Rush sets PNPM's `verifyDepsBeforeRun`,
-   which defaults to `install` starting with PNPM 11, to `warn` for them. Explicit `false`, `warn` and `error` are kept.
+   which defaults to `install` starting with PNPM 11, to `warn` for them. Explicit `false`, `warn` and `error`
+   are kept, and Rush passes them in the environment so that a `--config.verify-deps-before-run` argument
+   cannot install.
+   If PNPM records an approval that a denial in `pnpm-config.json` covers, Rush saves none of the decisions
+   and asks you to run `rush update` to restore the generated files.
    The update reloads the saved settings, catalogs and project manifests, including those of
    injected dependencies from other subspaces. The next daemon build discards previous incremental
    results if PNPM could have rebuilt a pending package, even if the policy is unchanged.
