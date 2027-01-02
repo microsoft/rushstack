@@ -275,7 +275,8 @@ checkout, installed variant, package manager, store and workspace settings, as `
 Like `rush install`, they ask for `rush install --purge` when the store path has changed. Builds don't
 compare the Node.js version, `.npmrc` or pnpmfile. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
-install the subspaces of selected projects and their phase dependencies. Even when `--only` skips
+install the subspaces of selected projects and their phase dependencies. A `git:` selector compares the
+lockfiles of the variant being installed. Even when `--only` skips
 building a phase dependency, its `shrinkwrap-deps.json` contributes to the build cache key.
 To load project configurations, Rush also installs the subspaces of dependencies with `config/rig.json`
 or `config/rush-project.json`, even outside the phase graph. This includes local configuration providers

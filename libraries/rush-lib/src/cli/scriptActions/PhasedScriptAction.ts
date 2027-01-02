@@ -779,11 +779,13 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
             );
           }
           // Like "rush install", don't load rigged ignore globs until after the install. The build
-          // applies them below when it evaluates the final selection.
+          // applies them below when it evaluates the final selection. Compare the lockfiles of the
+          // variant being installed, which the final selection reads after the install.
           const projects: Set<RushConfigurationProject> =
             await this.#selectionParameters.getSelectedProjectsAsync(this.#terminal, generateFullGraph, {
               includeExternalDependencies: true,
-              enableFiltering: false
+              enableFiltering: false,
+              variant
             });
           // Even disabled phase dependencies contribute their shrinkwrap-deps.json to the state hash.
           const installSubspaces: Set<Subspace> = new Set(

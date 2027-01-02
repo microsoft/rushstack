@@ -650,6 +650,51 @@ describe('RushCommandLineParser', () => {
         }
       });
 
+      it('selects changed projects for an automatic install with the requested variant', async () => {
+        const rushJson = JsonFile.load(`${repoPath}/rush.json`);
+        rushJson.variants = [{ variantName: 'canary', description: 'Canary' }];
+        JsonFile.save(rushJson, `${repoPath}/rush.json`);
+        configurePhasedBuild(false, false, false);
+        const { RushCommandLineParser } = await import('../RushCommandLineParser');
+        const parser = new RushCommandLineParser({ cwd: repoPath });
+        const spawnMock = setSpawnMock();
+        const comparedVariants: (string | undefined)[] = [];
+        const changes = jest
+          .spyOn(ProjectChangeAnalyzer.prototype, 'getChangedProjectsAsync')
+          .mockImplementation(async ({ variant }) => {
+            // Only the canary lockfile of the tools subspace changed.
+            variant ??= await parser.rushConfiguration.getCurrentlyInstalledVariantAsync();
+            comparedVariants.push(variant);
+            return new Set(variant === 'canary' ? [parser.rushConfiguration.getProjectByName('a')!] : []);
+          });
+        const installs = jest
+          .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
+          .mockImplementation(async (...args) => {
+            const manager = new WorkspaceInstallManager(...args);
+            const [configuration, , , { subspace, variant, skipVariantUpdate }] = args;
+            manager.doInstallAsync = async () => {
+              const folder = subspace.getSubspaceTempFolderPath();
+              JsonFile.save({}, `${folder}/last-link.flag`, { ensureFolderExists: true });
+              await getSubspaceInstallFlag(configuration, subspace, variant).createAsync();
+              if (!skipVariantUpdate) {
+                JsonFile.save({ variant: variant ?? null }, configuration.currentVariantJsonFilePath);
+                configuration._currentVariantJsonLoadingPromise = undefined;
+              }
+            };
+            return manager;
+          });
+        try {
+          await parser.executeAsync(['build', '--install', '--variant', 'canary', '--only', 'git:main']);
+          expect(installs.mock.calls.map((call) => call[3].subspace.subspaceName)).toEqual(['tools']);
+          expect(spawnMock).toHaveBeenCalledTimes(1);
+          cwdOptionEquals(spawnMock.mock.calls[0], `${repoPath}/a`);
+          expect(comparedVariants[0]).toBe('canary');
+        } finally {
+          installs.mockRestore();
+          changes.mockRestore();
+        }
+      });
+
       it('does not require a subspace used only by a disabled dependency', async () => {
         const { RushCommandLineParser } = await import('../RushCommandLineParser');
         const parser = new RushCommandLineParser({ cwd: repoPath });
