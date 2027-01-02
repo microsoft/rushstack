@@ -75,7 +75,8 @@ export class AsyncRecycler {
    * This deletes all items under the specified folder, except for the items in the membersToExclude.
    * To be conservative, a case-insensitive comparison is used for membersToExclude.
    * The membersToExclude must be file/folder names that would match readdir() results, or patterns
-   * (without the global flag) that are tested against the name of each item.
+   * that are tested against the name of each item. A pattern with the global or sticky flag matches each
+   * name from its start, not from where its previous match ended.
    */
   public moveAllItemsInFolder(folderPath: string, membersToExclude?: ReadonlyArray<string | RegExp>): void {
     const resolvedFolderPath: string = path.resolve(folderPath);
@@ -94,7 +95,10 @@ export class AsyncRecycler {
       const normalizedMemberName: string = dirent.name.toUpperCase();
       if (
         !excludeSet.has(normalizedMemberName) &&
-        !excludePatterns.some((pattern) => pattern.test(dirent.name))
+        !excludePatterns.some((pattern) => {
+          pattern.lastIndex = 0;
+          return pattern.test(dirent.name);
+        })
       ) {
         const absolutePath: string = path.resolve(folderPath, dirent.name);
         if (dirent.isDirectory()) {
