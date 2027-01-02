@@ -12,6 +12,7 @@ import {
   JsonFile,
   Path
 } from '@rushstack/node-core-library';
+import { LookupByPath } from '@rushstack/lookup-by-path';
 import type { ITerminal } from '@rushstack/terminal';
 import { ProjectConfigurationFile, InheritanceType } from '@rushstack/heft-config-file';
 import {
@@ -23,6 +24,8 @@ import {
 
 import type { RushConfigurationProject } from './RushConfigurationProject';
 import { RushConstants } from '../logic/RushConstants';
+import { Selection } from '../logic/Selection';
+import { tryGetProjectDependency } from '../logic/pnpm/ProjectDependencySpecifier';
 import type { IPhase } from './CommandLineConfiguration';
 import { OverlappingPathAnalyzer } from '../utilities/OverlappingPathAnalyzer';
 import schemaJson from '../schemas/rush-project.schema.json';
@@ -884,7 +887,10 @@ class RealProfileFolderRigConfig implements IRigConfig {
   }
 }
 
-async function loadIsolatedRigConfigAsync(projectFolder: string): Promise<IRigConfig | undefined> {
+async function loadIsolatedRigConfigAsync(
+  projectFolder: string,
+  resolveProfile: boolean = true
+): Promise<IRigConfig | undefined> {
   let rigJson: IRigConfigJson;
   try {
     rigJson = await JsonFile.loadAsync(path.join(projectFolder, 'config', 'rig.json'));
@@ -902,7 +908,7 @@ async function loadIsolatedRigConfigAsync(projectFolder: string): Promise<IRigCo
     overrideRigJsonObject: rigJson
   };
   const rigConfig: RigConfig = await RigConfig.loadForProjectFolderAsync(options);
-  if (rigConfig.rigFound) {
+  if (resolveProfile && rigConfig.rigFound) {
     let profileFolder: string;
     try {
       // The configuration file loader resolves the rig profile synchronously, which serializes these
@@ -958,6 +964,107 @@ function getRigJsonPath(project: RushConfigurationProject): string {
 function getOwnConfigurationFilePath(project: RushConfigurationProject): string {
   // The path that the loader reads.
   return path.resolve(project.projectFolder, RUSH_PROJECT_CONFIGURATION_FILE.projectRelativeFilePath);
+}
+
+interface IConfigurationInstallInput {
+  project: RushConfigurationProject;
+  providers: Set<RushConfigurationProject>;
+}
+
+async function tryGetConfigurationInstallInputAsync(
+  project: RushConfigurationProject,
+  findOwner: (file: string) => RushConfigurationProject | undefined
+): Promise<IConfigurationInstallInput | undefined> {
+  const providers: Set<RushConfigurationProject> = new Set();
+  const addProvider = (owner: RushConfigurationProject, packageName: string): string | undefined => {
+    const provider: RushConfigurationProject | undefined = tryGetProjectDependency(owner, packageName);
+    if (provider && owner.dependencyProjects.has(provider)) {
+      providers.add(provider);
+      return provider.projectFolder;
+    }
+  };
+  let file: string = getOwnConfigurationFilePath(project);
+  let exists: boolean = await FileSystem.existsAsync(file);
+  if (!exists) {
+    // Select the fallback profile without resolving the rig through a possibly stale node_modules.
+    const rig: IRigConfig | undefined = await loadIsolatedRigConfigAsync(project.projectFolder, false);
+    if (!rig?.rigFound) return undefined;
+    const folder: string | undefined = addProvider(project, rig.rigPackageName);
+    if (!folder) return { project, providers };
+    file = path.join(
+      folder,
+      rig.relativeProfileFolderPath,
+      RUSH_PROJECT_CONFIGURATION_FILE.projectRelativeFilePath
+    );
+    exists = await FileSystem.existsAsync(file);
+  }
+
+  const visited: Set<string> = new Set();
+  for (;;) {
+    // Import.resolveModuleAsync resolves "extends" from the real directory containing this file.
+    if (exists) {
+      file = path.join(await FileSystem.getRealPathAsync(path.dirname(file)), path.basename(file));
+    }
+    const owner: RushConfigurationProject | undefined = findOwner(file);
+    if (owner && owner !== project) providers.add(owner);
+    // Let the configuration loader diagnose missing files and cycles after installation.
+    if (!exists || visited.has(file)) break;
+    visited.add(file);
+    const specifier: unknown = (await JsonFile.loadAsync(file))?.extends;
+    if (typeof specifier !== 'string' || !specifier) break;
+    if (specifier.startsWith('.') || path.isAbsolute(specifier)) {
+      file = path.resolve(path.dirname(file), specifier);
+    } else {
+      const packageName: string = specifier.split('/', specifier.startsWith('@') ? 2 : 1).join('/');
+      const folder: string | undefined = owner && addProvider(owner, packageName);
+      if (!folder) break;
+      // Resolve a subpath or package entry point from the workspace source before PNPM links it.
+      try {
+        file = require.resolve(path.join(folder, specifier.slice(packageName.length + 1)), { paths: [] });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') throw error;
+        break;
+      }
+    }
+    exists = await FileSystem.existsAsync(file);
+  }
+  return { project, providers };
+}
+
+/** Find the installations needed to load project configurations before node_modules is available. */
+export async function getProjectsForConfigurationInstallAsync(
+  rushConfiguration: RushConfiguration,
+  projects: Iterable<RushConfigurationProject>
+): Promise<ReadonlySet<RushConfigurationProject>> {
+  const { rushJsonFolder } = rushConfiguration;
+  const realRoot: string = await FileSystem.getRealPathAsync(rushJsonFolder);
+  let windowsLookup: LookupByPath<RushConfigurationProject> | undefined;
+  const findOwner = (file: string): RushConfigurationProject | undefined => {
+    const relativePath: string = Path.convertToSlashes(path.relative(realRoot, file));
+    if (process.platform !== 'win32') {
+      return rushConfiguration.getProjectLookupForRoot(rushJsonFolder).findChildPath(relativePath);
+    }
+    // A junction or relative reference can differ in case from rush.json. Keep the shared Git lookup exact.
+    windowsLookup ??= new LookupByPath(
+      rushConfiguration.projects.map((project) => [project.projectRelativeFolder.toLowerCase(), project])
+    );
+    return windowsLookup.findChildPath(relativePath.toLowerCase());
+  };
+  const inputs: (IConfigurationInstallInput | undefined)[] = await Async.mapAsync(
+    projects,
+    (project) => tryGetConfigurationInstallInputAsync(project, findOwner),
+    { concurrency: 50 }
+  );
+  const configured: Set<RushConfigurationProject> = new Set();
+  const providers: Set<RushConfigurationProject> = new Set();
+  for (const input of inputs) {
+    if (input) {
+      configured.add(input.project);
+      for (const provider of input.providers) providers.add(provider);
+    }
+  }
+  // A linked profile can itself extend another package from the provider's node_modules.
+  return Selection.union(configured, Selection.expandAllDependencies(providers));
 }
 
 interface IConfigurationFileStat {

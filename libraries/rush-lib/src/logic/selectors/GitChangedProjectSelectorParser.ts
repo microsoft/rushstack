@@ -18,6 +18,8 @@ export interface IGitSelectorParserOptions {
    * and exclude matched files from change detection.
    */
   enableFiltering: boolean;
+  /** The variant whose lockfiles to compare, instead of the installed variant. */
+  variant?: string;
   /** Optional request-owned project configuration reader. */
   getIncrementalBuildIgnoredGlobsAsync?: IGetChangedProjectsOptions['getIncrementalBuildIgnoredGlobsAsync'];
 }

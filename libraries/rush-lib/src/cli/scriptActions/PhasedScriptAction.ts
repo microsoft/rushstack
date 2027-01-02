@@ -6,7 +6,7 @@ import * as path from 'node:path';
 
 import type { AsyncSeriesHook } from 'tapable';
 
-import { AlreadyReportedError, EnvironmentMap, Sort } from '@rushstack/node-core-library';
+import { AlreadyReportedError, EnvironmentMap, FileSystem, Sort } from '@rushstack/node-core-library';
 import {
   type ITerminal,
   Terminal,
@@ -45,7 +45,7 @@ import type { IOperationGraphOptions, IOperationGraphTelemetry } from '../../log
 import { OperationGraph } from '../../logic/operations/OperationGraph';
 import type { IPhasedCommandTelemetryFields } from '../../logic/operations/PhasedCommandTelemetry';
 import { RushConstants } from '../../logic/RushConstants';
-import { EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
+import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import type { RushConfigurationProject } from '../../api/RushConfigurationProject';
 import { BuildCacheConfiguration } from '../../api/BuildCacheConfiguration';
 import { SelectionParameterSet } from '../parsing/SelectionParameterSet';
@@ -76,11 +76,21 @@ import { CobuildConfiguration } from '../../api/CobuildConfiguration';
 import { CacheableOperationPlugin } from '../../logic/operations/CacheableOperationPlugin';
 import { DeferredCacheEntryWrites } from '../../logic/buildCache/DeferredCacheEntryWrites';
 import type { IInputsSnapshot, GetInputsSnapshotAsyncFn } from '../../logic/incremental/InputsSnapshot';
-import { RushProjectConfiguration } from '../../api/RushProjectConfiguration';
+import {
+  getProjectsForConfigurationInstallAsync,
+  RushProjectConfiguration
+} from '../../api/RushProjectConfiguration';
 import { LegacySkipInvalidationPlugin, LegacySkipPlugin } from '../../logic/operations/LegacySkipPlugin';
 import { ValidateOperationsPlugin } from '../../logic/operations/ValidateOperationsPlugin';
 import { ShardedPhasedOperationPlugin } from '../../logic/operations/ShardedPhaseOperationPlugin';
 import { FlagFile } from '../../api/FlagFile';
+import {
+  getSubspaceInstallFlag,
+  getUnfinishedInstallFlag,
+  type ILastInstallFlagJson,
+  type LastInstallFlag,
+  PNPM_RERUN_INSTALL_FLAG_PROPERTIES
+} from '../../api/LastInstallFlag';
 import { getVariantAsync, VARIANT_PARAMETER } from '../../api/Variants';
 import { Selection } from '../../logic/Selection';
 import { NodeDiagnosticDirPlugin } from '../../logic/operations/NodeDiagnosticDirPlugin';
@@ -727,36 +737,96 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     // Initialize the stopwatch's start time at 0 (process startup).
     const stopwatch: Stopwatch = Stopwatch.start(0);
 
-    const { defaultSubspace } = this.rushConfiguration;
-    if (this.#alwaysInstall || this.#installParameter?.value) {
+    const { defaultSubspace, subspacesFeatureEnabled } = this.rushConfiguration;
+    const isWatch: boolean = this.#watchParameter?.value || this.#alwaysWatch;
+    const generateFullGraph: boolean = !!onEngine || (isWatch && this.#includeAllProjectsInWatchGraph);
+    const includePhaseDeps: boolean = this.#includePhaseDeps?.value ?? false;
+    const phaseSelection: ReadonlySet<IPhase> = isWatch
+      ? this.#watchPhases
+      : includePhaseDeps
+        ? this.#originalPhases
+        : this.#initialPhases;
+    const getPhaseProjects = (
+      selection: ReadonlySet<RushConfigurationProject>
+    ): ReadonlySet<RushConfigurationProject> =>
+      generateFullGraph
+        ? new Set(this.rushConfiguration.projects)
+        : PhasedOperationPlugin.getProjectsWithPhaseDependencies(selection, phaseSelection);
+    const getConfigurationProjects = (
+      selection: ReadonlySet<RushConfigurationProject>
+    ): Set<RushConfigurationProject> =>
+      generateFullGraph
+        ? new Set(this.rushConfiguration.projects)
+        : Selection.expandAllDependencies(selection);
+    const install: boolean = !!(this.#alwaysInstall || this.#installParameter?.value);
+    // Even if no subspace needs an install, the final selection compares the requested variant's lockfiles.
+    const variant: string | undefined = install
+      ? await getVariantAsync(this.#variantParameter, this.rushConfiguration, true)
+      : undefined;
+    if (install) {
       await measureAsyncFn(`${PERF_PREFIX}:install`, async () => {
         const { doBasicInstallAsync } = await import(
           /* webpackChunkName: 'doBasicInstallAsync' */
           '../../logic/installManager/doBasicInstallAsync'
         );
 
-        const variant: string | undefined = await getVariantAsync(
-          this.#variantParameter,
-          this.rushConfiguration,
-          true
-        );
+        let subspaces: ReadonlySet<Subspace>;
+        if (subspacesFeatureEnabled) {
+          if (
+            this.rushConfiguration.subspacesConfiguration?.preventSelectingAllSubspaces &&
+            !this.#selectionParameters.didUserSelectAnything()
+          ) {
+            throw new Error(
+              'The "preventSelectingAllSubspaces" setting requires a project selection for automatic installation.'
+            );
+          }
+          // Like "rush install", don't load rigged ignore globs until after the install. The build
+          // applies them below when it evaluates the final selection. Compare the lockfiles of the
+          // variant being installed, which the final selection reads after the install.
+          const projects: Set<RushConfigurationProject> =
+            await this.#selectionParameters.getSelectedProjectsAsync(this.#terminal, generateFullGraph, {
+              includeExternalDependencies: true,
+              enableFiltering: false,
+              variant
+            });
+          // Even disabled phase dependencies contribute their shrinkwrap-deps.json to the state hash.
+          const installSubspaces: Set<Subspace> = new Set(
+            this.rushConfiguration.getSubspacesForProjects(getPhaseProjects(projects))
+          );
+          if (!generateFullGraph && installSubspaces.size < this.rushConfiguration.subspaces.length) {
+            // Input hashing also loads the configurations of disabled dependencies.
+            const configurationProjects: ReadonlySet<RushConfigurationProject> =
+              await getProjectsForConfigurationInstallAsync(
+                this.rushConfiguration,
+                getConfigurationProjects(projects)
+              );
+            for (const project of configurationProjects) {
+              installSubspaces.add(project.subspace);
+            }
+          }
+          subspaces = installSubspaces;
+        } else {
+          subspaces = new Set([defaultSubspace]);
+        }
         await doBasicInstallAsync({
           terminal: this.#terminal,
           rushConfiguration: this.rushConfiguration,
           rushGlobalFolder: this.rushGlobalFolder,
           isDebug: this.parser.isDebug,
           variant,
-          beforeInstallAsync: (subspace: Subspace) =>
-            this.rushSession.hooks.beforeInstall.promise(this, subspace, variant),
+          beforeInstallAsync: this.rushSession.hooks.beforeInstall.isUsed()
+            ? (subspace: Subspace) => this.rushSession.hooks.beforeInstall.promise(this, subspace, variant)
+            : undefined,
           afterInstallAsync: (subspace: Subspace) =>
             this.rushSession.hooks.afterInstall.promise(this, subspace, variant),
-          // Eventually we may want to allow a subspace to be selected here
-          subspace: defaultSubspace
+          subspaces
         });
       });
     }
 
-    await this.#validateInstallStateAsync();
+    if (!subspacesFeatureEnabled) {
+      await this.#validateInstallStateAsync();
+    }
     abortSignal?.throwIfAborted();
 
     measureFn(`${PERF_PREFIX}:doBeforeTask`, () => this.#doBeforeTask());
@@ -856,8 +926,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       });
     }
 
-    const isWatch: boolean = this.#watchParameter?.value || this.#alwaysWatch;
-    const generateFullGraph: boolean = !!onEngine || (isWatch && this.#includeAllProjectsInWatchGraph);
     let transferredEngine: boolean = false;
     let ownedGraph: OperationGraph | undefined;
     let stopOnClosedOutput: (() => void) | undefined;
@@ -870,7 +938,11 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         () =>
           onEngine
             ? Promise.resolve(new Set(this.rushConfiguration.projects))
-            : this.#selectionParameters.getSelectedProjectsAsync(terminal, generateFullGraph)
+            : this.#selectionParameters.getSelectedProjectsAsync(
+                terminal,
+                generateFullGraph,
+                install ? { includeExternalDependencies: true, enableFiltering: true, variant } : undefined
+              )
       );
 
       const customParametersByName: Map<string, CommandLineParameter> = new Map();
@@ -883,6 +955,13 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           Colorize.yellow(`The command line selection parameters did not match any projects.`)
         );
         return;
+      }
+
+      if (subspacesFeatureEnabled && !onEngine) {
+        // A missing rig would otherwise mask the install command needed to restore it.
+        await this.#validateInstallStateAsync(
+          includePhaseDeps ? getPhaseProjects(projectSelection) : projectSelection
+        );
       }
 
       await measureAsyncFn(`${PERF_PREFIX}:applySituationalPlugins`, async () => {
@@ -991,9 +1070,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       });
 
       abortSignal?.throwIfAborted();
-      const relevantProjects: Set<RushConfigurationProject> = generateFullGraph
-        ? new Set(this.rushConfiguration.projects)
-        : Selection.expandAllDependencies(projectSelection);
+      const relevantProjects: Set<RushConfigurationProject> = getConfigurationProjects(projectSelection);
 
       const projectConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration> = this
         ._runsBeforeInstall
@@ -1011,8 +1088,6 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         : undefined;
       abortSignal?.throwIfAborted();
 
-      const includePhaseDeps: boolean = this.#includePhaseDeps?.value ?? false;
-
       const createOperationsContext: ICreateOperationsContext = {
         buildCacheConfiguration,
         cobuildConfiguration,
@@ -1025,11 +1100,7 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         isWatch,
         rushConfiguration: this.rushConfiguration,
         parallelism,
-        phaseSelection: isWatch
-          ? this.#watchPhases
-          : includePhaseDeps
-            ? this.#originalPhases
-            : this.#initialPhases,
+        phaseSelection,
         projectSelection,
         generateFullGraph,
         projectConfigurations
@@ -1093,7 +1164,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           ? () =>
               // Git reads the repository state while the configuration is checked
               runDuringChecksAsync(getInputsSnapshotAsync, async () => {
-                await this.#validateInstallStateAsync();
+                if (!subspacesFeatureEnabled) {
+                  await this.#validateInstallStateAsync();
+                }
                 const currentConfigurations: ReadonlyMap<RushConfigurationProject, RushProjectConfiguration> =
                   await this.#loadEngineProjectConfigurationsAsync(relevantProjects, terminal);
                 if (
@@ -1123,11 +1196,32 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         abortController: this.sessionAbortController,
         closeRunnersOnAbort: !onEngine,
         supportsTerminateRunning: !!onEngine,
+        requireSelectionForExtensions: !!onEngine && subspacesFeatureEnabled && !this._runsBeforeInstall,
         telemetry: executionTelemetryHandler
       };
 
       const graph: OperationGraph = new OperationGraph(operations, graphOptions);
       ownedGraph = graph;
+      if (subspacesFeatureEnabled) {
+        // A plugin can enable more work than a watch or daemon request selected. Check the prepared
+        // records, not the mutable graph selection, which may change while the iteration is paused.
+        graph.hooks.beforeExecuteIterationAsync.tapPromise(
+          'PhasedScriptAction',
+          async (records): Promise<OperationStatus | undefined> => {
+            const projects: Set<RushConfigurationProject> = new Set();
+            for (const [operation, record] of records) {
+              if (record.enabled) projects.add(operation.associatedProject);
+            }
+            try {
+              await this.#validateInstallStateAsync(projects);
+            } catch (error) {
+              // A resumed iteration can have no caller to handle a rejection. Fail just this iteration.
+              terminal.writeErrorLine((error as Error).message);
+              return OperationStatus.Failure;
+            }
+          }
+        );
+      }
       if (onEngine) {
         // BaseRushAction prepends the repository bin directory by mutating PATH. Engine hosts
         // instead supply that same prefix only to operation environments, before plugin transforms.
@@ -1186,6 +1280,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
           rushSession: this.rushSession,
           inputsSnapshot: initialSnapshot,
           getInputsSnapshotAsync: getGraphInputsSnapshotAsync,
+          validateInstallStateAsync: subspacesFeatureEnabled
+            ? (selected) => this.#validateEngineInstallStateAsync(selected)
+            : undefined,
           isIncremental: this.#isEngineIncrementalBuildAllowed,
           phaseNames: Array.from(new Set(Array.from(operations, (op) => op.associatedPhase.name))).sort(),
           pluginNames: Array.from(
@@ -1389,24 +1486,83 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
     }
   }
 
-  async #validateInstallStateAsync(): Promise<void> {
+  #validateEngineInstallStateAsync(selected: Iterable<Operation>): Promise<void> {
+    return this.#validateInstallStateAsync(
+      new Set(Array.from(selected, (operation) => operation.associatedProject))
+    );
+  }
+
+  async #validateInstallStateAsync(projects?: ReadonlySet<RushConfigurationProject>): Promise<void> {
     if (!this._runsBeforeInstall) {
       await measureAsyncFn(`${PERF_PREFIX}:checkInstallFlag`, async () => {
-        const {
-          defaultSubspace,
-          subspacesFeatureEnabled,
-          pnpmOptions: { useWorkspaces }
-        } = this.rushConfiguration;
-        // TODO: Replace with last-install.flag when "rush link" and "rush unlink" are removed
-        const lastLinkFlag: FlagFile = new FlagFile(
-          defaultSubspace.getSubspaceTempFolderPath(),
-          RushConstants.lastLinkFlagFilename,
-          {}
-        );
-        if (!(await lastLinkFlag.isValidAsync()) && !subspacesFeatureEnabled) {
-          if (useWorkspaces) {
-            throw new Error('Link flag invalid.\nDid you run "rush install" or "rush update"?');
-          } else {
+        const subspaces: Iterable<Subspace> = projects
+          ? this.rushConfiguration.getSubspacesForProjects(projects)
+          : [this.rushConfiguration.defaultSubspace];
+        let variant: string | undefined;
+        if (projects) {
+          // Another command may have switched variants between requests to the same engine.
+          this.rushConfiguration._currentVariantJsonLoadingPromise = undefined;
+          variant = await this.rushConfiguration.getCurrentlyInstalledVariantAsync();
+        }
+        for (const subspace of subspaces) {
+          // TODO: Replace with last-install.flag when "rush link" and "rush unlink" are removed
+          const folder: string = subspace.getSubspaceTempFolderPath();
+          const linked: boolean = await new FlagFile(
+            folder,
+            RushConstants.lastLinkFlagFilename,
+            {}
+          ).isValidAsync();
+          // Rush may have stopped before the hooks and link recovery of the last installation finished.
+          const finished: boolean = !(await FileSystem.existsAsync(getUnfinishedInstallFlag(subspace).path));
+          if (projects) {
+            const flag: LastInstallFlag = getSubspaceInstallFlag(this.rushConfiguration, subspace, variant);
+            flag.mergeFromObject({
+              selectedProjectNames: subspace
+                .getProjects()
+                .filter((project) => projects.has(project))
+                .map(({ packageName }) => packageName)
+                .sort()
+            });
+            // Like "rush install", require an installation of the selected projects for this checkout, variant,
+            // package manager and store. Only an explicit null variant identifies a default installation. A
+            // changed .npmrc or pnpmfile is applied by the next install, and a daemon can serve another Node.js.
+            if (
+              !linked ||
+              !finished ||
+              !(await flag.checkValidAndReportStoreIssuesAsync({
+                rushVerb: 'install',
+                statePropertiesToIgnore: [...PNPM_RERUN_INSTALL_FLAG_PROPERTIES, 'npmrcHash', 'node']
+              }))
+            ) {
+              const variantArgument: string =
+                variant && this.rushConfiguration.variants.has(variant) ? ` --variant ${variant}` : '';
+              let reason: string = `${linked ? 'Install' : 'Link'} flag invalid for subspace "${subspace.subspaceName}".`;
+              const installed: Partial<ILastInstallFlagJson> | undefined =
+                linked && finished ? await flag.tryLoadStateAsync() : undefined;
+              const globalVirtualStore: boolean =
+                this.rushConfiguration.isPnpm &&
+                this.rushConfiguration.pnpmOptions.useWorkspaces &&
+                EnvironmentConfiguration.enablePnpmGlobalVirtualStore;
+              if (
+                installed?.packageManager === 'pnpm' &&
+                (installed.pnpmGlobalVirtualStore === true) !== globalVirtualStore
+              ) {
+                // For example, CI may set the variable only for its install step.
+                reason =
+                  `Subspace "${subspace.subspaceName}" was installed ${globalVirtualStore ? 'without' : 'with'} ` +
+                  `PNPM's global virtual store, but ${EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE} ` +
+                  `${globalVirtualStore ? 'enables' : 'does not enable'} it for this build. Set it the same way ` +
+                  'for builds, including the environment of a Rush daemon, as for "rush install".';
+              }
+              throw new Error(
+                `${reason}\n` +
+                  `Run "rush install --subspace ${subspace.subspaceName}${variantArgument}" before building.`
+              );
+            }
+          } else if (!linked || !finished) {
+            if (this.rushConfiguration.pnpmOptions.useWorkspaces || !finished) {
+              throw new Error('Link flag invalid.\nDid you run "rush install" or "rush update"?');
+            }
             throw new Error('Link flag invalid.\nDid you run "rush link"?');
           }
         }

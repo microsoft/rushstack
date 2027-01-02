@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import * as semver from 'semver';
 
 import { FileConstants, FileSystem, Import, Objects } from '@rushstack/node-core-library';
+import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
 import type { PnpmPackageManager } from '../../api/packageManager/PnpmPackageManager';
 import type { RushConfiguration } from '../../api/RushConfiguration';
@@ -15,6 +16,7 @@ import { InstallHelpers } from '../installManager/InstallHelpers';
 import { RushConstants } from '../RushConstants';
 import {
   expandPnpmWorkspaceKeys,
+  getPnpmInstallSettingsAsync,
   getPnpmLinkExclusionAsync,
   type IPnpmInstallSettings,
   isPnpmfileSetting,
@@ -61,6 +63,13 @@ export interface IPnpmfileInputDigests {
   files: Map<string, string>;
 }
 
+export function getWarningLines(provider: StringBufferTerminalProvider): string[] {
+  return provider
+    .getWarningOutput({ normalizeSpecialCharacters: false })
+    .split(/\r?\n/)
+    .filter((line) => line.trim());
+}
+
 /**
  * Serializes a setting with sorted object keys, so that reformatting a settings file doesn't change it.
  * Arrays keep their order.
@@ -84,7 +93,14 @@ export async function getPnpmfileInputDigestsAsync(
   rushConfiguration: RushConfiguration,
   subspace: Subspace,
   variant: string | undefined,
-  { autoInstallPeers, npmrcAutoInstallPeers, ignorePnpmfile, globalPnpmfile }: IPnpmInstallSettings,
+  {
+    autoInstallPeers,
+    npmrcAutoInstallPeers,
+    ignorePnpmfile,
+    globalPnpmfile,
+    configDependencies,
+    configDependenciesKnown
+  }: IPnpmInstallSettings,
   npmrcText: string | undefined
 ): Promise<IPnpmfileInputDigests> {
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
@@ -105,6 +121,9 @@ export async function getPnpmfileInputDigestsAsync(
     { beforeHooks: true }
   );
   addSetting('the effective "excludeLinksFromLockfile" setting', exclusion);
+  // A local include can provide plugins and the packages that pnpmfiles load.
+  addSetting('the effective "configDependencies" setting', configDependencies);
+  addSetting('whether Rush can read the "configDependencies" setting', configDependenciesKnown);
   // Check the generated files that PNPM reads. Unrelated settings, such as credentials, can change.
   let readWorkspaceOverrides: boolean = semver.gte(version, '10.5.1');
   if (pnpmMajor < 11) {
@@ -195,10 +214,7 @@ export async function getPnpmfileInputDigestsAsync(
  * Lists the settings and pnpmfiles whose digests differ. A changed setting can select or ignore pnpmfiles,
  * so pnpmfiles that only one of the digests includes are listed only if no setting changed.
  */
-export function getChangedPnpmfileInputs(
-  previous: IPnpmfileInputDigests,
-  current: IPnpmfileInputDigests
-): string[] {
+function getChangedPnpmfileInputs(previous: IPnpmfileInputDigests, current: IPnpmfileInputDigests): string[] {
   const getChangedKeys = (a: Map<string, string>, b: Map<string, string>): string[] =>
     [...new Set([...a.keys(), ...b.keys()])].filter((key) => a.get(key) !== b.get(key));
   const changedSettings: string[] = getChangedKeys(previous.settings, current.settings);
@@ -209,4 +225,61 @@ export function getChangedPnpmfileInputs(
         ...changedFiles.filter((file) => previous.files.has(file) && current.files.has(file))
       ]
     : changedFiles;
+}
+
+/**
+ * Checks that the pnpmfiles that PNPM loads, and the settings that select them, haven't changed since Rush
+ * digested them, for example in a "beforeInstall" plugin hook.
+ * @param initialWarnings - The warnings that Rush already reported while reading the settings
+ * @returns The current PNPM settings
+ */
+export async function checkPnpmfileInputsAsync(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  variant: string | undefined,
+  pnpmfileInputDigests: IPnpmfileInputDigests,
+  initialWarnings: ReadonlySet<string>
+): Promise<IPnpmInstallSettings> {
+  const tempFolder: string = subspace.getSubspaceTempFolderPath();
+
+  // A "beforeInstall" plugin hook can also edit the .npmrc file that BaseInstallManager generated.
+  let currentNpmrcText: string | undefined;
+  try {
+    currentNpmrcText = await FileSystem.readFileAsync(`${tempFolder}/.npmrc`);
+  } catch (error) {
+    if (!FileSystem.isNotExistError(error)) {
+      throw error;
+    }
+  }
+  // Report why settings changed, for example if PNPM ignores an .npmrc file with an undefined variable.
+  const warnings: StringBufferTerminalProvider = new StringBufferTerminalProvider();
+  const currentSettings: IPnpmInstallSettings = await getPnpmInstallSettingsAsync(
+    rushConfiguration,
+    subspace,
+    currentNpmrcText ?? '',
+    new Terminal(warnings)
+  );
+  const changedInputs: string[] = getChangedPnpmfileInputs(
+    pnpmfileInputDigests,
+    await getPnpmfileInputDigestsAsync(
+      rushConfiguration,
+      subspace,
+      variant,
+      currentSettings,
+      currentNpmrcText
+    )
+  );
+  if (changedInputs.length > 0) {
+    // Warnings that Rush already reported, such as for a user .npmrc file with an undefined variable,
+    // didn't cause the change.
+    const causes: string[] = getWarningLines(warnings).filter((warning) => !initialWarnings.has(warning));
+    throw new Error(
+      'PNPM settings or pnpmfiles changed after Rush checked the dependencies, ' +
+        'for example in a "beforeInstall" plugin hook:\n' +
+        changedInputs.map((input) => `  ${input}\n`).join('') +
+        causes.map((cause) => `${cause}\n`).join('') +
+        'Change them before running "rush install" or "rush update".'
+    );
+  }
+  return currentSettings;
 }

@@ -1,0 +1,11 @@
+{
+  "changes": [
+    {
+      "packageName": "@rushstack/rush-daemon",
+      "comment": "Check each request's install and link flags under the repository lock, so a concurrent install can finish and an invalid subspace does not block unrelated builds in the same batch.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@rushstack/rush-daemon",
+  "email": "223556219+Copilot@users.noreply.github.com"
+}

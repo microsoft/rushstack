@@ -83,6 +83,7 @@ async function waitForAsync(condition: () => boolean): Promise<void> {
 interface IGraphOptions {
   readonly edges?: readonly [consumer: string, dependency: string][];
   readonly enabled?: readonly string[];
+  readonly requireSelectionForExtensions?: boolean;
   readonly parallelism?: number;
   readonly weights?: Readonly<Record<string, number>>;
 }
@@ -129,6 +130,7 @@ class TestGraph {
       quietMode: true,
       debugMode: false,
       parallelism,
+      requireSelectionForExtensions: options.requireSelectionForExtensions,
       allowOversubscription: false,
       destinations: [new MockWritable()],
       abortController: new AbortController()
@@ -231,6 +233,34 @@ describe('OperationGraph iteration extension', () => {
       a: OperationStatus.Success,
       c: OperationStatus.Aborted
     });
+  });
+
+  it('defers an extension that enables work outside the validated selection', async () => {
+    const testGraph = new TestGraph(['a', 'b', 'c'], { enabled: ['a'], requireSelectionForExtensions: true });
+    const { graph } = testGraph;
+    const b = testGraph.operation('b');
+    const c = testGraph.operation('c');
+    graph.hooks.configureIteration.tap('extra', (records, lastStates, options) => {
+      if (options.startedOperations) {
+        // Changing the graph selection here doesn't include c in the host's earlier validation.
+        graph.setEnabledStates([c], true, 'unsafe');
+        records.get(c)!.enabled = true;
+      }
+    });
+    const result = graph.executeAsync({ inputsSnapshot: snapshotB, holdUnneededOperations: true });
+    await testGraph.startedAsync('a');
+    graph.setEnabledStates([b], true, 'unsafe');
+    const beforeCommit = jest.fn();
+    const request = { inputsSnapshot: snapshotB, neededOperations: [b], beforeCommit };
+    expect(graph.tryExtendCurrentIteration(request).extended).toBe(false);
+    expect(beforeCommit).not.toHaveBeenCalled();
+    expect(testGraph.record('b').enabled).toBe(false);
+    expect(testGraph.record('c').enabled).toBe(false);
+
+    graph.setEnabledStates([c], true, 'unsafe');
+    expect(graph.tryExtendCurrentIteration(request).extended).toBe(true);
+    testGraph.finishAll();
+    expect((await result).status).toBe(OperationStatus.Success);
   });
 
   it('extends the iteration with the operations that a joining request needs', async () => {

@@ -8,6 +8,7 @@ import * as semver from 'semver';
 import {
   FileConstants,
   FileSystem,
+  type FileSystemStats,
   type IPackageJson,
   JsonFile,
   LockFile,
@@ -119,6 +120,54 @@ export interface IPnpmLockfileSettingSources {
 }
 
 export class InstallHelpers {
+  public static syncTempShrinkwrap(
+    subspace: Subspace,
+    variant: string | undefined,
+    hasShrinkwrap: boolean
+  ): void {
+    if (hasShrinkwrap) {
+      const committedShrinkwrapFileName: string = subspace.getCommittedShrinkwrapFilePath(variant);
+      Utilities.syncFile(committedShrinkwrapFileName, subspace.getTempShrinkwrapFilename());
+      Utilities.syncFile(committedShrinkwrapFileName, subspace.getTempShrinkwrapPreinstallFilePath());
+    } else {
+      FileSystem.deleteFile(subspace.getTempShrinkwrapFilename());
+    }
+  }
+
+  public static async restageTempShrinkwrapAsync(
+    subspace: Subspace,
+    variant: string | undefined
+  ): Promise<void> {
+    const requested: Buffer = await FileSystem.readFileToBufferAsync(
+      subspace.getCommittedShrinkwrapFilePath(variant)
+    );
+    for (const file of [
+      subspace.getTempShrinkwrapFilename(),
+      subspace.getTempShrinkwrapPreinstallFilePath()
+    ]) {
+      let stats: FileSystemStats | undefined;
+      try {
+        stats = await FileSystem.getLinkStatisticsAsync(file);
+      } catch (error) {
+        if (!FileSystem.isNotExistError(error)) {
+          throw error;
+        }
+      }
+      if (stats) {
+        // A cache restore can link the file to its cache. Replace the link instead of writing through it.
+        if (
+          !stats.isSymbolicLink() &&
+          stats.nlink === 1 &&
+          (await FileSystem.readFileToBufferAsync(file)).equals(requested)
+        ) {
+          continue;
+        }
+        await FileSystem.deleteFileAsync(file);
+      }
+      await FileSystem.writeFileAsync(file, requested);
+    }
+  }
+
   public static async generateCommonPackageJsonAsync(
     subspace: Subspace,
     dependenciesMap: Map<string, string> = new Map<string, string>(),

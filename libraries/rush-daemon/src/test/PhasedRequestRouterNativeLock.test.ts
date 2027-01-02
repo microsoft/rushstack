@@ -113,6 +113,38 @@ function trackSettled(promise: Promise<unknown>): () => boolean {
 }
 
 describe(`${PhasedRequestRouter.name} and native Rush's repository lock`, () => {
+  it('releases the lock before rejecting the last live request in a partially cancelled batch', async () => {
+    const fixture = createFixture();
+    const folder = useLockFolder(fixture, 'invalid-install');
+    const cancelled = new TestPhasedRequestClient('one');
+    fixture.session.acquireExecutionLeaseAsync = async () => {
+      const lock = LockFile.tryAcquire(folder, 'rush')!;
+      return {
+        [Symbol.asyncDispose]: async () => {
+          // The caller cannot assume that disposing the lease releases the lock synchronously.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          lock.release();
+        }
+      };
+    };
+    fixture.session.onReconcileAsync = async () => cancelled.abortController.abort();
+    const error = new Error('Run rush install --subspace tools');
+    fixture.session.validateInstallStateAsync = async () => {
+      throw error;
+    };
+    const router = new PhasedRequestRouter(fixture.session);
+    const results = await Promise.allSettled([
+      router.executeAsync(createRequest('cancelled', {}), cancelled),
+      router.executeAsync(createRequest('invalid', {}), new TestPhasedRequestClient('two'))
+    ]);
+    expect(results[0]).toMatchObject({ status: 'fulfilled', value: { outcome: 'aborted' } });
+    expect(results[1]).toMatchObject({ status: 'rejected', reason: error });
+    const retry = LockFile.tryAcquire(folder, 'rush');
+    retry?.release();
+    expect(retry).toBeDefined();
+    expect(fixture.runners.get(OPERATION_A)?.runCount).toBe(0);
+  });
+
   it('waits for another Rush process to release the lock, tells the client, and then runs the request', async () => {
     const fixture: ITestRoutingFixture = createFixture();
     const probe: ExecutionLeaseProbe = new ExecutionLeaseProbe(fixture);

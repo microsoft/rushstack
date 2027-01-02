@@ -1098,10 +1098,7 @@ describe('shared phased request batching', () => {
       new TestPhasedRequestClient('one')
     );
     await operationStarted.promise;
-    const late = router.executeAsync(
-      createRequest('late', OPERATION_C),
-      new TestPhasedRequestClient('two')
-    );
+    const late = router.executeAsync(createRequest('late', OPERATION_C), new TestPhasedRequestClient('two'));
     expect(fixture.runners.get(OPERATION_C)?.runCount).toBe(0);
     releaseOperation.resolve();
 
@@ -1165,6 +1162,48 @@ describe('shared phased request batching', () => {
     expect(scheduleSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects only the participant whose installation became invalid while waiting for the lease', async () => {
+    const runA = jest.fn().mockResolvedValue(undefined);
+    const runC = jest.fn().mockResolvedValue(undefined);
+    const fixture = createFixture({ actionAAsync: runA, actionCAsync: runC });
+    const leaseRequested = createDeferred();
+    const grantLease = createDeferred();
+    const release = jest.fn().mockResolvedValue(undefined);
+    fixture.session.acquireExecutionLeaseAsync = async () => {
+      leaseRequested.resolve();
+      await grantLease.promise;
+      return { [Symbol.asyncDispose]: release };
+    };
+    let invalid = false;
+    fixture.session.validateInstallStateAsync = async (operations) => {
+      if (invalid && Array.from(operations).some((operation) => operation.name === OPERATION_A)) {
+        throw new Error('Run rush install --subspace tools');
+      }
+    };
+    const router = new PhasedRequestRouter(fixture.session);
+    const first = router.executeAsync(
+      createRequest('first', OPERATION_A),
+      new TestPhasedRequestClient('one')
+    );
+    await leaseRequested.promise;
+    const second = router.executeAsync(
+      createRequest('second', OPERATION_C),
+      new TestPhasedRequestClient('two')
+    );
+    await settleAsync();
+    invalid = true;
+    grantLease.resolve();
+    const results = await Promise.allSettled([first, second]);
+    expect(results[0]).toMatchObject({
+      status: 'rejected',
+      reason: new Error('Run rush install --subspace tools')
+    });
+    expect(results[1]).toMatchObject({ status: 'fulfilled', value: { exitCode: 0 } });
+    expect(runA).not.toHaveBeenCalled();
+    expect(runC).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('lets a compatible request that is pending before the reconcile join the batch and see its change', async () => {
     const input: TestWorkspaceInput = new TestWorkspaceInput();
     const events: string[] = [];
@@ -1183,6 +1222,9 @@ describe('shared phased request batching', () => {
     fixture.session.onReconcileAsync = async (): Promise<void> => {
       events.push('reconcile');
       input.read();
+    };
+    fixture.session.validateInstallStateAsync = async (operations) => {
+      events.push(...Array.from(operations, (operation) => `validate:${operation.name}`));
     };
     const scheduleSpy: jest.SpyInstance = jest.spyOn(fixture.graph, 'scheduleIterationAsync');
     const router: PhasedRequestRouter = new PhasedRequestRouter(fixture.session);
@@ -1203,7 +1245,13 @@ describe('shared phased request batching', () => {
 
     expect(await first).toMatchObject({ exitCode: 0, outcome: 'success' });
     expect(await second).toMatchObject({ exitCode: 0, outcome: 'success' });
-    expect(events).toEqual(['edit', 'reconcile', 'run:C snapshot=1 disk=1']);
+    expect(events).toEqual([
+      'edit',
+      'reconcile',
+      `validate:${OPERATION_A}`,
+      `validate:${OPERATION_C}`,
+      'run:C snapshot=1 disk=1'
+    ]);
     expect(scheduleSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -1331,7 +1379,10 @@ describe('shared phased request batching', () => {
     let lateSettled: boolean = false;
     const late = router
       .executeAsync(
-        { ...createRequest('late', OPERATION_C), admission: { waitTimeoutIsDefault: true, waitTimeoutMs: 20 } },
+        {
+          ...createRequest('late', OPERATION_C),
+          admission: { waitTimeoutIsDefault: true, waitTimeoutMs: 20 }
+        },
         new TestPhasedRequestClient('two')
       )
       .finally(() => {
@@ -1448,9 +1499,7 @@ describe('shared phased request batching', () => {
       router.executeAsync(
         {
           ...createRequest('ignore-dependency', OPERATION_A),
-          operationSelection: [
-            { enabledState: 'ignore-dependency-changes', operationId: OPERATION_A }
-          ]
+          operationSelection: [{ enabledState: 'ignore-dependency-changes', operationId: OPERATION_A }]
         },
         new TestPhasedRequestClient('one')
       ),
@@ -1479,10 +1528,7 @@ describe('shared phased request batching', () => {
     clients.forEach((client: TestPhasedRequestClient, index: number) => {
       client.onWriteAsync = async (): Promise<void> => {
         concurrentWrites[index]++;
-        maximumConcurrentWrites[index] = Math.max(
-          maximumConcurrentWrites[index],
-          concurrentWrites[index]
-        );
+        maximumConcurrentWrites[index] = Math.max(maximumConcurrentWrites[index], concurrentWrites[index]);
         await new Promise<void>((resolve) => setImmediate(resolve));
         concurrentWrites[index]--;
       };

@@ -2,6 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import { pnpmSyncGetJsonVersion } from 'pnpm-sync-lib';
+import * as semver from 'semver';
 
 import {
   JsonFile,
@@ -55,6 +56,8 @@ export interface ILastInstallFlagJson {
    * True when RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE is enabled.
    */
   pnpmGlobalVirtualStore?: boolean;
+  /** The environment graph (including package integrity) used by the installed pnpmfile. */
+  pnpmConfigDependenciesHash?: string;
   /**
    * An experimental flag used by cleanInstallAfterNpmrcChanges
    */
@@ -150,6 +153,16 @@ export class LastInstallFlag extends FlagFile<Partial<ILastInstallFlagJson>> {
     } catch (err) {
       // A missing or corrupt marker cannot establish a successful prior install.
       return undefined;
+    }
+  }
+
+  /** Retain the coverage of a validated installation when refreshing its flag without running PNPM. */
+  public async retainProjectSelectionAsync(): Promise<void> {
+    const { selectedProjectNames }: ILastInstallFlagJson = await JsonFile.loadAsync(this.path);
+    if (selectedProjectNames) {
+      this._state.selectedProjectNames = selectedProjectNames;
+    } else {
+      delete this._state.selectedProjectNames;
     }
   }
 
@@ -264,11 +277,69 @@ export function getCommonTempFlag(
   return new LastInstallFlag(subspace.getSubspaceTempFolderPath(), currentState);
 }
 
+/**
+ * PNPM 12 writes the same lockfile for the same dependency graph, and it leaves an up-to-date lockfile
+ * unchanged unless it resolves dependencies again. When it changes the lockfile, the resolution changed.
+ *
+ * @internal
+ */
+export function isPnpmLockfileDeterministic(rushConfiguration: RushConfiguration): boolean {
+  const { isPnpm, pnpmOptions, packageManagerToolVersion } = rushConfiguration;
+  return isPnpm && !!pnpmOptions?.useWorkspaces && semver.gte(packageManagerToolVersion, '12.0.0');
+}
+
+/**
+ * Install flag properties that "rush install" compares without requiring a clean install, because a changed
+ * hook or configuration dependency only requires PNPM to run.
+ *
+ * @internal
+ */
+export const PNPM_RERUN_INSTALL_FLAG_PROPERTIES: readonly (keyof ILastInstallFlagJson)[] = [
+  'pnpmConfigDependenciesHash',
+  'pnpmfileHash',
+  'pnpmfilePendingVariants',
+  'pnpmfileLockfileHashes'
+];
+
+/**
+ * Gets the install flag of a subspace with the state that "rush install" requires for the given variant.
+ *
+ * @internal
+ */
+export function getSubspaceInstallFlag(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  variant: string | undefined,
+  extraState: Record<string, string> = {}
+): LastInstallFlag {
+  const flag: LastInstallFlag = getCommonTempFlag(rushConfiguration, subspace, {
+    ...extraState,
+    // Older Rush versions marked installs current even when PNPM resolved different peer variants.
+    ...(isPnpmLockfileDeterministic(rushConfiguration) && { pnpmLockfileTrackingVersion: '1' })
+  });
+  if (rushConfiguration.subspacesFeatureEnabled) {
+    // Even after the last variant is removed, an unselected subspace may still have a legacy
+    // flag from a named install. Only an explicit null identifies a default installation.
+    flag.mergeFromObject({ variant: variant ?? null });
+  }
+  return flag;
+}
+
+/**
+ * Exists from before Rush publishes an installation's flags until its "afterInstall" hooks and link
+ * recovery finish. If Rush stops before then, builds reject the flags and the next install runs PNPM.
+ *
+ * @internal
+ */
+export function getUnfinishedInstallFlag(subspace: Subspace): FlagFile {
+  return new FlagFile(subspace.getSubspaceTempFolderPath(), 'rush-install-unfinished', {});
+}
+
 const configurationsWithClearedFlags: WeakSet<RushConfiguration> = new WeakSet();
 
 /**
- * Subspace install flags record the variant only while named variants exist, and older Rush versions
- * didn't record it at all. After the last named variant is removed, only current-variants.json shows
+ * Older Rush versions didn't always record the variant in subspace install flags.
+ * After the last named variant is removed, only current-variants.json shows
  * that a subspace may still have a variant installed, and any install can reset that file without
  * installing the other subspaces. So before the first install that follows, clear every subspace's
  * flag so that each subspace installs again. This runs once per Rush configuration, so it keeps the

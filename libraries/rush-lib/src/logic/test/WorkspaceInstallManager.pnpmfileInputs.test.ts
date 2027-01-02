@@ -6,50 +6,32 @@ import yaml from 'js-yaml';
 import { FileSystem, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
-import { EnvironmentConfiguration, EnvironmentVariableNames } from '../../api/EnvironmentConfiguration';
 import { DependencyType } from '../../api/PackageJsonEditor';
-import type { RushConfiguration } from '../../api/RushConfiguration';
-import { Utilities } from '../../utilities/Utilities';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { WorkspaceInstallManager } from '../installManager/WorkspaceInstallManager';
 import type { IPnpmfile } from '../pnpm/IPnpmfile';
 import { RushConstants } from '../RushConstants';
 import {
-  type IFixtureRepoOptions,
+  cleanupWorkspaceTestAsync,
   createFixtureRepoAsync,
   createInstallManager,
   expectBeforeInstallChangeAsync,
   expectProjectLinkGuardAsync,
-  isolatePnpmSettings,
   linkImporters,
-  loadLockfileAsync
+  loadLockfileAsync,
+  setupWorkspaceTestAsync
 } from './WorkspaceInstallManagerTestUtilities';
 
 describe(`${WorkspaceInstallManager.name} PNPM settings before installation`, () => {
   const tempFolderPath = `${__dirname}/temp/${WorkspaceInstallManager.name}PnpmfileInputs`;
-  const prepareFixtureRepoAsync = (options: IFixtureRepoOptions): Promise<RushConfiguration> =>
-    createFixtureRepoAsync(tempFolderPath, options);
+  const prepareFixtureRepoAsync = createFixtureRepoAsync.bind(undefined, tempFolderPath);
 
   beforeEach(async () => {
-    jest.replaceProperty(process, 'env', { ...process.env });
-    isolatePnpmSettings(tempFolderPath);
-    delete process.env[EnvironmentVariableNames.RUSH_PNPM_STORE_PATH];
-    delete process.env[EnvironmentVariableNames.RUSH_PNPM_ENABLE_GLOBAL_VIRTUAL_STORE];
-    EnvironmentConfiguration.reset();
-    EnvironmentConfiguration.validate({ doNotNormalizePaths: true });
-    await FileSystem.ensureEmptyFolderAsync(tempFolderPath);
-    jest.spyOn(Utilities, 'executeCommandAndCaptureOutputAsync').mockResolvedValue({
-      stdout: '{}',
-      stderr: '',
-      exitCode: 0,
-      signal: null
-    });
+    await setupWorkspaceTestAsync(tempFolderPath);
   });
 
   afterEach(async () => {
-    jest.restoreAllMocks();
-    EnvironmentConfiguration.reset();
-    await FileSystem.deleteFolderAsync(tempFolderPath);
+    await cleanupWorkspaceTestAsync(tempFolderPath);
   });
 
   it.each([
@@ -363,7 +345,7 @@ describe(`${WorkspaceInstallManager.name} PNPM settings before installation`, ()
           await FileSystem.writeFileAsync(file, changed);
         },
         rejected,
-        rejected ? ['"configDependencies"', folder] : []
+        rejected ? [`"configDependencies" in ${folder}/pnpm-workspace.yaml`] : []
       );
     }
   );
