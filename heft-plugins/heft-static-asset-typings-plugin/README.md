@@ -34,6 +34,14 @@ Changed inputs in the same batch are also marked for retry before cleanup, so ca
 failures do not lose surviving edits when Heft advances its watch baseline. After successful cleanup,
 their prior versions are restored for generation to preserve normal content-version caching.
 
+Cached input history is bound to the source folder, declaration folders, file extensions and resolved
+JavaScript output configuration. Changing these settings discards old deletion history rather than
+applying it to another generator's output folders. Caches from versions without this identity are
+discarded too; clean obsolete outputs from the prior configuration explicitly if needed.
+
+Source-asset emission waits for every JavaScript write to finish before reporting its first failure,
+so a later removal cannot race with a write left running by the failed build.
+
 ## Setup
 
 1. Add the plugin as a `devDependency` of your project:

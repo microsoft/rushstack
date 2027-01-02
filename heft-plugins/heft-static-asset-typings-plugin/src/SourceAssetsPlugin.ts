@@ -95,13 +95,21 @@ export default class SourceAssetsPlugin
             });
           }
 
+          const errors: unknown[] = [];
           await Async.forEachAsync(
             outputs,
             async ({ path, buffers }) => {
-              await FileSystem.writeBuffersToFileAsync(path, buffers, { ensureFolderExists: true });
+              try {
+                await FileSystem.writeBuffersToFileAsync(path, buffers, { ensureFolderExists: true });
+              } catch (error) {
+                errors.push(error);
+              }
             },
             { concurrency: 10 }
           );
+          if (errors.length > 0) {
+            throw errors[0];
+          }
 
           return fileVersion;
         }
@@ -116,6 +124,10 @@ export default class SourceAssetsPlugin
           },
           slashNormalizedBuildFolderPath,
           getAdditionalOutputFiles,
+          additionalOutputCacheKey: JSON.stringify({
+            cjsOutputFolders: resolvedCjsOutputFolders,
+            esmOutputFolders: resolvedEsmOutputFolders
+          }),
           getVersionAndEmitOutputFilesAsync
         };
 

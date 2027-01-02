@@ -3,7 +3,14 @@
 
 import * as path from 'node:path';
 
-import type { GlobFn, IHeftTaskSession, IWatchedFileState, WatchGlobFn } from '@rushstack/heft';
+import type {
+  GlobFn,
+  HeftConfiguration,
+  IHeftTaskHooks,
+  IHeftTaskSession,
+  IWatchedFileState,
+  WatchGlobFn
+} from '@rushstack/heft';
 import { MockScopedLogger } from '@rushstack/heft/lib/pluginFramework/logging/MockScopedLogger';
 import { FileSystem, JsonFile, Path } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
@@ -15,6 +22,8 @@ import {
   type IRunGeneratorOptions,
   type IStaticAssetTypingsGenerator
 } from '../StaticAssetTypingsGenerator';
+import SourceAssetsPlugin from '../SourceAssetsPlugin';
+import type { IResourceStaticAssetTypingsConfigurationJson } from '../types';
 
 const PROJECT_FOLDER: string = Path.convertToSlashes(path.resolve(__dirname, '../..'));
 const OUTPUT_RELATIVE_FOLDER: string = 'temp/static-asset-incremental-tests';
@@ -66,7 +75,10 @@ describe('Static asset incremental generation', () => {
     };
   }
 
-  async function createGeneratorAsync(): Promise<IStaticAssetTypingsGenerator> {
+  async function createGeneratorAsync(
+    configuration: Partial<IResourceStaticAssetTypingsConfigurationJson> = {},
+    companionFolders: readonly string[] = ['cjs', 'esm']
+  ): Promise<IStaticAssetTypingsGenerator> {
     const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
     const taskSession: Pick<IHeftTaskSession, 'logger' | 'tempFolderPath'> = {
       logger: new MockScopedLogger(terminal),
@@ -79,10 +91,14 @@ describe('Static asset incremental generation', () => {
         tryGetConfigAsync: async () => ({
           fileExtensions: ['.txt'],
           sourceFolderPath: 'src/test/fixtures/static-assets',
-          generatedTsFolders: [`${OUTPUT_RELATIVE_FOLDER}/primary`, `${OUTPUT_RELATIVE_FOLDER}/secondary`]
+          generatedTsFolders: [`${OUTPUT_RELATIVE_FOLDER}/primary`, `${OUTPUT_RELATIVE_FOLDER}/secondary`],
+          ...configuration
         }),
         getAdditionalOutputFiles: (input) =>
-          ['cjs', 'esm'].map((folder) => `${OUTPUT_FOLDER}/${folder}/${input}.js`),
+          companionFolders.map((folder) => `${OUTPUT_FOLDER}/${folder}/${input}.js`),
+        additionalOutputCacheKey: JSON.stringify(
+          companionFolders.map((folder) => `${OUTPUT_FOLDER}/${folder}`)
+        ),
         getVersionAndEmitOutputFilesAsync: emit
       }
     );
@@ -374,6 +390,173 @@ describe('Static asset incremental generation', () => {
       await completed;
       await observed;
       remove.mockRestore();
+    }
+  });
+
+  it.each(['source', 'declarations', 'companions'])(
+    'discards stale deletion history when the %s configuration changes',
+    async (change) => {
+      await (await createGeneratorAsync()).runIncrementalAsync(runOptions());
+      const cachePath: string = `${OUTPUT_FOLDER}/task/static-assets.json`;
+      const oldCache: { pluginVersion: string } = await JsonFile.loadAsync(cachePath);
+      const configuration: Partial<IResourceStaticAssetTypingsConfigurationJson> = {};
+      if (change === 'source') {
+        configuration.sourceFolderPath = `${OUTPUT_RELATIVE_FOLDER}/empty-source`;
+        await FileSystem.ensureFolderAsync(`${OUTPUT_FOLDER}/empty-source`);
+      } else if (change === 'declarations') {
+        configuration.generatedTsFolders = [`${OUTPUT_RELATIVE_FOLDER}/new-declarations`];
+      }
+
+      const companions: string[] = change === 'companions' ? ['new-cjs', 'new-esm'] : ['cjs', 'esm'];
+      const declarations: string[] = configuration.generatedTsFolders ?? [
+        `${OUTPUT_RELATIVE_FOLDER}/primary`,
+        `${OUTPUT_RELATIVE_FOLDER}/secondary`
+      ];
+      const preserved: string[] = [
+        ...declarations.map((folder) => `${PROJECT_FOLDER}/${folder}/${INPUT}.d.ts`),
+        ...companions.map((folder) => `${OUTPUT_FOLDER}/${folder}/${INPUT}.js`)
+      ];
+      for (const file of preserved) {
+        await FileSystem.writeFileAsync(file, 'another generator owns this output', {
+          ensureFolderExists: true
+        });
+      }
+
+      const before: unknown[] = await snapshotAsync(preserved);
+      setSnapshot([]);
+      const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync(configuration, companions);
+      await generator.runIncrementalAsync(runOptions());
+      await expect(snapshotAsync(preserved)).resolves.toEqual(before);
+      const newCache: { pluginVersion: string; fileVersions: [string, string][] } =
+        await JsonFile.loadAsync(cachePath);
+      expect(newCache.pluginVersion).not.toBe(oldCache.pluginVersion);
+      expect(newCache.fileVersions).toEqual([]);
+    }
+  );
+
+  it('retries a failed configuration-cache reset without deleting shared outputs', async () => {
+    await (await createGeneratorAsync()).runIncrementalAsync(runOptions());
+    const files: string[] = outputFiles(INPUT);
+    const before: unknown[] = await snapshotAsync(files);
+    const generator: IStaticAssetTypingsGenerator = await createGeneratorAsync({
+      generatedTsFolders: [`${OUTPUT_RELATIVE_FOLDER}/new-declarations`]
+    });
+    setSnapshot([]);
+    const failure: Error = new Error('Cache reset failed');
+    jest.spyOn(FileSystem, 'writeFileAsync').mockRejectedValueOnce(failure);
+    await expect(generator.runIncrementalAsync(runOptions())).rejects.toBe(failure);
+    await generator.runIncrementalAsync(runOptions());
+    await expect(snapshotAsync(files)).resolves.toEqual(before);
+    const cache: { fileVersions: [string, string][] } = await JsonFile.loadAsync(
+      `${OUTPUT_FOLDER}/task/static-assets.json`
+    );
+    expect(cache.fileVersions).toEqual([]);
+  });
+
+  it('drains source JavaScript writes before reporting failure and deleting the input', async () => {
+    const sourceProject: string = `${OUTPUT_FOLDER}/source-project`;
+    await FileSystem.copyFilesAsync({
+      sourcePath: `${PROJECT_FOLDER}/src/test/fixtures/static-assets`,
+      destinationPath: `${sourceProject}/src`
+    });
+    const terminal: Terminal = new Terminal(new StringBufferTerminalProvider());
+    const tapPromise: jest.Mock = jest.fn();
+    const runHook: Pick<IHeftTaskHooks['run'], 'tapPromise'> = { tapPromise };
+    const incrementalHook: Pick<IHeftTaskHooks['runIncremental'], 'tapPromise'> = { tapPromise };
+    const hooks: Pick<IHeftTaskHooks, 'run' | 'runIncremental'> = {
+      run: runHook as IHeftTaskHooks['run'],
+      runIncremental: incrementalHook as IHeftTaskHooks['runIncremental']
+    };
+    const session: Pick<IHeftTaskSession, 'logger' | 'tempFolderPath' | 'hooks'> = {
+      logger: new MockScopedLogger(terminal),
+      tempFolderPath: `${OUTPUT_FOLDER}/source-task`,
+      hooks: hooks as IHeftTaskHooks
+    };
+    const configuration: Pick<HeftConfiguration, 'slashNormalizedBuildFolderPath'> = {
+      slashNormalizedBuildFolderPath: sourceProject
+    };
+    new SourceAssetsPlugin().apply(session as IHeftTaskSession, configuration as HeftConfiguration, {
+      configType: 'inline',
+      config: {
+        fileExtensions: ['.txt'],
+        generatedTsFolders: ['typings'],
+        cjsOutputFolders: ['cjs'],
+        esmOutputFolders: ['esm']
+      }
+    });
+    const runAsync = tapPromise.mock.calls[1][1] as (options: IRunGeneratorOptions) => Promise<void>;
+    await runAsync(runOptions());
+    await FileSystem.copyFilesAsync({
+      sourcePath: `${PROJECT_FOLDER}/src/test/fixtures/static-assets/${RENAMED}`,
+      destinationPath: `${sourceProject}/src/${INPUT}`
+    });
+    const cjs: string = `${sourceProject}/cjs/${INPUT}.js`;
+    const esm: string = `${sourceProject}/esm/${INPUT}.js`;
+    const failure: Error = new Error('Source emission failed');
+    let release!: () => void;
+    let notifyStarted!: () => void;
+    let notifyCompleted!: () => void;
+    const gate: Promise<void> = new Promise((resolve) => {
+      release = resolve;
+    });
+    const started: Promise<void> = new Promise((resolve) => {
+      notifyStarted = resolve;
+    });
+    const completed: Promise<void> = new Promise((resolve) => {
+      notifyCompleted = resolve;
+    });
+    const writeBuffersAsync: typeof FileSystem.writeBuffersToFileAsync = FileSystem.writeBuffersToFileAsync;
+    const write: jest.SpyInstance = jest
+      .spyOn(FileSystem, 'writeBuffersToFileAsync')
+      .mockImplementation(async (file, buffers, options) => {
+        if (file === cjs) {
+          await started;
+          throw failure;
+        }
+
+        notifyStarted();
+        await gate;
+        try {
+          await writeBuffersAsync(file, buffers, options);
+        } finally {
+          notifyCompleted();
+        }
+      });
+    const errors: jest.SpyInstance = jest.spyOn(terminal, 'writeError');
+    setSnapshot([INPUT], true);
+    const operation: Promise<void> = runAsync(runOptions());
+    let finished: boolean = false;
+    const observed: Promise<void> = operation.then(
+      () => {
+        finished = true;
+      },
+      () => {
+        finished = true;
+      }
+    );
+    try {
+      await started;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(finished).toBe(false);
+      expect(errors).not.toHaveBeenCalled();
+      release();
+      await completed;
+      await operation;
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+      write.mockRestore();
+
+      setSnapshot([]);
+      await runAsync(runOptions());
+      for (const file of [cjs, esm, `${sourceProject}/typings/${INPUT}.d.ts`]) {
+        await expect(FileSystem.existsAsync(file)).resolves.toBe(false);
+      }
+    } finally {
+      release();
+      await completed;
+      await observed;
+      write.mockRestore();
     }
   });
 });

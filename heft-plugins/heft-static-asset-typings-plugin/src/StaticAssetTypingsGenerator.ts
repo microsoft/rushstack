@@ -56,6 +56,12 @@ export interface IStaticAssetGeneratorOptions {
   getAdditionalOutputFiles?: (relativePath: string) => string[];
 
   /**
+   * Identity of additional output settings, such as resolved JavaScript output folders.
+   * Change this key when the configuration used by `getAdditionalOutputFiles` changes.
+   */
+  additionalOutputCacheKey?: string;
+
+  /**
    * @param relativePath - The relative path of the file being processed.
    * @param filePath - The absolute path of the file being processed.
    * @param oldVersion - The old version of the file, if any.
@@ -153,7 +159,11 @@ export async function createTypingsGeneratorAsync(
   );
   const [generatedTsFolder, ...secondaryGeneratedTsFolders] = resolvedGeneratedTsFolders;
 
-  const { getAdditionalOutputFiles, getVersionAndEmitOutputFilesAsync } = options;
+  const {
+    getAdditionalOutputFiles,
+    getVersionAndEmitOutputFilesAsync,
+    additionalOutputCacheKey = ''
+  } = options;
 
   const fileVersions: Map<string, string> = new Map();
 
@@ -193,17 +203,35 @@ export async function createTypingsGeneratorAsync(
     getAdditionalOutputFiles
   });
 
+  const pluginVersion: string = `${PLUGIN_VERSION}-${createHash('sha1')
+    .update(
+      JSON.stringify({
+        sourceFolder: typingsGenerator.sourceFolderPath,
+        generatedTsFolders: resolvedGeneratedTsFolders,
+        fileExtensions,
+        additionalOutputCacheKey
+      })
+    )
+    .digest('hex')}`;
+
   // TODO: Heft has an internal incremental cache layer (IncrementalBuildInfo) used by built-in
   // plugins like CopyFilesPlugin. It is not currently part of Heft's public API surface. If it
   // becomes public, we should migrate to it instead of managing our own cache file.
   const cacheFilePath: string = `${taskSession.tempFolderPath}/static-assets.json`;
+  let cacheNeedsReset: boolean = false;
+  let cacheResetPromise: Promise<void> | undefined;
   try {
     const cacheFileContent: string = await FileSystem.readFileAsync(cacheFilePath);
     const oldCacheFile: IStaticAssetTypingsBuildInfoFile = JSON.parse(cacheFileContent);
-    if (oldCacheFile.pluginVersion === PLUGIN_VERSION) {
+    if (oldCacheFile.pluginVersion === pluginVersion) {
       for (const [relativePath, version] of oldCacheFile.fileVersions) {
         fileVersions.set(relativePath, version);
       }
+    } else {
+      cacheNeedsReset = true;
+      terminal.writeVerboseLine(
+        'Ignoring static asset cache history for a changed configuration or plugin version.'
+      );
     }
   } catch (e) {
     terminal.writeVerboseLine(`Failed to read cache file: ${e}`);
@@ -211,12 +239,26 @@ export async function createTypingsGeneratorAsync(
 
   return {
     async runIncrementalAsync(runOptions: IRunGeneratorOptions): Promise<void> {
+      if (cacheNeedsReset) {
+        if (!cacheResetPromise) {
+          cacheResetPromise = saveFileVersionsAsync(cacheFilePath, fileVersions, pluginVersion).catch(
+            (error: unknown) => {
+              cacheResetPromise = undefined;
+              throw error;
+            }
+          );
+        }
+
+        await cacheResetPromise;
+      }
+
       await runTypingsGeneratorIncrementalAsync(
         taskSession,
         typingsGenerator,
         cacheFilePath,
         fileVersions,
-        runOptions
+        runOptions,
+        pluginVersion
       );
     }
   };
@@ -231,6 +273,7 @@ export async function createTypingsGeneratorAsync(
  * @param cacheFilePath - The path to the file that will contain the last build file version metadata.
  * @param fileVersions - The map of current file versions.
  * @param heftRunOptions - The task options from Heft.
+ * @param pluginVersion - The plugin and resolved input/output configuration identity.
  * @returns A promise that resolves when the typings generator has finished processing.
  */
 async function runTypingsGeneratorIncrementalAsync(
@@ -238,7 +281,8 @@ async function runTypingsGeneratorIncrementalAsync(
   typingsGenerator: TypingsGenerator<boolean>,
   cacheFilePath: string,
   fileVersions: Map<string, string>,
-  heftRunOptions: IRunGeneratorOptions
+  heftRunOptions: IRunGeneratorOptions,
+  pluginVersion: string
 ): Promise<void> {
   const { terminal } = taskSession.logger;
 
@@ -287,7 +331,7 @@ async function runTypingsGeneratorIncrementalAsync(
       fileVersions.set(relativeFilePath, '');
     }
 
-    await saveFileVersionsAsync(cacheFilePath, fileVersions);
+    await saveFileVersionsAsync(cacheFilePath, fileVersions, pluginVersion);
   }
 
   await typingsGenerator.deleteTypingsAsync(deletedRelativeFilePaths);
@@ -309,20 +353,21 @@ async function runTypingsGeneratorIncrementalAsync(
   await typingsGenerator.generateTypingsForFilesAsync(changedRelativeFilePaths);
 
   if (hasChanges(fileVersions, originalFileVersions)) {
-    await saveFileVersionsAsync(cacheFilePath, fileVersions);
+    await saveFileVersionsAsync(cacheFilePath, fileVersions, pluginVersion);
   }
   terminal.writeLine('Finished processing static assets.');
 }
 
 async function saveFileVersionsAsync(
   cacheFilePath: string,
-  fileVersions: ReadonlyMap<string, string>
+  fileVersions: ReadonlyMap<string, string>,
+  pluginVersion: string
 ): Promise<void> {
   const fileVersionsArray: [string, string][] = Array.from(fileVersions);
   Sort.sortBy(fileVersionsArray, ([relativePath]) => relativePath);
   const buildFile: IStaticAssetTypingsBuildInfoFile = {
     fileVersions: fileVersionsArray,
-    pluginVersion: PLUGIN_VERSION
+    pluginVersion
   };
   await FileSystem.writeFileAsync(cacheFilePath, JSON.stringify(buildFile), { ensureFolderExists: true });
 }
