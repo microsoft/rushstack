@@ -487,6 +487,23 @@ describe(PnpmOptionsConfiguration.name, () => {
     });
   });
 
+  it('does not commit a legacy approval without a file to save it to', () => {
+    const input = { globalOnlyBuiltDependencies: ['existing'] };
+    const options = PnpmOptionsConfiguration.loadFromJsonObject(input, fakeCommonTempFolder);
+    expect(() => options.updateGlobalOnlyBuiltDependencies(['new'])).toThrow('no jsonFilename');
+    expect(options.globalOnlyBuiltDependencies).toEqual(['existing']);
+    expect(input.globalOnlyBuiltDependencies).toEqual(['existing']);
+  });
+
+  it('does not replace a legacy policy with an unsaved approval map', () => {
+    const input = { globalOnlyBuiltDependencies: ['existing'] };
+    const options = PnpmOptionsConfiguration.loadFromJsonObject(input, fakeCommonTempFolder);
+    expect(() => options.updateGlobalAllowBuilds({ new: true })).toThrow('no jsonFilename');
+    expect(options.globalAllowBuilds).toBeUndefined();
+    expect(options.globalOnlyBuiltDependencies).toEqual(['existing']);
+    expect(input).toEqual({ globalOnlyBuiltDependencies: ['existing'] });
+  });
+
   describe('updateGlobalAllowBuildsAsync', () => {
     const SCHEMA_URL: string = 'https://developer.microsoft.com/json-schemas/rush/v5/pnpm-config.schema.json';
 

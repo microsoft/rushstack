@@ -156,8 +156,49 @@ function addDefaultRecursiveFlagIfNeeded(commandName: string, args: string[]): v
   }
 }
 
-function isAttachedFilter(arg: string, version: string): boolean {
-  return arg.startsWith('-F') && arg.length > 2 && parseInt(version, 10) >= 12;
+// PNPM 12 reads the rest of a short option cluster after F as the filter, e.g. "-rFapp".
+export function isAttachedFilter(arg: string, version: string): boolean {
+  return parseInt(version, 10) >= 12 && /^-[sdLrqhH?vflpgSDPEOwiy]*F./.test(arg);
+}
+
+function getVerificationOption(arg: string, version: string): { key: string; value: string } | undefined {
+  const match: RegExpExecArray | null = /^--config\.([^=]+)=(error|false|warn|install|prompt)$/.exec(arg);
+  if (!match) return undefined;
+  const [, key, value] = match;
+  const rust: boolean = parseInt(version, 10) >= 12;
+  const words: string = key.replace(/([a-z])([A-Z])/g, '$1-$2');
+  const normalized: string = words.replace(rust ? /[^a-z0-9]+/gi : /[._-]+/g, '-').toLowerCase();
+  if (normalized === 'verify-deps-before-run') return { key: rust ? normalized : key, value };
+}
+
+/** Only apply a verification override that precedes the first possible program name. */
+export function getPnpmVerificationMode(
+  args: readonly string[],
+  commandIndex: number,
+  version: string
+): string | undefined {
+  const major: number = parseInt(version, 10);
+  if (major < 10) return undefined;
+  // JS PNPM groups repeated spellings into arrays (no matching mode) before normalizing keys.
+  // Rust PNPM normalizes the key first and uses the last value.
+  const options: Map<string, string> = new Map();
+  for (const [index, arg] of args.entries()) {
+    if (index > commandIndex && !arg.startsWith('-')) {
+      // getPnpmBuildArgs checks possible option values for grants. They could instead be the
+      // script name, so a later --config flag must not weaken the script's verification policy.
+      const previous: string = args[index - 1];
+      if (
+        !PNPM_OPTIONS_WITH_VALUE.has(previous) &&
+        !(isPnpmFlag(previous) && takesSeparateFlagValue(previous, arg, version))
+      ) {
+        break;
+      }
+    }
+    const option: { key: string; value: string } | undefined = getVerificationOption(arg, version);
+    if (option) options.set(option.key, major < 12 && options.has(option.key) ? 'false' : option.value);
+  }
+  const mode: string | undefined = Array.from(options.values()).pop();
+  return mode === 'install' || mode === 'prompt' ? undefined : mode;
 }
 
 function isPnpmFlag(arg: string): boolean {
@@ -261,7 +302,14 @@ function getPnpmCommandIndex(
     } else if (!separated && isInformationalFlag(arg, pnpmVersion, true)) {
       // JS PNPM reads `m --help false install` as help=false, not as a `false` command.
       if (parseInt(pnpmVersion, 10) < 12 && (next === 'true' || next === 'false')) i++;
-    } else if (separated || !(ATTACHED_OPTION.test(arg) || isAttachedFilter(arg, pnpmVersion))) {
+    } else if (
+      separated ||
+      !(
+        ATTACHED_OPTION.test(arg) ||
+        isAttachedFilter(arg, pnpmVersion) ||
+        getVerificationOption(arg, pnpmVersion)
+      )
+    ) {
       // An unknown option might consume the next word. Do not mistake a value for the verb, or
       // let PNPM run a later verb without its Rush checks and write-back. For programs we also
       // need to know whether a later option (e.g. `git -C`) belongs to PNPM or the program.
@@ -279,6 +327,31 @@ function getPnpmCommandIndex(
     }
   }
   return 0;
+}
+
+export function isPnpmPermissionApproval(args: readonly string[], index: number, version: string): boolean {
+  return (
+    (args[index] === 'approve' ||
+      (args[index] === 'permissions' &&
+        args.includes('approve', index + 1) &&
+        !['list', 'ls', 'help'].includes(args[index + 1]))) &&
+    semver.gte(version, '12.11.0')
+  );
+}
+
+/** Resolve just the verb: skipping checks must not rewrite arguments such as `why approve-builds`. */
+export function isPnpmApprovalRequest(args: readonly string[], version: string): boolean {
+  if (
+    !(args.includes('approve-builds') && semver.gte(version, '10.1.0')) &&
+    !(args.includes('approve') && semver.gte(version, '12.11.0'))
+  ) {
+    return false;
+  }
+  const index: number = getPnpmCommandIndex(args, version, new Set());
+  return (
+    !isPnpmInformationalRequest(args, index, version) &&
+    (args[index] === 'approve-builds' || isPnpmPermissionApproval(args, index, version))
+  );
 }
 
 export function isPnpmInformationalRequest(

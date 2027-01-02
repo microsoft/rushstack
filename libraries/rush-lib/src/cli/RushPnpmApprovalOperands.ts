@@ -2,7 +2,7 @@
 // See LICENSE in the project root for license information.
 
 import { isPnpmBlanketBuildOption, isPnpmDirectoryOption } from '../logic/pnpm/PnpmBuildPolicy';
-import { PNPM_OPTIONS_WITH_VALUE, PNPM_SEPARATOR } from './RushPnpmCommandLineArguments';
+import { isAttachedFilter, PNPM_OPTIONS_WITH_VALUE, PNPM_SEPARATOR } from './RushPnpmCommandLineArguments';
 
 const APPROVAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
   ...PNPM_OPTIONS_WITH_VALUE,
@@ -65,8 +65,7 @@ export function getApprovalOperands(
     // PNPM's JS parser expands abbreviated options and clusters of short flags with any number of
     // leading dashes, renames prefix to dir, and can parse an attached value as another option.
     let name: string = option.replace(/^-+(?:no-)*(?:config\.)?(?:no-)*/i, '');
-    // PNPM 12 reads the rest of a short option cluster after F as the filter, e.g. "-Fswr" filters "swr".
-    const filter: boolean = parseInt(version, 10) >= 12 && /^-[sdLrqhH?vflpgSDPEOwiy]*F./.test(option);
+    const filter: boolean = isAttachedFilter(option, version);
     if (filter) name = name.slice(0, name.indexOf('F'));
     const key: string = name.split(/[.[]/, 1)[0].replace(/[-_]/g, '').toLowerCase();
     if (

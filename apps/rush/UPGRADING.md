@@ -53,13 +53,16 @@ the new field.
    stops before saving if `useWorkspaces` changed. Finish any running Rush install before approving
    builds. Rush holds the repository lock while PNPM records decisions and until the following
    `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
+   Do not use `--rush-skip-checks` with `approve-builds`. Rush rejects this combination because
+   bypassing synchronization would leave the decisions only in generated files.
    `rush-pnpm` commands that change the installation, such as `remove`, `prune`, `rebuild` and `fetch`, take
    the lock as well, and fail while another Rush command holds it. `ci`, `clean-install`, `install-clean`
    and `ic`, which install again starting with PNPM 11, are rejected like `install`.
    Other commands, such as `run` and `exec`, don't take the lock, so Rush sets PNPM's `verifyDepsBeforeRun`,
    which defaults to `install` starting with PNPM 11, to `warn` for them. Explicit `false`, `warn` and `error`
-   are kept, and Rush passes them in the environment so that a `--config.verify-deps-before-run` argument
-   cannot install.
+   are kept. Rush checks the environment first, then `--config.verify-deps-before-run` before the script
+   name, then configuration files. This setting does not prevent PNPM from preparing `configDependencies`;
+   avoid running scripts concurrently with installation or approval when using those dependencies.
    Before queries such as `list`, PNPM 10 and 11 install missing config dependencies and load pnpmfiles.
    Rush passes `--config.ignore-pnpmfile=true --config.config-dependencies=` to skip both. For `config get`
    and `config list`, which would report those options as real settings, Rush instead takes the repository

@@ -178,6 +178,41 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     });
 
     it.each([
+      ['10.27.0', '--rush-skip-checks approve-builds'],
+      ['11.29.1', 'approve-builds --rush-skip-checks'],
+      ['12.30.1', '--rush-skip-checks with current -rFapp approve-builds probe --yes'],
+      ['12.30.1', 'm --rush-skip-checks --filter app approve-builds'],
+      ['12.30.1', 'approve --rush-skip-checks probe'],
+      ['12.30.1', '--rush-skip-checks permissions approve probe']
+    ])('refuses unsynchronized PNPM %s approvals via "%s"', async (version, command) => {
+      const { initializeAsync, runPnpm, update, owner, before, errors } = setup(version);
+      process.argv.splice(4, 1, ...command.split(' '));
+      await expect(initializeAsync()).rejects.toThrow('exit 1');
+      expect(errors()).toContain('--rush-skip-checks');
+      expect(runPnpm).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(FileSystem.readFile(owner)).toBe(before);
+    });
+
+    it.each([
+      ['9.15.9', '--rush-skip-checks approve-builds'],
+      ['10.27.0', 'run --rush-skip-checks approve-builds'],
+      ['11.29.1', '--rush-skip-checks why approve-builds'],
+      ['12.30.1', '--rush-skip-checks approve-builds --help'],
+      ['12.30.1', '--rush-skip-checks exec node app.js approve-builds']
+    ])('preserves skipped PNPM %s non-approval arguments in "%s"', async (version, command) => {
+      const { initializeAsync, runPnpm, update } = setup(version);
+      const args = command.split(' ');
+      process.argv.splice(4, 1, ...args);
+      runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+      await (await initializeAsync()).executeAsync();
+      expect(runPnpm).toHaveBeenCalledWith(
+        expect.objectContaining({ args: args.filter((arg) => arg !== '--rush-skip-checks') })
+      );
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it.each([
       ['m --dir other approve-builds probe', 'workspace or its build policy'],
       ['m --filter allowed approve-builds probe', 'denies "probe"'],
       ['approve-builds probe --usage', 'denies "probe"'],
@@ -217,6 +252,17 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       async (version) => {
         const { initializeAsync, runPnpm, errors } = setup(version);
         process.argv.splice(4, 1, 'm', '--workspace-concurrency', '2', 'run', 'task', '-C', 'other');
+        await expect(initializeAsync()).rejects.toThrow('exit 1');
+        expect(errors()).toContain('put the command first');
+        expect(runPnpm).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['9.15.9', '10.27.0', '11.29.1'])(
+      'does not treat short flag clusters as attached filters on JS PNPM %s',
+      async (version) => {
+        const { initializeAsync, runPnpm, errors } = setup(version);
+        process.argv.splice(4, 1, 'm', '-yFapp', 'exec', 'node', '--env-file=app.env');
         await expect(initializeAsync()).rejects.toThrow('exit 1');
         expect(errors()).toContain('put the command first');
         expect(runPnpm).not.toHaveBeenCalled();
@@ -335,6 +381,8 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       ['10.27.0', 'm -c exec git -C other status'],
       ['12.30.1', 'recursive -c exec git -C other status'],
       ['12.30.1', 'exec node --env-file=app.env app.js'],
+      ['12.24.0', 'with current -rFapp exec node --env-file=app.env app.js'],
+      ['12.30.1', 'm -yFapp exec node --env-file=app.env app.js'],
       ['12.30.1', 'run task -- --env-file=app.env'],
       ['10.27.0', 'm --no-sort --report-summary run task -C other'],
       ['10.27.0', 'm --workspace-concurrency=2 exec git -C other status'],
@@ -382,6 +430,7 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     it.each([
       ['12.24.0', 'rebuild --env-file=grant.env'],
       ['12.30.1', 'update --env-file grant.env'],
+      ['12.30.1', 'with current -rFapp exec --env-file=grant.env node'],
       ['12.30.1', 'exec --env-file=grant.env node']
     ])('blocks the PNPM %s option "--env-file" in "%s"', async (version, command) => {
       const { initializeAsync, runPnpm, errors } = setup(version);

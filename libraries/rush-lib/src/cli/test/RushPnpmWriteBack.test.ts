@@ -385,6 +385,52 @@ describe('rush-pnpm approve-builds repository inputs', () => {
     );
 
     it.each([
+      ['9.15.9', 'run --config.verify-deps-before-run=error build', 'false'],
+      ['10.27.0', 'run --config.verify-deps-before-run=error build', 'error'],
+      ['11.29.1', 'run --config.verify-deps-before-run=error build', 'error'],
+      ['11.29.1', 'run --config.verifyDepsBeforeRun=false build', 'false'],
+      [
+        '11.29.1',
+        'run --config.verify-deps-before-run=false --config.verify-deps-before-run=error build',
+        'false'
+      ],
+      [
+        '11.29.1',
+        'run --config.verify-deps-before-run=false --config.verifyDepsBeforeRun=error build',
+        'error'
+      ],
+      ['12.8.0', 'run --config.verifyDepsBeforeRun=error build', 'error'],
+      ['12.30.1', 'exec --config.verify-deps-before-run=false node', 'false'],
+      [
+        '12.30.1',
+        'run --config.verify-deps-before-run=false --config.verify-deps-before-run=error build',
+        'error'
+      ],
+      ['12.30.1', 'm --config.verify-deps-before-run=error run build --watch', 'error'],
+      ['12.30.1', 'run --filter app --config.verify-deps-before-run=error build', 'error'],
+      ['12.30.1', 'run --config.verify-deps-before-run=prompt build', 'warn'],
+      [
+        '12.30.1',
+        'run --config.verify-deps-before-run=error build --config.verify-deps-before-run=false',
+        'error'
+      ],
+      ['12.30.1', 'run build --config.verify-deps-before-run=error', 'warn'],
+      ['12.30.1', 'exec node -- --config.verify-deps-before-run=false', 'warn']
+    ])('honors only PNPM %s verification options in "%s"', async (version, command, expected) => {
+      const { initializeAsync, runPnpm, errors } = setup(version);
+      const args = command.split(' ');
+      process.argv.splice(4, 1, ...args);
+      runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
+      await (await initializeAsync()).executeAsync();
+      expect(errors()).toBe('');
+      const key =
+        parseInt(version, 10) < 11
+          ? 'pnpm_config_verify_deps_before_run'
+          : 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN';
+      expect(runPnpm.mock.calls[0][0]).toMatchObject({ args, environment: { [key]: expected } });
+    });
+
+    it.each([
       ['11.29.1', 'exec node -v', {}, undefined, 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN', 'warn'],
       [
         '12.30.1',
@@ -421,6 +467,38 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         'error'
       ],
       // PNPM 10-12 let this argument override the file, but not the environment
+      [
+        '11.29.1',
+        'run --config.color build --config.verify-deps-before-run=false',
+        { verifyDepsBeforeRun: 'error' },
+        undefined,
+        'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
+        'error'
+      ],
+      [
+        '12.30.1',
+        'run --config.foo build --config.verify-deps-before-run=false',
+        { verifyDepsBeforeRun: 'error' },
+        undefined,
+        'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
+        'error'
+      ],
+      [
+        '11.29.1',
+        'run --config.verify-deps-before-run=false build',
+        { verifyDepsBeforeRun: 'warn' },
+        'error',
+        'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
+        'error'
+      ],
+      [
+        '12.30.1',
+        'run --config.verify-deps-before-run=warn build',
+        { verifyDepsBeforeRun: 'error' },
+        undefined,
+        'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN',
+        'warn'
+      ],
       [
         '12.30.1',
         'run --config.verify-deps-before-run=install build',

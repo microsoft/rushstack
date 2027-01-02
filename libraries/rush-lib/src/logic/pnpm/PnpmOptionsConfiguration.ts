@@ -1585,11 +1585,10 @@ export class PnpmOptionsConfiguration extends PackageManagerOptionsConfiguration
   }
 
   #saveBuildSettings(updates: IBuildSettingsUpdate): void {
-    if (this.jsonFilename) {
-      const previousJson: string = FileSystem.readFile(this.jsonFilename);
-      const content: JsonObject = this.#getVerifiedFileContent(JsonFile.parseString(previousJson), updates);
-      FileSystem.writeFile(this.jsonFilename, updateJsonText(previousJson, content));
-    }
+    const filename: string = this.#getJsonFilenameOrThrow();
+    const previousJson: string = FileSystem.readFile(filename);
+    const content: JsonObject = this.#getVerifiedFileContent(JsonFile.parseString(previousJson), updates);
+    FileSystem.writeFile(filename, updateJsonText(previousJson, content));
 
     this.#commitBuildSettings(updates);
   }

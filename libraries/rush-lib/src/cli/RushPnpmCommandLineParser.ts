@@ -79,10 +79,13 @@ import { initializeDotEnv } from '../logic/dotenv';
 import {
   getPnpmBuildArgs,
   getPnpmQuery,
+  getPnpmVerificationMode,
   type IPnpmQuery,
+  isPnpmApprovalRequest,
   isPnpmConfigRead,
   isPnpmInformationalRequest,
   isPnpmLeadingHelpRequest,
+  isPnpmPermissionApproval,
   KNOWN_SAFE_COMMANDS,
   parsePnpmCommand
 } from './RushPnpmCommandLineArguments';
@@ -508,17 +511,22 @@ export class RushPnpmCommandLineParser {
   }
 
   async #validatePnpmUsageAsync(pnpmArgs: string[]): Promise<void> {
-    if (pnpmArgs[0] === RUSH_SKIP_CHECKS_PARAMETER) {
-      pnpmArgs.shift();
-      // Ignore other checks
-      return;
-    }
-
     if (pnpmArgs.length === 0) {
       return;
     }
     const firstArg: string = pnpmArgs[0];
     const version: string = this.#rushConfiguration.packageManagerToolVersion;
+    const isVerb: boolean = /^[a-z]+([a-z0-9\-])*$/.test(firstArg);
+    // Accept the bypass before or immediately after the verb, but never skip approval write-back.
+    if (firstArg === RUSH_SKIP_CHECKS_PARAMETER || (isVerb && pnpmArgs[1] === RUSH_SKIP_CHECKS_PARAMETER)) {
+      pnpmArgs.splice(firstArg === RUSH_SKIP_CHECKS_PARAMETER ? 0 : 1, 1);
+      if (isPnpmApprovalRequest(pnpmArgs, version)) {
+        throw new Error(
+          `Remove "${RUSH_SKIP_CHECKS_PARAMETER}". Rush must check and save build approvals in pnpm-config.json.`
+        );
+      }
+      return;
+    }
 
     // A leading version flag is informational only on its own: JS PNPM 9-10 runs the script for `-v task`.
     if (
@@ -531,7 +539,7 @@ export class RushPnpmCommandLineParser {
 
     const BYPASS_NOTICE: string = `To bypass this check, add "${RUSH_SKIP_CHECKS_PARAMETER}" as the very first command line option.`;
 
-    if (!/^[a-z]+([a-z0-9\-])*$/.test(firstArg)) {
+    if (!isVerb) {
       // We can't parse this CLI syntax
       this.#terminal.writeErrorLine(
         `Warning: The "rush-pnpm" wrapper expects a command verb before "${firstArg}"\n`
@@ -539,12 +547,6 @@ export class RushPnpmCommandLineParser {
       this.#terminal.writeLine(Colorize.cyan(BYPASS_NOTICE));
       throw new AlreadyReportedError();
     } else {
-      // Also accept SKIP_RUSH_CHECKS_PARAMETER immediately after the command verb
-      if (pnpmArgs[1] === RUSH_SKIP_CHECKS_PARAMETER) {
-        pnpmArgs.splice(1, 1);
-        return;
-      }
-
       if (pnpmArgs.indexOf(RUSH_SKIP_CHECKS_PARAMETER) >= 0) {
         // We do not attempt to parse PNPM's complete CLI syntax, so we cannot be sure how to interpret
         // strings that appear outside of the specific patterns that this parser recognizes
@@ -677,12 +679,7 @@ export class RushPnpmCommandLineParser {
         }
         case 'approve':
         case 'permissions': {
-          if (
-            (commandName === 'approve' ||
-              (pnpmArgs.includes('approve', this.#commandIndex + 1) &&
-                !['list', 'ls', 'help'].includes(pnpmArgs[this.#commandIndex + 1]))) &&
-            (await import('semver')).gte(version, '12.11.0')
-          ) {
+          if (isPnpmPermissionApproval(pnpmArgs, commandIndex, version)) {
             throw new Error(
               'This command writes permissions to generated files. Use "rush-pnpm approve-builds" for builds ' +
                 'or edit "pnpmWorkspaceSettings.permissions" in pnpm-config.json and run "rush update".'
@@ -846,12 +843,12 @@ export class RushPnpmCommandLineParser {
       }
     }
 
-    if (buildWorkspace && !installingQuery && !takesRepositoryLock(this.#commandName)) {
+    if (buildWorkspace && buildArgs && !installingQuery && !takesRepositoryLock(this.#commandName)) {
       // Unlike npm_config_*, this overrides pnpm-workspace.yaml. PNPM 10 reads it in lowercase.
       const name: string = isPnpm11OrNewer
         ? 'PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN'
         : 'pnpm_config_verify_deps_before_run';
-      // Always set, because a "--config.verify-deps-before-run" argument would override the file
+      // Preserve safe overrides in PNPM's precedence order, but never let the CLI trigger an install.
       const verifyDepsBeforeRun: string = await getVerifyDepsBeforeRunOverrideAsync(
         buildWorkspace,
         {
@@ -860,7 +857,9 @@ export class RushPnpmCommandLineParser {
           cwd: process.cwd(),
           workspaceFolder
         },
-        pnpmEnvironmentMap.get(name) ?? pnpmEnvironmentMap.get(name.toLowerCase())
+        pnpmEnvironmentMap.get(name) ??
+          pnpmEnvironmentMap.get(name.toLowerCase()) ??
+          getPnpmVerificationMode(buildArgs, this.#commandIndex, version)
       );
       pnpmEnvironmentMap.unset(name.toLowerCase());
       pnpmEnvironmentMap.set(name, verifyDepsBeforeRun);

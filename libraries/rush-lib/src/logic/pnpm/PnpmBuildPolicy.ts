@@ -667,11 +667,11 @@ export async function isWorkspaceIgnoringScriptsAsync(
 export async function getVerifyDepsBeforeRunOverrideAsync(
   workspace: Settings,
   files: IPnpmConfigFileOptions,
-  fromEnvironment: string | undefined
+  override: string | undefined
 ): Promise<'false' | 'warn' | 'error'> {
   const { env, version } = files;
   const value: unknown =
-    fromEnvironment ??
+    override ??
     getYamlSetting(workspace, version, env, 'verifyDepsBeforeRun') ??
     (semver.major(version) < 11
       ? (env.NPM_CONFIG_VERIFY_DEPS_BEFORE_RUN ??

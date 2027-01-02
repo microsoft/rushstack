@@ -286,7 +286,7 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds with subspaces`, () =
       { ensureFolderExists: true }
     );
 
-    // The command can still reach this point when the checks are skipped with "--rush-skip-checks"
+    // The save must also refuse a shared file if ownership changed while PNPM was running.
     await expect(RushPnpmCommandLineParser._postExecuteForTestingAsync(options)).rejects.toThrow(
       /no pnpm-config\.json file of its own/
     );
