@@ -157,6 +157,8 @@ export class DaemonGraphRequestRouter {
     const observer: DaemonGraphObserver = getDaemonGraphObserver(graph);
     const nativeLease: AsyncDisposable | undefined = await this.#session.acquireExecutionLeaseAsync?.();
     try {
+      // A plugin may enable a record only in the paused plan. Preserve that plan if it needs repair.
+      await this.#session.validateInstallStateAsync?.(observer.preparedOperations);
       graph.discardScheduledIteration();
       await this.#session.reconcileInvalidationsAsync();
       const scheduled: boolean = await graph.scheduleIterationAsync({
@@ -166,8 +168,7 @@ export class DaemonGraphRequestRouter {
         setPauseNextIteration(graph, false);
         return;
       }
-      // Check every record that the iteration enabled, as a plugin can enable one without changing
-      // Operation.enabled. Leave the iteration paused and available for a retry if its installation needs repair.
+      // Replanning can enable different records without changing Operation.enabled.
       await this.#session.validateInstallStateAsync?.(observer.preparedOperations);
       const idleSequence: number = observer.idleSequence;
       const changes: DaemonGraphChanges = new DaemonGraphChanges(

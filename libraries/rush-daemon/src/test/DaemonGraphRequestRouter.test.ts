@@ -66,38 +66,48 @@ async function prepareResumeAsync(
   return graphAsync;
 }
 
-it('rechecks records that a plugin enables before resuming a prepared graph iteration', async () => {
-  const fixture = await createFixtureAsync(false, 'direct', { subspaces: true });
-  try {
-    const graphAsync = await prepareResumeAsync(fixture, (graph) =>
-      // Enables a record without changing Operation.enabled, like a plugin can.
-      graph.hooks.configureIteration.tap({ name: 'enableExtraProject', stage: Infinity }, (records) => {
-        for (const [operation, record] of records) {
-          if (operation.associatedProject.packageName === 'a') record.enabled = true;
-        }
-      })
-    );
-    const graph = fixture.session.operationGraph!;
-    const flag = path.join(fixture.repoRoot, 'common/temp/default/last-link.flag');
-    fs.rmSync(flag);
-    expect((await graphAsync('refused', 'resume')).terminal).toMatchObject({
-      kind: 'requestRejected',
-      payload: { message: expect.stringContaining('rush install --subspace default') }
-    });
-    expect(runs(fixture)).toEqual(['c:one:']);
-    expect(graph.hasScheduledIteration).toBe(true);
-    expect(graph.pauseNextIteration).toBe(true);
+it.each(['original', 'refreshed'])(
+  'checks records a plugin enables only in the %s plan on resume',
+  async (plan) => {
+    const fixture = await createFixtureAsync(false, 'direct', { subspaces: true });
+    try {
+      let enableA = plan === 'original';
+      const graphAsync = await prepareResumeAsync(fixture, (graph) =>
+        // Enables a record without changing Operation.enabled, like a plugin can.
+        graph.hooks.configureIteration.tap({ name: 'enableExtraProject', stage: Infinity }, (records) => {
+          if (!enableA) return;
+          for (const [operation, record] of records) {
+            if (operation.associatedProject.packageName === 'a') record.enabled = true;
+          }
+        })
+      );
+      const graph = fixture.session.operationGraph!;
+      const scheduled = jest.fn();
+      graph.hooks.onIterationScheduled.tap('observeResume', scheduled);
+      enableA = plan === 'refreshed';
+      const flag = path.join(fixture.repoRoot, 'common/temp/default/last-link.flag');
+      fs.rmSync(flag);
+      expect((await graphAsync('refused', 'resume')).terminal).toMatchObject({
+        kind: 'requestRejected',
+        payload: { message: expect.stringContaining('rush install --subspace default') }
+      });
+      expect(runs(fixture)).toEqual(['c:one:']);
+      expect(graph.hasScheduledIteration).toBe(true);
+      expect(graph.pauseNextIteration).toBe(true);
+      expect(scheduled).toHaveBeenCalledTimes(plan === 'original' ? 0 : 1);
 
-    fs.writeFileSync(flag, '{}');
-    expect(responseSnapshot(await graphAsync('repaired', 'resume'))).toMatchObject({
-      pauseNextIteration: false,
-      hasScheduledIteration: false
-    });
-    expect(runs(fixture).sort()).toEqual(['a:one:', 'c:one:', 'c:two:']);
-  } finally {
-    await fixture[Symbol.asyncDispose]();
+      fs.writeFileSync(flag, '{}');
+      enableA = true;
+      expect(responseSnapshot(await graphAsync('repaired', 'resume'))).toMatchObject({
+        pauseNextIteration: false,
+        hasScheduledIteration: false
+      });
+      expect(runs(fixture).sort()).toEqual(['a:one:', 'c:one:', 'c:two:']);
+    } finally {
+      await fixture[Symbol.asyncDispose]();
+    }
   }
-});
+);
 
 it('rechecks only enabled subspaces before resuming a prepared graph iteration', async () => {
   const fixture = await createFixtureAsync(false, 'direct', { subspaces: true });
