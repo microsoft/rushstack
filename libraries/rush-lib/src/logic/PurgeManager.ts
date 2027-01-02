@@ -11,6 +11,7 @@ import { AsyncRecycler } from '../utilities/AsyncRecycler';
 import type { RushConfiguration } from '../api/RushConfiguration';
 import { RushConstants } from './RushConstants';
 import type { RushGlobalFolder } from '../api/RushGlobalFolder';
+import { PHASED_COMMAND_TURN_LOCK_FILE } from './operations/PhasedCommandLock';
 import {
   getPatchEditsItemsToKeep,
   getPatchEditsLinkChain,
@@ -42,7 +43,8 @@ function _isFolder(folder: string): boolean {
 // The locks that install commands use to coordinate in the common temp folder. Linux and macOS give each
 // process its own file, as in LockFile.getLockFilePath(), and a process creates it before it finds out whether
 // it must wait. If purge deleted it, a process that then acquires the lock after purge releases it would
-// be invisible to the processes that try next.
+// be invisible to the processes that try next. The same is true of the turns of the packs of a command that
+// runs alongside other Rush commands, which a pack takes before it tries the repository lock.
 const INSTALL_LOCK_NAMES: ReadonlyArray<string> = ['rush', RUSH_PNPM_LOCK_NAME, PACK_ENTRY_LOCK_NAME];
 const INSTALL_LOCK_FILE: RegExp = new RegExp(`^(?:${INSTALL_LOCK_NAMES.join('|')})#\\d+\\.lock$`, 'i');
 
@@ -102,7 +104,8 @@ export class PurgeManager {
       ...INSTALL_LOCK_NAMES.flatMap((name) =>
         LockFile.getLockFilePaths(commonTempFolder, name).map((filePath) => path.basename(filePath))
       ),
-      INSTALL_LOCK_FILE
+      INSTALL_LOCK_FILE,
+      PHASED_COMMAND_TURN_LOCK_FILE
     ];
     const excludedKeys: Set<string> = new Set(
       excluded.filter((name): name is string => typeof name === 'string').map((name) => name.toUpperCase())

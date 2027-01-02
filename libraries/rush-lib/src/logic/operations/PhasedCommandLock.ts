@@ -10,7 +10,17 @@ import type { IOperationGraph } from './IOperationGraph';
 const LOCK_FOLDER: string = '_RUSH_PHASED_COMMAND_LOCK_FOLDER';
 const LOCK_ID: string = '_RUSH_PHASED_COMMAND_LOCK_ID';
 const TURN_ID: string = '_RUSH_PHASED_COMMAND_TURN_ID';
-const ID_REGEXP: RegExp = /^(\d+)-[a-f0-9-]{36}$/;
+const TURN_LOCK_PREFIX: string = 'rush-pack-turn-';
+const ID_PATTERN: string = '(\\d+)-[a-f0-9-]{36}';
+const ID_REGEXP: RegExp = new RegExp(`^${ID_PATTERN}$`);
+/**
+ * The files of the turns, which are named after the command. Linux and macOS create one for each process,
+ * and Windows a file with a companion.
+ */
+export const PHASED_COMMAND_TURN_LOCK_FILE: RegExp = new RegExp(
+  `^${TURN_LOCK_PREFIX}${ID_PATTERN}(?:#\\d+)?\\.lock(?:\\.dirty)?$`,
+  'i'
+);
 // Long enough for the other side to finish a brief check of the same lock.
 const PROOF_WAIT_MS: number = 10000;
 const graphIds: WeakMap<IOperationGraph, string> = new WeakMap();
@@ -72,7 +82,7 @@ export function setPhasedCommandTurnEnvironment(
 export async function takePhasedCommandTurnAsync(folder: string): Promise<(() => void) | undefined> {
   const id: string | undefined = process.env[TURN_ID];
   if (!id || !ID_REGEXP.test(id)) return undefined;
-  const turn: LockFile = await LockFile.acquireAsync(folder, `rush-pack-turn-${id}`);
+  const turn: LockFile = await LockFile.acquireAsync(folder, `${TURN_LOCK_PREFIX}${id}`);
   return () => turn.release();
 }
 

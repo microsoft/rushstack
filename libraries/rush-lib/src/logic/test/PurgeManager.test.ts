@@ -13,6 +13,7 @@ import type { RushGlobalFolder } from '../../api/RushGlobalFolder';
 import type { AsyncRecycler } from '../../utilities/AsyncRecycler';
 import { PurgeManager } from '../PurgeManager';
 import { RushConstants } from '../RushConstants';
+import { takePhasedCommandTurnAsync } from '../operations/PhasedCommandLock';
 import {
   PACK_ENTRY_LOCK_NAME,
   RUSH_PNPM_LOCK_NAME,
@@ -210,6 +211,44 @@ describe(PurgeManager.name, () => {
       expect(fs.existsSync(unrelated)).toBe(false);
       for (const file of [...present, ...appearing]) {
         expect(fs.existsSync(file)).toBe(true);
+      }
+    });
+  });
+
+  it('keeps the turn locks of the packs that run alongside this command, also the files of other processes', async () => {
+    await withPurgeFixtureAsync(async ({ commonTempFolder, createManager }) => {
+      // A pack takes its turn before it tries the repository lock, so it can hold or wait for the turn
+      // while purge runs. Each command has its own turn, named after its operation graph.
+      const turnId: string = `${process.pid}-867d3311-0602-46df-8acc-bc2a53dc00a9`;
+      const lockName: string = `rush-pack-turn-${turnId}`;
+      const otherProcess: string = path.join(
+        commonTempFolder,
+        'rush-pack-turn-4242-1f0e6d5a-8f0c-4c1b-9d0e-3d2f4a5b6c7d#4242.lock'
+      );
+      const obsolete: string = path.join(commonTempFolder, 'obsolete.txt');
+      const unrelated: string = path.join(commonTempFolder, 'rush-pack-turn-notes.lock');
+      writeFiles([obsolete, unrelated, otherProcess]);
+      const originalTurnId: string | undefined = process.env._RUSH_PHASED_COMMAND_TURN_ID;
+      process.env._RUSH_PHASED_COMMAND_TURN_ID = turnId;
+      const endTurn: (() => void) | undefined = await takePhasedCommandTurnAsync(commonTempFolder);
+      try {
+        const manager: PurgeManager = createManager();
+
+        manager.purgeNormal();
+        await manager.startDeleteAllAsync();
+
+        expect(fs.existsSync(obsolete)).toBe(false);
+        expect(fs.existsSync(unrelated)).toBe(false);
+        expect(fs.existsSync(otherProcess)).toBe(true);
+        for (const file of LockFile.getLockFilePaths(commonTempFolder, lockName)) {
+          expect(fs.existsSync(file)).toBe(true);
+        }
+        // Whoever takes the turn next still has to wait for this one.
+        expect(LockFile.tryAcquire(commonTempFolder, lockName)).toBeUndefined();
+      } finally {
+        endTurn?.();
+        if (originalTurnId === undefined) delete process.env._RUSH_PHASED_COMMAND_TURN_ID;
+        else process.env._RUSH_PHASED_COMMAND_TURN_ID = originalTurnId;
       }
     });
   });
