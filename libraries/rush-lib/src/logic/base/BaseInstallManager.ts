@@ -123,7 +123,8 @@ export abstract class BaseInstallManager {
   readonly #commonTempLinkFlag: FlagFile;
   #npmSetupValidated: boolean = false;
   #syncNpmrcAlreadyCalled: boolean = false;
-  #previousPnpmfileSettings: Buffer | undefined;
+  /** The settings to restore on rollback. Contents are undefined if the file didn't exist. */
+  #previousPnpmfileSettings: { contents: Buffer | undefined } | undefined;
 
   protected readonly _terminal: ITerminal;
 
@@ -797,13 +798,16 @@ export abstract class BaseInstallManager {
       // pnpmfile for rush-pnpm.
       this.#previousPnpmfileSettings = undefined;
       const pnpmfileSettingsPath: string = this.#getPnpmfileSettingsPath(subspace);
+      let contents: Buffer | undefined;
       try {
-        this.#previousPnpmfileSettings = await readFile(pnpmfileSettingsPath);
+        contents = await readFile(pnpmfileSettingsPath);
       } catch (error) {
         if (!FileSystem.isNotExistError(error)) {
           throw error;
         }
       }
+      // Even without the file, the flags may describe an installation, for example after a partial cache restore.
+      this.#previousPnpmfileSettings = { contents };
       // A previous cache restore may have linked the settings to its cache. Detach before either shim writes.
       await FileSystem.deleteFileAsync(pnpmfileSettingsPath);
 
@@ -1615,15 +1619,17 @@ ${gitLfsHookHandling}
   }
 
   async #restorePnpmfileSettingsAsync(subspace: Subspace): Promise<void> {
-    const previousPnpmfileSettings: Buffer | undefined = this.#previousPnpmfileSettings;
-    // Without a previous installation, there are no shim settings to restore.
+    const previousPnpmfileSettings: { contents: Buffer | undefined } | undefined =
+      this.#previousPnpmfileSettings;
     if (previousPnpmfileSettings) {
       this.#previousPnpmfileSettings = undefined;
       const pnpmfileSettingsPath: string = this.#getPnpmfileSettingsPath(subspace);
       // A "beforeInstall" cache restore can link the file to its cache.
       // Replace the link instead of writing through it.
       await FileSystem.deleteFileAsync(pnpmfileSettingsPath);
-      await FileSystem.writeFileAsync(pnpmfileSettingsPath, previousPnpmfileSettings);
+      if (previousPnpmfileSettings.contents) {
+        await FileSystem.writeFileAsync(pnpmfileSettingsPath, previousPnpmfileSettings.contents);
+      }
     }
   }
 

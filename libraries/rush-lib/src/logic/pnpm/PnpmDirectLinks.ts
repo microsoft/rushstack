@@ -361,16 +361,30 @@ export interface IUndeclaredProjectLinks {
   failed: IFailedLinkCheck[];
 }
 
-async function getLinkIdentityAsync(link: string): Promise<string | undefined> {
-  const stats: import('node:fs').BigIntStats = await lstat(link, { bigint: true });
+function formatLinkIdentity(link: string, stats: import('node:fs').BigIntStats, target: string): string {
   // A developer may replace a link with another pointing at the very same project.
-  return stats.isSymbolicLink()
-    ? JSON.stringify([link, `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`, await readlink(link)])
-    : undefined;
+  return JSON.stringify([link, `${stats.dev}:${stats.ino}:${stats.birthtimeNs}`, target]);
 }
 
-/** Capture direct links without following their targets, including links that the lockfile omits. */
-export async function captureLinkIdentitiesAsync(projectFolders: readonly string[]): Promise<Set<string>> {
+async function getLinkIdentityAsync(link: string): Promise<string | undefined> {
+  const stats: import('node:fs').BigIntStats = await lstat(link, { bigint: true });
+  return stats.isSymbolicLink() ? formatLinkIdentity(link, stats, await readlink(link)) : undefined;
+}
+
+/** Resolves folders the same way that {@link removeUndeclaredProjectLinksAsync} identifies Rush projects. */
+export async function getRealFoldersAsync(folders: readonly string[]): Promise<Set<string>> {
+  return new Set(await Async.mapAsync(folders, tryGetRealPathAsync, { concurrency: 10 }));
+}
+
+/**
+ * Capture direct links to Rush projects, including links that the lockfile omits. Only these links
+ * can be removed, so links to installed packages are not recorded.
+ * @param rushProjects - The real folders of all Rush projects, from {@link getRealFoldersAsync}
+ */
+export async function captureLinkIdentitiesAsync(
+  projectFolders: readonly string[],
+  rushProjects: ReadonlySet<string>
+): Promise<Set<string>> {
   const identities: Set<string> = new Set();
   await Async.forEachAsync(
     projectFolders,
@@ -389,10 +403,11 @@ export async function captureLinkIdentitiesAsync(projectFolders: readonly string
       }
       const modules: string = path.join(await realpath(projectFolder), RushConstants.nodeModulesFolderName);
       for (const name of names) {
+        const link: string = path.join(modules, name);
         try {
-          const identity: string | undefined = await getLinkIdentityAsync(path.join(modules, name));
-          if (identity) {
-            identities.add(identity);
+          const stats: import('node:fs').BigIntStats = await lstat(link, { bigint: true });
+          if (stats.isSymbolicLink() && rushProjects.has(await realpath(link))) {
+            identities.add(formatLinkIdentity(link, stats, await readlink(link)));
           }
         } catch (error) {
           if (!FileSystem.isNotExistError(error)) {

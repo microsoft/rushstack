@@ -1030,7 +1030,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       !this.options.resolutionOnly;
     // Only an installation that tracks the links can remove them.
     this.#linkCheck = tracksLinks
-      ? await PnpmPendingLinkCheck.loadAsync(subspace, this._terminal)
+      ? await PnpmPendingLinkCheck.loadAsync(this.rushConfiguration, subspace, this._terminal)
       : undefined;
     if (!projects) {
       if (this.options.checkOnly) {
