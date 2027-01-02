@@ -93,6 +93,7 @@ import {
 import { PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmPendingLinkCheck } from '../pnpm/PnpmPendingLinkCheck';
 import {
+  clearRecordedInstalledVariantAsync,
   getPatchEditsItemsToKeep,
   getPnpmPatchRefreshFlag,
   PNPM_PATCH_EDITS_FOLDER_NAME,
@@ -239,6 +240,8 @@ export class WorkspaceInstallManager extends BaseInstallManager {
 
   protected override async restoreInterruptedCommandStateAsync(subspace: Subspace): Promise<void> {
     if (!this.#recoversInterruptedCommand) return;
+    // This install establishes the variant of the subspace, which a command that invalidated its installation kept.
+    await clearRecordedInstalledVariantAsync(subspace.getSubspaceTempFolderPath());
     // Reading the installed layout parses PNPM's metadata, which an interrupted command may have left
     // incomplete. Copying and checking the configured patches reads files that PNPM may have deleted, and
     // that an interrupted publication may have left without their mappings.

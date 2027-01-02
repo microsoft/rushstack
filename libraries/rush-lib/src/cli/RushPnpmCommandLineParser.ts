@@ -80,6 +80,7 @@ import {
   applyWorkspaceCatalogChanges,
   checkPatchOverrides,
   checkPnpm10PatchRemovalAsync,
+  clearRecordedInstalledVariantAsync,
   deletePatchFilesAsync,
   getChangedProtectedPatchKeysAsync,
   getPatchFileHash,
@@ -96,6 +97,7 @@ import {
   readProtectedPatchFilesAsync,
   readRushPnpmRollbackAsync,
   readWorkspaceCatalogsAsync,
+  recordInstalledVariantAsync,
   recoverInterruptedPatchFilesAsync,
   reportIncludedPatchFiles,
   reportKeptPatchFiles,
@@ -105,6 +107,7 @@ import {
   RUSH_PNPM_ROLLBACK_FILENAME,
   saveRushPnpmRollbackAsync,
   setRushPnpmLockOwner,
+  tryGetRecordedInstalledVariantAsync,
   tryReadFileAsync,
   wereBuildDecisionsSaved,
   withPhasedPackLockAsync,
@@ -756,7 +759,11 @@ export class RushPnpmCommandLineParser {
     }
     // "approve-builds" has no settings baseline here, but its generated files still need the journal
     const tracked: boolean = !!before || commandName === 'approve-builds';
-    if (tracked) await this.#saveRollbackAsync(rollback);
+    if (tracked) {
+      // A failure or an interruption invalidates the installation, which loses the variant that the subspace installed.
+      await recordInstalledVariantAsync(folder);
+      await this.#saveRollbackAsync(rollback);
+    }
 
     let completed: boolean = false;
     let unsaved: IUnsavedDecisions | undefined;
@@ -1728,11 +1735,15 @@ export class RushPnpmCommandLineParser {
       );
     }
     // A subspace can keep another variant than current-variants.json after a partial install. Older flags
-    // omit the variant, and null identifies the default.
+    // omit the variant, and null identifies the default. A failed or interrupted command invalidated the flag of
+    // the installation, but kept its variant.
     const subspace: Subspace = rushConfiguration.getSubspace(this.#subspace.subspaceName);
-    const installedVariant: string | null | undefined = (
+    const subspaceTempFolder: string = subspace.getSubspaceTempFolderPath();
+    const flagVariant: string | null | undefined = (
       await getCommonTempFlag(rushConfiguration, subspace).tryLoadStateAsync()
     )?.variant;
+    const installedVariant: string | null | undefined =
+      flagVariant === undefined ? await tryGetRecordedInstalledVariantAsync(subspaceTempFolder) : flagVariant;
     const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
     const purgeManager: PurgeManager = new PurgeManager(rushConfiguration, rushGlobalFolder);
     const installManagerOptions: IInstallManagerOptions = {
@@ -1773,6 +1784,8 @@ export class RushPnpmCommandLineParser {
       );
     try {
       await installManager.doInstallAsync();
+      // The installation of the subspace has replaced the variant that was kept.
+      await clearRecordedInstalledVariantAsync(subspaceTempFolder);
     } finally {
       await purgeManager.startDeleteAllAsync();
     }

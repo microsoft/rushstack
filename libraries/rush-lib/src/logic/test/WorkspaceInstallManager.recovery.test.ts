@@ -11,7 +11,11 @@ import type { Subspace } from '../../api/Subspace';
 import { InstallHelpers } from '../installManager/InstallHelpers';
 import { checkIncludedPatchesAsync } from '../pnpm/PnpmLinkExclusion';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
-import { getPatchFileHash } from '../pnpm/RushPnpmSyncState';
+import {
+  getPatchFileHash,
+  RUSH_PNPM_INSTALLED_VARIANT_FILENAME,
+  tryGetRecordedInstalledVariantAsync
+} from '../pnpm/RushPnpmSyncState';
 import { Utilities } from '../../utilities/Utilities';
 import {
   cleanupWorkspaceTestAsync,
@@ -132,6 +136,24 @@ describe('WorkspaceInstallManager patches and command recovery', () => {
     const recovering: TestWorkspaceInstallManager = createInstallManager(config);
     await recovering.restoreInterruptedCommandStateForTestAsync(subspace);
     expect(await recovering.canSkipInstallForTestAsync(subspace)).toBe(false);
+  });
+
+  it.each([
+    { name: 'a locked install', options: {}, kept: false },
+    { name: 'the follow-up of a command', options: { rushPnpmContext: 'follow-up' as const }, kept: true },
+    { name: 'a check-only install', options: { checkOnly: true }, kept: true }
+  ])('keeps the variant that a command recorded, unless $name replaces it', async ({ options, kept }) => {
+    const config: RushConfiguration = await prepareFixtureRepoAsync({ pnpmVersion: '10.27.0' });
+    const subspace: Subspace = config.defaultSubspace;
+    const temp: string = subspace.getSubspaceTempFolderPath();
+    await JsonFile.saveAsync({ variant: 'canary' }, `${temp}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`);
+    await createInstallManager(
+      config,
+      subspace,
+      undefined,
+      options
+    ).restoreInterruptedCommandStateForTestAsync(subspace);
+    expect(await tryGetRecordedInstalledVariantAsync(temp)).toBe(kept ? 'canary' : undefined);
   });
 
   it.each([false, true])('recovers pending approvals before a real install (update: %s)', async (update) => {

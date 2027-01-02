@@ -432,6 +432,64 @@ describe('rush-pnpm approve-builds repository inputs', () => {
         expect(update.mock.calls[0][3].variant).toBe(variant);
       }
     );
+
+    describe('that the subspace has installed when a command invalidates the installation', () => {
+      // Another subspace installed the default variant last, but this subspace has installed "canary".
+      function setupCanaryInstalled(): IApprovalLifecycle & { flag: string } {
+        const variants = [
+          { variantName: 'canary', description: 'Canary' },
+          { variantName: 'other', description: 'Other' }
+        ];
+        JsonFile.save({ ...JsonFile.load(rushFile), variants }, rushFile);
+        const lifecycle = setup('12.24.0');
+        jest
+          .spyOn(RushConfiguration.prototype, 'getCurrentlyInstalledVariantAsync')
+          .mockResolvedValue(undefined);
+        const flag = `${lifecycle.temp}/last-install.flag`;
+        JsonFile.save({ variant: 'canary' }, flag);
+        return { ...lifecycle, flag };
+      }
+
+      it('is refreshed by the update of the retry of a command that failed', async () => {
+        const { initializeAsync, runPnpm, update, temp, flag } = setupCanaryInstalled();
+        runPnpm.mockImplementationOnce(async () => ({ exitCode: 1, signal: null }));
+        await (await initializeAsync()).executeAsync();
+        expect(process.exitCode).toBe(1);
+        expect(update).not.toHaveBeenCalled();
+        // PNPM may have changed the installation, so the flag is gone with the only record of its variant.
+        expect(fs.existsSync(flag)).toBe(false);
+
+        process.exitCode = undefined;
+        await (await initializeAsync()).executeAsync();
+        expect(process.exitCode).toBe(0);
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(update.mock.calls[0][3].variant).toBe('canary');
+        // The installation of the subspace replaces what the command kept.
+        expect(await RushPnpmSyncState.tryGetRecordedInstalledVariantAsync(temp)).toBeUndefined();
+      });
+
+      it('is refreshed by the update of the retry of a command that was stopped', async () => {
+        const { initializeAsync, runPnpm, update, temp, flag } = setupCanaryInstalled();
+        const journal = `${temp}/rush-pnpm-rollback.json`;
+        let atStop: string | undefined;
+        runPnpm.mockImplementationOnce(async () => {
+          atStop = FileSystem.readFile(journal);
+          return { exitCode: 1, signal: null };
+        });
+        await (await initializeAsync()).executeAsync();
+        // A process that stops before its cleanup leaves the journal, and the installation that PNPM may have changed.
+        FileSystem.writeFile(journal, atStop!);
+        JsonFile.save({ variant: 'canary' }, flag);
+
+        process.exitCode = undefined;
+        await (await initializeAsync()).executeAsync();
+        // The recovery of the stopped command invalidated the installation before the retry updated it.
+        expect(fs.existsSync(journal)).toBe(false);
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(update.mock.calls[0][3].variant).toBe('canary');
+      });
+    });
+
     it.each(['process', 'configuration', 'before launch', 'during approval'])(
       'rejects PNPM 12 allowBuilds environment overrides from %s before the next command',
       async (source) => {

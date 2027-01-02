@@ -15,6 +15,7 @@ import {
   type FolderItem,
   InternalError,
   JsonFile,
+  type JsonNull,
   LockFile,
   Path
 } from '@rushstack/node-core-library';
@@ -1185,6 +1186,45 @@ export async function invalidateInstallationAsync(tempFolder: string): Promise<v
 export async function retireInterruptedCommandAsync(folder: string): Promise<void> {
   await invalidateInstallationAsync(folder);
   await FileSystem.deleteFileAsync(`${folder}/${RUSH_PNPM_ROLLBACK_FILENAME}`);
+}
+
+export const RUSH_PNPM_INSTALLED_VARIANT_FILENAME: string = 'rush-pnpm-installed-variant.json';
+
+/**
+ * Invalidating the installation deletes its last-install flag, which is the only record of the variant that the
+ * subspace has installed, and another subspace may have installed a different variant last. Before a command that
+ * can invalidate the installation starts, this keeps the variant for the update that follows the next command,
+ * which must refresh the lockfile of the variant that is installed. Older flags omit the variant, and null
+ * identifies the default.
+ */
+export async function recordInstalledVariantAsync(tempFolder: string): Promise<void> {
+  const variant: string | null | undefined = (await new LastInstallFlag(tempFolder).tryLoadStateAsync())
+    ?.variant;
+  if (variant !== undefined) {
+    await JsonFile.saveAsync({ variant }, `${tempFolder}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`, {
+      onlyIfChanged: true
+    });
+  }
+}
+
+/** The variant that {@link recordInstalledVariantAsync} kept, or undefined if there is none. Null identifies the default. */
+export async function tryGetRecordedInstalledVariantAsync(
+  tempFolder: string
+): Promise<string | JsonNull | undefined> {
+  let record: { variant?: unknown } | undefined;
+  try {
+    record = await JsonFile.loadAsync(`${tempFolder}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`);
+  } catch {
+    // A missing record, or one that a stopped process left incomplete, identifies no variant.
+    return undefined;
+  }
+  const variant: unknown = record?.variant;
+  return typeof variant === 'string' || variant === null ? variant : undefined;
+}
+
+/** Deletes the variant that {@link recordInstalledVariantAsync} kept, once an installation of the subspace replaces it. */
+export async function clearRecordedInstalledVariantAsync(tempFolder: string): Promise<void> {
+  await FileSystem.deleteFileAsync(`${tempFolder}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`);
 }
 
 /** A locked install has regenerated the manifests and patches, but not PNPM's pending builds. */

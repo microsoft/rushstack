@@ -15,23 +15,28 @@ import {
   applyWorkspaceCatalogChanges,
   checkPatchOverrides,
   checkPnpm10PatchRemovalAsync,
+  clearRecordedInstalledVariantAsync,
   deletePatchFilesAsync,
   discardUnpublishedPatchFilesAsync,
   getPatchFileHash,
   getReferencedPatchFiles,
+  invalidateInstallationAsync,
   type IRushPnpmRollback,
   isRushPnpmLockHeldByParent,
   publishRegeneratedInputsAsync,
   readProtectedPatchFileAttributes,
   readProtectedPatchFilesAsync,
+  recordInstalledVariantAsync,
   recoverInterruptedPatchFilesAsync,
   recoverPendingBuildsBeforeInstallAsync,
   restorePendingBuildsBeforeInstallAsync,
   restoreProtectedPatchFilesAsync,
+  RUSH_PNPM_INSTALLED_VARIANT_FILENAME,
   RUSH_PNPM_LOCK_NAME,
   RUSH_PNPM_LOCK_OWNER_FILENAME,
   saveRushPnpmRollbackAsync,
   setRushPnpmLockOwner,
+  tryGetRecordedInstalledVariantAsync,
   wereBuildDecisionsSaved,
   withRushPnpmLockAsync,
   withPhasedPackLockAsync,
@@ -983,6 +988,65 @@ describe(recoverPendingBuildsBeforeInstallAsync.name, () => {
     ]);
     expect(await FileSystem.readFolderItemNamesAsync(TEMP_FOLDER)).toEqual([]);
   });
+});
+
+describe(recordInstalledVariantAsync.name, () => {
+  const flag: string = `${TEMP_FOLDER}/last-install.flag`;
+
+  beforeEach(async () => {
+    await FileSystem.ensureEmptyFolderAsync(TEMP_FOLDER);
+  });
+
+  afterAll(async () => {
+    await FileSystem.deleteFolderAsync(TEMP_FOLDER);
+  });
+
+  it.each([
+    ['a named variant', 'canary'],
+    ['the default variant', null]
+  ])('keeps %s after the installation is invalidated', async (name, variant) => {
+    await JsonFile.saveAsync({ variant, node: '1.0.0' }, flag);
+    await recordInstalledVariantAsync(TEMP_FOLDER);
+    await invalidateInstallationAsync(TEMP_FOLDER);
+    expect(await FileSystem.existsAsync(flag)).toBe(false);
+    expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBe(variant);
+
+    await clearRecordedInstalledVariantAsync(TEMP_FOLDER);
+    expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBeUndefined();
+    expect(await FileSystem.existsAsync(`${TEMP_FOLDER}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`)).toBe(
+      false
+    );
+  });
+
+  it.each([
+    ['there is no flag', undefined],
+    ['an older flag omits the variant', '{"node":"1.0.0"}'],
+    ['the flag is corrupt', '{"variant":']
+  ])('keeps the variant that it kept before when %s', async (name, contents) => {
+    await JsonFile.saveAsync({ variant: 'canary' }, flag);
+    await recordInstalledVariantAsync(TEMP_FOLDER);
+    await FileSystem.deleteFileAsync(flag);
+    if (contents !== undefined) await FileSystem.writeFileAsync(flag, contents);
+
+    await recordInstalledVariantAsync(TEMP_FOLDER);
+    expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBe('canary');
+  });
+
+  it('replaces the variant that it kept before with that of the installed flag', async () => {
+    await JsonFile.saveAsync({ variant: 'canary' }, flag);
+    await recordInstalledVariantAsync(TEMP_FOLDER);
+    await JsonFile.saveAsync({ variant: null }, flag);
+    await recordInstalledVariantAsync(TEMP_FOLDER);
+    expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBeNull();
+  });
+
+  it.each(['', '{"variant":', '{"variant":1}', '{"variant":{}}', 'null', '[]'])(
+    'identifies no variant from the record %j',
+    async (contents) => {
+      await FileSystem.writeFileAsync(`${TEMP_FOLDER}/${RUSH_PNPM_INSTALLED_VARIANT_FILENAME}`, contents);
+      expect(await tryGetRecordedInstalledVariantAsync(TEMP_FOLDER)).toBeUndefined();
+    }
+  );
 });
 
 describe(isRushPnpmLockHeldByParent.name, () => {
