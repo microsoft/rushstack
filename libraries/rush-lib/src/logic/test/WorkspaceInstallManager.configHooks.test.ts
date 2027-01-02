@@ -9,7 +9,7 @@ import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 import { getCommonTempFlag } from '../../api/LastInstallFlag';
 import { RushConfiguration } from '../../api/RushConfiguration';
 import type { Subspace } from '../../api/Subspace';
-import { captureLinkIdentitiesAsync, PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
+import { captureLinkIdentitiesAsync, getRealFoldersAsync, PnpmDirectLinks } from '../pnpm/PnpmDirectLinks';
 import { PnpmPendingLinkCheck } from '../pnpm/PnpmPendingLinkCheck';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { PnpmShrinkwrapFile } from '../pnpm/PnpmShrinkwrapFile';
@@ -37,9 +37,8 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
 
   describe('with a pnpmfile that loads a configuration dependency', () => {
     async function recordFailedInstallAsync(subspace: Subspace, interrupted: boolean = false): Promise<void> {
-      const added = await captureLinkIdentitiesAsync(
-        subspace.getProjects().map(({ projectFolder }) => projectFolder)
-      );
+      const folders: string[] = subspace.getProjects().map(({ projectFolder }) => projectFolder);
+      const added = await captureLinkIdentitiesAsync(folders, await getRealFoldersAsync(folders));
       await JsonFile.saveAsync(
         { added: [...added], interrupted, retry: false },
         `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`,
@@ -349,7 +348,7 @@ describe('WorkspaceInstallManager configuration dependency hooks', () => {
         const terminal = new Terminal(terminalProvider);
         if (kind === 'interrupted') {
           // Only the marker written before PNPM ran survives an abrupt exit.
-          const check = await PnpmPendingLinkCheck.loadAsync(subspace, terminal);
+          const check = await PnpmPendingLinkCheck.loadAsync(config, subspace, terminal);
           await check.runAsync(
             async () => {
               await FileSystem.copyFileAsync({

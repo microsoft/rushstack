@@ -48,8 +48,7 @@ import {
   ESM_PNPMFILE_FILENAME,
   getPnpmfileInputDigestsAsync,
   getWarningLines,
-  type IPnpmfileInputDigests,
-  readWorkspaceSettingsAsync
+  type IPnpmfileInputDigests
 } from '../pnpm/PnpmfileInputs';
 import {
   getExternalPnpmPatchSettingsAsync,
@@ -60,7 +59,10 @@ import {
   type IPnpmInstallSettings,
   type IPnpmRegistryContext
 } from '../pnpm/PnpmLinkExclusion';
-import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
+import {
+  getPnpmWorkspaceInstallEnvironmentAsync,
+  readGeneratedWorkspaceAsync
+} from '../pnpm/PnpmBuildPolicy';
 import {
   type ConfigDependencyState,
   getConfigDependencyFolder,
@@ -972,7 +974,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       !this.options.resolutionOnly;
     // Only an installation that tracks the links can remove them.
     this.#linkCheck = tracksLinks
-      ? await PnpmPendingLinkCheck.loadAsync(subspace, this._terminal)
+      ? await PnpmPendingLinkCheck.loadAsync(this.rushConfiguration, subspace, this._terminal)
       : undefined;
     if (!projects) {
       if (this.options.checkOnly) {
@@ -1182,7 +1184,7 @@ export class WorkspaceInstallManager extends BaseInstallManager {
       subspace,
       this.options,
       this.options.beforeInstallAsync
-        ? await readWorkspaceSettingsAsync(subspace.getSubspaceTempFolderPath(), this.rushConfiguration)
+        ? await readGeneratedWorkspaceAsync(subspace.getSubspaceTempFolderPath())
         : undefined
     );
   }

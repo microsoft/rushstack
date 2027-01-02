@@ -130,6 +130,9 @@ describe(WorkspaceInstallManager.name, () => {
       ['10.34.9', 'interpolated', true],
       ['11.29.0', 'interpolated', true],
       ['12.24.0', 'interpolated', false],
+      ['10.27.0', 'escaped', false],
+      ['11.29.0', 'escaped', false],
+      ['12.24.0', 'escaped', false],
       ['10.27.0', 'kebab', false],
       ['10.27.0', 'plugin', undefined],
       ['10.27.0', 'ignored-plugin', undefined],
@@ -154,7 +157,9 @@ describe(WorkspaceInstallManager.name, () => {
       ['12.24.0', 'config-include-env', false],
       ['12.24.0', 'local-config-include', undefined],
       ['12.24.0', 'included-plugin', undefined],
-      ['12.14.0', 'included-plugin', false]
+      ['12.14.0', 'included-plugin', false],
+      // The literal key "${ESCAPED_HOOK}" is not a pnpmfile, even though the variable names one.
+      ['11.29.0', 'escaped-hook', true]
     ] as const)('checks PNPM %s %s exclusion even without links', async (pnpmVersion, source, expected) => {
       process.env.NPM_CONFIG_CHECK_EXCLUDE = 'true';
       process.env.CHECK_EXCLUDE = 'false';
@@ -183,6 +188,10 @@ describe(WorkspaceInstallManager.name, () => {
       } else if (source === 'interpolated') {
         process.env.FLAG = 'excludeLinksFromLockfile';
         workspaceSettings['${FLAG}'] = true;
+      } else if (source === 'escaped') {
+        // PNPM reads the literal key "${UNSET_FLAG}" and ignores it. Rush must not expand it a second time.
+        delete process.env.UNSET_FLAG;
+        workspaceSettings['\\${UNSET_FLAG}'] = true;
       } else if (source === 'kebab') {
         await FileSystem.writeFileAsync(`${tempFolderPath}/.npmrc`, 'fetch-retries=0');
         workspaceSettings['exclude-links-from-lockfile'] = true;
@@ -207,6 +216,10 @@ describe(WorkspaceInstallManager.name, () => {
         }[source];
       } else if (source === 'environment-pnpmfile') {
         process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = `${tempFolderPath}/settings.cjs`;
+      } else if (source === 'escaped-hook') {
+        process.env.ESCAPED_HOOK = 'globalPnpmfile';
+        workspaceSettings['\\${ESCAPED_HOOK}'] = `${tempFolderPath}/settings.cjs`;
+        workspaceSettings.excludeLinksFromLockfile = true;
       } else if (source === 'quoted-false' || source === 'quoted-true') {
         npmrcText = `exclude-links-from-lockfile="${expected}" ${source === 'quoted-false' ? '#' : ';'} keep`;
       } else if (source === 'padded') {
@@ -956,15 +969,14 @@ packages:
       }
     });
 
-    // Jest can't import ES modules, so this hook has the shape of the namespace that require() returns for one.
     it.each([
       ['11.29.0', false],
       ['12.24.0', true]
     ])('applies a global ES module default export on PNPM %s: %s', async (pnpmVersion, rejected) => {
-      const hook = `${tempFolderPath}/hook-esm-${pnpmVersion}.cjs`;
+      const hook = `${tempFolderPath}/hook-esm-${pnpmVersion}.mjs`;
       await FileSystem.writeFileAsync(
         hook,
-        "module.exports = { [Symbol.toStringTag]: 'Module', default: { hooks: { readPackage: (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p } } };"
+        "export default { hooks: { readPackage: (p) => p.name === 'a' ? { ...p, dependencies: { x: 'link:../b' } } : p } };"
       );
       process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
       const config = await prepareFixtureRepoAsync({ pnpmVersion });

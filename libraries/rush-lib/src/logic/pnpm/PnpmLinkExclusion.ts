@@ -240,7 +240,7 @@ export async function getPnpmLinkSettingsAsync(
   const major: number = semver.major(version);
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
-  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace, env);
   let value: unknown;
   let npmrc: Settings = {};
   let globalSettings: Settings = {};
@@ -263,8 +263,7 @@ export async function getPnpmLinkSettingsAsync(
     }
   }
 
-  // Rush sorts top-level workspace keys before PNPM expands them. The last spelling wins.
-  const local: unknown = getYamlSetting(workspace, version, env, settingName, true);
+  const local: unknown = getYamlSetting(workspace, version, env, settingName, true, true);
   if (local !== undefined) {
     value = local;
   }
@@ -311,6 +310,7 @@ export async function getPnpmLinkSettingsAsync(
       env,
       workingDirectory,
       globalInspected,
+      true,
       includedConfigDependencies
     );
   const hasHooks = (globalInspected: boolean): boolean =>
@@ -376,7 +376,7 @@ export async function getPnpmInstallSettingsAsync(
   const legacyNpmrc: boolean = semver.major(version) < 11;
   const workingDirectory: string = subspace.getSubspaceTempFolderPath();
   const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, npmrcText);
-  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace);
+  const workspace: Settings = getWorkspaceSettings(rushConfiguration, subspace, env);
   let npmrc: Settings = {};
   if (npmrcText !== undefined && legacyNpmrc) {
     npmrc = await readPnpmConfigFilesAsync({
@@ -397,7 +397,7 @@ export async function getPnpmInstallSettingsAsync(
     env,
     'ignorePnpmfile'
   );
-  const ignorePnpmfile: boolean = isPnpmfileIgnored(version, env, workspace, npmrc, included);
+  const ignorePnpmfile: boolean = isPnpmfileIgnored(version, env, workspace, npmrc, included, true);
   // PNPM 12.15 and later can read the configuration dependencies from a local file.
   const includedConfigDependencies: IIncludedSetting = await readIncludedSettingAsync(
     workspace,
@@ -420,7 +420,7 @@ export async function getPnpmInstallSettingsAsync(
       ? env.PNPM_CONFIG_PNPMFILE
       : undefined;
     const selection: unknown =
-      fromEnvironment || project.value || getYamlSetting(workspace, version, env, 'pnpmfile', true);
+      fromEnvironment || project.value || getYamlSetting(workspace, version, env, 'pnpmfile', true, true);
     if (selection || project.unknown) {
       const file: unknown = Array.isArray(selection) && selection.length === 1 ? selection[0] : selection;
       const shim: string = path.join(getRealFolder(workingDirectory), RushConstants.pnpmfileV6Filename);
@@ -441,13 +441,23 @@ export async function getPnpmInstallSettingsAsync(
   if (usesNpmrcAutoInstallPeers(rushConfiguration, subspace)) {
     npmrcAutoInstallPeers = npmrc['auto-install-peers'];
     // Rush reserves "autoInstallPeers", but PNPM 10.7 also expands variables in setting names.
-    const workspaceValue: unknown = getYamlSetting(workspace, version, env, 'autoInstallPeers', true);
+    const workspaceValue: unknown = getYamlSetting(workspace, version, env, 'autoInstallPeers', true, true);
     const configured: unknown = workspaceValue !== undefined ? workspaceValue : npmrcAutoInstallPeers;
     if (
       (typeof configured === 'boolean' || typeof configured === 'string') &&
       !(
         semver.gte(version, '10.8.0') &&
-        hasConfigHooks(rushConfiguration, workspace, npmrc, {}, workingDirectory, env)
+        hasConfigHooks(
+          rushConfiguration,
+          workspace,
+          npmrc,
+          {},
+          workingDirectory,
+          env,
+          workingDirectory,
+          false,
+          true
+        )
       )
     ) {
       // npm-conf parses boolean literals before interpolation, so even an interpolated "false" is truthy.
@@ -460,7 +470,13 @@ export async function getPnpmInstallSettingsAsync(
     autoInstallPeers,
     npmrcAutoInstallPeers,
     ignorePnpmfile,
-    configDependencies: getConfigDependencies(workspace, version, env, includedConfigDependencies.value),
+    configDependencies: getConfigDependencies(
+      workspace,
+      version,
+      env,
+      true,
+      includedConfigDependencies.value
+    ),
     configDependenciesKnown: !includedConfigDependencies.unknown,
     globalPnpmfile: await getGlobalPnpmfileAsync(
       rushConfiguration,
@@ -556,11 +572,42 @@ function getPnpmEnvironment(
   );
 }
 
-function getWorkspaceSettings(rushConfiguration: RushConfiguration, subspace: Subspace): Settings {
-  // readIncludedSettingAsync needs the original keys to distinguish local and delegated ownership.
-  return semver.gte(rushConfiguration.packageManagerToolVersion, '10.6.0')
-    ? (getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions.pnpmWorkspaceSettings ?? {})
-    : {};
+/**
+ * Read the configured settings in the order in which Rush writes them to pnpm-workspace.yaml.
+ * PNPM 10.7 to 11 keys are already expanded, so readers pass keysExpanded to getYamlSetting and hasConfigHooks.
+ * readIncludedSettingAsync needs the original keys to distinguish local and delegated ownership.
+ */
+function getWorkspaceSettings(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  env?: NodeJS.ProcessEnv
+): Settings {
+  if (semver.lt(rushConfiguration.packageManagerToolVersion, '10.6.0')) {
+    return {};
+  }
+  const { pnpmWorkspaceSettings = {} } = getEffectivePnpmOptions(subspace, rushConfiguration).pnpmOptions;
+  return expandPnpmWorkspaceKeys(
+    pnpmWorkspaceSettings,
+    rushConfiguration,
+    subspace.getSubspaceTempFolderPath(),
+    {
+      sortKeys: true,
+      env
+    }
+  );
+}
+
+/** Like {@link getWorkspaceSettings}, with the settings that a local YAML file includes. */
+export function getPnpmWorkspaceSettings(
+  rushConfiguration: RushConfiguration,
+  subspace: Subspace,
+  env?: NodeJS.ProcessEnv
+): Settings {
+  return resolveLocalPnpmConfig(
+    getWorkspaceSettings(rushConfiguration, subspace, env),
+    rushConfiguration.packageManagerToolVersion,
+    subspace.getSubspaceTempFolderPath()
+  );
 }
 
 function getConfigPaths(
@@ -633,11 +680,7 @@ export function getPnpmRegistryTarballMatcher(
     const globalSettings: Settings = FileSystem.exists(globalFile)
       ? parseYamlSettings(FileSystem.readFile(globalFile), globalFile)
       : {};
-    const workspace: Settings = resolveLocalPnpmConfig(
-      getWorkspaceSettings(rushConfiguration, subspace),
-      version,
-      folder
-    );
+    const workspace: Settings = getPnpmWorkspaceSettings(rushConfiguration, subspace, env);
     const userFile: string =
       env.PNPM_CONFIG_NPMRC_AUTH_FILE ||
       env.PNPM_CONFIG_USERCONFIG ||
@@ -725,9 +768,10 @@ export function isPnpmfileIgnored(
   env: NodeJS.ProcessEnv,
   workspace: Settings,
   external: Settings,
-  included?: IIncludedSetting
+  included?: IIncludedSetting,
+  keysExpanded: boolean = false
 ): boolean {
-  const local: unknown = getYamlSetting(workspace, version, env, 'ignorePnpmfile', true);
+  const local: unknown = getYamlSetting(workspace, version, env, 'ignorePnpmfile', true, keysExpanded);
   // InstallHelpers normalizes pnpm_config_* and npm_config_* to PNPM_CONFIG_* even on POSIX.
   const override: boolean | undefined = getPnpmBooleanOverride(version, env.PNPM_CONFIG_IGNORE_PNPMFILE);
   if (included?.unknown && override === undefined) {
@@ -855,6 +899,7 @@ export function hasConfigHooks(
   env: NodeJS.ProcessEnv,
   commandCwd: string = cwd,
   globalInspected: boolean = false,
+  keysExpanded: boolean = false,
   includedConfigDependencies?: unknown
 ): boolean {
   const version: string = rushConfiguration.packageManagerToolVersion;
@@ -871,13 +916,14 @@ export function hasConfigHooks(
     workspace,
     version,
     env,
+    keysExpanded,
     includedConfigDependencies
   );
   return (
     // The legacy .npmrc view already includes the npm_config_* environment overrides.
     hasUserPnpmfile(npmrc, cwd) ||
     hasUserPnpmfile(globalSettings, externalBase) ||
-    hasUserPnpmfile(workspace, cwd, semver.satisfies(version, '>=10.7.0 <12')) ||
+    hasUserPnpmfile(workspace, cwd, !keysExpanded && semver.satisfies(version, '>=10.7.0 <12')) ||
     Object.keys(env).some(
       (name) =>
         /^p?npm_config_(?:global_)?pnpmfile$/i.test(name) &&
@@ -894,6 +940,7 @@ function getConfigDependencies(
   workspace: Settings,
   version: string,
   env: NodeJS.ProcessEnv,
+  keysExpanded: boolean,
   included?: unknown
 ): Settings | undefined {
   const value: unknown =
@@ -901,7 +948,7 @@ function getConfigDependencies(
       ? included
       : semver.major(version) >= 12
         ? workspace.configDependencies
-        : getYamlSetting(workspace, version, env, 'configDependencies', true);
+        : getYamlSetting(workspace, version, env, 'configDependencies', true, keysExpanded);
   return isMapping(value) && Object.keys(value).length ? value : undefined;
 }
 
@@ -993,7 +1040,7 @@ function isMapping(value: unknown): value is Settings {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-async function readYamlAsync(filename: string): Promise<Settings> {
+export async function readYamlAsync(filename: string): Promise<Settings> {
   return parseYamlSettings(await FileSystem.readFileAsync(filename), filename);
 }
 
@@ -1064,20 +1111,26 @@ export async function readLocalPnpmIncludeAsync(
   return undefined;
 }
 
-/** The generated YAML is already ordered. If two keys expand to the same name, the last one wins. */
+/** Sort configured keys like PnpmWorkspaceFile, but keep the actual order of an edited YAML file. */
 export function expandPnpmWorkspaceKeys(
   settings: Settings,
   rushConfiguration: RushConfiguration,
-  workingDirectory: string
+  workingDirectory: string,
+  options?: { sortKeys: boolean; env?: NodeJS.ProcessEnv }
 ): Settings {
+  const keys: string[] = Object.keys(settings);
   if (
-    !semver.satisfies(rushConfiguration.packageManagerToolVersion, '>=10.7.0 <12') ||
-    !Object.keys(settings).some((key) => key.includes('${'))
+    !keys.some((key) => key.includes('${')) ||
+    !semver.satisfies(rushConfiguration.packageManagerToolVersion, '>=10.7.0 <12')
   ) {
     return settings;
   }
-  const env: NodeJS.ProcessEnv = getPnpmEnvironment(rushConfiguration, workingDirectory, '');
-  return Object.fromEntries(Object.entries(settings).map(([key, value]) => [expandSetting(key, env), value]));
+  if (options?.sortKeys) {
+    keys.sort();
+  }
+  const env: NodeJS.ProcessEnv = options?.env ?? getPnpmEnvironment(rushConfiguration, workingDirectory, '');
+  // If two keys expand to the same name, the last one wins.
+  return Object.fromEntries(keys.map((key) => [expandSetting(key, env), settings[key]]));
 }
 
 export function getYamlSetting(
@@ -1085,11 +1138,13 @@ export function getYamlSetting(
   version: string,
   env: NodeJS.ProcessEnv,
   name: PnpmYamlSettingName,
-  sortKeys: boolean = false
+  sortKeys: boolean = false,
+  // getPnpmWorkspaceSettings() already expanded the keys. Expanding "\${X}" again would read "${X}".
+  keysExpanded: boolean = false
 ): unknown {
   const rust: boolean = semver.major(version) >= 12;
   let value: unknown = settings[name];
-  if (!rust && semver.gte(version, '10.7.0')) {
+  if (!keysExpanded && !rust && semver.gte(version, '10.7.0')) {
     const keys: string[] = Object.keys(settings);
     for (const key of sortKeys ? keys.sort() : keys) {
       if (expandSetting(key, env) === name) {

@@ -855,7 +855,8 @@ describe(WorkspaceInstallManager.name, () => {
         expect(install.mock.calls[2][0].args).not.toContain('--lockfile-only');
         await runAsync(check);
         await runAsync({ variant });
-        expect(install).toHaveBeenCalledTimes(3);
+        // The default variant can adopt a pulled lockfile, but canary has never resolved with the hook.
+        expect(install).toHaveBeenCalledTimes(variant ? 4 : 3);
 
         await FileSystem.appendToFileAsync(hook, '\n// changed hook');
         await FileSystem.writeFileAsync(path, original);
@@ -866,8 +867,8 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
-    it.each(['before', 'during'])(
-      'keeps a frozen variant pending when the global pnpmfile changes %s another variant update',
+    it.each(['fresh', 'changed before', 'changed during'])(
+      'keeps a frozen variant pending after updating the default variant (global pnpmfile: %s)',
       async (when) => {
         const { config, hook, install, runAsync } = await preparePnpmfileLifecycleAsync('12.24.0');
         process.env.PNPM_CONFIG_GLOBAL_PNPMFILE = hook;
@@ -878,13 +879,15 @@ describe(WorkspaceInstallManager.name, () => {
           getShrinkwrapText('18.3.1'),
           { ensureFolderExists: true }
         );
-        await runAsync({ variant });
-        const changeHookAsync = (): Promise<void> =>
-          FileSystem.appendToFileAsync(hook, '\n// changed transitive dependencies');
-        if (when === 'before') {
-          await changeHookAsync();
-        } else {
-          install.mockImplementationOnce(changeHookAsync);
+        if (when !== 'fresh') {
+          await runAsync({ variant });
+          const changeHookAsync = (): Promise<void> =>
+            FileSystem.appendToFileAsync(hook, '\n// changed transitive dependencies');
+          if (when === 'changed before') {
+            await changeHookAsync();
+          } else {
+            install.mockImplementationOnce(changeHookAsync);
+          }
         }
         await runAsync();
         install.mockClear();

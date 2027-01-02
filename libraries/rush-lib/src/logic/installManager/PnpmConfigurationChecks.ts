@@ -22,7 +22,10 @@ import type { Subspace } from '../../api/Subspace';
 import { Utilities } from '../../utilities/Utilities';
 import { RushConstants } from '../RushConstants';
 import type { IInstallManagerOptions } from '../base/BaseInstallManagerTypes';
-import { getPnpmWorkspaceInstallEnvironmentAsync } from '../pnpm/PnpmBuildPolicy';
+import {
+  getPnpmWorkspaceInstallEnvironmentAsync,
+  readGeneratedWorkspaceAsync
+} from '../pnpm/PnpmBuildPolicy';
 import { PnpmfileConfiguration } from '../pnpm/PnpmfileConfiguration';
 import { readWorkspaceSettingsAsync } from '../pnpm/PnpmfileInputs';
 import {
@@ -456,7 +459,8 @@ export async function validateEffectiveLockfileSettingsAsync(
     rushConfiguration,
     subspace,
     options,
-    workspaceSettings
+    // The build policy expands the keys itself.
+    await readGeneratedWorkspaceAsync(workingDirectory)
   );
   const pnpmVersion: string = rushConfiguration.packageManagerToolVersion;
   // Undefined if the pnpmfile has no "updateConfig" hook, or if Rush checks it after the installation.

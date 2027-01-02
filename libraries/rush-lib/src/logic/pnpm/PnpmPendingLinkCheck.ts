@@ -11,6 +11,7 @@ import type { Subspace } from '../../api/Subspace';
 import type { FinalizeInstallAsync } from '../base/BaseInstallManagerTypes';
 import {
   captureLinkIdentitiesAsync,
+  getRealFoldersAsync,
   removeUndeclaredProjectLinksAsync,
   saveLinkStateAsync
 } from './PnpmDirectLinks';
@@ -29,13 +30,23 @@ interface IPendingLinkCheck {
 export class PnpmPendingLinkCheck {
   public readonly filePath: string;
   public readonly previous: IPendingLinkCheck | undefined;
+  readonly #rushProjectFolders: readonly string[];
 
-  private constructor(filePath: string, previous: IPendingLinkCheck | undefined) {
+  private constructor(
+    filePath: string,
+    previous: IPendingLinkCheck | undefined,
+    rushProjectFolders: readonly string[]
+  ) {
     this.filePath = filePath;
     this.previous = previous;
+    this.#rushProjectFolders = rushProjectFolders;
   }
 
-  public static async loadAsync(subspace: Subspace, terminal: ITerminal): Promise<PnpmPendingLinkCheck> {
+  public static async loadAsync(
+    rushConfiguration: RushConfiguration,
+    subspace: Subspace,
+    terminal: ITerminal
+  ): Promise<PnpmPendingLinkCheck> {
     const filePath: string = path.join(subspace.getSubspaceTempFolderPath(), 'rush-pnpm-link-check.pending');
     let previous: IPendingLinkCheck | undefined;
     try {
@@ -63,7 +74,11 @@ export class PnpmPendingLinkCheck {
         throw error;
       }
     }
-    return new PnpmPendingLinkCheck(filePath, previous);
+    return new PnpmPendingLinkCheck(
+      filePath,
+      previous,
+      rushConfiguration.projects.map(({ projectFolder }) => projectFolder)
+    );
   }
 
   public async runAsync(
@@ -76,8 +91,11 @@ export class PnpmPendingLinkCheck {
     // A hard interruption leaves no end snapshot. Report ambiguous links instead of guessing ownership.
     await saveLinkStateAsync(this.filePath, { ...previous, interrupted: true });
     let before: Set<string> | undefined;
+    let rushProjects: ReadonlySet<string> | undefined;
     try {
-      before = await captureLinkIdentitiesAsync(projectFolders);
+      // Recovery removes only links to Rush projects, so only those links are recorded.
+      rushProjects = await getRealFoldersAsync(this.#rushProjectFolders);
+      before = await captureLinkIdentitiesAsync(projectFolders, rushProjects);
     } catch (error) {
       terminal.writeWarningLine(
         `Rush could not identify existing project links: ${(error as Error).message}`
@@ -87,9 +105,9 @@ export class PnpmPendingLinkCheck {
       await installAsync();
     } finally {
       // A successful PNPM invocation can still be rejected before Rush records the installed links.
-      if (before) {
+      if (before && rushProjects) {
         try {
-          for (const identity of await captureLinkIdentitiesAsync(projectFolders)) {
+          for (const identity of await captureLinkIdentitiesAsync(projectFolders, rushProjects)) {
             if (!before.has(identity)) {
               added.add(identity);
             }

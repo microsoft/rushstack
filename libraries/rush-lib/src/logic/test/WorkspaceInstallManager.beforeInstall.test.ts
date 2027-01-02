@@ -404,5 +404,18 @@ describe(WorkspaceInstallManager.name, () => {
       expect(error.message).toContain(changedInput ?? '');
       expect(install).toHaveBeenCalledTimes(rejected ? 0 : 1);
     });
+
+    // PNPM 10.7 to 11 read the escaped key "\${UNSET_FLAG}" as the literal "${UNSET_FLAG}" and ignore it.
+    it.each(['10.27.0', '11.29.0'])(
+      'runs PNPM %s for an update with a beforeInstall hook and an escaped workspace key',
+      async (pnpmVersion) => {
+        delete process.env.UNSET_FLAG;
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { '\\${UNSET_FLAG}': true }
+        });
+        await expectBeforeInstallChangeAsync(config, async () => {}, false);
+      }
+    );
   });
 });

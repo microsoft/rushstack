@@ -36,7 +36,8 @@ import {
   type PnpmYamlSettingName,
   readIncludedSettingAsync,
   readLocalPnpmIncludeAsync,
-  readPnpmConfigFilesAsync
+  readPnpmConfigFilesAsync,
+  readYamlAsync
 } from './PnpmLinkExclusion';
 import {
   getPnpm10IgnoredBuilds,
@@ -533,6 +534,15 @@ export async function checkPnpmBuildGrantsAsync(
         'and use per-package decisions in pnpm-config.json.'
     );
   }
+}
+
+/**
+ * Reads the generated pnpm-workspace.yaml (e.g. after a "beforeInstall" hook) with its keys as written, like the
+ * settings in pnpm-config.json. This module expands them once, so it can't use readWorkspaceSettingsAsync().
+ */
+export async function readGeneratedWorkspaceAsync(workspaceFolder: string): Promise<Settings> {
+  const filename: string = `${workspaceFolder}/${RushConstants.pnpmWorkspaceFileName}`;
+  return (await FileSystem.existsAsync(filename)) ? await readYamlAsync(filename) : {};
 }
 
 /** Use the same build policy for a regular install, the approval preflight and its immediate update. */

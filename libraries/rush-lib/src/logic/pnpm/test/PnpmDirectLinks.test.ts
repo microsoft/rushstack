@@ -9,6 +9,7 @@ import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { LastInstallFlag } from '../../../api/LastInstallFlag';
 import {
   captureLinkIdentitiesAsync,
+  getRealFoldersAsync,
   PnpmDirectLinks,
   removeUndeclaredProjectLinksAsync
 } from '../PnpmDirectLinks';
@@ -53,6 +54,10 @@ describe(PnpmDirectLinks.name, () => {
 
   function isLinked(name: string): boolean {
     return !!fs.lstatSync(path.join(modules, name), { throwIfNoEntry: false })?.isSymbolicLink();
+  }
+
+  async function captureAsync(projectFolders: string[]): Promise<Set<string>> {
+    return await captureLinkIdentitiesAsync(projectFolders, await getRealFoldersAsync([app, library]));
   }
 
   beforeEach(async () => {
@@ -320,9 +325,9 @@ describe(PnpmDirectLinks.name, () => {
     link('manual');
     const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
     await links.reconcileAsync(root, [app], await wanted({ dependencies: { previous: workspaceRef } }));
-    const before = await captureLinkIdentitiesAsync([app]);
+    const before = await captureAsync([app]);
     link('rejected');
-    const added = await captureLinkIdentitiesAsync([app]);
+    const added = await captureAsync([app]);
     for (const identity of before) {
       added.delete(identity);
     }
@@ -575,7 +580,7 @@ describe(PnpmDirectLinks.name, () => {
         root,
         new Map([[project, new Set<string>()]]),
         [project, library],
-        await captureLinkIdentitiesAsync([project]),
+        await captureAsync([project]),
         false
       );
       expect(result.removed).toHaveLength(1);
@@ -589,7 +594,7 @@ describe(PnpmDirectLinks.name, () => {
         root,
         new Map([[app, new Set(['Library'])]]),
         [app, library],
-        await captureLinkIdentitiesAsync([app]),
+        await captureAsync([app]),
         false
       );
       expect(isLinked('library')).toBe(caseInsensitive);
@@ -614,7 +619,7 @@ describe(PnpmDirectLinks.name, () => {
       const unreadable: string = path.join(root, 'unreadable');
       const unselected: string = path.join(root, 'unselected');
       link('library');
-      const added = await captureLinkIdentitiesAsync([app]);
+      const added = await captureAsync([app]);
       createLoop(unselected);
       createLoop(path.join(modules, '@loop'));
       createLoop(path.join(modules, 'zz'));
@@ -668,7 +673,7 @@ describe(PnpmDirectLinks.name, () => {
         root,
         new Map([[app, new Set<string>()]]),
         [app, library],
-        await captureLinkIdentitiesAsync([app]),
+        await captureAsync([app]),
         false
       );
       expect(result).toEqual({
@@ -689,7 +694,7 @@ describe(PnpmDirectLinks.name, () => {
         const command: string = path.join(modules, '.bin', 'library.cmd');
         const replacement: string = '@SETLOCAL\r\n"%~dp0\\..\\library\\bin\\replacement.js" %*\r\n';
         FileSystem.ensureFolder(path.dirname(command));
-        const added: Set<string> = await captureLinkIdentitiesAsync([app]);
+        const added: Set<string> = await captureAsync([app]);
         if (kind === 'rejected') {
           const links: PnpmDirectLinks = new PnpmDirectLinks(workspace);
           links.recordRejectedLink(app, 'library', library);

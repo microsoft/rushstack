@@ -58,9 +58,10 @@ the new field.
    A PNPM 12 argument error alone does not invalidate those results.
    Run `rush update` after changing approvals, denials or `pnpmWorkspaceSettings.ignoreScripts`.
    Naming a package in `approve-builds` cannot override an existing denial, even for a specific
-   version or local tarball. If the prompt or `--all` groups a pending version with a denied version
-   under one package name, edit the per-version entries in `globalAllowBuilds` manually. For stale
-   pending builds, run `rush install --purge`.
+   version or local tarball. An explicit denial such as `approve-builds '!pkg'` replaces an existing
+   approval in `globalAllowBuilds`. If the prompt or `--all` groups a pending version with a
+   denied version under one package name, edit the per-version entries in `globalAllowBuilds` manually.
+   For stale pending builds, run `rush install --purge`.
    Rush checks for stale decisions, including PNPM 10 lists in `package.json` that workspace settings
    override, before PNPM can rebuild a previously approved package without prompting.
    Use literal build setting names in `pnpmWorkspaceSettings`. On PNPM 10.7 through 11, an
@@ -328,6 +329,7 @@ installation as successful or saves the lockfile.
 
 PNPM 11 and later record configuration dependencies in a separate document at the start of the lockfile.
 Rush compares this document with `configDependencies` before installing and before saving an updated lockfile.
+PNPM 11 expands environment variables in workspace setting names before this comparison; PNPM 12 does not.
 On PNPM 12.15 and newer, `include` can select `configDependencies` from a local YAML file instead of
 the workspace root. Resolve the file path relative to the generated `pnpm-workspace.yaml`.
 If the document is missing, or after adding, changing or removing a configuration dependency, run
@@ -547,10 +549,14 @@ configuration folder's `.pnpmfile.cjs` instead. If projects depend on another su
 or an alias that Rush rewrites, keep Rush's generated global pnpmfile enabled. Remove `ignorePnpmfile`
 and any `globalPnpmfile` override, including `PNPM_CONFIG_GLOBAL_PNPMFILE`, for those installs.
 
+With subspaces enabled, PNPM now applies `preferredVersions` after the workspace `readPackage` hook,
+including when the hook is asynchronous. Run `rush update` and commit any changed lockfiles if dependencies
+previously kept a wider range.
+
 Changing the active global pnpmfile's path or contents causes Rush to run PNPM again.
 On a fresh clone or after `rush purge`, the first `rush install` records
 the current global pnpmfile so that unchanged installs and `rush install --check-only` can reuse the lockfile.
-The first `rush update` still resolves dependencies with that hook. Rush also adopts the current pnpmfile
+Each variant's first `rush update` resolves dependencies with that hook. Rush also adopts the current pnpmfile
 when upgrading from an older version that didn't record it. Rush tracks the installed lockfile for each
 variant so it knows when to run PNPM again. `--check-only` doesn't require a local install after pulling
 a new lockfile or switching variants. After the hook changes, run `rush update` for the default variant
@@ -558,7 +564,8 @@ and `rush update --variant <name>` for each named variant. A frozen install can 
 lockfile but doesn't replace that update. Before PNPM 12, a filtered update doesn't resolve every project either.
 Rush checks `excludeLinksFromLockfile` with a `readPackage`-only global hook. If the effective setting
 depends on a hook that PNPM hasn't installed yet, Rush leaves that setting check to PNPM.
-If PNPM replaces the global pnpmfile while updating a config dependency, Rush records the installed version.
+If PNPM replaces a shared global pnpmfile while updating a config dependency, Rush records the installed
+version and loads it afresh when checking the next subspace.
 Rush tracks the global pnpmfile itself, not the modules it imports or the environment
 variables its hooks read. If changing one of those inputs affects dependency resolution, change the
 contents of the global pnpmfile too, then run `rush update` for each affected variant.

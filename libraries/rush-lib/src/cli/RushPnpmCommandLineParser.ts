@@ -26,6 +26,7 @@ import {
 import { RushConfiguration } from '../api/RushConfiguration';
 import { NodeJsCompatibility } from '../logic/NodeJsCompatibility';
 import { RushConstants } from '../logic/RushConstants';
+import { getCommonTempFlag } from '../api/LastInstallFlag';
 import { RushGlobalFolder } from '../api/RushGlobalFolder';
 import { PurgeManager } from '../logic/PurgeManager';
 import { acquireRepositoryLockAsync } from '../logic/RepositoryLockWait';
@@ -894,10 +895,19 @@ export class RushPnpmCommandLineParser {
     const version: string = rushConfiguration.packageManagerToolVersion;
     const major: number = parseInt(version, 10);
     const isPnpm11OrNewer: boolean = major >= 11;
+    // PNPM's own options, or undefined for a query that does not install dependencies
+    const commandArgs: readonly string[] | undefined = this.#commandName
+      ? getPnpmBuildArgs(this.#commandName, this.#pnpmArgs, this.#commandIndex, version)
+      : undefined;
     const buildArgs: readonly string[] | undefined =
-      this.#commandName && this.#commandName !== 'approve-builds'
-        ? getPnpmBuildArgs(this.#commandName, this.#pnpmArgs, this.#commandIndex, version)
-        : undefined;
+      this.#commandName !== 'approve-builds' ? commandArgs : undefined;
+    // PNPM 12.16 and newer load the file after Rush has checked the environment. "approve-builds" refuses it below.
+    if (buildArgs?.some((arg) => arg === '--env-file' || arg.startsWith('--env-file='))) {
+      throw new Error(
+        'The "--env-file" option can set PNPM_CONFIG_* variables that override the workspace build policy. ' +
+          'Remove it, and set the variables in the environment or in "environmentVariables" in pnpm-config.json.'
+      );
+    }
     // The generated workspace that PNPM reads if the command can install or rebuild dependencies
     const buildWorkspace: Record<string, unknown> | undefined = buildArgs
       ? (await readBuildPolicySnapshotAsync(workspaceFolder, version)).workspace
@@ -1646,8 +1656,8 @@ export class RushPnpmCommandLineParser {
     // PNPM 11+ ignores the legacy lists in pnpm-config.json, so Rush installed them as allowBuilds entries
     // and PNPM approved against those. Saving allowBuilds replaces the lists.
     const currentAllowBuilds: Record<string, boolean> | undefined = getEffectiveAllowBuilds(pnpmOptions);
-    // The entries in pnpm-config.json win over what PNPM recorded, and approving never removes one, so a
-    // mismatch cannot make the policy less restrictive.
+    // The entries in pnpm-config.json win over PNPM's approvals, and approving never removes one, so a
+    // mismatch cannot make the policy less restrictive. Only an explicit denial replaces an approval.
     const { approvedAllowBuilds, newDecisions } = mergeAllowBuildsDecisions(
       decisions,
       currentAllowBuilds,
@@ -1708,7 +1718,12 @@ export class RushPnpmCommandLineParser {
         this.#approvalIgnoreScripts
       );
     }
+    // A subspace can keep another variant than current-variants.json after a partial install. Older flags
+    // omit the variant, and null identifies the default.
     const subspace: Subspace = rushConfiguration.getSubspace(this.#subspace.subspaceName);
+    const installedVariant: string | null | undefined = (
+      await getCommonTempFlag(rushConfiguration, subspace).tryLoadStateAsync()
+    )?.variant;
     const rushGlobalFolder: RushGlobalFolder = new RushGlobalFolder();
     const purgeManager: PurgeManager = new PurgeManager(rushConfiguration, rushGlobalFolder);
     const installManagerOptions: IInstallManagerOptions = {
@@ -1722,7 +1737,12 @@ export class RushPnpmCommandLineParser {
       networkConcurrency: undefined,
       offline: false,
       collectLogFile: false,
-      variant: process.env[EnvironmentVariableNames.RUSH_VARIANT], // For `rush-pnpm`, only use the env var
+      // For `rush-pnpm`, only use the env var, or keep the installed variant whose lockfile PNPM just edited
+      variant:
+        process.env[EnvironmentVariableNames.RUSH_VARIANT] ??
+        (installedVariant === undefined
+          ? await rushConfiguration.getCurrentlyInstalledVariantAsync()
+          : (installedVariant ?? undefined)),
       maxInstallAttempts: RushConstants.defaultMaxInstallAttempts,
       pnpmFilterArgumentValues: [],
       selectedProjects: new Set(rushConfiguration.projects),

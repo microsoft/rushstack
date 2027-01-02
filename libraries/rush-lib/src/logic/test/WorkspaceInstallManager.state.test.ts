@@ -108,6 +108,8 @@ describe('WorkspaceInstallManager install state', () => {
       );
       const a = config.getProjectByName('a')!;
       const link = `${a.projectFolder}/node_modules/b`;
+      // Recovery only removes links to Rush projects, so a link to an installed package isn't recorded.
+      const packageLink = `${a.projectFolder}/node_modules/registry-package`;
       const marker = `${subspace.getSubspaceTempFolderPath()}/rush-pnpm-link-check.pending`;
       const fingerprint = `${a.projectRushTempFolder}/shrinkwrap-deps.json`;
       if (failure === 'shrinkwrap-deps.json') {
@@ -124,6 +126,9 @@ describe('WorkspaceInstallManager install state', () => {
             newLinkPath: link,
             linkTargetPath: config.getProjectByName('b')!.projectFolder
           });
+          const store = `${subspace.getSubspaceTempFolderPath()}/node_modules/.pnpm/registry-package`;
+          await FileSystem.ensureFolderAsync(store);
+          FileSystem.createSymbolicLinkJunction({ newLinkPath: packageLink, linkTargetPath: store });
           if (failure === 'postinstall') throw new Error('postinstall failed');
         })
         .mockResolvedValueOnce(undefined);
@@ -136,6 +141,8 @@ describe('WorkspaceInstallManager install state', () => {
       ).rejects.toThrow(failure);
       expect(await FileSystem.existsAsync(link)).toBe(true);
       expect(await FileSystem.existsAsync(marker)).toBe(true);
+      const { added } = await JsonFile.loadAsync(marker);
+      expect(added.map((identity: string) => path.basename(JSON.parse(identity)[0]))).toEqual(['b']);
 
       if (failure === 'shrinkwrap-deps.json') {
         await FileSystem.deleteFolderAsync(fingerprint);
@@ -147,6 +154,7 @@ describe('WorkspaceInstallManager install state', () => {
       }).doInstallAsync();
       expect(install).toHaveBeenCalledTimes(2);
       expect(await FileSystem.existsAsync(link)).toBe(false);
+      expect(await FileSystem.existsAsync(packageLink)).toBe(true);
       expect(await FileSystem.existsAsync(marker)).toBe(false);
     }
   );
@@ -214,10 +222,16 @@ describe('WorkspaceInstallManager install state', () => {
         await subspace.getRepoState().refreshStateAsync(config, subspace, 'canary');
       }
       // rush-pnpm loads these settings, so they must keep describing the installed variant.
-      const pnpmfileSettings: string = `${subspace.getSubspaceTempFolderPath()}/pnpmfileSettings.json`;
-      await FileSystem.writeFileAsync(pnpmfileSettings, '{ "installed": "default" }');
-      const cache: string = `${tempFolderPath}/cached-settings.json`;
-      await FileSystem.createHardLinkAsync({ linkTargetPath: pnpmfileSettings, newLinkPath: cache });
+      expect(config.subspacesFeatureEnabled).toBe(true);
+      const settingsFiles: string[] = ['pnpmfileSettings.json', 'globalPnpmfileSettings.json'].map(
+        (name) => `${subspace.getSubspaceTempFolderPath()}/${name}`
+      );
+      const caches: string[] = [];
+      for (const [index, file] of settingsFiles.entries()) {
+        await FileSystem.writeFileAsync(file, '{ "installed": "default" }');
+        caches.push(`${tempFolderPath}/cached-settings-${index}.json`);
+        await FileSystem.createHardLinkAsync({ linkTargetPath: file, newLinkPath: caches[index] });
+      }
       const checkOnly: boolean = scenario === 'successful check-only';
       const manager: TestWorkspaceInstallManager = createInstallManager(config, subspace, 'canary', {
         allowShrinkwrapUpdates: false,
@@ -248,8 +262,35 @@ describe('WorkspaceInstallManager install state', () => {
       expect(await JsonFile.loadAsync(config.currentVariantJsonFilePath)).toEqual({ variant: null });
       expect(await FileSystem.readFileAsync(subspace.getTempShrinkwrapFilename())).toBe('wanted');
       expect(await FileSystem.readFileAsync(installedLockfile)).toBe('installed');
-      expect(await FileSystem.readFileAsync(pnpmfileSettings)).toBe('{ "installed": "default" }');
-      expect(await FileSystem.readFileAsync(cache)).toBe('{ "installed": "default" }');
+      for (const file of [...settingsFiles, ...caches]) {
+        expect(await FileSystem.readFileAsync(file)).toBe('{ "installed": "default" }');
+      }
+    }
+  );
+
+  it.each([true, false])(
+    "removes the requested variant's PNPM hook settings if the installation had none (checkOnly: %s)",
+    async (checkOnly) => {
+      // For example, a partial cache restore can keep the flags without the settings.
+      const { config, subspace, flag } = await prepareVariantSwitchAsync('11.29.0');
+      const settingsFiles = ['pnpmfileSettings.json', 'globalPnpmfileSettings.json'].map(
+        (name) => `${subspace.getSubspaceTempFolderPath()}/${name}`
+      );
+      for (const file of settingsFiles) {
+        expect(await FileSystem.existsAsync(file)).toBe(false);
+      }
+      // A store mismatch stops an ordinary install, but does not affect --check-only.
+      flag.mergeFromObject({ storePath: `${config.rushJsonFolder}/other-store` });
+      await flag.createAsync();
+      const result = createInstallManager(config, subspace, 'canary', {
+        allowShrinkwrapUpdates: false,
+        checkOnly
+      }).doInstallAsync();
+      await (checkOnly ? result : expect(result).rejects.toThrow('store path does not match'));
+      for (const file of settingsFiles) {
+        expect(await FileSystem.existsAsync(file)).toBe(false);
+      }
+      expect(await FileSystem.existsAsync(flag.path)).toBe(true);
     }
   );
 

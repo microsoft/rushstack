@@ -774,7 +774,8 @@ export function getLegacyBuildDecisions(
 
 /**
  * Adds what PNPM recorded in allowBuilds to the current decisions. The entries in pnpm-config.json win over
- * what PNPM recorded, and approving never removes one, so a mismatch cannot make the policy less restrictive.
+ * PNPM's approvals, and approving never removes one, so a mismatch cannot make the policy less restrictive.
+ * Only an explicit denial replaces an approval.
  */
 export function mergeAllowBuildsDecisions(
   decisions: IBuildDecisions,
@@ -821,15 +822,15 @@ export function mergeAllowBuildsDecisions(
         }
       } else if (approvedAllowBuilds[packageName] !== allowed) {
         if (!allowed) {
-          throw new Error(
-            `PNPM denied "${packageName}", but ${RushConstants.pnpmConfigFilename} allows it. ` +
-              'Resolve the conflict before updating.'
+          // An explicit denial such as `approve-builds !pkg` only makes the policy more restrictive
+          approvedAllowBuilds[packageName] = false;
+          newDecisions.denied.push(packageName);
+        } else {
+          terminal.writeWarningLine(
+            `PNPM recorded "${packageName}": true, but "globalAllowBuilds" in ${RushConstants.pnpmConfigFilename} ` +
+              'denies it.  Rush kept the denial.'
           );
         }
-        terminal.writeWarningLine(
-          `PNPM recorded "${packageName}": true, but "globalAllowBuilds" in ${RushConstants.pnpmConfigFilename} ` +
-            'denies it.  Rush kept the denial.'
-        );
       }
     }
   }

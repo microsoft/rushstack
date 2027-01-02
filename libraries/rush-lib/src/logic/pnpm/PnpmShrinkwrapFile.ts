@@ -54,10 +54,10 @@ import {
   getPnpmInstallSettingsAsync,
   getPnpmLinkSettingsAsync,
   getPnpmRegistryTarballMatcher,
+  getPnpmWorkspaceSettings,
   type IPnpmInstallSettings,
   type IPnpmRegistryContext,
-  type PnpmLinkExclusion,
-  resolveLocalPnpmConfig
+  type PnpmLinkExclusion
 } from './PnpmLinkExclusion';
 import {
   getPnpmHomeFolder,
@@ -786,11 +786,7 @@ export class PnpmShrinkwrapFile extends BaseShrinkwrapFile {
       this.hasOutdatedConfigDependencies(
         pnpmInstallSettings
           ? pnpmInstallSettings.configDependencies
-          : resolveLocalPnpmConfig(
-              pnpmOptions.pnpmWorkspaceSettings,
-              pnpmVersion,
-              subspace.getSubspaceTempFolderPath()
-            ).configDependencies,
+          : getPnpmWorkspaceSettings(rushConfiguration, subspace).configDependencies,
         pnpmVersion,
         { rushConfiguration, subspace }
       )

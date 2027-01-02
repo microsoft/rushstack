@@ -18,6 +18,8 @@ const PNPM_FLAGS: ReadonlySet<string> = new Set([
   '-r',
   '--report-summary',
   '--sequential',
+  '--shell-mode',
+  '-c',
   '--silent',
   '-s',
   '--sort',
@@ -42,9 +44,24 @@ export const PNPM_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
 const ATTACHED_OPTION: RegExp =
   /^--(?:filter|filter-prod|dir|workspace-concurrency|reporter|config\.reporter|loglevel|color|config\.color)=(?!-)/;
 export const PNPM_SEPARATOR: RegExp = /^-{2,}$/;
-// Later JS PNPM arguments that can turn a help or version flag off again, e.g. `--no-help` or `-vh false`.
-const HELP_RESET: RegExp = /^(-+(no-)*(help|usage)(=|$)|-[^-=]*[hH?])/i;
-const VERSION_RESET: RegExp = /^(-+(no-)*version(=|$)|-[^-=]*v)/i;
+// Exact flags that cannot turn a preceding JS PNPM help or version flag off again
+const FLAGS_KEEPING_HELP: ReadonlySet<string> = new Set([
+  ...PNPM_FLAGS,
+  '--save-dev',
+  '-D',
+  '--save-prod',
+  '-P',
+  '--save-optional',
+  '-O',
+  '--save-exact',
+  '-E',
+  '--save-peer',
+  '--global',
+  '-g',
+  '--frozen-lockfile',
+  '--prod',
+  '--dev'
+]);
 
 // PNPM can save the changes of these commands in settings that Rush must synchronize.
 const SYNCED_COMMANDS: ReadonlySet<string> = new Set([
@@ -276,15 +293,15 @@ function isHelpFlag(arg: string, version: string): boolean {
 
 /**
  * JS PNPM reads `-h false` as turning help off, and the last of repeated flags wins. PNPM 9-10 then run
- * the script in `-h false task`. Rust PNPM acts on the first informational flag.
+ * the script in `-h false task`. Rather than model every way a later option can reset the flag, only trust
+ * it when plain words or known safe flags follow. Rust PNPM acts on the first informational flag.
  */
 function isFinalFlag(args: readonly string[], index: number, version: string): boolean {
-  if (parseInt(version, 10) >= 12) return true;
-  const end: number = args.findIndex((arg, i) => i > index && PNPM_SEPARATOR.test(arg));
-  const reset: RegExp = isHelpFlag(args[index], version) ? HELP_RESET : VERSION_RESET;
   return (
-    !/^(true|false)$/.test(args[index + 1] ?? '') &&
-    !args.slice(index + 1, end < 0 ? undefined : end).some((arg) => reset.test(arg))
+    parseInt(version, 10) >= 12 ||
+    args
+      .slice(index + 1)
+      .every((arg) => (arg.startsWith('-') ? FLAGS_KEEPING_HELP.has(arg) : arg !== 'true' && arg !== 'false'))
   );
 }
 
