@@ -275,14 +275,19 @@ function getPnpmParserVersion(selector: string): string | undefined {
   return minimum && minimum.major >= 12 ? minimum.version : undefined;
 }
 
+interface IPnpmDispatch {
+  withIndex: number;
+  selectorIndex: number;
+}
+
 /** Resolve nested dispatch prefixes without changing the arguments passed to PNPM. */
 function getPnpmCommandIndex(
   args: readonly string[],
   configuredVersion: string,
-  dispatchedVersions: string[]
+  dispatches: IPnpmDispatch[]
 ): number {
   let selectedVersion: string | undefined = configuredVersion;
-  let expectVersion: boolean = false;
+  let withIndex: number | undefined;
   let separated: boolean = false;
   for (let i: number = 0; i < args.length; i++) {
     const pnpmVersion: string = selectedVersion ?? configuredVersion;
@@ -290,17 +295,16 @@ function getPnpmCommandIndex(
     const next: string | undefined = args[i + 1];
     if (DISPATCH_COMMANDS.has(arg)) {
       if (isScript(arg, pnpmVersion)) return i;
-      expectVersion ||= arg === 'with';
+      if (arg === 'with') withIndex = i;
     } else if (PNPM_SEPARATOR.test(arg)) {
       separated = true;
     } else if (!arg.startsWith('-')) {
-      if (expectVersion) {
-        expectVersion = false;
+      if (withIndex !== undefined) {
         if (arg !== 'current') {
-          dispatchedVersions.push(arg);
-          // "with" forwards the remaining arguments to the selected version's parser.
+          dispatches.push({ withIndex, selectorIndex: i });
           selectedVersion = getPnpmParserVersion(arg);
         }
+        withIndex = undefined;
       } else {
         return i;
       }
@@ -363,17 +367,33 @@ export function isPnpmApprovalRequest(args: readonly string[], version: string):
   ) {
     return false;
   }
-  const dispatchedVersions: string[] = [];
-  const index: number = getPnpmCommandIndex(args, version, dispatchedVersions);
-  const selector: string = dispatchedVersions.at(-1) ?? version;
-  if (isPnpmPermissionApproval(args, index, selector)) {
+  const dispatches: IPnpmDispatch[] = [];
+  const commandIndex: number = getPnpmCommandIndex(args, version, dispatches);
+  let selector: string = version;
+  let start: number = 0;
+  for (const { withIndex, selectorIndex } of dispatches) {
+    // "with" forwards only the arguments after the selector. A launcher's "--help false"
+    // must not be interpreted as a child help flag by a different PNPM parser.
+    const launcher: string | undefined = getPnpmParserVersion(selector);
+    if (
+      launcher &&
+      isPnpmInformationalRequest(args.slice(start, selectorIndex), withIndex - start, launcher)
+    ) {
+      return false;
+    }
+    selector = args[selectorIndex];
+    start = selectorIndex + 1;
+  }
+  const childArgs: readonly string[] = start ? args.slice(start) : args;
+  const index: number = commandIndex - start;
+  if (isPnpmPermissionApproval(childArgs, index, selector)) {
     // Only versions with native permissions can write approvals. Earlier versions in the same
     // range forward --help to a script, which is also safe to pass through unchanged.
-    return !isPnpmInformationalRequest(args, index, PERMISSIONS_MIN_VERSION);
+    return !isPnpmInformationalRequest(childArgs, index, PERMISSIONS_MIN_VERSION);
   }
-  if (args[index] !== 'approve-builds' || !maySupportApproval(selector, '10.1.0')) return false;
+  if (childArgs[index] !== 'approve-builds' || !maySupportApproval(selector, '10.1.0')) return false;
   const selected: string | undefined = getPnpmParserVersion(selector);
-  return !selected || !isPnpmInformationalRequest(args, index, selected);
+  return !selected || !isPnpmInformationalRequest(childArgs, index, selected);
 }
 
 export function isPnpmInformationalRequest(
@@ -481,8 +501,9 @@ export function parsePnpmCommand(
   args: string[],
   version: string
 ): { commandIndex: number; commandName: string | undefined; query: IPnpmQuery | undefined } {
-  const dispatchedVersions: string[] = [];
-  const commandIndex: number = getPnpmCommandIndex(args, version, dispatchedVersions);
+  const dispatches: IPnpmDispatch[] = [];
+  const commandIndex: number = getPnpmCommandIndex(args, version, dispatches);
+  const dispatchedVersions: string[] = dispatches.map(({ selectorIndex }) => args[selectorIndex]);
   const otherVersion: string | undefined = dispatchedVersions.find((selector) => selector !== version);
   if (commandIndex && otherVersion && !QUERY_COMMANDS.has(args[commandIndex])) {
     throw new Error(
