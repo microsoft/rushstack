@@ -281,7 +281,7 @@ in which a Rush daemon starts. Builds don't
 compare the Node.js version, `.npmrc` or pnpmfile. You can build only installed projects, including
 dependencies selected by `--include-phase-deps`. Phased commands with `--install` or `alwaysInstall`
 install the subspaces of selected projects and their phase dependencies. A `git:` selector compares the
-lockfiles of the variant being installed. Even when `--only` skips
+lockfiles of the requested variant, even when no subspace needs an install. Even when `--only` skips
 building a phase dependency, its `shrinkwrap-deps.json` contributes to the build cache key.
 To load project configurations, Rush also installs the subspaces of dependencies with `config/rig.json`
 or `config/rush-project.json`, even outside the phase graph. This includes local configuration providers

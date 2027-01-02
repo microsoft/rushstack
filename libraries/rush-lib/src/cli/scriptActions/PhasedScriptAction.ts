@@ -758,18 +758,18 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       generateFullGraph
         ? new Set(this.rushConfiguration.projects)
         : Selection.expandAllDependencies(selection);
-    if (this.#alwaysInstall || this.#installParameter?.value) {
+    const install: boolean = !!(this.#alwaysInstall || this.#installParameter?.value);
+    // Even if no subspace needs an install, the final selection compares the requested variant's lockfiles.
+    const variant: string | undefined = install
+      ? await getVariantAsync(this.#variantParameter, this.rushConfiguration, true)
+      : undefined;
+    if (install) {
       await measureAsyncFn(`${PERF_PREFIX}:install`, async () => {
         const { doBasicInstallAsync } = await import(
           /* webpackChunkName: 'doBasicInstallAsync' */
           '../../logic/installManager/doBasicInstallAsync'
         );
 
-        const variant: string | undefined = await getVariantAsync(
-          this.#variantParameter,
-          this.rushConfiguration,
-          true
-        );
         let subspaces: ReadonlySet<Subspace>;
         if (subspacesFeatureEnabled) {
           if (
@@ -938,7 +938,11 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
         () =>
           onEngine
             ? Promise.resolve(new Set(this.rushConfiguration.projects))
-            : this.#selectionParameters.getSelectedProjectsAsync(terminal, generateFullGraph)
+            : this.#selectionParameters.getSelectedProjectsAsync(
+                terminal,
+                generateFullGraph,
+                install ? { includeExternalDependencies: true, enableFiltering: true, variant } : undefined
+              )
       );
 
       const customParametersByName: Map<string, CommandLineParameter> = new Map();
