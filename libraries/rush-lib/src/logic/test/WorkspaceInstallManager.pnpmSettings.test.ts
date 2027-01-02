@@ -901,6 +901,30 @@ describe(WorkspaceInstallManager.name, () => {
       }
     );
 
+    it.each([
+      ['10.6.0', '${HOOK_KEY}', 'globalPnpmfile', false],
+      ['10.7.0', '${HOOK_KEY}', 'globalPnpmfile', true],
+      ['11.29.0', '${HOOK_KEY}', 'globalPnpmfile', true],
+      ['11.29.0', 'globalPnpmfile${HOOK_KEY}', '', true],
+      ['11.29.0', '${HOOK_KEY}', 'otherSetting', false],
+      ['12.24.0', '${HOOK_KEY}', 'globalPnpmfile', false]
+    ] as const)(
+      'checks the PNPM %s workspace key "%s" with HOOK_KEY="%s"',
+      async (pnpmVersion, key, value, rejected) => {
+        const config = await prepareFixtureRepoAsync({
+          pnpmVersion,
+          workspaceSettings: { [key]: './custom.cjs' },
+          environmentVariables: { HOOK_KEY: { value, override: true } }
+        });
+        const check = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
+        if (rejected) {
+          await expect(check).rejects.toThrow(/pnpmWorkspaceSettings.*expands to "globalPnpmfile"/);
+        } else {
+          await expect(check).resolves.toBeDefined();
+        }
+      }
+    );
+
     const globalSettings: Record<string, Record<string, unknown>> = {
       include: { include: { './global.yaml': ['globalPnpmfile'] } },
       ignored: { ignorePnpmfile: true }

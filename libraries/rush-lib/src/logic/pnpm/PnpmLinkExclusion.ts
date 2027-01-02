@@ -301,6 +301,13 @@ async function getGlobalPnpmfileAsync(
   env: NodeJS.ProcessEnv,
   workingDirectory: string
 ): Promise<string | undefined> {
+  // This is the expanded user configuration, before Rush adds its own subspace shim.
+  if (Object.hasOwn(workspace, 'globalPnpmfile')) {
+    throw new Error(
+      'A key in "pnpmWorkspaceSettings" in pnpm-config.json expands to "globalPnpmfile", which Rush manages. ' +
+        `Use the "${RushConstants.pnpmfileV6Filename}" file in the Rush configuration folder instead.`
+    );
+  }
   const version: string = rushConfiguration.packageManagerToolVersion;
   const rushPnpmfile: string | undefined = rushConfiguration.subspacesFeatureEnabled
     ? path.join(workingDirectory, RushConstants.pnpmfileGlobalFilename)

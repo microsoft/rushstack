@@ -133,6 +133,8 @@ before running `rush install` or `rush update`.
 Rush stops if a `beforeInstall` plugin changes these inputs or the settings that select pnpmfiles after Rush
 checks the dependencies. This includes `auto-install-peers` when Rush delegates it to `.npmrc` and workspace
 keys expanded from environment variables on PNPM 10.7 through 11.x.
+On those versions, Rush rejects keys in `pnpmWorkspaceSettings` that expand to `globalPnpmfile`.
+Rush reserves this setting for its cross-subspace dependency rewrites.
 The plugin may still change other settings, such as credentials. On PNPM 9 and 10,
 Rush checks the generated `package.json` overrides, including `resolutions` and `pnpm.overrides` from
 `unsupportedPackageJsonSettings`. On PNPM 11 and newer, Rush deletes a `.pnpmfile.mjs` file in its temporary
