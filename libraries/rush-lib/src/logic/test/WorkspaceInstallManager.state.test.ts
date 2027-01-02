@@ -154,7 +154,7 @@ describe('WorkspaceInstallManager install state', () => {
       }).doInstallAsync();
       expect(install).toHaveBeenCalledTimes(2);
       expect(await FileSystem.existsAsync(link)).toBe(false);
-      expect(await FileSystem.existsAsync(packageLink)).toBe(true);
+      expect((await FileSystem.getLinkStatisticsAsync(packageLink)).isSymbolicLink()).toBe(true);
       expect(await FileSystem.existsAsync(marker)).toBe(false);
     }
   );

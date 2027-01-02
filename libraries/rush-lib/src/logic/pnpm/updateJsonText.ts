@@ -3,9 +3,44 @@
 
 import { JsonFile, type JsonObject, Objects } from '@rushstack/node-core-library';
 
-// The tokens of JSON with comments and JSON5: comments, strings, other words, whitespace and punctuation
-const JSON_TOKEN_REGEX: RegExp =
-  /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|[^\s,:{}[\]"'/]+|\s+|[\s\S]/g;
+interface IJsonToken {
+  text: string;
+  index: number;
+}
+
+const isWhitespace = (char: string): boolean => /\s/.test(char);
+const isWordCharacter = (char: string): boolean => !/[\s,:{}[\]"'/]/.test(char);
+
+/**
+ * Splits JSON with comments and JSON5 into comments, strings, other words, whitespace and punctuation.
+ * It reads each character once, even in an unterminated comment or string, which then extends to the end.
+ */
+function* getJsonTokens(json: string): Generator<IJsonToken> {
+  let index: number = 0;
+  while (index < json.length) {
+    const start: number = index;
+    const char: string = json[index];
+    if (char === '/' && json[index + 1] === '/') {
+      const end: number = json.indexOf('\n', index);
+      index = end < 0 ? json.length : end;
+    } else if (char === '/' && json[index + 1] === '*') {
+      const end: number = json.indexOf('*/', index + 2);
+      index = end < 0 ? json.length : end + 2;
+    } else if (char === '"' || char === "'") {
+      for (index++; index < json.length && json[index] !== char; index++) {
+        if (json[index] === '\\') index++;
+      }
+      index = Math.min(index + 1, json.length);
+    } else if (isWhitespace(char)) {
+      while (index < json.length && isWhitespace(json[index])) index++;
+    } else if (isWordCharacter(char)) {
+      while (index < json.length && isWordCharacter(json[index])) index++;
+    } else {
+      index++;
+    }
+    yield { text: json.slice(start, index), index: start };
+  }
+}
 
 /**
  * Updates JSON text like JsonFile.updateString(), which keeps its comments.
@@ -24,18 +59,17 @@ export function updateJsonText(previousJson: string, content: JsonObject): strin
   const keyTokens: string[] = [];
   let renamedJson: string = '';
   let position: number = 0;
-  let key: RegExpMatchArray | undefined;
-  for (const token of previousJson.matchAll(JSON_TOKEN_REGEX)) {
-    const [text] = token;
+  let key: IJsonToken | undefined;
+  for (const token of getJsonTokens(previousJson)) {
+    const { text } = token;
     if (/^(?:\s|\/[/*])/.test(text)) continue;
     if (text === ':' && key) {
       // Read the key like JsonFile, which also accepts single quotes, escapes, and no quotes in JSON5.
-      const [name] = Object.keys(JsonFile.parseString(`{${key[0]}:0}`));
+      const [name] = Object.keys(JsonFile.parseString(`{${key.text}:0}`));
       if (name in Object.prototype) {
-        const start: number = key.index ?? 0;
-        renamedJson += `${previousJson.slice(position, start)}"${prefix}${names.push(name) - 1}"`;
-        position = start + key[0].length;
-        keyTokens.push(key[0]);
+        renamedJson += `${previousJson.slice(position, key.index)}"${prefix}${names.push(name) - 1}"`;
+        position = key.index + key.text.length;
+        keyTokens.push(key.text);
       }
     }
     key = /^[,:{}[\]/]$/.test(text) ? undefined : token;

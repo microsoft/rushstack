@@ -1094,7 +1094,11 @@ packages:
         configQuery.mockResolvedValue(configResult({ globalPnpmfile: hook }));
         const config = await prepareFixtureRepoAsync({ pnpmVersion });
         const result = createInstallManager(config).prepareCommonTempForTestAsync(config.defaultSubspace);
-        if (rejected) {
+        if (kind === 'failing') {
+          await expect(result).rejects.toThrow('missing-config-dependency');
+          await expect(result).rejects.toThrow('Fix the load error before running "rush update".');
+          await expect(result).rejects.not.toThrow('"updateConfig" hooks from');
+        } else if (rejected) {
           await expect(result).rejects.toThrow('"updateConfig" hooks from the "globalPnpmfile" setting');
         } else {
           await expect(result).resolves.toMatchObject({ shrinkwrapIsUpToDate: false });

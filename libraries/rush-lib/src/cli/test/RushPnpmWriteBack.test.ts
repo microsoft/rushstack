@@ -155,10 +155,26 @@ describe('rush-pnpm approve-builds repository inputs', () => {
       expectLockReleased(config.commonTempFolder, true);
     });
 
-    // A concurrent write-back or Rush update would regenerate the file in which PNPM records its answers.
-    it.each(['approve-builds', 'up', 'update --latest', 'patch-commit ../patch', 'patch-remove left-pad'])(
-      'does not start PNPM "%s" if an install holds the repository lock',
-      async (command) => {
+    // A concurrent write-back, Rush update or change to the installation would regenerate the file in which PNPM
+    // records its answers, or race the update that applies them. Every other command reads or runs in the same
+    // installation, so only a bare version or help request, which just prints, runs while another command holds it.
+    it.each([
+      ['approve-builds', false],
+      ['up', false],
+      ['update --latest', false],
+      ['patch-commit ../patch', false],
+      ['patch-remove left-pad', false],
+      ['remove left-pad', false],
+      ['uninstall left-pad', false],
+      ['prune', false],
+      ['rebuild', false],
+      ['rb probe', false],
+      ['list', false],
+      ['exec node -v', false],
+      ['--version', true]
+    ] as const)(
+      'checks the repository lock before PNPM "%s" (runs while an install holds it: %s)',
+      async (command, runs) => {
         const { initializeAsync, config, runPnpm, errors } = setup();
         process.argv.splice(4, 1, ...command.split(' '));
         const parser = await initializeAsync();
@@ -170,10 +186,11 @@ describe('rush-pnpm approve-builds repository inputs', () => {
               ? undefined
               : acquire(directory, resource)
           );
+        runPnpm.mockResolvedValueOnce({ exitCode: 0, signal: null });
         await parser.executeAsync();
-        expect(runPnpm).not.toHaveBeenCalled();
-        expect(process.exitCode).toBe(1);
-        expect(errors()).toContain('Another Rush command');
+        expect(runPnpm).toHaveBeenCalledTimes(runs ? 1 : 0);
+        expect(process.exitCode).toBe(runs ? 0 : 1);
+        expect(errors().includes('Another Rush command')).toBe(!runs);
       }
     );
 

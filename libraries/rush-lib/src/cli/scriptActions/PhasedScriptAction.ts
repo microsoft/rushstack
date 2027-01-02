@@ -746,15 +746,12 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
       : includePhaseDeps
         ? this.#originalPhases
         : this.#initialPhases;
-    const getBuildProjects = (
+    const getPhaseProjects = (
       selection: ReadonlySet<RushConfigurationProject>
     ): ReadonlySet<RushConfigurationProject> =>
-      includePhaseDeps
-        ? PhasedOperationPlugin.getProjectsWithPhaseDependencies(
-            generateFullGraph ? this.rushConfiguration.projects : selection,
-            phaseSelection
-          )
-        : selection;
+      generateFullGraph
+        ? new Set(this.rushConfiguration.projects)
+        : PhasedOperationPlugin.getProjectsWithPhaseDependencies(selection, phaseSelection);
     const getConfigurationProjects = (
       selection: ReadonlySet<RushConfigurationProject>
     ): Set<RushConfigurationProject> =>
@@ -790,11 +787,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
               includeExternalDependencies: true,
               enableFiltering: false
             });
-          // A full watch graph can later enable any project.
+          // Even disabled phase dependencies contribute their shrinkwrap-deps.json to the state hash.
           const installSubspaces: Set<Subspace> = new Set(
-            this.rushConfiguration.getSubspacesForProjects(
-              generateFullGraph ? this.rushConfiguration.projects : getBuildProjects(projects)
-            )
+            this.rushConfiguration.getSubspacesForProjects(getPhaseProjects(projects))
           );
           if (!generateFullGraph && installSubspaces.size < this.rushConfiguration.subspaces.length) {
             // Input hashing also loads the configurations of disabled dependencies.
@@ -963,7 +958,9 @@ export class PhasedScriptAction extends BaseScriptAction<IPhasedCommandConfig> i
 
       if (subspacesFeatureEnabled && !onEngine) {
         // A missing rig would otherwise mask the install command needed to restore it.
-        await this.#validateInstallStateAsync(getBuildProjects(projectSelection));
+        await this.#validateInstallStateAsync(
+          includePhaseDeps ? getPhaseProjects(projectSelection) : projectSelection
+        );
       }
 
       await measureAsyncFn(`${PERF_PREFIX}:applySituationalPlugins`, async () => {
