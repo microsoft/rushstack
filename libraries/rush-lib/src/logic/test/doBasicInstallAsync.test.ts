@@ -189,6 +189,48 @@ describe(doBasicInstallAsync.name, () => {
     expect(doInstallAsync).toHaveBeenCalledTimes(2);
   });
 
+  it('refuses an installed variant that an automatic install replaced before a locked command took the lock', async () => {
+    await FileSystem.ensureEmptyFolderAsync(folder);
+    jest.spyOn(VersionMismatchFinder, 'ensureConsistentVersions').mockImplementation(() => undefined);
+    jest.spyOn(SetupChecks, 'validate').mockImplementation(() => undefined);
+    jest.spyOn(PurgeManager.prototype, 'startDeleteAllAsync').mockResolvedValue(undefined);
+    const doInstallAsync: jest.Mock = jest.fn();
+    jest
+      .spyOn(InstallManagerFactory, 'getInstallManagerAsync')
+      .mockResolvedValue({ doInstallAsync } as unknown as BaseInstallManager);
+    // The command read the variant that was installed when it started, which its loaded configuration keeps.
+    const loaded: RushConfiguration = {
+      ...createConfiguration('1.0.0'),
+      getCurrentlyInstalledVariantAsync: async () => undefined
+    } as unknown as RushConfiguration;
+    // A simultaneous command that holds no repository lock, such as "rush build --install --variant canary",
+    // installed a different variant after that, and has finished.
+    jest.spyOn(RushConfiguration, 'loadFromConfigurationFile').mockReturnValue({
+      ...createConfiguration('1.0.0'),
+      getCurrentlyInstalledVariantAsync: async () => 'canary'
+    } as unknown as RushConfiguration);
+    const install = (usesInstalledVariant: boolean, variant: string | undefined): Promise<void> =>
+      doBasicInstallAsync({
+        rushConfiguration: loaded,
+        rushGlobalFolder: { path: folder } as RushGlobalFolder,
+        isDebug: false,
+        isUnlocked: false,
+        terminal: new Terminal(new StringBufferTerminalProvider()),
+        variant,
+        usesInstalledVariant,
+        subspaces: new Set([loaded.subspaces[0]])
+      });
+
+    await expect(install(true, undefined)).rejects.toThrow('installed a different variant');
+    expect(doInstallAsync).not.toHaveBeenCalled();
+    // The lock is not left behind.
+    LockFile.tryAcquire(folder, RUSH_PNPM_LOCK_NAME)!.release();
+    // A variant that the command requested, or the same installed one, is installed.
+    await install(false, undefined);
+    await install(true, 'canary');
+    expect(doInstallAsync).toHaveBeenCalledTimes(2);
+  });
+
   it('refuses package manager options and version policies that changed while it waited', async () => {
     await FileSystem.ensureEmptyFolderAsync(folder);
     jest.spyOn(VersionMismatchFinder, 'ensureConsistentVersions').mockImplementation(() => undefined);

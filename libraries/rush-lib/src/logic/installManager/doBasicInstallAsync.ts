@@ -104,28 +104,33 @@ async function _doBasicInstallAsync(options: IRunInstallOptions): Promise<void> 
     subspaces
   } = options;
 
-  if (options.isUnlocked) {
-    // rush-pnpm may have saved new settings after this command selected its projects.
+  // This command read the configuration and the installed variant before it took the install lock.
+  if (options.isUnlocked || options.usesInstalledVariant) {
     const current: RushConfiguration = RushConfiguration.loadFromConfigurationFile(
       rushConfiguration.rushJsonFile
     );
-    let changed: boolean = _getInstallInputs(current) !== _getInstallInputs(rushConfiguration);
-    for (const subspace of subspaces) {
-      // A subspace loads common-versions.json only once, possibly for another variant, so compare the
-      // settings that the install will use with what that file has now.
-      const commonVersions: CommonVersionsConfiguration = subspace.getCommonVersions(variant);
-      changed ||=
-        _getCommonVersionsInputs(
-          await CommonVersionsConfiguration.loadFromFileAsync(commonVersions.filePath, current)
-        ) !== _getCommonVersionsInputs(commonVersions);
+    if (options.isUnlocked) {
+      // rush-pnpm may have saved new settings after this command selected its projects.
+      let changed: boolean = _getInstallInputs(current) !== _getInstallInputs(rushConfiguration);
+      for (const subspace of subspaces) {
+        // A subspace loads common-versions.json only once, possibly for another variant, so compare the
+        // settings that the install will use with what that file has now.
+        const commonVersions: CommonVersionsConfiguration = subspace.getCommonVersions(variant);
+        changed ||=
+          _getCommonVersionsInputs(
+            await CommonVersionsConfiguration.loadFromFileAsync(commonVersions.filePath, current)
+          ) !== _getCommonVersionsInputs(commonVersions);
+      }
+      if (changed) {
+        throw new Error(
+          'The Rush configuration changed after this command started, for example because "rush-pnpm"' +
+            ' saved new settings. Run the command again.'
+        );
+      }
     }
-    if (changed) {
-      throw new Error(
-        'The Rush configuration changed after this command started, for example because "rush-pnpm"' +
-          ' saved new settings. Run the command again.'
-      );
-    }
-    // Installing the variant that this command read would undo another install of a different one.
+    // Installing the variant that this command read would undo another install of a different one. A command
+    // that holds the repository lock does not exclude an automatic install that runs alongside it, so the
+    // install can have finished after the command started, too.
     if (options.usesInstalledVariant && (await current.getCurrentlyInstalledVariantAsync()) !== variant) {
       throw new Error(
         'Another Rush command installed a different variant after this command started. Run the command again.'
