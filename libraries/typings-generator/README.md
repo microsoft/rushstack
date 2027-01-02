@@ -167,6 +167,8 @@ are rejected. Output paths and additional files must be exclusively owned by thi
 The method does not scan or empty output folders, infer removals, regenerate dependents or persist
 input history. A host such as Heft must compare its input snapshots and handle restart cleanup itself.
 Deletion failures reject the returned promise; some outputs may already have been removed.
+All output deletions finish before the first deletion error is rethrown, so a failed batch cannot
+continue deleting files after the host starts a later run.
 
 ## `StringValuesTypingsGenerator`
 

@@ -19,6 +19,29 @@ inlined as strings.
 
 Both plugins support incremental and watch-mode builds.
 
+During incremental builds, only changed or newly tracked inputs are processed. Removed inputs are
+detected by comparing the current source-file snapshot with the cached input list, so renames and
+deletion of the last input remove their declarations from every configured output folder. Source
+assets also remove their registered JavaScript outputs. Unchanged snapshots do not regenerate files.
+
+The cached input list also permits cleanup of inputs removed between builds or while Heft was stopped.
+Only outputs for previously tracked inputs are deleted; shared output folders are not emptied.
+If the cache is deleted, the plugin cannot discover outputs for inputs removed before the new run.
+Removal candidates retain their input keys but invalidate their cached versions before deletion starts.
+If cleanup partially fails, the next run can retry removal or regenerate every output when an input is
+re-added with the same content, including after restarting Heft.
+Changed inputs in the same batch are also marked for retry before cleanup, so cache-write or deletion
+failures do not lose surviving edits when Heft advances its watch baseline. After successful cleanup,
+their prior versions are restored for generation to preserve normal content-version caching.
+
+Cached input history is bound to the source folder, declaration folders, file extensions and resolved
+JavaScript output configuration. Changing these settings discards old deletion history rather than
+applying it to another generator's output folders. Caches from versions without this identity are
+discarded too; clean obsolete outputs from the prior configuration explicitly if needed.
+
+Source-asset emission waits for every JavaScript write to finish before reporting its first failure,
+so a later removal cannot race with a write left running by the failed build.
+
 ## Setup
 
 1. Add the plugin as a `devDependency` of your project:
