@@ -534,7 +534,7 @@ export async function checkPnpmBuildGrantsAsync(
   }
   const blanket: unknown =
     override ??
-    getYamlSetting(active, version, env, 'dangerouslyAllowAllBuilds', true) ??
+    getYamlSetting(active, version, env, 'dangerouslyAllowAllBuilds', !generated) ??
     (major === 10
       ? externalGrant
       : getYamlSetting(await readPnpmConfigFilesAsync(files), version, env, 'dangerouslyAllowAllBuilds'));
@@ -582,7 +582,8 @@ export async function getPnpmWorkspaceInstallEnvironmentAsync(
   if (semver.major(version) >= 11) {
     // A "beforeInstall" hook can change the file that PNPM reads after Rush loaded the settings.
     const workspace: Settings = generated ?? pnpmOptions.pnpmWorkspaceSettings ?? {};
-    if (await isWorkspaceIgnoringScriptsAsync(workspace, workspaceFolder, version, childEnv)) {
+    // PNPM reads the generated file in its order. Rush sorts configured settings when it writes them.
+    if (await isWorkspaceIgnoringScriptsAsync(workspace, workspaceFolder, version, childEnv, !generated)) {
       env.PNPM_CONFIG_IGNORE_SCRIPTS = 'true';
     }
     if (semver.lt(version, '11.0.6') && env.PNPM_CONFIG_IGNORE_SCRIPTS !== undefined) {
@@ -601,9 +602,11 @@ export async function isWorkspaceIgnoringScriptsAsync(
   workspace: Settings,
   workspaceFolder: string,
   version: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  // Only settings that Rush has yet to write are sorted. PNPM reads an existing file in its order.
+  sortKeys: boolean = false
 ): Promise<boolean> {
-  if (getYamlSetting(workspace, version, env, 'ignoreScripts', true)) {
+  if (getYamlSetting(workspace, version, env, 'ignoreScripts', sortKeys)) {
     return true;
   }
   // Only an explicit false can lift suppression. Don't load a config dependency to find out.
@@ -626,6 +629,28 @@ export async function isWorkspaceIgnoringScriptsAsync(
   return !!value;
 }
 
+/**
+ * "run", "exec" and scripts don't take the repository lock, but PNPM can install stale dependencies before
+ * running them, and does so by default starting with PNPM 11. Returns "warn" if PNPM could install, so that
+ * only Rush changes the installation. Explicit "false", "warn" and "error" are kept.
+ */
+export async function getVerifyDepsBeforeRunOverrideAsync(
+  workspace: Settings,
+  files: IPnpmConfigFileOptions,
+  fromEnvironment: string | undefined
+): Promise<'warn' | undefined> {
+  const { env, version } = files;
+  const value: unknown =
+    fromEnvironment ??
+    getYamlSetting(workspace, version, env, 'verifyDepsBeforeRun') ??
+    (semver.major(version) < 11
+      ? (env.NPM_CONFIG_VERIFY_DEPS_BEFORE_RUN ??
+        env.npm_config_verify_deps_before_run ??
+        (await readPnpmConfigFilesAsync(files))['verify-deps-before-run'])
+      : getYamlSetting(await readPnpmConfigFilesAsync(files), version, env, 'verifyDepsBeforeRun')) ??
+    (semver.major(version) < 11 ? false : 'install');
+  return [false, 'false', 'warn', 'error'].includes(value as string) ? undefined : 'warn';
+}
 // Preview the file that BaseInstallManager will generate, without changing the installed .npmrc.
 function getInstallNpmrc(rushConfiguration: RushConfiguration, subspace: Subspace): string {
   const lines: string[] = [];
@@ -672,7 +697,8 @@ function hasUnexpectedPnpmfile(folder: string, major: number): boolean {
 function checkApprovalDirectories(
   workspace: Settings,
   external: Settings,
-  files: IPnpmConfigFileOptions
+  files: IPnpmConfigFileOptions,
+  sortKeys: boolean
 ): void {
   const { env, version } = files;
   const major: number = semver.major(version);
@@ -686,7 +712,8 @@ function checkApprovalDirectories(
       );
     }
   };
-  const setting = (key: PnpmYamlSettingName): unknown => getYamlSetting(workspace, version, env, key, true);
+  const setting = (key: PnpmYamlSettingName): unknown =>
+    getYamlSetting(workspace, version, env, key, sortKeys);
   if (major === 10) {
     check('lockfile-dir', external['lockfile-dir'], root);
     check('modules-dir', external['modules-dir'], modules);
@@ -716,7 +743,9 @@ function checkApprovalDirectories(
 async function checkScriptSettingsAsync(
   rushConfiguration: RushConfiguration,
   workspace: Settings,
-  files: IPnpmConfigFileOptions
+  files: IPnpmConfigFileOptions,
+  // Configured settings are sorted when Rush writes them. PNPM reads a generated file in its order.
+  sortKeys: boolean
 ): Promise<boolean> {
   const { env, version } = files;
   const major: number = semver.major(version);
@@ -752,7 +781,7 @@ async function checkScriptSettingsAsync(
     }
   }
   const external: Settings = await readPnpmConfigFilesAsync(files);
-  checkApprovalDirectories(workspace, external, files);
+  checkApprovalDirectories(workspace, external, files, sortKeys);
   // PNPM 10 can copy unrelated grants from .npmrc into the answers as if the user selected them.
   const grants: unknown = external['only-built-dependencies'];
   if (
@@ -767,7 +796,7 @@ async function checkScriptSettingsAsync(
     );
   }
   const getSetting = (name: PnpmYamlSettingName, npmrcName: string): unknown =>
-    getYamlSetting(workspace, version, env, name, true) ??
+    getYamlSetting(workspace, version, env, name, sortKeys) ??
     (major < 11 ? external[npmrcName] : getYamlSetting(external, version, env, name));
   if (
     semver.gte(version, '10.8.0') &&
@@ -897,17 +926,22 @@ export async function checkPnpmApprovalEnvironmentAsync(
       terminal
     }
   );
-  const ignoreScripts: boolean = await checkScriptSettingsAsync(rushConfiguration, workspace, {
-    version,
-    env: getPnpmConfigEnvironment(
-      environment,
-      InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
-    ),
-    cwd: workspaceFolder,
-    workspaceFolder,
-    terminal,
-    npmrcText: semver.major(version) === 10 ? getInstallNpmrc(rushConfiguration, subspace) : undefined
-  });
+  const ignoreScripts: boolean = await checkScriptSettingsAsync(
+    rushConfiguration,
+    workspace,
+    {
+      version,
+      env: getPnpmConfigEnvironment(
+        environment,
+        InstallHelpers.getPackageManagerExecutionOptions(rushConfiguration)
+      ),
+      cwd: workspaceFolder,
+      workspaceFolder,
+      terminal,
+      npmrcText: semver.major(version) === 10 ? getInstallNpmrc(rushConfiguration, subspace) : undefined
+    },
+    true
+  );
   if (command) {
     const env: NodeJS.ProcessEnv = getPnpmConfigEnvironment(command.env, { keepEnvironment: true });
     checkBuildEnvironment(version, env, workspaceFolder, command.cwd);
@@ -923,7 +957,8 @@ export async function checkPnpmApprovalEnvironmentAsync(
         cwd: command.cwd,
         workspaceFolder,
         terminal
-      }
+      },
+      false
     );
     if (ignoreScripts !== commandIgnoreScripts) {
       throw new Error(

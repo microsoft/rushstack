@@ -55,6 +55,8 @@ the new field.
    `rush update` finishes, because even `rush install --check-only` can overwrite PNPM's answers.
    `rush-pnpm` commands that change the installation, such as `remove`, `prune` and `rebuild`, take
    the lock as well, and fail while another Rush command holds it.
+   Other commands, such as `run` and `exec`, don't take the lock, so Rush sets PNPM's `verifyDepsBeforeRun`,
+   which defaults to `install` starting with PNPM 11, to `warn` for them. Explicit `false`, `warn` and `error` are kept.
    The update reloads the saved settings, catalogs and project manifests, including those of
    injected dependencies from other subspaces. The next daemon build discards previous incremental
    results if PNPM could have rebuilt a pending package, even if the policy is unchanged.
