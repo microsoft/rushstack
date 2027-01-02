@@ -44,15 +44,17 @@ export function getLocalCatalogEntries(
     const before: unknown = Object.hasOwn(current, key) ? current[key] : undefined;
     if (Objects.areDeepEqual(before, value)) continue;
     const own: unknown = Object.hasOwn(file, key) ? file[key] : undefined;
-    entries.set(
-      key,
-      Objects.isRecord(own) &&
-        Objects.isRecord(before) &&
-        Objects.isRecord(value) &&
-        getInheritanceType(file, key) === 'merge'
-        ? getLocalCatalogEntries(own, before, value)
-        : value
-    );
+    if (
+      Objects.isRecord(before) &&
+      Objects.isRecord(value) &&
+      (own === undefined || getInheritanceType(file, key) === 'merge')
+    ) {
+      // Replacing an inherited catalog would pin every unchanged package in it to today's version.
+      if (own === undefined) entries.set(getInheritanceTypeKey(key), 'merge');
+      entries.set(key, getLocalCatalogEntries(Objects.isRecord(own) ? own : {}, before, value));
+    } else {
+      entries.set(key, value);
+    }
   }
   for (const key of Object.keys(current)) {
     if (!Object.hasOwn(updated, key)) {

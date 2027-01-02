@@ -3,6 +3,7 @@
 
 import * as path from 'node:path';
 
+import { TestUtilities } from '@rushstack/heft-config-file';
 import { FileSystem, JsonFile } from '@rushstack/node-core-library';
 import { StringBufferTerminalProvider, Terminal } from '@rushstack/terminal';
 
@@ -394,7 +395,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
     const parent = {
       useWorkspaces: true,
       globalAllowBuilds: { probe: true },
-      globalCatalogs: { default: { react: '^18.0.0' }, tools: { typescript: '~5.3.0' } }
+      globalCatalogs: { default: { react: '^18.0.0', lodash: '^4.0.0' }, tools: { typescript: '~5.3.0' } }
     };
     await JsonFile.saveAsync(parent, parentPath);
     await FileSystem.writeFileAsync(
@@ -402,7 +403,7 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
       '{\n  // Use the shared policy\n  "extends": "../base.json",\n  "minimumReleaseAgeMinutes": 5\n}\n'
     );
     const { parserOptions } = createParserForCommand(TEST_TEMP_FOLDER, 'upgrade');
-    const catalogs = { ...parent.globalCatalogs, default: { react: '^19.0.0' } };
+    const catalogs = { ...parent.globalCatalogs, default: { react: '^19.0.0', lodash: '^4.0.0' } };
     await JsonFile.saveAsync({ catalogs }, `${TEST_TEMP_FOLDER}/common/temp/pnpm-workspace.yaml`);
     const update = jest.fn(async () => {
       expect(parserOptions.subspace.getPnpmOptions()?.globalCatalogs).toEqual(catalogs);
@@ -417,15 +418,28 @@ describe(`${RushPnpmCommandLineParser.name} catalog sync`, () => {
       extends: '../base.json',
       minimumReleaseAgeMinutes: 5,
       '$globalCatalogs.inheritanceType': 'merge',
-      globalCatalogs: { default: catalogs.default }
+      globalCatalogs: { '$default.inheritanceType': 'merge', default: { react: '^19.0.0' } }
     });
     parent.globalAllowBuilds.probe = false;
+    parent.globalCatalogs.default.lodash = '^4.1.0';
     parent.globalCatalogs.tools.typescript = '~5.8.0';
     await JsonFile.saveAsync(parent, parentPath);
     const { pnpmOptions } = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
     expect(pnpmOptions.globalAllowBuilds?.probe).toBe(false);
     expect(pnpmOptions.globalCatalogs?.tools.typescript).toBe('~5.8.0');
+    expect(pnpmOptions.globalCatalogs?.default.lodash).toBe('^4.1.0');
     expect(pnpmOptions.globalCatalogs?.default.react).toBe('^19.0.0');
+
+    const before = FileSystem.readFile(childPath);
+    await expect(
+      pnpmOptions.updateGlobalCatalogsAsync({ ...pnpmOptions.globalCatalogs, default: { react: '^19.0.0' } })
+    ).rejects.toThrow(/Change inherited entries/);
+    expect(FileSystem.readFile(childPath)).toBe(before);
+    await JsonFile.saveAsync({ useWorkspaces: true }, parentPath);
+    const reloaded = RushConfiguration.loadFromConfigurationFile(`${TEST_TEMP_FOLDER}/rush.json`);
+    expect(TestUtilities.stripAnnotations(reloaded.pnpmOptions.globalCatalogs)).toEqual({
+      default: { react: '^19.0.0' }
+    });
   });
 
   it('does not modify pnpm-config.json when the catalog is unchanged', async () => {

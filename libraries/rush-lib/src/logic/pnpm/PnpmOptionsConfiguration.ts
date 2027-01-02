@@ -465,6 +465,20 @@ function loadMergedConfig<T extends object>(filename: string): { config: T; sche
     jsonSchemaObject: { $schema: 'http://json-schema.org/draft-07/schema#', type: 'object' }
   });
   const config: T = loader.loadConfigurationFile(new Terminal(new ConsoleTerminalProvider()), filename);
+  // If the parent drops globalCatalogs, Heft no longer visits the nested merge directives.
+  if ('globalCatalogs' in config && isRecord(config.globalCatalogs)) {
+    const catalogs: JsonObject = config.globalCatalogs;
+    const directives: string[] = Object.keys(catalogs).filter((key) => {
+      const name: string | undefined = INHERITANCE_TYPE_KEY_REGEX.exec(key)?.[1];
+      return name && catalogs[key] === 'merge' && Object.hasOwn(catalogs, name) && isRecord(catalogs[name]);
+    });
+    if (directives.length) {
+      const source: string = loader.getObjectSourceFilePath(catalogs) ?? filename;
+      if (getInheritanceType(JsonFile.load(source), 'globalCatalogs') === 'merge') {
+        for (const key of directives) delete catalogs[key];
+      }
+    }
+  }
   if ('globalAllowBuilds' in config && isRecord(config.globalAllowBuilds)) {
     const map: Record<string, unknown> = config.globalAllowBuilds;
     if (Object.values(map).includes(null)) {
