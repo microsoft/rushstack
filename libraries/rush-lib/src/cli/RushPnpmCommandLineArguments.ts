@@ -265,6 +265,15 @@ function isScript(command: string, version: string): boolean {
   return !DISPATCH_COMMANDS.has(command) && !MUTATING_COMMANDS.has(command) && !QUERY_COMMANDS.has(command);
 }
 
+function getPnpmParserVersion(selector: string): string | undefined {
+  const exact: string | null = semver.valid(selector);
+  if (exact) return exact;
+  if (!semver.validRange(selector)) return undefined;
+  // A range such as "^12" guarantees Rust option parsing, but not support for every PNPM 12 verb.
+  const minimum: semver.SemVer | null = semver.minVersion(selector);
+  return minimum && minimum.major >= 12 ? minimum.version : undefined;
+}
+
 /** Resolve nested dispatch prefixes without changing the arguments passed to PNPM. */
 function getPnpmCommandIndex(
   args: readonly string[],
@@ -289,7 +298,7 @@ function getPnpmCommandIndex(
         if (arg !== 'current') {
           dispatchedVersions.push(arg);
           // "with" forwards the remaining arguments to the selected version's parser.
-          selectedVersion = semver.valid(arg) ?? undefined;
+          selectedVersion = getPnpmParserVersion(arg);
         }
       } else {
         return i;
@@ -328,31 +337,39 @@ function getPnpmCommandIndex(
   return 0;
 }
 
-export function isPnpmPermissionApproval(
-  args: readonly string[],
-  index: number,
-  version: string | undefined
-): boolean {
+function maySupportApproval(selector: string, since: string): boolean {
+  if (semver.valid(selector)) return semver.gte(selector, since);
+  // A tag or range could select a writer unless every matching version predates the verb.
+  return !semver.validRange(selector) || !semver.subset(selector, `<${since}`);
+}
+
+export function isPnpmPermissionApproval(args: readonly string[], index: number, selector: string): boolean {
   return (
     (args[index] === 'approve' ||
       (args[index] === 'permissions' &&
         args.includes('approve', index + 1) &&
         !['list', 'ls', 'help'].includes(args[index + 1]))) &&
-    (!version || semver.gte(version, '12.11.0'))
+    maySupportApproval(selector, '12.11.0')
   );
 }
 
 /** Resolve just the verb: skipping checks must not rewrite arguments such as `why approve-builds`. */
 export function isPnpmApprovalRequest(args: readonly string[], version: string): boolean {
-  if (!args.includes('approve-builds') && !args.includes('approve')) return false;
+  const canDispatch: boolean = parseInt(version, 10) >= 11 && args.includes('with');
+  if (
+    !(args.includes('approve-builds') && semver.gte(version, '10.1.0')) &&
+    !(args.includes('approve') && (canDispatch || semver.gte(version, '12.11.0')))
+  ) {
+    return false;
+  }
   const dispatchedVersions: string[] = [];
   const index: number = getPnpmCommandIndex(args, version, dispatchedVersions);
-  // A range or tag may select a version that writes approvals, even when the launcher cannot.
-  const selected: string | undefined = semver.valid(dispatchedVersions.at(-1) ?? version) ?? undefined;
+  const selector: string = dispatchedVersions.at(-1) ?? version;
+  const selected: string | undefined = getPnpmParserVersion(selector);
   return (
     (!selected || !isPnpmInformationalRequest(args, index, selected)) &&
-    ((args[index] === 'approve-builds' && (!selected || semver.gte(selected, '10.1.0'))) ||
-      isPnpmPermissionApproval(args, index, selected))
+    ((args[index] === 'approve-builds' && maySupportApproval(selector, '10.1.0')) ||
+      isPnpmPermissionApproval(args, index, selector))
   );
 }
 
