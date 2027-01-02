@@ -25,7 +25,7 @@ interface IModulesManifest extends Partial<IInstalledLayout> {
 }
 
 interface IPnpmWorkspaceState {
-  settings?: { enableGlobalVirtualStore?: unknown };
+  settings?: { enableGlobalVirtualStore?: unknown; virtualStoreType?: unknown };
 }
 
 const PNPM_WORKSPACE_STATE_FILENAME: string = '.pnpm-workspace-state-v1.json';
@@ -61,6 +61,12 @@ async function usesGlobalVirtualStoreAsync(
     if (!FileSystem.isNotExistError(error)) {
       throw error;
     }
+  }
+  // PNPM 11.29 and 12.30 record only enableGlobalVirtualStore, but virtualStoreType takes precedence in
+  // PNPM's settings, as in the resolver cache plugin.
+  const type: unknown = state?.settings?.virtualStoreType;
+  if (typeof type === 'string') {
+    return type === 'global';
   }
   const enabled: unknown = state?.settings?.enableGlobalVirtualStore;
   if (typeof enabled === 'boolean') {

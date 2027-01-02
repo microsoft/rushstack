@@ -92,6 +92,29 @@ describe(checkExternalVirtualStoreLayoutAsync.name, () => {
     await expect(checkAsync(120, '../external')).rejects.toThrow(/virtualStoreDirMaxLength from 60 to 120/);
   });
 
+  it.each<[Record<string, unknown>, boolean]>([
+    [{ virtualStoreType: 'global' }, true],
+    [{ virtualStoreType: 'global', enableGlobalVirtualStore: false }, true],
+    [{ virtualStoreType: 'project', enableGlobalVirtualStore: true }, false]
+  ])('gives virtualStoreType precedence in the PNPM 12 workspace state %j', async (settings, isGlobal) => {
+    await JsonFile.saveAsync(
+      {
+        nodeLinker: 'isolated',
+        packageManager: 'pnpm@12.30.1',
+        virtualStoreDir: '../../external',
+        virtualStoreDirMaxLength: 60
+      },
+      manifest
+    );
+    await JsonFile.saveAsync({ settings }, workspaceState);
+    const layout = await readIsolatedPnpmLayoutAsync(workspace);
+    if (isGlobal) {
+      expect(layout).toBeUndefined();
+    } else {
+      expect(layout).toMatchObject({ virtualStoreDir: store, isExternal: true });
+    }
+  });
+
   it.each(['9.15.9', '10.11.0', '11.0.5', '12.24.0', '12.30.1'])(
     'recognizes a private store at the default global links path on PNPM %s',
     async (version) => {
