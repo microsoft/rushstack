@@ -1667,13 +1667,14 @@ export class RushPnpmCommandLineParser {
     );
     const hasDecisions: boolean = newDecisions.approved.length > 0 || newDecisions.denied.length > 0;
     if (hasDecisions && this.#rollback) {
+      // Only this command's decisions, including a denial that replaces an approval: others may be removed later
+      // without unsaving them, and an unsaved denial must not look saved.
       await this.#saveRollbackAsync({
         ...this.#rollback,
-        allowBuilds: Object.fromEntries(
-          Object.entries(approvedAllowBuilds).filter(
-            ([name]) => !currentAllowBuilds || !Object.hasOwn(currentAllowBuilds, name)
-          )
-        )
+        allowBuilds: Object.fromEntries([
+          ...newDecisions.approved.map((name): [string, boolean] => [name, true]),
+          ...newDecisions.denied.map((name): [string, boolean] => [name, false])
+        ])
       });
     }
     if (recorded) await checkCanSaveAsync();

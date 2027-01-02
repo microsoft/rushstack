@@ -294,4 +294,47 @@ describe(`${RushPnpmCommandLineParser.name} approve-builds sync`, () => {
       process.exitCode = originalExitCode;
     }
   });
+
+  it('journals the explicit denial of a saved approval, so that an interruption restores the pending build', async () => {
+    await setPnpmVersionAsync('11.29.0');
+    const { parserOptions, pnpmConfigFilename } = createParserForCommand(TEST_TEMP_FOLDER, 'approve-builds');
+    const temp = parserOptions.rushConfiguration.commonTempFolder;
+    await JsonFile.saveAsync(
+      { ...(await JsonFile.loadAsync(pnpmConfigFilename)), globalAllowBuilds: { probe: true, kept: true } },
+      pnpmConfigFilename
+    );
+    const approved = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(pnpmConfigFilename, temp);
+    const workspace = `${temp}/pnpm-workspace.yaml`;
+    await JsonFile.saveAsync({ allowBuilds: { probe: true, kept: true } }, workspace);
+    const execute: jest.Mock = jest.fn(async () => {
+      await JsonFile.saveAsync({ allowBuilds: { probe: false, kept: true } }, workspace);
+      return { exitCode: 0, signal: null };
+    });
+    jest.spyOn(Utilities, 'executeCommandAsync').mockImplementation(execute);
+    let journal: RushPnpmSyncState.IRushPnpmRollback | undefined;
+    const saveAsync = JsonFile.saveAsync.bind(JsonFile);
+    jest.spyOn(JsonFile, 'saveAsync').mockImplementation(async (object, file, ...rest) => {
+      if (file.includes('rush-pnpm-rollback.json') && object.allowBuilds) {
+        journal = object;
+      }
+      return saveAsync(object, file, ...rest);
+    });
+    const originalExitCode = process.exitCode;
+    try {
+      await RushPnpmCommandLineParser._runForTestingAsync({ ...parserOptions, doRushUpdateAsync: jest.fn() });
+      expect(process.exitCode).toBe(0);
+      expect((await JsonFile.loadAsync(pnpmConfigFilename)).globalAllowBuilds).toEqual({
+        probe: false,
+        kept: true
+      });
+      // The entry that changed is a decision, but the approval that PNPM left as it was is not.
+      expect(journal?.allowBuilds).toEqual({ probe: false });
+      expect(RushPnpmSyncState.wereBuildDecisionsSaved(journal!, approved)).toBe(false);
+      const saved = PnpmOptionsConfiguration.loadFromJsonFileOrThrow(pnpmConfigFilename, temp);
+      expect(RushPnpmSyncState.wereBuildDecisionsSaved(journal!, saved)).toBe(true);
+    } finally {
+      jest.restoreAllMocks();
+      process.exitCode = originalExitCode;
+    }
+  });
 });
