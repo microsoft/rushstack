@@ -142,7 +142,7 @@
     },
 
     "globalNeverBuiltDependencies": {
-      "description": "This field allows to ignore the builds of specific dependencies. The \"preinstall\", \"install\", and \"postinstall\" scripts of the listed packages will not be executed during installation.\n\n(NOT SUPPORTED IN PNPM 11.0.0 AND NEWER; use `globalAllowBuilds` instead. This field cannot be combined with `globalAllowBuilds`.)",
+      "description": "This field blocks the `preinstall`, `install`, and `postinstall` scripts of the listed packages. On PNPM 10, it permits unlisted packages to build. Use `globalOnlyBuiltDependencies` instead to allow only explicitly listed packages.\n\n(NOT SUPPORTED IN PNPM 11.0.0 AND NEWER; use `globalAllowBuilds` instead. This field cannot be combined with `globalAllowBuilds`.)",
       "type": "array",
       "items": {
         "description": "Specify package name of the dependency",

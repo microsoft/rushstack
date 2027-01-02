@@ -365,8 +365,8 @@ export class InstallHelpers {
         throw new Error(
           `The "globalAllowBuilds" field in ${pnpmConfigLocation} requires "useWorkspaces": true, ` +
             `because PNPM reads it from pnpm-workspace.yaml and Rush would otherwise not pass it to PNPM. ` +
-            `Enable "useWorkspaces", or instead use "globalOnlyBuiltDependencies" to allow builds or ` +
-            `"globalNeverBuiltDependencies" to deny them, but not both.`
+            `Enable "useWorkspaces". On PNPM 10 without workspaces, use "globalOnlyBuiltDependencies" ` +
+            `to allow only listed packages to build.`
         );
       } else {
         allowBuilds = globalAllowBuilds;
@@ -1095,8 +1095,8 @@ export function getNamedRegistryVersion(
 }
 
 function removeBuildSelectorSuffix(version: string): string {
-  // Unlike a lockfile ID, a selector can end in literal parentheses. Check each trailing
-  // group separately so file:pkg(test)(react@18.2.0) keeps the directory name.
+  // PNPM strips trailing peer groups from configured grants as well as dependency IDs. Even a
+  // literal file:pkg(test) grant can build file:pkg on PNPM 10.34, despite a denial for the latter.
   let end: number = version.length;
   while (version[end - 1] === ')') {
     let start: number = end - 1;
@@ -1107,9 +1107,6 @@ function removeBuildSelectorSuffix(version: string): string {
       else if (version[start] === ')') depth++;
     }
     if (depth !== 0) break;
-    const group: string = version.slice(start + 1, end - 1);
-    // Peers can be nested or represented by a compact hash.
-    if (!/^(?:patch_hash=.+|[^()]+@.+|[a-f0-9]{32}|[a-z2-7]{26})$/.test(group)) break;
     end = start;
   }
   return version.slice(0, end);

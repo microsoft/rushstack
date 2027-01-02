@@ -38,6 +38,8 @@ the new field.
    against configured denials after `beforeInstall` hooks run. On PNPM 10, this also covers grants
    in the generated `package.json`, denylist mode (even an empty `neverBuiltDependencies` permits
    unlisted packages), and `.npmrc` grants that become active if a hook removes the build policy.
+   Avoid local build selectors ending in parentheses: PNPM 10.34 can treat `probe@file:pkg(test)`
+   as a grant for `probe@file:pkg` even when the latter is explicitly denied.
    To use `rush-pnpm approve-builds`, migrate file-based approvals into the subspace configuration
    and remove `onlyBuiltDependenciesFile` and any `dangerouslyAllowAllBuilds: true` setting.
    The command records approvals and denials in the subspace's own `pnpm-config.json`, leaving any file it

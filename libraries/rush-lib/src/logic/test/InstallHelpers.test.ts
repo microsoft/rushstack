@@ -1094,12 +1094,10 @@ describe(InstallHelpers.name, () => {
     );
 
     it('rejects globalAllowBuilds without useWorkspaces, where Rush does not generate pnpm-workspace.yaml', () => {
-      // Rush writes "globalAllowBuilds" only to pnpm-workspace.yaml.
-      // PNPM fails with CONFIG_CONFLICT_BUILT_DEPENDENCIES if both legacy lists are set.
       expect(() =>
         resolveWithBuildSettings('10.27.0', { globalAllowBuilds: { esbuild: true } }, false)
       ).toThrow(
-        /"globalAllowBuilds".*requires "useWorkspaces": true.*"globalOnlyBuiltDependencies" to allow builds or "globalNeverBuiltDependencies" to deny them, but not both/
+        /"globalAllowBuilds".*requires "useWorkspaces": true.*"globalOnlyBuiltDependencies".*only listed packages/
       );
     });
 
@@ -1164,6 +1162,9 @@ describe(InstallHelpers.name, () => {
       ['10.26.0', 'probe@1.2.3', 'probe'],
       ['10.27.0', '@scope/probe', '@scope/probe@1.2.3 || 2.0.0'],
       ['10.34.9', 'probe@file:../../probe.tgz', 'probe'],
+      ['10.34.10', 'probe@file:../../pkg(team@work)', 'probe@file:../../pkg'],
+      ['10.34.10', 'probe@file:../../pkg(other)', 'probe@file:../../pkg(test)'],
+      ['10.34.10', 'probe@file:../../probe.tgz(test)', 'probe@file:../../probe.tgz'],
       ['10.34.10', 'probe@file:pkg(test).tgz(patch_hash=abc)(react@18.2.0)', 'probe@file:pkg(test).tgz'],
       ['10.34.10', 'probe@file:pkg(test)(@scope/peer@1.0.0(react@18.2.0))', 'probe@file:pkg(test)']
     ])('rejects overlapping globalAllowBuilds on PNPM %s: %s and %s', (version, approved, denied) => {
@@ -1172,8 +1173,8 @@ describe(InstallHelpers.name, () => {
       ).toThrow(`"${approved}" conflicts with "${denied}"`);
     });
 
-    it.each(['pkg(test).tgz', 'pkg(test)', 'pkg(team@work)(test)'])(
-      'preserves disjoint PNPM 10 paths containing literal parentheses: %s',
+    it.each(['pkg(test).tgz', 'pkg(test)/dir', 'pkg(team@work)(test)/'])(
+      'preserves disjoint PNPM 10 paths containing non-terminal parentheses: %s',
       (file) => {
         const globalAllowBuilds = {
           [`probe@file:../../${file}`]: false,
